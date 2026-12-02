@@ -257,6 +257,42 @@ impl Ranges {
         self.take_by(len, align, tightest())
     }
 
+    /// The free range that holds `len` bytes at a multiple of `align` with
+    /// the least left over: where it begins, and what it leaves.
+    fn tightest(&self, len: u64, align: u64) -> Option<(u64, u64)> {
+        let mut best: Option<(u64, u64)> = None;
+        for (&start, &size) in &self.0 {
+            let at = start.next_multiple_of(align);
+            if at + len <= start + size {
+                let left = size - len;
+                if best.is_none_or(|(_, b)| left < b) {
+                    best = Some((start, left));
+                    if left == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// `len` bytes at a multiple of `align` from the free range that begins
+    /// at `start`: where they are; `None` if they do not fit there.
+    fn take_in(&mut self, start: u64, len: u64, align: u64) -> Option<u64> {
+        let size = *self.0.get(&start)?;
+        let at = start.next_multiple_of(align);
+        (at + len <= start + size).then(|| {
+            self.0.remove(&start);
+            if at > start {
+                self.0.insert(start, at - start);
+            }
+            if at + len < start + size {
+                self.0.insert(at + len, start + size - at - len);
+            }
+            at
+        })
+    }
+
     fn take_by(&mut self, len: u64, align: u64, tight: bool) -> Option<u64> {
         let mut best: Option<(u64, u64, u64, u64)> = None;
         for (&start, &size) in &self.0 {
@@ -512,6 +548,13 @@ impl<B: Clone> Pool<B> {
         self.reclaim(now, self.budget.load(Ordering::Relaxed), false);
     }
 
+    /// The free bytes of the blocks that hold something (not those of
+    /// empty blocks).
+    fn slack(&self) -> u64 {
+        let empty: u64 = self.blocks.iter().flatten().filter(|b| b.free.whole(b.size)).map(|b| b.size).sum();
+        self.free_bytes.saturating_sub(empty)
+    }
+
     fn reclaim(&mut self, now: u64, limit: usize, sweep: bool) {
         let mut any = false;
         while let Some(&(ready, piece)) = self.resting.front()
@@ -757,35 +800,140 @@ pub(crate) fn texture_room() -> u64 {
 }
 
 
-/// Cardpool glue for Wave B `texres` defrag (`VICTORY_TEX_DEFRAG`):
-/// Sandbar's pool does not yet track Darner's reclaim private-data block map.
-/// Returning empty keeps defrag a no-op — never allocates heap_twin/pagebuf.
+/// The block `texture` was cut from, as (its pool's address, the block's
+/// index); `None` when it was not cut from a block. Wave B4: real reclaim
+/// private-data lookup (cardpool-safe; no heap_twin/pagebuf).
 #[cfg(windows)]
-pub(crate) fn block_of(
-    _texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
-) -> Option<(usize, usize)> {
-    None
+pub(crate) fn block_of(texture: &ID3D12Resource) -> Option<(usize, usize)> {
+    let mut size = std::mem::size_of::<*mut c_void>() as u32;
+    let mut unknown: *mut c_void = std::ptr::null_mut();
+    // SAFETY: the private data under `KEY` is only ever a `Reclaim` of ours
+    // (`give_back_to`); D3D12 hands the interface back with a reference
+    // added, which `release` takes away again.
+    unsafe {
+        texture.GetPrivateData(&KEY, &mut size, Some((&raw mut unknown).cast())).ok()?;
+        if unknown.is_null() {
+            return None;
+        }
+        let reclaim = &*unknown.cast::<Reclaim>();
+        let at = (std::ptr::from_ref(reclaim.to) as usize, reclaim.piece.block);
+        release(unknown);
+        Some(at)
+    }
 }
 
-/// Cardpool glue: no sparse block census yet (see [`block_of`]).
+/// Free bytes inside blocks that hold something, and the sparse blocks
+/// (under `per_mille` thousandths full), emptiest first, at most `most`.
 #[cfg(windows)]
 pub(crate) fn texture_blocks_sparse(per_mille: u64, most: usize) -> (u64, Vec<((usize, usize), u64)>) {
-    let _ = (per_mille, most);
-    (texture_room(), Vec::new())
+    let mut slack = 0;
+    let mut sparse = Vec::new();
+    for pool in [&TEXTURES, &SMALL] {
+        let at = std::ptr::from_ref(pool) as usize;
+        let pool = lock(pool);
+        slack += pool.slack();
+        for (i, block) in pool.blocks.iter().enumerate() {
+            if let Some(block) = block
+                && block.held > 0
+                && block.held.saturating_mul(1000) < block.size.saturating_mul(per_mille)
+            {
+                sparse.push(((at, i), block.held));
+            }
+        }
+    }
+    sparse.sort_by_key(|&(at, held)| (held, at));
+    sparse.truncate(most);
+    (slack, sparse)
 }
 
-/// Cardpool glue: cannot relocate textures between blocks without reclaim metadata.
+/// Where a texture moved out of block `from` goes: of `blocks`, the one that
+/// holds more than `held` whose free range fits `len` at `align` closest.
+fn moved_place<'a>(
+    blocks: impl Iterator<Item = (usize, u64, bool, &'a Ranges)>,
+    from: usize,
+    held: u64,
+    len: u64,
+    align: u64,
+) -> Option<(usize, u64)> {
+    let mut best: Option<(u64, std::cmp::Reverse<u64>, usize, u64)> = None;
+    for (i, block_held, ripe, free) in blocks {
+        if i == from || !ripe || block_held == 0 || block_held <= held {
+            continue;
+        }
+        let Some((start, left)) = free.tightest(len, align) else { continue };
+        let key = (left, std::cmp::Reverse(block_held), i, start);
+        if best.is_none_or(|b| key < b) {
+            best = Some(key);
+        }
+    }
+    best.map(|(.., i, start)| (i, start))
+}
+
+/// A texture of `desc` for one that lies in block `from` ([`block_of`]):
+/// placed in another denser block of the same pool; never a new/empty block.
 ///
 /// # Safety
-/// Caller would pass a valid texture description; stub never reads it.
+/// `desc` is a valid description of a texture of the pools ([`texture`]).
 #[cfg(windows)]
 pub(crate) unsafe fn texture_moved(
-    _device: &windows::Win32::Graphics::Direct3D12::ID3D12Device,
-    _desc: *const windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
-    _state: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES,
-    _from: (usize, usize),
-) -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
-    None
+    device: &ID3D12Device,
+    desc: *const D3D12_RESOURCE_DESC,
+    state: D3D12_RESOURCE_STATES,
+    from: (usize, usize),
+) -> Option<ID3D12Resource> {
+    if !on() {
+        return None;
+    }
+    // SAFETY: the caller's description.
+    let mut d = unsafe { *desc };
+    d.Alignment = if small_placement() { u64::from(D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT) } else { 0 };
+    // SAFETY: plain queries.
+    let mut info = unsafe { device.GetResourceAllocationInfo(0, &[d]) };
+    if info.SizeInBytes == u64::MAX || info.Alignment != d.Alignment {
+        d.Alignment = 0;
+        info = unsafe { device.GetResourceAllocationInfo(0, &[d]) };
+    }
+    if info.SizeInBytes == u64::MAX {
+        return None;
+    }
+    let (len, align) = (info.SizeInBytes, info.Alignment.max(1));
+    let (pool, _) = pool_for(align, small_apart());
+    if std::ptr::from_ref(pool) as usize != from.0 {
+        return None;
+    }
+    let (piece, heap) = {
+        let mut p = lock(pool);
+        p.rested(now());
+        let held = p.blocks.get(from.1)?.as_ref()?.held;
+        let ripe = Ripe::now();
+        let (i, start) = moved_place(
+            p.blocks.iter().enumerate().filter_map(|(i, b)| b.as_ref().map(|b| (i, b.held, ripe.is(b), &b.free))),
+            from.1,
+            held,
+            len,
+            align,
+        )?;
+        let at = p.blocks[i].as_mut()?.free.take_in(start, len, align)?;
+        p.free_bytes -= len;
+        let (piece, heap, _) = p.taken(i, at, len, ripe)?;
+        (piece, heap)
+    };
+    let mut made: Option<ID3D12Resource> = None;
+    // SAFETY: the piece is no one else's; the heap lives while a piece of it is taken.
+    let result = unsafe { device.CreatePlacedResource(&heap, piece.start, &d, state, None, &mut made) };
+    match (result, made) {
+        (Ok(()), Some(made)) => {
+            HELD.fetch_add(piece.len, Ordering::Relaxed);
+            counted(piece, 0, true);
+            give_back_to(&made, piece, 0, pool);
+            made_now(&made);
+            Some(made)
+        }
+        _ => {
+            lock(pool).give(piece, now());
+            None
+        }
+    }
 }
 
 
@@ -798,8 +946,8 @@ pub(crate) fn park_on() -> bool {
         let on = crate::switch::on("VICTORY_TEX_PARK");
         if on {
             tracing::info!(
-                "texture park (VICTORY_TEX_PARK): cardpool glue — parked CUSTOM heaps not allocated yet; \
-                 mode 2 moves remake on the card until B4 pool park lands (target {} MB)",
+                "texture park (VICTORY_TEX_PARK): cardpool-safe — block_of/fullness/sparse real; \
+                 parked CUSTOM heaps still deferred (mode-2 remakes stay on card; target {} MB)",
                 park_card_target() >> 20
             );
         }
@@ -844,11 +992,21 @@ pub(crate) fn is_parked(
     Some(false)
 }
 
-/// Thousandths held per texture block for park emptiest-first order.
-/// Cardpool glue: empty — park falls back to 1000 fullness.
+/// The card's texture blocks (both pools, as [`block_of`] names them) and the
+/// thousandths of each that pieces hold. Wave B4: real census.
 #[cfg(windows)]
 pub(crate) fn card_block_fullness() -> std::collections::HashMap<(usize, usize), u64> {
-    std::collections::HashMap::new()
+    let mut out = std::collections::HashMap::new();
+    for pool in [&TEXTURES, &SMALL] {
+        let at = std::ptr::from_ref(pool) as usize;
+        let p = lock(pool);
+        for (i, block) in p.blocks.iter().enumerate() {
+            if let Some(block) = block {
+                out.insert((at, i), block.held.saturating_mul(1000) / block.size.max(1));
+            }
+        }
+    }
+    out
 }
 
 
