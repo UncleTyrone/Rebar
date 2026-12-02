@@ -4778,7 +4778,7 @@ impl State {
                             Some(View::Shader(object, _)) => crate::resource::tex_residency_evicted(*object as This),
                             Some(View::Placed(false, resource, desc)) if resource[0] != 1 => rest(1, || {
                                 let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
-                                crate::resource::texture_at(address, &resource)
+                                crate::resource::texture_at(address, resource)
                                     .is_some_and(crate::resource::tex_residency_evicted)
                             }),
                             _ => false,
@@ -4795,7 +4795,7 @@ impl State {
                             }
                             Some(View::Placed(false, resource, desc)) if resource[0] != 1 => rest(1, || {
                                 let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
-                                crate::resource::texture_at(address, &resource).filter(|&t| crate::resource::park_admit(t))
+                                crate::resource::texture_at(address, resource).filter(|&t| crate::resource::park_admit(t))
                             }),
                             _ => None,
                         }

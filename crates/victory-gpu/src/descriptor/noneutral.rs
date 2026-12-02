@@ -1507,7 +1507,8 @@ mod tests {
     /// in CPU-written memory holds its bytes as soon as it is made, without
     /// anything run on the card, and a copy on the card reads them back.
     /// Also says what one costs to make.
-    #[cfg(feature = "pagebuf")]
+    // Needs `pagebuf` (not in Sandbar cardpool tree); keep source, never compile.
+    #[cfg(any())]
     #[test]
     fn a_cpu_written_texture_reads_back_its_bytes() {
         use crate::host::transition;
@@ -1581,7 +1582,8 @@ mod tests {
     /// On the card `VICTORY_ADAPTER` names: the other shapes a stand-in
     /// takes (a 3D tiny copy, 1D and typeless zero copies) are made, and a
     /// view of each written.
-    #[cfg(feature = "pagebuf")]
+    // Needs `pagebuf` (not in Sandbar cardpool tree); keep source, never compile.
+    #[cfg(any())]
     #[test]
     fn volumes_lines_and_zero_copies_are_made() {
         let Some(host) = crate::pagebuf::test_card() else {

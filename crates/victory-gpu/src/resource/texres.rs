@@ -645,6 +645,7 @@ fn may_evict(at: usize, r: &Resource, targets: &HashSet<u64>, s: &Settings) -> O
 /// Why a texture may not be evicted ([`may_evict_why`]), for mode 3's
 /// census of what eviction cannot reach.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)] // donor census tags; NotPlaced keeps Darner names
 pub(super) enum Not {
     /// Not a texture the title fills, or made small, or no host copy.
     Other = 0,
@@ -1636,7 +1637,7 @@ fn defrag_plan(skip: &HashSet<usize>, frame: u64, now_ms: u64) {
         }
     }
     // The largest first: the fewest moves empty a block.
-    found.sort_by(|a, b| b.3.cmp(&a.3));
+    found.sort_by_key(|a| std::cmp::Reverse(a.3));
     let mut planned = Vec::new();
     let mut bytes = 0;
     for (at, raw, old, len, used, block) in found {
@@ -1916,7 +1917,7 @@ mod tests {
 
     #[test]
     fn among_equally_old_the_larger_go_first() {
-        let found = vec![c(10, 100, 1 * MIB, false), c(20, 100, 16 * MIB, false), c(30, 100, 4 * MIB, false)];
+        let found = vec![c(10, 100, MIB, false), c(20, 100, 16 * MIB, false), c(30, 100, 4 * MIB, false)];
         let chosen: Vec<usize> = choose(found, 1_000, 1_000, 10 * MIB).iter().map(|c| c.at).collect();
         assert_eq!(chosen, [20]);
     }
@@ -1924,7 +1925,7 @@ mod tests {
     #[test]
     fn a_recently_sampled_texture_is_never_evicted() {
         // Sampled after the cutoff: kept whatever the need.
-        let found = vec![c(10, 1_001, 64 * MIB, false), c(20, 5_000, 64 * MIB, false), c(30, 900, 1 * MIB, false)];
+        let found = vec![c(10, 1_001, 64 * MIB, false), c(20, 5_000, 64 * MIB, false), c(30, 900, MIB, false)];
         let chosen: Vec<usize> = choose(found, 1_000, 400, u64::MAX).iter().map(|c| c.at).collect();
         assert_eq!(chosen, [30]);
         assert!(idle(1_000, false, 1_000, 400));

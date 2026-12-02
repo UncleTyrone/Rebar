@@ -2628,6 +2628,12 @@ thread_local! {
 /// waits for. (After TaynanGT/Vice-Tay#246.) A test that runs others as part
 /// of it (`faults_that_take_no_lock_tell_the_same`) holds it for them: on the
 /// thread that holds it, it is not taken again.
+/// Reads the last asking number recorded for 64 KiB `page` in the journal.
+#[cfg(test)]
+pub(crate) fn written_asking(page: usize) -> Option<u64> {
+    journal().written.get(&page).copied()
+}
+
 #[cfg(test)]
 pub(crate) fn one_view_test() -> ViewTest {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());

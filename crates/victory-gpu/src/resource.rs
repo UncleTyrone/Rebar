@@ -10247,7 +10247,7 @@ float4 lit() : SV_Target { return 1.0; }
 /// unlike [`is_resource`], which reads the object.
 #[cfg_attr(not(test), allow(dead_code))]
 fn plausible_object(at: usize) -> bool {
-    at >> 47 == 0 && at % align_of::<usize>() == 0
+    at >> 47 == 0 && at.is_multiple_of(align_of::<usize>())
 }
 
 #[cfg(all(test, windows))]

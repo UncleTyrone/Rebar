@@ -1018,7 +1018,7 @@ mod tests {
 
     #[test]
     fn concurrent_submit_asks_coalesce_without_losing_dirty_pages() {
-        use crate::memcalls::sys::{
+        use windows_sys::Win32::System::Memory::{
             MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
         };
         const MEM_WRITE_WATCH: u32 = 0x20_0000;
@@ -1097,7 +1097,7 @@ mod tests {
 
     #[test]
     fn ask_once_delta_runs_on_collector_and_preserves_ahead() {
-        use crate::memcalls::sys::{
+        use windows_sys::Win32::System::Memory::{
             MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
         };
         const MEM_WRITE_WATCH: u32 = 0x20_0000;
@@ -1160,7 +1160,7 @@ mod tests {
 
     #[test]
     fn finish_early_watch_fast_path_reasks_overlap_and_handles_settle_or_cancel() {
-        use crate::memcalls::sys::{
+        use windows_sys::Win32::System::Memory::{
             MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
         };
         const MEM_WRITE_WATCH: u32 = 0x20_0000;
@@ -1268,7 +1268,7 @@ mod tests {
 
     #[test]
     fn concurrent_submit_and_heap_tracked_serialize_without_deadlock_or_missed_pages() {
-        use crate::memcalls::sys::{
+        use windows_sys::Win32::System::Memory::{
             MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
         };
         const MEM_WRITE_WATCH: u32 = 0x20_0000;
