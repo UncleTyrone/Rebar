@@ -885,7 +885,11 @@ pub(crate) struct Spans {
     /// out once for each (a title writes the views of a few thousand
     /// descriptions, thousands of times a frame).
     sizes: std::collections::HashMap<[u32; 14], Option<u64>>,
+    /// `VICTORY_VIEW_REPOINT`: the slots left out, by span ([`repoint`]).
+    orphans: repoint::Orphans,
 }
+
+mod repoint;
 
 /// When a view the title writes makes an older view of other memory stale.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -981,11 +985,15 @@ impl Spans {
             Rule::Overlap | Rule::Never => self.overlapping(start, end),
         };
         let mut stale = Vec::new();
+        // (The clock only when slots left out are kept: a title writes thousands of views a frame.)
+        let now = if repoint::on() { crate::host::now_ms() } else { 0 };
         for at in clashing {
             if at == start && same(self.by_start.get(&at)) {
                 continue;
             }
             if !newer || rule == Rule::Never {
+                // Left out: due again when memory under it changes ([`repoint`]).
+                self.orphans.left_out(index, start, end, now);
                 return stale;
             }
             if let Some((old_end, slots)) = self.by_start.remove(&at) {
@@ -1006,6 +1014,7 @@ impl Spans {
                 }
                 for slot in slots {
                     self.by_slot.remove(&slot);
+                    self.orphans.left_out(slot, at, old_end, now);
                     stale.push(slot);
                 }
             }
@@ -1045,13 +1054,20 @@ impl Spans {
     /// Slot `index` holds no placed texture view any more.
     fn forget(&mut self, index: u32) {
         self.first.remove(&index);
+        // (Holds something else now: not kept as left out either.)
+        self.orphans.forget(index);
         let Some(start) = self.by_slot.remove(&index) else {
             return;
         };
         if let Some(span) = self.by_start.get_mut(&start) {
             span.1.remove(&index);
             if span.1.is_empty() {
+                let end = span.0;
                 self.by_start.remove(&start);
+                // The slots its view left out may be noted now ([`repoint`]).
+                if repoint::on() {
+                    self.orphans.touched(start, end, repoint::Why::Freed, crate::host::now_ms());
+                }
             }
         }
     }
@@ -4115,6 +4131,11 @@ impl HostHeap {
         if let Some(ranges) = ranges.as_mut() {
             join(ranges);
         }
+        // `VICTORY_VIEW_REPOINT`: slots left out of the spans under this
+        // memory, or whose clashing span went, due next frame ([`repoint`]).
+        if let Some(ref ranges) = ranges {
+            self.repoint(ranges, frame, 1);
+        }
         let mut slots: Vec<u32> = {
             let placed = self.placed.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(ranges) = ranges {
@@ -4190,6 +4211,7 @@ impl HostHeap {
             return 0;
         }
         let due = crate::watch::page_writes() & 2 != 0;
+        self.repoint(&ranges, frame, PAGE_WRITE_AFTER);
         let made_due = self.slots_written_under(&ranges, frame, due)[2];
         if !due {
             let mut kept = BAKE_PAGE_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
