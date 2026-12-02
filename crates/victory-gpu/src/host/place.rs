@@ -56,6 +56,11 @@ pub(super) static STATS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync:
 /// Constants read on the card directly from a placed copy's host copy.
 pub(super) static CONSTANTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Pool counters for [`super::reserve::line`] (full ledger not ported).
+#[allow(dead_code)]
+pub(crate) static PLACED_POOL: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 /// Whether constant buffers reading bytes written earlier in the same list by
 /// [`HostList::place_copy`] are snapshotted on the GPU (`VICTORY_PLACED_CONSTANTS=0`: off).
 fn placed_constants() -> bool {

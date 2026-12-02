@@ -4435,6 +4435,7 @@ pub(crate) fn let_go_idle() {
     // outside `textures()`, and `slot_evict` takes `textures()` itself (a lock
     // taken twice by one thread waits for ever).
     drop(all);
+    crate::host::sweeper::held(crate::host::sweeper::Held::TexturesLook, began);
     reclaim_dead_render_targets();
     if most != u64::MAX {
         SWEEP_LIMITED[0].fetch_add(1, Relaxed);
@@ -4448,6 +4449,7 @@ pub(crate) fn let_go_idle() {
     // Memory stack by skornuta (skornuta/victory-memory-stack 57fb136,
     // GPL-3.0): `VICTORY_SLOT_EVICT=1`; without it, nothing.
     let slot_idle_ms = if flush != 0 { flush_idle_ms(flush).1 } else { card_rule.0 };
+    crate::host::sweeper::slice("the slot eviction");
     let (slot_went, slot_bytes) = slot_evict(memory, slot_idle_ms, IDLE_FRAMES, flush);
     if flush == FLUSH_HARD {
         let (staged, staged_bytes) = crate::texture::let_go_staging(flush_idle_ms(flush).0);
@@ -5006,17 +5008,29 @@ fn slot_evict(video: Option<[u64; 4]>, idle_ms: u64, frames: u64, flush: u8) -> 
     }
     let protect_ms = if over_budget { 10_000 } else { PROTECT_MS };
     let job = SlotJob { need, evict_idle_ms, frames, frame, cutoff, protect_ms, flush };
-    // A flush (F7, F8) says at once what it let go, so it looks here.
-    if !forced && slot_evict_aside() {
+    let here = crate::host::sweeper::here();
+    if !forced && slot_evict_aside() && !here {
         slot_look_aside(job);
         return (0, 0);
     }
-    let all = textures();
+    let most = if here { SLOT_LOOK_PART } else { usize::MAX };
     let mut look = SlotLook::default();
-    for &at in all.iter() {
-        slot_look(at, &job, &mut look);
+    let mut from = 0usize;
+    loop {
+        let all = textures();
+        let held = std::time::Instant::now();
+        let (part, next) = table_part(&all, from, most);
+        for &at in &part {
+            slot_look(at, &job, &mut look);
+        }
+        drop(all);
+        crate::host::sweeper::held(crate::host::sweeper::Held::SlotLook, held);
+        crate::host::sweeper::slice("the slot eviction's look at the textures");
+        match next {
+            Some(next) => from = next,
+            None => break,
+        }
     }
-    drop(all);
     let victims = slot_choose(look, &job);
     let (n, bytes) = slot_apply(victims, &job, false);
     // (#2549: a pass that let nothing go backs off longer.)
@@ -5096,7 +5110,10 @@ fn slot_choose(look: SlotLook, job: &SlotJob) -> Vec<SlotVictim> {
     if copies.is_empty() {
         return Vec::new();
     }
+    let held = std::time::Instant::now();
     let (mut slots, kept, blocked, cold) = crate::descriptor::evictable_slots(&raws, job.frame, job.cutoff);
+    crate::host::sweeper::held(crate::host::sweeper::Held::Heaps, held);
+    crate::host::sweeper::slice("the slot eviction's evicting");
     SLOT_STATE[3].store(raws.len() as u64, Relaxed);
     SLOT_STATE[2].store(blocked, Relaxed);
     SLOT_STATE[1].store(kept, Relaxed);
@@ -6312,6 +6329,7 @@ impl Drop for Resource {
         if self.desc.dimension != BUFFER {
             let address = std::ptr::from_ref::<Resource>(self) as usize;
             crate::texback::released(address);
+            crate::readwatch::released(address);
             textures().remove(&address);
             if !fills(&self.desc) {
                 TARGET_TEXTURES[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -6609,6 +6627,34 @@ pub(crate) fn placed_bytes(desc: &[u32; 14]) -> Option<u64> {
         return None;
     }
     footprint(&d).map(|f| f.size)
+}
+
+/// For `crate::readwatch`: where texture `this` lies in title memory, the
+/// bytes it takes (if any), and a short label (its description as
+/// `widthxheightf<format>` and the rest of its description); `None` for a buffer.
+#[cfg(windows)]
+pub(crate) fn read_watch_label(this: This) -> Option<(usize, usize, String)> {
+    if this.is_null() {
+        return None;
+    }
+    let r = resource(this);
+    if r.desc.dimension == BUFFER {
+        return None;
+    }
+    let size = footprint(&r.desc)?.size as usize;
+    let d = &r.desc;
+    let label = format!(
+        "{}x{}f{} ({}D, {} deep, {} levels, {} samples, flags {:#x})",
+        d.width,
+        d.height,
+        d.format,
+        d.dimension.saturating_sub(1),
+        d.depth_or_array_size,
+        d.mip_levels,
+        d.sample_count,
+        d.flags
+    );
+    Some((r.data() as usize, size, label))
 }
 
 /// The bytes of title memory a texture resource takes; `None` for a buffer,

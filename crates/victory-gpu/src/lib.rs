@@ -225,6 +225,8 @@ mod pairmiss;
 mod shadow;
 #[cfg(windows)]
 mod tiles;
+#[cfg(windows)]
+mod tilepool;
 pub mod signature;
 #[cfg(windows)]
 pub mod start_notice;
@@ -270,6 +272,8 @@ mod facewatch;
 mod watch;
 #[cfg(windows)]
 mod texback;
+#[cfg(windows)]
+mod readwatch;
 
 #[cfg(windows)]
 pub use spin::spin_stick;

@@ -5893,6 +5893,28 @@ impl HostHeap {
 
     /// Makes slot `index` (a dynamic one) from `view`; a null view if the
     /// host cannot.
+    /// Makes slot `index` the placed buffer view `view` over a copy at `at` in
+    /// `ring` ([`placed_buffer_bytes`]).
+    pub(crate) fn placed_copy_at(&self, index: u32, view: &View, ring: &ID3D12Resource, at: u64) -> bool {
+        let View::Placed(false, _, desc) = view else {
+            return false;
+        };
+        let mut desc = srv_desc(desc[..10].try_into().unwrap_or(&[0; 10]));
+        // SAFETY: a buffer view's union member; a live buffer.
+        let width = unsafe {
+            desc.Anonymous.Buffer.FirstElement = 0;
+            ring.GetDesc().Width
+        };
+        let Some(kept) = buffer_srv_on(ring, at, width, desc, self.at(index), self.twin(index)) else {
+            return false;
+        };
+        self.put(index);
+        self.twin_made(index, twinned(view));
+        self.write_stride(index, view_stride_word(view));
+        self.keep(index, Some(kept));
+        true
+    }
+
     /// Whether it was made (a view of a texture that was not shows the
     /// neutral texture: [`HostHeap::table_slot_unmade`]).
     pub(crate) fn make_at(&self, index: u32, view: &View) -> bool {
@@ -6998,6 +7020,20 @@ pub(crate) fn buffer_range(view: &View) -> Option<(u64, u64)> {
     Some((address, u64::from(buffer.NumElements) * element))
 }
 
+/// What a placed buffer shader view reads of title memory: its address, its
+/// length, and the alignment a copy of it needs to be viewed the same way.
+pub(crate) fn placed_buffer_bytes(view: &View) -> Option<(u64, u64, u64)> {
+    let View::Placed(false, resource, desc) = view else {
+        return None;
+    };
+    if resource[0] != 1 {
+        return None;
+    }
+    let (start, len) = buffer_range(view)?;
+    let element = element_size(&srv_desc(desc[..10].try_into().ok()?));
+    (element != 0 && len != 0).then_some((start, len, element))
+}
+
 /// The console structure's address in a ray-tracing structure's view (an
 /// SRV of no resource whose description holds it), or none for any other view.
 fn tlas_view_va(view: &View) -> Option<u64> {
@@ -7329,6 +7365,71 @@ fn twin_window(format: DXGI_FORMAT, first: u64, count: u32, stride: u32, raw: bo
         TWINS[1].fetch_add(1, Relaxed);
     }
     Some((from / 4, dwords, (start - from) as u32))
+}
+
+fn buffer_srv_on(
+    resource: &ID3D12Resource,
+    offset: u64,
+    width: u64,
+    mut desc: D3D12_SHADER_RESOURCE_VIEW_DESC,
+    at: D3D12_CPU_DESCRIPTOR_HANDLE,
+    twin: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
+) -> Option<ID3D12Resource> {
+    let structured = unsafe { desc.Anonymous.Buffer };
+    let window = (desc.Format == DXGI_FORMAT_UNKNOWN)
+        .then(|| raw_window(offset, structured.FirstElement, structured.NumElements, structured.StructureByteStride))
+        .flatten();
+    if let Some((first, count)) = window {
+        desc.Format = DXGI_FORMAT_R32_TYPELESS;
+        desc.Anonymous.Buffer = D3D12_BUFFER_SRV {
+            FirstElement: first,
+            NumElements: count,
+            StructureByteStride: 0,
+            Flags: D3D12_BUFFER_SRV_FLAG_RAW,
+        };
+    }
+    let element = element_size(&desc);
+    let buffer = unsafe { &mut desc.Anonymous.Buffer };
+    if window.is_none() {
+        if element == 0 || !offset.is_multiple_of(element) {
+            return None;
+        }
+        buffer.FirstElement += offset / element;
+    }
+    let (first, count, stride) = (buffer.FirstElement, buffer.NumElements, buffer.StructureByteStride);
+    let raw = buffer.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0;
+    if !buffer_view_ok(desc.Format, first, count, stride, raw, width, false) {
+        return None;
+    }
+    if desc.Shader4ComponentMapping != D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING {
+        desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    }
+    let host = host()?;
+    unsafe {
+        host.device.CreateShaderResourceView(resource, Some(&desc), at);
+    }
+    if let Some(twin) = twin {
+        let window = twin_window(desc.Format, first, count, stride, raw, width);
+        if let Some((first, count, by)) = window {
+            desc.Format = DXGI_FORMAT_R32_TYPELESS;
+            desc.Anonymous.Buffer = D3D12_BUFFER_SRV {
+                FirstElement: first,
+                NumElements: count,
+                StructureByteStride: 0,
+                Flags: D3D12_BUFFER_SRV_FLAG_RAW,
+            };
+            let start = unsafe {
+                host.device.CreateShaderResourceView(resource, Some(&desc), twin);
+                resource.GetGPUVirtualAddress() + first * 4
+            };
+            if by > 0 && !(beside(twin) && move_raw(twin, start, count.saturating_mul(4), by)) {
+                null_buffer_view(twin);
+            }
+        } else {
+            null_buffer_view(twin);
+        }
+    }
+    Some(resource.clone())
 }
 
 fn buffer_srv(

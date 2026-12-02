@@ -2101,7 +2101,9 @@ pub(crate) fn log(frames: f64) {
             .collect();
         tracing::info!("  list calls by method, all threads (VICTORY_CALL_STATS=1): {}", top.join(", "));
     }
-    log_memory();
+    if !crate::host::sweeper::ask_census() {
+        log_memory();
+    }
     let ranges = RANGES.lock().unwrap_or_else(|e| e.into_inner()).take();
     let mut ranges: Vec<_> = ranges.into_iter().flatten().collect();
     ranges.sort_by_key(|&(_, (_, bytes, _, _))| std::cmp::Reverse(bytes));

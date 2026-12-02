@@ -166,6 +166,10 @@ pub(crate) struct Shadow {
     /// With `place`: the view of ours the heap was opened on, held so the section's pages stay
     /// alive while a placed buffer does ([`crate::inplace::SectionView`]).
     place_keep: Option<std::sync::Arc<crate::inplace::SectionView>>,
+    /// With [`windows_tiled`], of a one-sided window: `buffer` is a reserved
+    /// buffer, `data` is null, and its pages get tiles as they are filled
+    /// ([`Shadow::ensure_page`], [`Shadow::cpu_at`]).
+    tiled: Option<Tiled>,
     /// Bytes of this copy whose GPU-visible side is system memory because no device-local side
     /// was made, and why ([`crate::residency::Fallback`]); counted in [`crate::residency`] while
     /// the copy lives. 0 when the GPU-visible side is device-local (or the copy is placed).
@@ -1052,7 +1056,68 @@ mod window_mapped_default_tests {
     }
 }
 
-/// Bytes alive of windows in card memory the CPU maps.
+/// `VICTORY_WINDOWS_BAR_FROM_BUDGET=1` (off): the room for windows in card
+/// memory the CPU maps is sized from the card's budget as well as from
+/// `VICTORY_WINDOWS_BAR_MB`: at most a quarter of the budget, and at most
+/// what is left of four fifths of it beside everything else of ours in use
+/// on the card. Without it the room is `VICTORY_WINDOWS_BAR_MB` alone and
+/// the budget is weighed only by the window's own length when it is
+/// admitted: tiled windows admitted while the card is still empty take
+/// their tiles later, past the budget (a 6 GB budget at 7.2 GB in use with
+/// 1.5 GB of such tiles). Read once.
+fn bar_from_budget() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_WINDOWS_BAR_FROM_BUDGET").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!(
+                "the room for windows in card memory the CPU maps is sized from the card's budget too \
+                 (VICTORY_WINDOWS_BAR_FROM_BUDGET=1): a quarter of it at most, and what is left of four fifths of it"
+            );
+        }
+        on
+    })
+}
+
+/// Since the start: windows in card memory the CPU maps refused because the
+/// room from the budget ([`bar_from_budget`]) was smaller than
+/// `VICTORY_WINDOWS_BAR_MB`'s; the room at the last look (bytes).
+static BAR_BUDGET: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// The room for windows in card memory the CPU maps now: `most`
+/// (`VICTORY_WINDOWS_BAR_MB`), and with [`bar_from_budget`] no more than
+/// [`bar_room_of`] gives for the card's `budget` and what is `used` of it.
+fn window_mapped_room(most: u64, video: impl FnOnce() -> Option<[u64; 4]>) -> u64 {
+    if !bar_from_budget() {
+        return most;
+    }
+    let Some([budget, used, ..]) = video() else {
+        return most;
+    };
+    let room = bar_room_of(most, budget, used, WINDOW_MAPPED_BYTES.load(Ordering::Relaxed));
+    BAR_BUDGET[1].store(room, Ordering::Relaxed);
+    room
+}
+
+/// [`bar_from_budget`]'s room: `most`, a quarter of `budget`, and four
+/// fifths of `budget` less what is `used` of it by other than such windows
+/// (`windows`: theirs, inside `used`), the least of the three.
+fn bar_room_of(most: u64, budget: u64, used: u64, windows: u64) -> u64 {
+    let others = used.saturating_sub(windows);
+    most.min(budget / 4).min((budget / 10 * 8).saturating_sub(others))
+}
+
+/// The bytes of tiles held by tiled windows in card memory the CPU maps
+/// (inside the card copies of title buffers and windows: for the memory line).
+pub(crate) fn mapped_window_tiles() -> u64 {
+    TILED[1][2].load(Ordering::Relaxed)
+}
+
+/// Bytes alive of windows in card memory the CPU maps: the whole length of
+/// a window made in one piece, and of a tiled one ([`windows_tiled`]) the
+/// tiles it holds, never its length nor the room kept for it
+/// ([`MAPPED_RESERVED`]). So it is card memory in use, as the memory lines
+/// and [`card_stats`] count it.
 static WINDOW_MAPPED_BYTES: AtomicU64 = AtomicU64::new(0);
 
 /// A buffer for a window of `size` bytes in card memory the CPU maps, if it is
@@ -1072,8 +1137,14 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     {
         return None;
     }
-    if WINDOW_MAPPED_BYTES.fetch_add(size, Ordering::Relaxed) + size > most {
+    let kept = if windows_tiled() { MAPPED_RESERVED.load(Ordering::Relaxed) } else { 0 };
+    let room = window_mapped_room(most, || host.video_memory());
+    let alive = WINDOW_MAPPED_BYTES.fetch_add(size, Ordering::Relaxed) + size + kept;
+    if alive > room {
         WINDOW_MAPPED_BYTES.fetch_sub(size, Ordering::Relaxed);
+        if alive <= most {
+            BAR_BUDGET[0].fetch_add(1, Ordering::Relaxed);
+        }
         return None;
     }
     let made = host.mapped_card_buffer(size, true);
@@ -1091,6 +1162,259 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
 fn windows_own() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_WINDOWS_OWN").is_some_and(|v| v == "1"))
+}
+
+/// Whether one-sided windows (plain ones in the PC's memory, and those in
+/// card memory the CPU maps) are reserved buffers whose 64 KiB pages are
+/// given tiles of memory as they are filled (`VICTORY_WINDOWS_TILED=1`; off
+/// by default; `crate::tilepool`). A window holds memory only for the pages
+/// copied into or written by shaders; a page never given a tile reads
+/// zeros. Never for windows in place nor for windows with two sides. Read
+/// once.
+pub(crate) fn windows_tiled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WINDOWS_TILED").is_some_and(|v| v == "1"))
+}
+
+/// A page of a tiled window, and the tile it is given (as `crate::watch::PAGE`
+/// and [`PIECE`]: a page of title memory, a piece of the compare and a tile
+/// are the same 64 KiB of a window, which starts on a 64 KiB line).
+const TILE: usize = crate::tilepool::TILE as usize;
+
+const _: () = assert!(TILE == crate::watch::PAGE && TILE == PIECE);
+
+/// What a page without a tile reads.
+static ZEROS: [u8; TILE] = [0; TILE];
+
+/// The pages of a tiled window ([`windows_tiled`]).
+struct Tiled {
+    kind: crate::tilepool::Kind,
+    /// Per page, its tile once it has one.
+    tiles: Mutex<Vec<Option<crate::tilepool::Tile>>>,
+    /// Per page, its tile's 64 KiB as the CPU reaches them (null: no tile),
+    /// set under the lock of `tiles` and read without it.
+    cpu: Vec<std::sync::atomic::AtomicPtr<u8>>,
+    /// Pages whose tile could not be had (each time).
+    failed: AtomicU64,
+    /// Of a window in card memory the CPU maps: the room kept for it while
+    /// it is young ([`Reserve`]).
+    reserve: Option<Arc<Reserve>>,
+}
+
+impl Tiled {
+    fn new(kind: crate::tilepool::Kind, len: u64, reserve: Option<Arc<Reserve>>) -> Tiled {
+        let pages = len as usize / TILE;
+        Tiled {
+            kind,
+            tiles: Mutex::new((0..pages).map(|_| None).collect()),
+            cpu: (0..pages).map(|_| std::sync::atomic::AtomicPtr::new(std::ptr::null_mut())).collect(),
+            failed: AtomicU64::new(0),
+            reserve,
+        }
+    }
+}
+
+/// The room under `VICTORY_WINDOWS_BAR_MB` kept for a tiled window in card
+/// memory the CPU maps that was admitted less than [`RESERVE_AGE`] ago: a
+/// window is filled mostly right after it is made, and if only the tiles
+/// held were counted, many windows admitted at once would all fit and then
+/// fill far past the limit. Each tile the window takes uses up a tile of
+/// what is kept; what is left once it is old enough is given back
+/// ([`release_reserves`]), or when it goes.
+struct Reserve {
+    /// Bytes kept and not used up yet, also counted in [`MAPPED_RESERVED`].
+    left: AtomicU64,
+    /// When the window was admitted.
+    since: std::time::Instant,
+}
+
+impl Reserve {
+    /// A tile of `bytes` was taken: up to that much of what is kept is used
+    /// up (never below none), and no longer counted as kept.
+    fn use_up(&self, bytes: u64) {
+        let was = self.left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| Some(left.saturating_sub(bytes)));
+        let used = was.unwrap_or(0).min(bytes);
+        MAPPED_RESERVED.fetch_sub(used, Ordering::Relaxed);
+    }
+
+    /// What is left is no longer kept; its bytes are returned.
+    fn give_back(&self) -> u64 {
+        let left = self.left.swap(0, Ordering::Relaxed);
+        MAPPED_RESERVED.fetch_sub(left, Ordering::Relaxed);
+        left
+    }
+}
+
+/// How long a tiled window in card memory the CPU maps keeps the room
+/// kept for it ([`Reserve`]).
+const RESERVE_AGE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Bytes kept, and not used up yet, for the young tiled windows in card
+/// memory the CPU maps ([`Reserve`]). Counted only when a window is
+/// admitted, not as card memory in use.
+static MAPPED_RESERVED: AtomicU64 = AtomicU64::new(0);
+
+/// The young tiled windows in card memory the CPU maps, by what is kept for
+/// them ([`release_reserves`]).
+static YOUNG: Mutex<Vec<Arc<Reserve>>> = Mutex::new(Vec::new());
+
+/// Since the start: rooms kept for young windows given back at
+/// [`RESERVE_AGE`] with bytes still left, and those bytes; windows refused
+/// card memory the CPU maps when tiled (the card's budget or the room).
+static RESERVE_STATS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// The share of its length kept for a young tiled window in card memory the
+/// CPU maps, in percent (`VICTORY_WINDOWS_TILED_RESERVE_PERCENT`; 75 by
+/// default, held to 25..=100). Read once.
+fn reserve_percent() -> u64 {
+    static PERCENT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *PERCENT.get_or_init(|| {
+        std::env::var("VICTORY_WINDOWS_TILED_RESERVE_PERCENT")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(75)
+            .clamp(25, 100)
+    })
+}
+
+/// The bytes kept for a young tiled window of `len` bytes: its share
+/// ([`reserve_percent`]), rounded up to whole tiles (never more than `len`,
+/// which is whole tiles).
+fn reserve_share(len: u64) -> u64 {
+    let tile = TILE as u64;
+    (len * reserve_percent()).div_ceil(100).div_ceil(tile) * tile
+}
+
+/// Once a second (`let_go_idle`): what is still kept for tiled windows
+/// admitted [`RESERVE_AGE`] ago or longer is given back (counted), and the
+/// windows gone since are dropped from [`YOUNG`] (theirs was given back as
+/// they went).
+fn release_reserves() {
+    if !windows_tiled() {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let mut young = YOUNG.lock().unwrap_or_else(|e| e.into_inner());
+    young.retain(|reserve| {
+        if Arc::strong_count(reserve) == 1 {
+            return false;
+        }
+        if now.duration_since(reserve.since) < RESERVE_AGE {
+            return true;
+        }
+        let left = reserve.give_back();
+        if left > 0 {
+            RESERVE_STATS[0].fetch_add(1, Ordering::Relaxed);
+            RESERVE_STATS[1].fetch_add(left, Ordering::Relaxed);
+        }
+        false
+    });
+}
+
+/// [`TILED`]'s place for `kind`.
+fn tiled_at(kind: crate::tilepool::Kind) -> usize {
+    usize::from(kind == crate::tilepool::Kind::Mapped)
+}
+
+/// Of the tiled windows alive, plain and mapped: how many, the bytes of
+/// their length, the bytes of their tiles.
+static TILED: [[AtomicU64; 3]; 2] = [const { [const { AtomicU64::new(0) }; 3] }; 2];
+
+/// Since the start: pages of tiled windows whose tile could not be had
+/// (each time, for any reason); pages that got their tile for shader writes
+/// (a declared range's pages that had none); pages shaders were declared to
+/// write that could not have one, so their writes were dropped.
+static TILED_PAGES: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// With [`windows_tiled`]: a buffer for a window of `size` bytes in card
+/// memory the CPU maps, reserved (its pages get tiles of
+/// `crate::tilepool::Kind::Mapped` as they are filled), if it is to be
+/// there, with the room kept for it while it is young ([`Reserve`]).
+fn window_mapped_tiled(size: u64) -> Result<(ID3D12Resource, Arc<Reserve>), bool> {
+    let most = window_mapped_most();
+    if most == 0 {
+        return Err(false);
+    }
+    let Some(host) = host() else {
+        return Err(false);
+    };
+    if let Some([budget, used, ..]) = host.video_memory()
+        && used + size > budget / 10 * 8
+    {
+        RESERVE_STATS[2].fetch_add(1, Ordering::Relaxed);
+        return Err(false);
+    }
+    let share = reserve_share(size);
+    let room = window_mapped_room(most, || host.video_memory());
+    let kept = MAPPED_RESERVED.fetch_add(share, Ordering::Relaxed) + share;
+    let alive = WINDOW_MAPPED_BYTES.load(Ordering::Relaxed) + kept;
+    if alive > room {
+        MAPPED_RESERVED.fetch_sub(share, Ordering::Relaxed);
+        RESERVE_STATS[2].fetch_add(1, Ordering::Relaxed);
+        if alive <= most {
+            BAR_BUDGET[0].fetch_add(1, Ordering::Relaxed);
+        }
+        return Err(false);
+    }
+    let Some(buffer) = crate::tilepool::reserved_buffer(size) else {
+        MAPPED_RESERVED.fetch_sub(share, Ordering::Relaxed);
+        return Err(true);
+    };
+    let reserve = Arc::new(Reserve {
+        left: AtomicU64::new(share),
+        since: std::time::Instant::now(),
+    });
+    YOUNG.lock().unwrap_or_else(|e| e.into_inner()).push(reserve.clone());
+    Ok((buffer, reserve))
+}
+
+/// The first tiled window: said once, with which kinds can be had.
+fn tiled_first() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::info!(
+            "tiled windows: on, plain usable={} mapped usable={} (VICTORY_WINDOWS_TILED)",
+            crate::tilepool::usable(crate::tilepool::Kind::Plain),
+            crate::tilepool::usable(crate::tilepool::Kind::Mapped),
+        );
+    });
+}
+
+/// For the memory lines, with [`windows_tiled`] (none without): the pool's
+/// line (`crate::tilepool::line`), then per kind the tiled windows alive,
+/// the MB of their length and of their tiles; the room under
+/// `VICTORY_WINDOWS_BAR_MB` (the MB of tiles held by mapped windows, the MB
+/// still kept for young ones, the room itself, the rooms kept given back at
+/// [`RESERVE_AGE`] and their MB, the windows refused); the pages whose tile
+/// could not be had, the pages given tiles for shader writes, and the pages
+/// shaders write whose writes were dropped for want of a tile.
+pub(crate) fn tiled_line() -> Option<String> {
+    if !windows_tiled() {
+        return None;
+    }
+    let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
+    let kind = |i: usize| format!("{} ({} MB long, {} MB of tiles)", get(&TILED[i][0]), get(&TILED[i][1]) >> 20, get(&TILED[i][2]) >> 20);
+    Some(format!(
+        "{}; tiled windows: plain {}, mapped {}; room for mapped windows: {} MB of tiles held, {} MB kept for windows younger \
+         than {} s, of {} MB (VICTORY_WINDOWS_BAR_MB); kept room given back: {} ({} MB); mapped windows refused: {}; pages whose \
+         tile could not be had: {}; pages given tiles for shader writes: {}; shader-written pages without a tile (writes dropped): {}; \
+         room from the card's budget (VICTORY_WINDOWS_BAR_FROM_BUDGET): {} MB at the last look, windows refused for it {}",
+        crate::tilepool::line(),
+        kind(0),
+        kind(1),
+        get(&TILED[1][2]) >> 20,
+        get(&MAPPED_RESERVED) >> 20,
+        RESERVE_AGE.as_secs(),
+        window_mapped_most() >> 20,
+        get(&RESERVE_STATS[0]),
+        get(&RESERVE_STATS[1]) >> 20,
+        get(&RESERVE_STATS[2]),
+        get(&TILED_PAGES[0]),
+        get(&TILED_PAGES[1]),
+        get(&TILED_PAGES[2]),
+        if bar_from_budget() { get(&BAR_BUDGET[1]) >> 20 } else { window_mapped_most() >> 20 },
+        get(&BAR_BUDGET[0]),
+    ))
 }
 
 /// [`window_card_for`] in the card's own memory.
@@ -5261,9 +5585,36 @@ impl Drop for Shadow {
         if self.kept.get_mut().unwrap_or_else(|e| e.into_inner()).1 {
             KEPT_BYTES.fetch_sub(self.len, Ordering::Relaxed);
         }
+        let mut tiled_window = false;
+        if let Some(tiled) = self.tiled.take() {
+            tiled_window = true;
+            let held = crate::host::references(&self.buffer) > 1;
+            let at = tiled_at(tiled.kind);
+            let mapped = tiled.kind == crate::tilepool::Kind::Mapped;
+            TILED[at][0].fetch_sub(1, Ordering::Relaxed);
+            TILED[at][1].fetch_sub(self.len, Ordering::Relaxed);
+            for (page, tile) in tiled.tiles.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().enumerate() {
+                let Some(tile) = tile else {
+                    continue;
+                };
+                if held {
+                    crate::tilepool::queue_map(&self.buffer, page as u32, None);
+                }
+                TILED[at][2].fetch_sub(TILE as u64, Ordering::Relaxed);
+                if mapped {
+                    WINDOW_MAPPED_BYTES.fetch_sub(TILE as u64, Ordering::Relaxed);
+                }
+                crate::tilepool::give_back(tile);
+            }
+            if let Some(reserve) = &tiled.reserve {
+                reserve.give_back();
+            }
+        }
         let window = self.window;
         if self.mapped && window {
-            WINDOW_MAPPED_BYTES.fetch_sub(self.len, Ordering::Relaxed);
+            if !tiled_window {
+                WINDOW_MAPPED_BYTES.fetch_sub(self.len, Ordering::Relaxed);
+            }
         } else if self.mapped {
             // A write-combined buffer's (`wc_bar`), counted with card sides.
             CARD_BYTES[0].fetch_sub(self.width(), Ordering::Relaxed);
@@ -5696,6 +6047,7 @@ pub(crate) fn window_use() -> [u64; 8] {
 /// again. Called before a submission starts, by the thread that submits.
 pub(crate) fn let_go_idle() {
     const IDLE_FRAMES: u64 = 4;
+    release_reserves();
     trim_exact_pool(crate::residency::pressured());
     let_go_taken_over();
     let gone: Vec<Arc<Shadow>> = {
@@ -5707,6 +6059,7 @@ pub(crate) fn let_go_idle() {
         }
         let idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
         let card_ms = card_windows_idle_ms();
+        let held = std::time::Instant::now();
         let idle: Vec<(u64, u64)> = map
             .iter()
             .filter(|(_, s)| {
@@ -5720,7 +6073,10 @@ pub(crate) fn let_go_idle() {
             })
             .map(|(key, _)| *key)
             .collect();
-        idle.into_iter().filter_map(|key| map.remove(&key)).collect()
+        let gone = idle.into_iter().filter_map(|key| map.remove(&key)).collect();
+        drop(map);
+        crate::host::sweeper::held(crate::host::sweeper::Held::Windows, held);
+        gone
     };
     card_late_windows();
     if !gone.is_empty() {
@@ -5974,6 +6330,20 @@ impl Shadow {
         self.place.is_some()
     }
 
+    /// Whether shaders read this copy over the bus and nothing on the card
+    /// ever wrote it (`crate::host::card_copy` mode 2).
+    pub(crate) fn read_over_bus(&self) -> bool {
+        self.tiled.is_none()
+            && self.place.is_none()
+            && !self.mapped
+            && !self.written.load(Ordering::Relaxed)
+            && self.card.as_ref().is_none_or(|c| c.staging.shared().is_none())
+            && matches!(
+                crate::residency::class_of(&self.buffer),
+                crate::residency::HeapClass::CpuVisible | crate::residency::HeapClass::Staging
+            )
+    }
+
     /// Offset of a title address from the buffer's start.
     pub(crate) fn offset(&self, address: u64) -> u64 {
         address - self.start + self.place.as_ref().map_or(0, |place| place.1)
@@ -6117,6 +6487,7 @@ impl Shadow {
             mapped: false,
             place: None,
             place_keep: None,
+            tiled: None,
             fallback: (0, crate::residency::Fallback::ViewCopy),
             before_me: Mutex::default(),
             taken_over: Default::default(),
@@ -6428,6 +6799,9 @@ impl Shadow {
             self.has_pending.store(true, Ordering::Release);
             return;
         }
+        if self.tiled.is_some() {
+            self.tiled_written(address, len);
+        }
         // The parts no declared range holds yet: their bytes are taken now,
         // just after the range's refresh (a part declared earlier has not
         // been refreshed since, and keeps the bytes taken then).
@@ -6480,7 +6854,7 @@ impl Shadow {
                     let (lo, hi) = (lo.max(from), hi.min(to));
                     // SAFETY: as below; `hi <= total`.
                     unsafe {
-                        std::ptr::copy_nonoverlapping(self.data.add(lo), snapshot.as_mut_ptr().add(lo), hi - lo);
+                        self.read_copy(lo, snapshot.as_mut_ptr().add(lo), hi - lo);
                     }
                     kept.0[piece] = whole;
                 }
@@ -6495,11 +6869,21 @@ impl Shadow {
             // range is done with (`copy_back_done`).
             let mut snaps = SNAPS.lock().unwrap_or_else(|e| e.into_inner());
             let (data, snapshot) = (self.data as usize, snapshot.as_mut_ptr() as usize);
+            if self.tiled.is_some() {
+                for (from, to) in parts {
+                    for_pieces_of(from, to, |a, b| snaps.push((self.held_at(a) as usize, snapshot + a, b - a)));
+                }
+                return;
+            }
             snaps.extend(parts.into_iter().filter(|&(from, to)| from < to).map(|(from, to)| (data + from, snapshot + from, to - from)));
             return;
         }
         for (from, to) in parts {
-            if from < to {
+            if from < to && self.tiled.is_some() {
+                // SAFETY: the copy and the snapshot's allocation (`pooled`)
+                // both hold `total` bytes, `to <= total`, and they lie apart.
+                unsafe { self.read_copy(from, snapshot.as_mut_ptr().add(from), to - from) };
+            } else if from < to {
                 // SAFETY: the copy's mapping and the snapshot's allocation
                 // (`pooled`) both hold `total` bytes, and `to <= total`.
                 unsafe {
@@ -7941,6 +8325,13 @@ impl Shadow {
     fn copy(&self, from: usize, to: usize) -> usize {
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (from.max(start), to.min(end));
+        if self.tiled.is_some() {
+            self.copy_tiled(from, to);
+            let at = from - start;
+            self.changed(at, to - from);
+            self.card_changed(at, to - from);
+            return to - from;
+        }
         // SAFETY: inside the mapping (`from` and `to` are within the buffer).
         let at = unsafe { self.data.add(from - start) };
         // (The copy counter: our bytes before, to see what the copy changed.)
@@ -7968,6 +8359,134 @@ impl Shadow {
         self.changed(from - start, to - start);
         self.card_changed(from - start, to - start);
         to - from
+    }
+
+    fn cpu_at(&self, offset: usize) -> Option<*mut u8> {
+        let Some(tiled) = &self.tiled else {
+            return Some(self.data.wrapping_add(offset));
+        };
+        let tile = tiled.cpu.get(offset / TILE)?.load(Ordering::Acquire);
+        (!tile.is_null()).then(|| tile.wrapping_add(offset % TILE))
+    }
+
+    fn held_at(&self, offset: usize) -> *const u8 {
+        match self.cpu_at(offset) {
+            Some(at) => at.cast_const(),
+            None => ZEROS.as_ptr().wrapping_add(offset % TILE),
+        }
+    }
+
+    fn ensure_page(&self, page: usize) -> Option<*mut u8> {
+        self.ensure_page_new(page).map(|(at, _)| at)
+    }
+
+    fn ensure_page_new(&self, page: usize) -> Option<(*mut u8, bool)> {
+        let tiled = self.tiled.as_ref()?;
+        let cpu = tiled.cpu.get(page)?;
+        let there = cpu.load(Ordering::Acquire);
+        if !there.is_null() {
+            return Some((there, false));
+        }
+        let mut tiles = tiled.tiles.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = tiles.get_mut(page)?;
+        if let Some(tile) = slot {
+            return Some((tile.cpu(), false));
+        }
+        let Some(tile) = crate::tilepool::take(tiled.kind) else {
+            tiled.failed.fetch_add(1, Ordering::Relaxed);
+            TILED_PAGES[0].fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
+        crate::tilepool::queue_map(&self.buffer, page as u32, Some(&tile));
+        let at = tile.cpu();
+        *slot = Some(tile);
+        cpu.store(at, Ordering::Release);
+        TILED[tiled_at(tiled.kind)][2].fetch_add(TILE as u64, Ordering::Relaxed);
+        if tiled.kind == crate::tilepool::Kind::Mapped {
+            WINDOW_MAPPED_BYTES.fetch_add(TILE as u64, Ordering::Relaxed);
+            if let Some(reserve) = &tiled.reserve {
+                reserve.use_up(TILE as u64);
+            }
+        }
+        Some((at, true))
+    }
+
+    fn page_failed(&self, page: usize) {
+        let start = self.start as usize;
+        let (lo, hi) = (start + page * TILE, start + (page + 1) * TILE);
+        let _guard = self.copy_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = self.copied.get(page) {
+            at.store(0, Ordering::Relaxed);
+        }
+        let seq = self.ranged_seq.load(Ordering::Relaxed);
+        for range in &self.ranged {
+            let a = range.0.load(Ordering::Relaxed);
+            let e = range.1.load(Ordering::Relaxed);
+            if a < hi && lo < e {
+                range.0.store(0, Ordering::Relaxed);
+                range.1.store(0, Ordering::Relaxed);
+                range.2.store(0, Ordering::Relaxed);
+            }
+        }
+        self.ranged_seq.store(seq + 2, Ordering::Release);
+    }
+
+    fn copy_tiled(&self, from: usize, to: usize) {
+        let start = self.start as usize;
+        let mut at = from;
+        while at < to {
+            let offset = at - start;
+            let n = (TILE - offset % TILE).min(to - at);
+            match self.ensure_page(offset / TILE) {
+                Some(tile) => crate::host::copy_mapped(unsafe { tile.add(offset % TILE) }, at as *const u8, n, false),
+                None => self.page_failed(offset / TILE),
+            }
+            at += n;
+        }
+    }
+
+    /// # Safety
+    /// `[at, at + n)` lies inside the copy, `to` holds `n` bytes, and the
+    /// two do not overlap.
+    unsafe fn read_copy(&self, at: usize, to: *mut u8, n: usize) {
+        if self.tiled.is_none() {
+            unsafe { std::ptr::copy_nonoverlapping(self.data.add(at), to, n) };
+            return;
+        }
+        for_pieces_of(at, at + n, |a, b| {
+            unsafe { std::ptr::copy_nonoverlapping(self.held_at(a), to.add(a - at), b - a) };
+        });
+    }
+
+    fn tiled_written(&self, address: usize, len: usize) {
+        let (from, to) = self.inside(address, len);
+        if from >= to {
+            return;
+        }
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::warn!(
+                "shaders write a tiled window (VICTORY_WINDOWS_TILED): its pages get tiles before the lists run, and what they \
+                 wrote is looked for page by page"
+            );
+        });
+        for page in from / TILE..=(to - 1) / TILE {
+            match self.ensure_page_new(page) {
+                Some((_, true)) => {
+                    TILED_PAGES[1].fetch_add(1, Ordering::Relaxed);
+                }
+                Some((_, false)) => {}
+                None => {
+                    TILED_PAGES[2].fetch_add(1, Ordering::Relaxed);
+                    static LOST: std::sync::Once = std::sync::Once::new();
+                    LOST.call_once(|| {
+                        tracing::warn!(
+                            "shader writes to a tiled page without a tile: dropped (VICTORY_WINDOWS_TILED; no tile could be had)"
+                        );
+                    });
+                }
+            }
+        }
     }
 
     /// Whether shaders read and write this copy in the card's own memory
@@ -10182,8 +10701,33 @@ fn made_window(start: u64, len: u64) -> Option<Arc<Shadow>> {
         remember_placed(&shadow);
         return Some(shadow);
     }
+    let tiled_ok = windows_tiled() && start.is_multiple_of(TILE as u64) && len.is_multiple_of(TILE as u64) && len > 0;
+    let tiled_window = |buffer: ID3D12Resource, kind: crate::tilepool::Kind, reserve: Option<Arc<Reserve>>| -> Arc<Shadow> {
+        tiled_first();
+        let mapped = kind == crate::tilepool::Kind::Mapped;
+        crate::host::name(&buffer, || {
+            format!("title memory {start:#x}+{len:#x} {}", if mapped { "mapped on the card, tiled" } else { "tiled" })
+        });
+        // SAFETY: a live buffer.
+        let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+        let mut shadow = Shadow::new(buffer, std::ptr::null_mut(), gpu, start, len);
+        shadow.window = true;
+        shadow.mapped = mapped;
+        shadow.tiled = Some(Tiled::new(kind, len, reserve));
+        let at = tiled_at(kind);
+        TILED[at][0].fetch_add(1, Ordering::Relaxed);
+        TILED[at][1].fetch_add(len, Ordering::Relaxed);
+        Arc::new(shadow)
+    };
+    let mut whole_mapped = true;
+    if tiled_ok && crate::tilepool::usable(crate::tilepool::Kind::Mapped) {
+        match window_mapped_tiled(len) {
+            Ok((buffer, reserve)) => return Some(tiled_window(buffer, crate::tilepool::Kind::Mapped, Some(reserve))),
+            Err(no_buffer) => whole_mapped = no_buffer,
+        }
+    }
     // One buffer in the card's memory, filled by the CPU through the bus.
-    if let Some((buffer, data)) = window_mapped_for(len) {
+    if whole_mapped && let Some((buffer, data)) = window_mapped_for(len) {
         crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x} mapped on the card"));
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };
@@ -10213,7 +10757,18 @@ fn made_window(start: u64, len: u64) -> Option<Arc<Shadow>> {
     }
     let card_side: fn(u64) -> Option<ID3D12Resource> =
         |len| if card_late() > 0 && !windows_own() { None } else { window_card_for(len) };
-    let (buffer, data, cpu) = buffer_sides(len, card_side, &WINDOW_CARD_BYTES)?;
+    let (buffer, data, cpu) = if tiled_ok && crate::tilepool::usable(crate::tilepool::Kind::Plain) {
+        if window_card_for(len).is_some() {
+            buffer_sides(len, card_side, &WINDOW_CARD_BYTES)?
+        } else {
+            match crate::tilepool::reserved_buffer(len) {
+                Some(reserved) => return Some(tiled_window(reserved, crate::tilepool::Kind::Plain, None)),
+                None => buffer_sides(len, card_side, &WINDOW_CARD_BYTES)?,
+            }
+        }
+    } else {
+        buffer_sides(len, card_side, &WINDOW_CARD_BYTES)?
+    };
     let card = cpu.map(|staging| {
         crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x} on the card"));
         if let Some(cpu) = staging.shared() {

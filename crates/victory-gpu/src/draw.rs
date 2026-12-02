@@ -203,6 +203,9 @@ crate::hot_local::hot_local! {
     /// While a stage's tables are walked (`State::tables`): whether that
     /// stage's shader can store to buffers (`Translated::stores`).
     static STORES: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    /// While a stage's tables are walked: whether small placed buffer views
+    /// of them are read from copies on the card ([`crate::host::card_copy`]).
+    static CARD_TABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// While `State::early_textures` runs the texture pass: the
     /// milliseconds and the bytes that run may take, in place of the
     /// pass's own per frame.
@@ -2815,6 +2818,7 @@ impl State {
         if !self.targets_synced {
             for &t in &self.targets {
                 crate::list::ensure_state(list, t as This, RENDER_TARGET);
+                crate::readwatch::written(t as This, crate::readwatch::TARGET);
             }
             self.targets_synced = true;
         }
@@ -2842,6 +2846,9 @@ impl State {
             // `last_depth_state`, which left draws missing `DEPTH_READ` (D3D12
             // debug layer message 538). `HostList::transition` is a no-op when
             // the list's tracked state already matches.
+            if state == DEPTH_WRITE && state != self.last_depth_state {
+                crate::readwatch::written(self.depth as This, crate::readwatch::DEPTH);
+            }
             crate::list::ensure_state(list, self.depth as This, state);
             self.last_depth_state = state;
         }
@@ -2977,11 +2984,13 @@ impl State {
         for stage in &p.stages {
             let t = stage.translated();
             STORES.set(t.stores);
+            CARD_TABLE.set(crate::host::card_copy::shader(&stage.shader.hash));
             if t.stores && crate::picked::on() && crate::picked::picks(&stage.shader, &t.picks) {
                 crate::picked::runs_in(list);
             }
             let made = self.tables(list, &t.tables, compute);
             STORES.set(true);
+            CARD_TABLE.set(false);
             #[cfg(feature = "diagnostics")]
             crate::copystat::stage("bind.tables", &mut mark);
             if made.iter().any(|m| m.1 == u32::MAX) {
@@ -6437,10 +6446,23 @@ impl State {
                 self.recording = NEXT.fetch_add(1, Ordering::Relaxed);
             }
             let recording = self.recording;
+            let card_table = CARD_TABLE.get();
             // The whole range: a shader may index past the entries its
             // used-resource list names (descriptor arrays).
             for k in 0..n {
                 let index = first + k;
+                if card_table
+                    && group.entry(k).is_some_and(|u| u.kind == ResourceType::Srv)
+                    && let Some(view @ View::Placed(false, ..)) = crate::descriptor::view(table + u64::from(k) * 32)
+                    && let Some((start, len, element)) = crate::descriptor::host::placed_buffer_bytes(&view)
+                    && let Some(shadow) = crate::shadow::find(start, len)
+                    && let Some((ring, at)) = list.card_copy(&shadow, start, len, element)
+                    && host.placed_copy_at(index, &view, &ring, at)
+                {
+                    readable(list, ResourceType::Srv, &view);
+                    constants = true;
+                    continue;
+                }
                 // A view this list has made before: its descriptor copied,
                 // and nothing more if nothing changed in the list since.
                 if list_views
@@ -8109,6 +8131,7 @@ fn readable(list: &HostList, kind: ResourceType, view: &View) {
             crate::capture::note_target(*resource as This);
             // Some compute-written textures are also read by the title CPU.
             list.texture_written(*resource as This);
+            crate::readwatch::written(*resource as This, crate::readwatch::UAV);
             // Unordered access to a depth texture is its colour twin's.
             if !list.twin_use(*resource as This, true, true) {
                 crate::list::ensure_state(list, *resource as This, UNORDERED_ACCESS);
