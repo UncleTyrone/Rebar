@@ -226,6 +226,7 @@ pub(crate) mod fg_rect;
 pub(crate) mod fsr;
 pub(crate) mod gate;
 pub(crate) mod fsr_upscale;
+mod stretch;
 
 /// FSR upscaling was asked and its DLL is there ([`init`]); loaded on first use, with the host
 /// device ([`fsr_upscaling`]).
@@ -250,10 +251,20 @@ fn fsr_upscaling() -> bool {
     })
 }
 
+/// The name of the marker left beside the executable when FSR upscaling passed its check at
+/// the start but could not start on the host device; the launcher shows the advice once at its
+/// next start and deletes it.
+pub const FSR_FAILED_MARKER: &str = "fsr-could-not-start.txt";
+
+/// FSR upscaling was checked at the start but did not start with the host device (a driver's
+/// refusal): a plain stretch takes its place ([`stretch`]), softer. Said once, plainly, and left
+/// for the launcher.
 fn fsr_could_not_start() {
-    tracing::error!(
-        "FSR upscaling could not start on this driver; it stays off. Turn FSR upscaling off in the launcher or update the driver."
-    );
+    const ADVICE: &str = "FSR could not start on this driver; the picture is stretched from the lower internal size instead (softer). Turn FSR off in the launcher or update the driver.";
+    tracing::error!("{ADVICE}");
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(std::path::Path::to_path_buf)) {
+        let _ = std::fs::write(dir.join(FSR_FAILED_MARKER), ADVICE);
+    }
 }
 
 struct Library(windows_sys::Win32::Foundation::HMODULE);
@@ -1610,10 +1621,13 @@ pub fn upscale(up: &Upscale) -> Taken {
     let dlss = plan.is_some_and(|p| p.dlss) && DLSS_READY.load(Acquire);
     // AMD's PC upscaler where DLSS does not take it (`VICTORY_FSR_UPSCALE`).
     let fsr_up = !dlss && fsr_upscaling();
+    // FSR asked for and checked at the start, but it did not start with the device: a plain
+    // stretch fills the output the title's image is set up for ([`stretch`]).
+    let stretch_up = !dlss && !fsr_up && FSR_UP_WANTED.load(Acquire);
     // (FSR 3 frame generation reads the same inputs at the present.)
     let native_fg = plan.is_some_and(|p| p.framegen) && FG_READY.load(Acquire);
     let framegen = native_fg || fsr::noting();
-    if !dlss && !fsr_up && !framegen {
+    if !dlss && !fsr_up && !stretch_up && !framegen {
         return Taken::No(if plan.is_none() {
             "Streamline is not loaded"
         } else {
@@ -1641,6 +1655,9 @@ pub fn upscale(up: &Upscale) -> Taken {
             if fsr_up {
                 return fsr_evaluate(host, &up, id);
             }
+            if stretch_up {
+                return stretch_evaluate(host, &up);
+            }
             let evaluated = dlss && evaluate(host, &up, id);
             if snapshot && evaluated {
                 note(host, &up, id, true);
@@ -1651,7 +1668,7 @@ pub fn upscale(up: &Upscale) -> Taken {
     if !asked {
         return Taken::No("the title's list records nowhere (no host list)");
     }
-    if dlss || fsr_up { Taken::Dlss } else { Taken::Noted }
+    if dlss || fsr_up || stretch_up { Taken::Dlss } else { Taken::Noted }
 }
 
 /// The title's own upscaling ran for this reason.
@@ -2267,6 +2284,38 @@ fn fsr_evaluate(host: &crate::host::HostList, up: &Upscale, id: u64) -> bool {
             "FSR upscaling: the first upscaling recorded in place of the title's FidelityFX"
         );
     }
+    true
+}
+
+/// The plain stretch of `up`'s colour over its output ([`stretch`]), in AMD's upscaler's place.
+fn stretch_evaluate(host: &crate::host::HostList, up: &Upscale) -> bool {
+    let fail = |why: &str| {
+        once!(warn, "FSR fallback: the plain stretch was not recorded: {why} (the output keeps what it had)");
+        false
+    };
+    let (colour, _) = up.resources[COLOUR];
+    let (output, output_state) = up.resources[OUTPUT];
+    if crate::external::prepare_input(host, colour).is_none() {
+        return fail("the scene could not be prepared");
+    }
+    // Read by a compute shader: the scene where non-pixel shaders read it (and pixel ones, as the
+    // title's later uses may expect), the output in unordered access.
+    let (Some((scene, readable)), Some((target, legal))) = (
+        crate::external::host_texture(host, colour, 0xc0),
+        crate::external::host_texture(host, output, plan::output_state(output_state)),
+    ) else {
+        return fail("a texture has no host copy");
+    };
+    if readable & 0x40 == 0 {
+        return fail("the scene cannot be read by a compute shader");
+    }
+    if legal != 0x8 {
+        return fail("the output cannot be in unordered access");
+    }
+    if let Err(why) = stretch::record(&host.list, &scene, &target, up.camera.render, up.camera.output) {
+        return fail(why);
+    }
+    crate::external::output_written(output);
     true
 }
 
