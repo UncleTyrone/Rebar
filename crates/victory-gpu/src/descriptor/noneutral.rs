@@ -1626,7 +1626,7 @@ mod tests {
     /// `VICTORY_TEST_DEBUG_LAYER=1` (the layer is turned on before it).
     fn own_device() -> Option<(ID3D12Device, Option<ID3D12InfoQueue>)> {
         use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
-        let (adapter, name, _) = VICTORY_shader::emit::host::hardware_adapter()?;
+        let (adapter, name, _) = victory_shader::emit::host::hardware_adapter()?;
         if name.contains("5070") || std::env::var_os("VICTORY_ADAPTER").is_none() {
             eprintln!("not run: VICTORY_ADAPTER must name a card other than the RTX 5070 (it is {name})");
             return None;
