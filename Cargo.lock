@@ -661,6 +661,7 @@ dependencies = [
  "victory-hle",
  "victory-loader",
  "victory-pe",
+ "victory-profile",
  "victory-shader",
  "walkdir",
  "windows-sys",
@@ -707,6 +708,7 @@ dependencies = [
  "tracing",
  "victory-formats",
  "victory-pipeline",
+ "victory-profile",
  "victory-shader",
  "windows",
  "windows-sys",
@@ -763,6 +765,17 @@ dependencies = [
  "tempfile",
  "tracing",
  "victory-core",
+]
+
+[[package]]
+name = "victory-profile"
+version = "0.3.1"
+dependencies = [
+ "blake3",
+ "serde",
+ "tempfile",
+ "toml",
+ "tracing",
 ]
 
 [[package]]

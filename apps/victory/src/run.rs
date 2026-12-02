@@ -266,7 +266,7 @@ const WITHOUT_THE_1440P_PATCH: &str = "The 2560x1440 picture needs that file, wi
      set SERIES X PICTURE to 3840X2160 (`VICTORY_MENU_RES=4k` in victory-settings.txt) or CONSOLE to SERIES S: \
      those start with this file, though DLSS may then leave the game's own upscaling in place.";
 
-fn title_executable(given: &Path) -> Result<std::path::PathBuf> {
+pub(crate) fn title_executable(given: &Path) -> Result<std::path::PathBuf> {
     if !given.is_dir() {
         anyhow::ensure!(given.exists(), "{} does not exist: give the title's executable, or the folder it is in", given.display());
         return Ok(given.to_path_buf());
@@ -352,6 +352,9 @@ pub fn run(
     }
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
+    // The title profile for this executable (or the one in the folder given),
+    // if one is there (docs/title-profile-format.md): read before anything asks it.
+    crate::title_profile::load(exe);
     let cfg = victory_core::Config::load()?;
     if let Some(dir) = cfg.prepare_page_files()? {
         victory_hle::modules::xmem::use_page_files(dir);

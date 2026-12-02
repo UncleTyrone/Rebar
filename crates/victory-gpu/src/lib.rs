@@ -254,6 +254,7 @@ mod tdr;
 mod texture;
 pub mod timeline;
 #[cfg(windows)]
+mod title;
 pub mod titlewrite;
 #[cfg(windows)]
 mod upload;

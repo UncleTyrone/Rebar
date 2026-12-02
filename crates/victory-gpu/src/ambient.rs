@@ -73,6 +73,16 @@ use windows::core::s;
 
 use crate::host::{HostList, host};
 
+/// A program's name in the title's shader container, kept as its length and
+/// FNV-1a hash only: no names of the title are in this repository. Used by
+/// [`crate::title`] when a profile names shaders by name.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)] // constructed once Wave C call sites ask title::name
+pub(crate) struct Name {
+    pub len: usize,
+    pub fnv: u64,
+}
+
 /// Programs of the title the stand-in follows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Role {

@@ -11,6 +11,7 @@ mod play;
 mod replay;
 mod run;
 mod shader;
+mod title_profile;
 mod translate;
 #[cfg(windows)]
 mod warm;
@@ -338,6 +339,14 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Subcommand)]
+enum ProfileAction {
+    /// Whether a profile is there for the executable.
+    Status { exe: PathBuf },
+    /// Install a chosen profile for the executable.
+    Install { profile: PathBuf, exe: PathBuf },
+}
+
 // Parsed once at start: the size of its largest variant does not matter.
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
@@ -542,6 +551,15 @@ enum Command {
     Replay(replay::Replay),
     /// Show the resolved configuration and check it.
     Config,
+    /// The title profile for an executable (or its folder): `status` prints
+    /// one line, `loaded <folder>`, `other-version <folder>`, `refused
+    /// <folder>: <why>` or `not-loaded`; `install <profile.toml>` checks the
+    /// chosen profile against the executable and copies it and its tables to
+    /// %LOCALAPPDATA%\victory\profiles\<hash> (docs/title-profile-format.md).
+    TitleProfile {
+        #[command(subcommand)]
+        action: ProfileAction,
+    },
     /// Check NVIDIA Streamline, DLSS and DLSS Frame Generation on this PC
     /// without the title (`VICTORY_STREAMLINE_DIR`, `VICTORY_DLSS_MODE`,
     /// `VICTORY_DLSS_PRESET`): what loads and what this GPU supports; with
@@ -818,6 +836,7 @@ fn main() -> Result<()> {
         #[cfg(all(windows, feature = "diagnostics"))]
         Command::Replay(options) => replay::run(options),
         Command::Config => show_config(),
+        Command::TitleProfile { action } => title_profile::command(action),
         #[cfg(windows)]
         Command::UpscalerCheck { output, device, present, validate, iterations, validate_framegen, lifecycle, frames, focus_wait, combined } => {
             let size = output
