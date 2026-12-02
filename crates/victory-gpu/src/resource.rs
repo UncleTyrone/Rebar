@@ -5013,7 +5013,15 @@ impl HostTexture {
     ) -> HostTexture {
         HOST_TEXTURES[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // SAFETY: a live texture.
-        let flags = unsafe { texture.GetDesc() }.Flags.0 as u32;
+        let desc = unsafe { texture.GetDesc() };
+        let flags = desc.Flags.0 as u32;
+        let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        crate::alias_rt::made(serial, &footprint, || {
+            format!(
+                "aliased texture {}x{}x{} levels {} format {} flags {:#x}",
+                desc.Width, desc.Height, desc.DepthOrArraySize, desc.MipLevels, desc.Format.0, flags
+            )
+        });
         HostTexture {
             texture,
             state: std::sync::atomic::AtomicU32::new(state),
@@ -5021,7 +5029,7 @@ impl HostTexture {
             filled: false,
             tiled: None,
             base: 0,
-            serial: SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+            serial,
             grown: Default::default(),
             holds: Default::default(),
             ahead: crate::texture::ahead::fresh(),
@@ -5065,6 +5073,9 @@ impl Drop for HostTexture {
         use std::sync::atomic::Ordering::Relaxed;
         HOST_TEXTURES[0].fetch_sub(1, Relaxed);
         HOST_TEXTURES[1].fetch_sub(self.bytes, Relaxed);
+        if let Some(fp) = &self.aliased_rt {
+            crate::alias_rt::dropped(self.serial, fp);
+        }
         if self.filled {
             KINDS[0].fetch_sub(1, Relaxed);
             KINDS[1].fetch_sub(self.bytes, Relaxed);
@@ -5265,8 +5276,14 @@ fn try_host_texture(
     }
     // Physical-page transient RT/DS/UAV aliasing (`crate::alias_rt`): mirror
     // the title's XMemMapPhysicalPages aliasing onto shared Tier-2 heap tiles.
+    let depth_twin = desc.flags & DEPTH != 0 && desc.flags & UNORDERED != 0;
+    let twin_refused = depth_twin && crate::alias_rt::strict() && !crate::alias_rt::depth_twins();
+    if twin_refused && alias.is_some() && !fills(desc) && !reserved {
+        crate::alias_rt::refuse(crate::alias_rt::Refusal::DepthTwin, alias.map_or(0, |a| a.1));
+    }
     if !reserved
         && !fills(desc)
+        && !twin_refused
         && let Some((addr, xbox_bytes)) = alias
     {
         let initial_state = D3D12_RESOURCE_STATES(
