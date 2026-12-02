@@ -87,6 +87,8 @@ pub struct Asked {
     /// Generation does not run ([`fsr`]), from `fidelityfx_dir`
     /// (`VICTORY_FIDELITYFX_DIR`).
     pub fsr_framegen: bool,
+    /// `VICTORY_FSR_UPSCALE`: AMD's PC upscaler in DLSS's place ([`fsr_upscale`]).
+    pub fsr_upscale: fsr_upscale::Asked,
     pub fidelityfx_dir: PathBuf,
     /// The Series S profile (the caller sets it; from the environment,
     /// `VICTORY_MENU_CONSOLE=series-s`). Without DLSS the title's own
@@ -102,12 +104,13 @@ impl Asked {
         let on = |name: &str| var(name).is_some_and(|v| v.trim() == "1");
         let framegen = on("VICTORY_FRAMEGEN");
         let fsr_framegen = fsr::asked_from_env();
+        let fsr_upscale = fsr_upscale::Asked::from_env();
         let mode = match var("VICTORY_DLSS_MODE") {
             Some(name) => Mode::from_name(&name).ok_or_else(|| {
                 format!("VICTORY_DLSS_MODE={name}: not one of dlaa, quality, balanced, performance, ultraperformance")
             })?,
             // Frame generation alone keeps the scene at the output's size.
-            None if (framegen || fsr_framegen) && !on("VICTORY_DLSS") => Mode::Dlaa,
+            None if (framegen || fsr_framegen) && !on("VICTORY_DLSS") && fsr_upscale == fsr_upscale::Asked::Off => Mode::Dlaa,
             None => Mode::Quality,
         };
         let preset = match var("VICTORY_DLSS_PRESET") {
@@ -129,13 +132,14 @@ impl Asked {
             hudless: var("VICTORY_FRAMEGEN_HUDLESS").is_none_or(|v| v.trim() != "0"),
             present_hook: on("VICTORY_STREAMLINE_PRESENT"),
             fsr_framegen,
+            fsr_upscale,
             fidelityfx_dir: fsr::dir_from_env(),
             series_s: var("VICTORY_MENU_CONSOLE").is_some_and(|c| c.trim() == "series-s"),
         })
     }
 
     pub fn any(&self) -> bool {
-        self.dlss || self.framegen
+        self.dlss || self.framegen || self.fsr_upscale != fsr_upscale::Asked::Off
     }
 
     /// The mode set to the one this console's title takes ([`Mode::on_console`]:
@@ -166,6 +170,9 @@ pub struct Available {
     /// AMD's DLLs for FSR 3 frame generation are in (it runs if DLSS Frame
     /// Generation does not).
     pub fsr_framegen: bool,
+    /// AMD's PC upscaler takes the title's upscalings where DLSS does not ([`fsr_upscale`],
+    /// `VICTORY_FSR_UPSCALE`): the title renders through its FidelityFX path, as for DLSS.
+    pub fsr_upscale: bool,
 }
 
 /// One upscaling the title asked for: a FidelityFX `ffxDispatch` of an
@@ -217,6 +224,36 @@ macro_rules! once {
 
 pub(crate) mod fg_rect;
 pub(crate) mod fsr;
+pub(crate) mod fsr_upscale;
+
+/// FSR upscaling was asked and its DLL is there ([`init`]); loaded on first use, with the host
+/// device ([`fsr_upscaling`]).
+static FSR_UP_WANTED: AtomicBool = AtomicBool::new(false);
+static FSR_UP_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Whether AMD's PC upscaler takes the title's upscalings: asked, and loaded for the host device
+/// (the first call loads it; the title has made its device by the time it makes its upscaler).
+fn fsr_upscaling() -> bool {
+    static READY: OnceLock<bool> = OnceLock::new();
+    if !FSR_UP_WANTED.load(Acquire) {
+        return false;
+    }
+    // (Not decided before the host device exists: asked again then.)
+    let (Some(dir), Some(host)) = (FSR_UP_DIR.get(), crate::host::host()) else { return false };
+    *READY.get_or_init(|| {
+        let ready = fsr_upscale::init(dir, &host.device);
+        if !ready {
+            fsr_could_not_start();
+        }
+        ready
+    })
+}
+
+fn fsr_could_not_start() {
+    tracing::error!(
+        "FSR upscaling could not start on this driver; it stays off. Turn FSR upscaling off in the launcher or update the driver."
+    );
+}
 
 struct Library(windows_sys::Win32::Foundation::HMODULE);
 
@@ -463,13 +500,36 @@ pub fn init(asked: &Asked) -> Available {
     // starts had the scene at DLAA's scale (frame generation alone keeps it at the picture's
     // size, #308's logs: `images/upscaler-dlaa`), which stops that title with or without FSR 3:
     // `Asked::fit_console` keeps Series S at quality.
-    let fsr_needs_dlss = fsr_needs_dlss(asked.fsr_framegen, asked.mode, available.dlss) && !fsr::ml_requested();
+    // AMD's PC upscaler in DLSS's place: always when asked so, else where DLSS upscaling is not
+    // available. Its DLL is looked for now; it is loaded with the host device at first use.
+    let fsr_upscale = match asked.fsr_upscale {
+        fsr_upscale::Asked::On => true,
+        fsr_upscale::Asked::Auto => !available.dlss,
+        fsr_upscale::Asked::Off => false,
+    } && {
+        match fsr_upscale::probe(&asked.fidelityfx_dir) {
+            Ok(provider) => {
+                tracing::info!(folder = %asked.fidelityfx_dir.display(), provider, "FSR upscaling: AMD's PC upscaler loads here");
+                true
+            }
+            Err(why) => {
+                tracing::warn!(folder = %asked.fidelityfx_dir.display(), "FSR upscaling: {why}; it stays off");
+                false
+            }
+        }
+    };
+    if fsr_upscale {
+        let _ = FSR_UP_DIR.set(asked.fidelityfx_dir.clone());
+        FSR_UP_WANTED.store(true, Release);
+        tracing::info!(mode = asked.mode.name(), "FSR upscaling: AMD's PC upscaler takes the title's upscalings in DLSS's place, the scene at the mode's scale");
+    }
+    let fsr_needs_dlss = fsr_needs_dlss(asked.fsr_framegen, asked.mode, available.dlss) && !fsr_upscale && !fsr::ml_requested();
     if fsr_needs_dlss {
         tracing::warn!(
-            "FSR 3 frame generation stays off: it needs DLSS for the upscaling, which is off, or this card or these files do not give; without it the title stops at the start"
+            "FSR frame generation stays off: it needs DLSS upscaling (Quality, Balanced or Performance, not DLAA) or FSR upscaling (VICTORY_FSR_UPSCALE), on either profile; without one the title can stop on its own check"
         );
     }
-    let fsr_framegen = asked.fsr_framegen && available.dlss && fsr::init(&asked.fidelityfx_dir);
+    let fsr_framegen = asked.fsr_framegen && !fsr_needs_dlss && fsr::init(&asked.fidelityfx_dir);
     let _ = FACTS.set(Facts {
         adapter: default_adapter().map(|a| a.0).unwrap_or_default(),
         no_dlss,
@@ -481,7 +541,7 @@ pub fn init(asked: &Asked) -> Available {
         fsr_loaded: fsr_framegen,
         fsr_needs_dlss,
     });
-    Available { fsr_framegen, ..available }
+    Available { fsr_framegen, fsr_upscale, ..available }
 }
 
 /// What [`load_and_init`] found out: what is available, and why anything asked
@@ -806,7 +866,7 @@ fn load_and_init(asked: &Asked, require_line: bool, mfg_loaded: bool) -> Result<
         preload_cuda();
     }
     let _ = PLAN.set(Plan { asked: asked.clone(), dlss, framegen });
-    Ok(InitOutcome { available: Available { dlss, framegen, fsr_framegen: false }, no_dlss, no_dlss_fg })
+    Ok(InitOutcome { available: Available { dlss, framegen, fsr_framegen: false, fsr_upscale: false }, no_dlss, no_dlss_fg })
 }
 
 /// Logs whether a feature is supported, with its requirements; passes through the result.
@@ -1213,7 +1273,7 @@ pub fn enable_host_fsr4(dir: &Path) -> bool {
 }
 
 pub fn serving() -> bool {
-    PLAN.get().is_some_and(|p| p.dlss || p.framegen) || fsr::noting()
+    PLAN.get().is_some_and(|p| p.dlss || p.framegen) || fsr::noting() || FSR_UP_WANTED.load(Acquire)
 }
 
 /// Whether DLSS is to take the title's upscale dispatches (`VICTORY_DLSS=1`
@@ -1234,7 +1294,7 @@ pub(crate) fn upscaled_lately() -> Option<(&'static str, [u32; 2], [u32; 2], Opt
 }
 
 pub fn upscaling() -> bool {
-    PLAN.get().is_some_and(|p| p.dlss)
+    PLAN.get().is_some_and(|p| p.dlss) || FSR_UP_WANTED.load(Acquire)
 }
 
 /// CUDA started by [`preload_cuda`], before the title ran.
@@ -1547,10 +1607,12 @@ pub fn upscale(up: &Upscale) -> Taken {
     }
     let plan = PLAN.get();
     let dlss = plan.is_some_and(|p| p.dlss) && DLSS_READY.load(Acquire);
+    // AMD's PC upscaler where DLSS does not take it (`VICTORY_FSR_UPSCALE`).
+    let fsr_up = !dlss && fsr_upscaling();
     // (FSR 3 frame generation reads the same inputs at the present.)
     let native_fg = plan.is_some_and(|p| p.framegen) && FG_READY.load(Acquire);
     let framegen = native_fg || fsr::noting();
-    if !dlss && !framegen {
+    if !dlss && !fsr_up && !framegen {
         return Taken::No(if plan.is_none() {
             "Streamline is not loaded"
         } else {
@@ -1563,7 +1625,7 @@ pub fn upscale(up: &Upscale) -> Taken {
     if up.camera.render.contains(&0) || up.camera.output.contains(&0) {
         return Taken::No("an empty render or output size");
     }
-    if dlss && let Err(why) = validate(up) {
+    if (dlss || fsr_up) && let Err(why) = validate(up) {
         return Taken::No(why);
     }
     let id = NEXT_ID.fetch_add(1, Relaxed) + 1;
@@ -1575,6 +1637,9 @@ pub fn upscale(up: &Upscale) -> Taken {
             if framegen && !snapshot {
                 note(host, &up, id, false);
             }
+            if fsr_up {
+                return fsr_evaluate(host, &up, id);
+            }
             let evaluated = dlss && evaluate(host, &up, id);
             if snapshot && evaluated {
                 note(host, &up, id, true);
@@ -1585,7 +1650,7 @@ pub fn upscale(up: &Upscale) -> Taken {
     if !asked {
         return Taken::No("the title's list records nowhere (no host list)");
     }
-    if dlss { Taken::Dlss } else { Taken::Noted }
+    if dlss || fsr_up { Taken::Dlss } else { Taken::Noted }
 }
 
 /// The title's own upscaling ran for this reason.
@@ -2144,6 +2209,66 @@ pub(crate) fn submitted(id: u64, camera: Option<fsr::camera::Recording>) {
     }
 }
 
+/// The upscaling `up` by AMD's PC upscaler, recorded at its place of `host` in place of the title's
+/// FidelityFX: the textures prepared as for DLSS.
+fn fsr_evaluate(host: &crate::host::HostList, up: &Upscale, id: u64) -> bool {
+    let camera = up.camera;
+    let fail = |why: &str| {
+        FAILED.fetch_add(1, Relaxed);
+        tracing::warn!(id, "FSR upscaling: the upscaling was not recorded: {why} (the output keeps what it had)");
+        false
+    };
+    let used = |i: usize| !up.resources[i].0.is_null() && (i != EXPOSURE || camera.flags & plan::FFX_AUTO_EXPOSURE == 0);
+    let mut textures: Textures = Default::default();
+    for i in [COLOUR, DEPTH, MOTION, EXPOSURE, REACTIVE, 5, OUTPUT] {
+        if !used(i) {
+            continue;
+        }
+        let (resource, state) = up.resources[i];
+        let optional = i == 5 && !crate::resource::is_resource(resource);
+        if optional {
+            continue;
+        }
+        if i != OUTPUT && crate::external::prepare_input(host, resource).is_none() {
+            if i == 5 {
+                continue;
+            }
+            return fail("an input could not be prepared");
+        }
+        let wanted = if i == OUTPUT { plan::output_state(state) } else { plan::input_state(state) };
+        let Some((texture, legal)) = crate::external::host_texture(host, resource, wanted) else {
+            if i == 5 {
+                continue;
+            }
+            return fail("a texture has no host copy");
+        };
+        if legal != wanted {
+            if i == 5 {
+                continue;
+            }
+            return fail("a texture cannot be in the state FSR needs");
+        }
+        textures[i] = Some((texture, legal));
+    }
+    if let Err(why) = fsr_upscale::record(&host.list, &textures, up.context, &camera, up.pre_exposure, up.frame_ms) {
+        return fail(&why);
+    }
+    crate::external::output_written(up.resources[OUTPUT].0);
+    EVALUATED.fetch_add(1, Relaxed);
+    let all = EVALUATED_ALL.fetch_add(1, Relaxed) + 1;
+    if all == 1 {
+        tracing::info!(
+            render = ?camera.render,
+            output = ?camera.output,
+            flags = format_args!("{:#x}", camera.flags),
+            jitter = ?camera.jitter,
+            mvec_scale = ?camera.motion_scale,
+            "FSR upscaling: the first upscaling recorded in place of the title's FidelityFX"
+        );
+    }
+    true
+}
+
 /// DLSS in place of the title's upscaling, recorded into `host` (where the
 /// title's list is now). Whether it recorded anything.
 fn evaluate(host: &crate::host::HostList, up: &Upscale, id: u64) -> bool {
@@ -2448,6 +2573,10 @@ fn record_mode(list: *mut c_void, textures: &Textures, camera: &plan::Camera, pr
 /// The title's FidelityFX upscaler `context` is destroyed: what DLSS made
 /// for it goes once submitted work has run.
 pub fn upscaler_destroyed(context: usize) {
+    if fsr_upscale::loaded() {
+        crate::external::finish_submitted();
+        fsr_upscale::destroyed(context);
+    }
     let (Some(sl), true) = (SL.get(), DLSS_READY.load(Acquire)) else { return };
     let _ = context;
     crate::external::finish_submitted();
