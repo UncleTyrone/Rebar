@@ -18062,6 +18062,8 @@ impl Host {
             }
             // Sampled-slot bitmask readback + GPU clear (once every SWEEP_EVERY frames).
             let sampled_copied = crate::sampled::on_present(self, list, frame);
+            // Texture blocks compacted (`VICTORY_TEX_DEFRAG=1`): no-op with cardpool stubs.
+            let defrag_copied = crate::resource::tex_defrag_on_present(self, list, frame);
             // FSR 3 frame generation: this frame's prepare dispatch, last in
             // the list before the Present (its own descriptor heaps). `video`
             // is the class decided at this title present, not one sampled
@@ -18090,6 +18092,9 @@ impl Host {
             };
             if sampled_copied {
                 crate::sampled::sent(flown, frame);
+            }
+            if defrag_copied {
+                crate::resource::tex_defrag_sent(flown);
             }
             #[cfg(feature = "diagnostics")]
             if let Some(taken) = watched {

@@ -22,6 +22,32 @@ crate::hot_local::hot_local! {
     /// (`crate::draw::State::heap_textures`): its waits for the locks below
     /// are counted apart from other threads' ([`LOCK_WAITS`]).
     pub(crate) static IN_TEXTURE_PASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set while this thread makes a host descriptor of a slot
+    /// ([`Describing`]): a host copy asked for then is no use of it.
+    static DESCRIBING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread asks for host copies to make slots, not to use them:
+/// the texture pass, or the making of a host descriptor. Texture residency
+/// mode 2 (`VICTORY_TEX_RESIDENCY=2`) counts a host copy as asked for by a
+/// list only when it is not ([`crate::resource`]'s `Hosted::asked`).
+pub(crate) fn describing() -> bool {
+    IN_TEXTURE_PASS.get() || DESCRIBING.get()
+}
+
+/// [`describing`] for as long as it lives.
+pub(crate) struct Describing(bool);
+
+impl Describing {
+    pub(crate) fn enter() -> Describing {
+        Describing(DESCRIBING.replace(true))
+    }
+}
+
+impl Drop for Describing {
+    fn drop(&mut self) {
+        DESCRIBING.set(self.0);
+    }
 }
 
 /// Nanoseconds threads waited for a lock another thread held, since the
@@ -2087,6 +2113,7 @@ fn wait_for(resource: usize, handle: u64) {
     }
     if many || now {
         // Makes it, and notes it made.
+        let _describing = Describing::enter();
         let _ = crate::resource::host_copy(resource as This);
     } else if !crate::resource::host_waits(resource as This) {
         // Made by another thread since the slot was looked at: that making
@@ -2399,6 +2426,206 @@ pub(crate) fn evict_dead_rt_slots(
         }
     }
     (n, busy)
+}
+
+
+/// A slot that shows a host texture, as texture residency remembers it
+/// (`crate::resource`'s `texres`, `VICTORY_TEX_RESIDENCY=1`).
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WatchSlot {
+    pub(crate) heap: usize,
+    pub(crate) heap_id: u64,
+    pub(crate) index: u32,
+}
+
+/// When the slots that show one host texture were last used, for texture
+/// residency.
+#[cfg(windows)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LastUse {
+    pub(crate) slots: u32,
+    pub(crate) unknown: bool,
+    pub(crate) last: u64,
+    pub(crate) watch: Vec<WatchSlot>,
+    pub(crate) marked: u64,
+    pub(crate) table_read: u64,
+    pub(crate) table_spanned: u64,
+}
+
+#[cfg(windows)]
+impl LastUse {
+    #[cfg(test)]
+    pub(crate) fn add(&mut self, title: bool, tabled: Option<u64>, marked: Option<Option<u64>>) {
+        self.add_read(title, tabled, None, marked);
+    }
+
+    pub(crate) fn add_read(&mut self, title: bool, tabled: Option<u64>, table_read: Option<u64>, marked: Option<Option<u64>>) {
+        self.slots += 1;
+        if !title {
+            self.unknown = true;
+            return;
+        }
+        if let Some(frame) = tabled {
+            self.last = self.last.max(frame);
+            self.table_spanned = self.table_spanned.max(frame);
+        }
+        if let Some(frame) = table_read {
+            self.table_read = self.table_read.max(frame);
+        }
+        match marked {
+            None => self.unknown = true,
+            Some(Some(frame)) => {
+                self.last = self.last.max(frame);
+                self.marked = self.marked.max(frame);
+            }
+            Some(None) => {}
+        }
+    }
+
+    pub(crate) fn sampled(&self) -> u64 {
+        self.marked.max(self.table_read)
+    }
+}
+
+/// The frame a table stamp is of, seen from frame `frame`.
+#[cfg(windows)]
+pub(crate) fn tabled_frame(stamp: u32, frame: u64) -> Option<u64> {
+    const MASK: u32 = 0x7fff_ffff;
+    let stamp = stamp & MASK;
+    if stamp == 0 {
+        return None;
+    }
+    let now = (frame as u32).wrapping_add(1) & MASK;
+    let age = now.wrapping_sub(stamp) & MASK;
+    Some(frame.saturating_sub(u64::from(age)))
+}
+
+/// For texture residency: when the slots that show the host textures `raws`
+/// were last used ([`LastUse`]), by raw pointer, seen from frame `frame`.
+#[cfg(windows)]
+pub(crate) fn last_use(
+    raws: &std::collections::HashSet<usize>,
+    frame: u64,
+    marks_from: u64,
+) -> std::collections::HashMap<usize, LastUse> {
+    let mut out: std::collections::HashMap<usize, LastUse> = std::collections::HashMap::new();
+    if raws.is_empty() {
+        return out;
+    }
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    for &(_, _, at) in heaps.iter() {
+        // SAFETY: a registered heap, live while the lock is held.
+        let Some(Some(host)) = unsafe { &*(at as *const Heap) }.host.get() else {
+            continue;
+        };
+        let heap_id = host.id();
+        for (index, raw, title, stamp, read) in host.slots_stamped(raws) {
+            let marked = crate::sampled::last_marked(index, marks_from);
+            let entry = out.entry(raw).or_default();
+            entry.add_read(title, tabled_frame(stamp, frame), tabled_frame(read, frame), marked);
+            if title {
+                entry.watch.push(WatchSlot { heap: at, heap_id, index });
+            }
+        }
+    }
+    out
+}
+
+/// For texture residency: of the slots `watch`, those that still show one
+/// of the host textures `raws`.
+#[cfg(windows)]
+pub(crate) fn watched_use(watch: &[WatchSlot], raws: &[usize], since: u64, frame: u64) -> Option<(u64, usize)> {
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    let mut best: Option<(u64, usize)> = None;
+    for slot in watch {
+        if !heaps.iter().any(|&(_, _, h)| h == slot.heap) {
+            continue;
+        }
+        // SAFETY: a registered heap, live while the lock is held.
+        let Some(Some(host)) = unsafe { &*(slot.heap as *const Heap) }.host.get() else {
+            continue;
+        };
+        if host.id() != slot.heap_id {
+            continue;
+        }
+        let (Some(raw), stamp, read) = host.slot_stamped(slot.index) else {
+            continue;
+        };
+        if !raws.contains(&raw) {
+            continue;
+        }
+        let stamp = if crate::resource::tex_residency_two() { read } else { stamp };
+        let tabled = tabled_frame(stamp, frame).unwrap_or(0);
+        let marked = crate::sampled::last_marked(slot.index, 0).flatten().unwrap_or(0);
+        let used = tabled.max(marked);
+        if used > since && best.is_none_or(|(f, _)| used > f) {
+            best = Some((used, raw));
+        }
+    }
+    best
+}
+
+/// For texture residency mode 3: whether one of the slots `watch` shows `raw`.
+#[cfg(windows)]
+pub(crate) fn watched_shows(watch: &[WatchSlot], raw: usize) -> bool {
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    watch.iter().any(|slot| {
+        if !heaps.iter().any(|&(_, _, h)| h == slot.heap) {
+            return false;
+        }
+        // SAFETY: a registered heap, live while the lock is held.
+        let Some(Some(host)) = (unsafe { &*(slot.heap as *const Heap) }).host.get() else {
+            return false;
+        };
+        host.id() == slot.heap_id && host.slot_stamped(slot.index).0 == Some(raw)
+    })
+}
+
+/// For texture residency mode 2: neighbour slots used lately.
+#[cfg(windows)]
+pub(crate) fn neighbours_used(watch: &[WatchSlot], radius: u32, since: u64, frame: u64) -> bool {
+    if watch.is_empty() || radius == 0 {
+        return false;
+    }
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    for slot in watch {
+        if !heaps.iter().any(|&(_, _, h)| h == slot.heap) {
+            continue;
+        }
+        // SAFETY: a registered heap, live while the lock is held.
+        let Some(Some(host)) = unsafe { &*(slot.heap as *const Heap) }.host.get() else {
+            continue;
+        };
+        if host.id() != slot.heap_id {
+            continue;
+        }
+        let from = slot.index.saturating_sub(radius);
+        let to = slot.index.saturating_add(radius).min(host.count().saturating_sub(1));
+        for index in from..=to {
+            if index == slot.index || watch.iter().any(|w| w.heap == slot.heap && w.index == index) {
+                continue;
+            }
+            let marked = crate::sampled::last_marked(index, 0).flatten().unwrap_or(0);
+            let read = tabled_frame(host.table_read_stamp(index), frame).unwrap_or(0);
+            if marked.max(read) > since {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// For texture residency: every view heap runs a texture pass before the next draw.
+#[cfg(windows)]
+pub(crate) fn hurry_residency() {
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    for &(_, _, at) in heaps.iter() {
+        // SAFETY: a registered heap, live while the lock is held.
+        if let Some(Some(host)) = unsafe { &*(at as *const Heap) }.host.get() {
+            host.hurry_residency();
+        }
+    }
 }
 
 /// Slot `index` of heap `at`, picked by index and put back to null by slot

@@ -756,6 +756,38 @@ pub(crate) fn texture_room() -> u64 {
     lock(&TEXTURES).free_bytes + lock(&SMALL).free_bytes
 }
 
+
+/// Cardpool glue for Wave B `texres` defrag (`VICTORY_TEX_DEFRAG`):
+/// Sandbar's pool does not yet track Darner's reclaim private-data block map.
+/// Returning empty keeps defrag a no-op — never allocates heap_twin/pagebuf.
+#[cfg(windows)]
+pub(crate) fn block_of(
+    _texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+) -> Option<(usize, usize)> {
+    None
+}
+
+/// Cardpool glue: no sparse block census yet (see [`block_of`]).
+#[cfg(windows)]
+pub(crate) fn texture_blocks_sparse(per_mille: u64, most: usize) -> (u64, Vec<((usize, usize), u64)>) {
+    let _ = (per_mille, most);
+    (texture_room(), Vec::new())
+}
+
+/// Cardpool glue: cannot relocate textures between blocks without reclaim metadata.
+///
+/// # Safety
+/// Caller would pass a valid texture description; stub never reads it.
+#[cfg(windows)]
+pub(crate) unsafe fn texture_moved(
+    _device: &windows::Win32::Graphics::Direct3D12::ID3D12Device,
+    _desc: *const windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
+    _state: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES,
+    _from: (usize, usize),
+) -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
+    None
+}
+
 /// The widest free range of the texture blocks now (both pools): a texture no
 /// wider is placed without a new block. Unlike [`texture_room`], pieces that
 /// rest are not in it, nor is free space split into ranges too small to use.

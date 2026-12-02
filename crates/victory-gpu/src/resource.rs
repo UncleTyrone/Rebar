@@ -22,6 +22,96 @@ use crate::object::{
 #[cfg(windows)]
 pub(crate) mod quality;
 
+/// Texture residency (`VICTORY_TEX_RESIDENCY`): paste from Darner; pool block APIs are cardpool glue stubs.
+#[cfg(windows)]
+pub(crate) mod texres;
+
+
+/// Whether texture residency is on (`VICTORY_TEX_RESIDENCY=1` with
+/// `VICTORY_SAMPLED_MARKS=1`).
+#[cfg(windows)]
+pub(crate) fn tex_residency_on() -> bool {
+    texres::on()
+}
+
+/// Whether texture residency has textures evicted to their tiny copies.
+#[cfg(windows)]
+pub(crate) fn tex_residency_watching() -> bool {
+    texres::watching()
+}
+
+/// A readback of the sampled marks completed (`crate::sampled`).
+#[cfg(windows)]
+pub(crate) fn tex_residency_poke() {
+    texres::poke();
+}
+
+/// Whether title texture `this` is evicted to its tiny copy by texture
+/// residency: its tiny copy is made whatever the room.
+#[cfg(windows)]
+pub(crate) fn tex_residency_evicted(this: This) -> bool {
+    texres::evicted_tiny(this)
+}
+
+/// Whether texture residency runs in mode 2 (`VICTORY_TEX_RESIDENCY=2`).
+#[cfg(windows)]
+pub(crate) fn tex_residency_two() -> bool {
+    texres::two()
+}
+
+/// Whether texture residency runs in mode 3 (`VICTORY_TEX_RESIDENCY=3`).
+#[cfg(windows)]
+pub(crate) fn tex_residency_three() -> bool {
+    texres::three()
+}
+
+/// Texture residency mode 3: a texture pass of a view heap lets the
+/// textures made small for want of room grow.
+#[cfg(windows)]
+pub(crate) fn tex_residency_grow(memory: Option<[u64; 4]>, frame: u64) {
+    texres::grow_three(memory, frame);
+}
+
+/// Texture residency mode 3: frames between two readbacks of the sampled marks.
+#[cfg(windows)]
+pub(crate) fn tex_residency_marks_cadence(frame: u64) -> Option<u64> {
+    texres::marks_cadence(frame)
+}
+
+/// Texture residency mode 3: a marks readback was consumed.
+#[cfg(windows)]
+pub(crate) fn tex_residency_marks_read(copied: u64, frame: u64, marked: u64, fresh: u64, nanos: u64) {
+    texres::marks_read(copied, frame, marked, fresh, nanos);
+}
+
+/// Texture residency mode 2: urgent slots for the texture pass.
+#[cfg(windows)]
+pub(crate) fn tex_residency_urgent(heap_id: u64) -> Vec<u32> {
+    texres::urgent(heap_id)
+}
+
+/// Texture residency mode 2: urgent slots not found due; ask again.
+#[cfg(windows)]
+pub(crate) fn tex_residency_urgent_again(heap_id: u64, slots: Vec<u32>) {
+    texres::urgent_again(heap_id, slots);
+}
+
+/// Texture residency defrag (`VICTORY_TEX_DEFRAG=1`): no-op until pool reclaim map lands (B4).
+#[cfg(windows)]
+pub(crate) fn tex_defrag_on_present(
+    host: &crate::host::Host,
+    list: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList,
+    frame: u64,
+) -> bool {
+    texres::defrag_on_present(host, list, frame)
+}
+
+/// Fence value after a defrag list was submitted.
+#[cfg(windows)]
+pub(crate) fn tex_defrag_sent(fence: u64) {
+    texres::defrag_sent(fence);
+}
+
 /// The interfaces every device child also answers for.
 pub(crate) const PAGEABLE_IIDS: [Iid; 3] = [
     guid(
@@ -1804,6 +1894,11 @@ struct Hosted {
     /// stand-in or another texture, until [`grow_small`] lets it have the
     /// levels its views ask for.
     small: std::sync::atomic::AtomicU32,
+    /// With texture residency mode 2 (`VICTORY_TEX_RESIDENCY=2`): the frame
+    /// in which something other than the making of a slot last asked for the
+    /// host copy (a draw, a copy, a list; `crate::descriptor::describing`
+    /// says which is which); 0 never.
+    asked: std::sync::atomic::AtomicU64,
     /// `VICTORY_TEXTURE_QUALITY`: the level its host copies begin at at
     /// least for the run (0: whole), decided at its first copy
     /// ([`quality::cut`]). Not small: such a copy never waits to grow.
@@ -2227,6 +2322,104 @@ pub(crate) fn grow_small(most: u64) -> usize {
     SMALL.lock().unwrap_or_else(|e| e.into_inner()).extend(keep);
     grew
 }
+
+/// Texture residency mode 3: whether title texture `at` was made small for
+/// want of room and waits to grow; if so it is taken off that list (texture
+/// residency keeps it as evicted to its small copy instead).
+#[cfg(windows)]
+fn small_adopt(at: usize) -> bool {
+    let mut list = SMALL.lock().unwrap_or_else(|e| e.into_inner());
+    match list.iter().position(|&a| a == at) {
+        Some(pos) => {
+            list.remove(pos);
+            true
+        }
+        None => false,
+    }
+}
+
+/// The textures made small for want of room and waiting to grow, as a set.
+#[cfg(windows)]
+fn small_set() -> std::collections::HashSet<usize> {
+    SMALL.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect()
+}
+
+/// [`grow_small`], those of `rank` first, the highest rank first (texture
+/// residency mode 3: the frame a shader last sampled them), then the rest
+/// oldest first. How many grew, and their whole console layouts' bytes.
+#[cfg(windows)]
+fn grow_small_ranked(rank: Option<&std::collections::HashMap<usize, u64>>, most: u64) -> (usize, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut list = std::mem::take(&mut *SMALL.lock().unwrap_or_else(|e| e.into_inner()));
+    if list.is_empty() {
+        return (0, 0);
+    }
+    let mut keep = Vec::new();
+    let mut grew = 0;
+    let mut bytes = 0u64;
+    {
+        let Some(all) = textures_now() else {
+            SMALL.lock().unwrap_or_else(|e| e.into_inner()).extend(list);
+            return (0, 0);
+        };
+        if let Some(rank) = rank.filter(|r| !r.is_empty()) {
+            list.sort_by_key(|at| std::cmp::Reverse(rank.get(at).copied().unwrap_or(0)));
+        }
+        for at in list {
+            if !all.contains(&at) {
+                SMALL_COUNTS[2].fetch_add(1, Relaxed);
+                continue;
+            }
+            // SAFETY: in the table, under its lock: a texture leaves it
+            // before it is freed.
+            let r = unsafe { &*(at as *const Resource) };
+            if r.host.small.load(Relaxed) == 0 {
+                continue;
+            }
+            if bytes >= most {
+                keep.push(at);
+                continue;
+            }
+            let mut made = match r.host.made.try_lock() {
+                Ok(made) => made,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    keep.push(at);
+                    continue;
+                }
+            };
+            r.host.small.store(0, Relaxed);
+            SMALL_COUNTS[1].fetch_add(1, Relaxed);
+            let asked = r.host.wanted.load(Relaxed);
+            if made
+                .as_ref()
+                .is_some_and(|(host, _)| {
+                    host.base > quality::target(r, if asked == u32::MAX { 0 } else { base_level(&r.desc, asked) })
+                })
+            {
+                crate::texture::unstage(at as This);
+                r.host.grown.store(true, Relaxed);
+                if let Some(old) = made.take() {
+                    if crate::pagemap::on() {
+                        pagemap_host(r, false);
+                    }
+                    REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::host::moment(), old));
+                }
+                drop(made);
+                remade_due(r);
+            }
+            bytes += quality::whole_bytes(r).unwrap_or(0);
+            grew += 1;
+        }
+    }
+    SMALL.lock().unwrap_or_else(|e| e.into_inner()).extend(keep);
+    (grew, bytes)
+}
+
+/// Cardpool glue: Darner page-map host notify. Sandbar has no `pagemap` module —
+/// residency never enables alongside a page map (`texres` checks `pagemap::on()`).
+#[cfg(windows)]
+fn pagemap_host(_r: &Resource, _alive: bool) {}
 
 /// The slots of title texture `r`, whose host copy was taken out to be made
 /// again with other levels, are due at the next texture pass (as if its
@@ -2847,6 +3040,13 @@ fn hosted_with(
             SLOT_EVICT[4].fetch_add(u64::from(!crate::host::long_ago(evicted, FAST_BACK_MS, 0)), Relaxed);
             SLOT_EVICT[5].fetch_add(now.wrapping_sub(evicted) & 0xffff_ffff, Relaxed);
             r.host.slot_returned.store(now.max(1), Relaxed);
+        }
+    }
+    // Texture residency mode 2: asked for by a list, not by a slot's making.
+    if texres::two() && !crate::descriptor::describing() {
+        let frame = crate::frame::current();
+        if r.host.asked.load(Relaxed) != frame {
+            r.host.asked.store(frame, Relaxed);
         }
     }
     let now = crate::host::moment();
@@ -3491,6 +3691,12 @@ fn face_headroom_bytes() -> u64 {
 /// available backend caps this at 80 % to leave more room for other GPU work.
 #[cfg(windows)]
 pub(crate) fn room_line(budget: u64) -> u64 {
+    // Texture residency keeps the card at its target by evicting what no
+    // shader samples: the room it makes is room for the textures waiting
+    // (the face headroom is kept inside the target, as inside the line).
+    if texres::on() {
+        return texres::target(budget) + face_headroom_bytes();
+    }
     static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let percent = if *SET.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_ROOM_PERCENT").is_some()) {
         Some(room_percent())
@@ -3858,6 +4064,8 @@ pub(crate) fn let_go_idle() {
     use std::sync::atomic::Ordering::Relaxed;
     const IDLE_FRAMES: u64 = 4;
     let flush = FLUSH_ASKED.swap(0, Relaxed);
+    // (Its own thread, started once; nothing when off.)
+    texres::start();
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_SWEEP").is_none_or(|v| v != "0")) {
         return;
@@ -5965,6 +6173,7 @@ fn hand_out_resource(
             slot_returned: std::sync::atomic::AtomicU64::new(0),
             twin_tried: std::sync::atomic::AtomicBool::new(false),
             small: std::sync::atomic::AtomicU32::new(0),
+            asked: std::sync::atomic::AtomicU64::new(0),
             cut: std::sync::atomic::AtomicU32::new(0),
         },
     });

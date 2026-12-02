@@ -57,6 +57,9 @@ const SWEEP_EVERY: u64 = 30;
 /// of staying black for up to [`SWEEP_EVERY`] frames.
 const HELD_SWEEP_EVERY: u64 = 4;
 
+/// Faster cadence while texture residency watches evicted tiny copies.
+const RESIDENCY_SWEEP_EVERY: u64 = 2;
+
 const fn sweep_cadence(any_held: bool) -> u64 {
     if any_held { HELD_SWEEP_EVERY } else { SWEEP_EVERY }
 }
@@ -222,7 +225,16 @@ pub(crate) fn on_present(host: &crate::host::Host, list: &ID3D12GraphicsCommandL
         consume_readback(m, copy_frame);
         m.pending_fence.store(0, Release);
     }
-    let cadence = sweep_cadence(crate::descriptor::host::any_held_textures());
+    // (Texture residency watching textures evicted to their tiny copies:
+    // the quick cadence, so that one read again is back within frames.)
+    // (Mode 3: adaptive, `crate::resource::tex_residency_marks_cadence`.)
+    let cadence = if let Some(every) = crate::resource::tex_residency_marks_cadence(frame) {
+        if crate::descriptor::host::any_held_textures() { every.min(HELD_SWEEP_EVERY) } else { every }
+    } else if crate::resource::tex_residency_two() && crate::resource::tex_residency_watching() {
+        RESIDENCY_SWEEP_EVERY
+    } else {
+        sweep_cadence(crate::descriptor::host::any_held_textures() || crate::resource::tex_residency_watching())
+    };
     let last = m.last_copy_frame.load(Relaxed);
     if frame < last.saturating_add(cadence) {
         return false;
@@ -260,6 +272,7 @@ pub(crate) fn sent(fence: u64, frame: u64) {
 /// Scans the cached system-RAM readback buffer, records `frame` for every
 /// marked slot, and queues any evicted slots into [`PENDING_AGAIN`].
 fn consume_readback(m: &Marks, frame: u64) {
+    let began = std::time::Instant::now();
     let watched = EVICTED_ANY.load(Relaxed);
     let mut again = Vec::new();
     // SAFETY: `readback_ptr` points to `SAMPLED_MARKS` dwords in cached RAM,
@@ -291,6 +304,12 @@ fn consume_readback(m: &Marks, frame: u64) {
             PENDING_AGAIN_ANY.store(true, Relaxed);
         }
     }
+    // Texture residency mode 3 + poke after every marks consume.
+    if crate::resource::tex_residency_three() {
+        let fresh = m.history.fresh.load(Relaxed);
+        crate::resource::tex_residency_marks_read(frame, crate::frame::current(), marked, fresh, began.elapsed().as_nanos() as u64);
+    }
+    crate::resource::tex_residency_poke();
     let now = crate::host::now_ms();
     if now >= LAST_LOG_MS.load(Relaxed) + 5000 {
         LAST_LOG_MS.store(now, Relaxed);
@@ -319,17 +338,21 @@ fn consume_readback(m: &Marks, frame: u64) {
 /// a slot was not marked. Recording a new copy leaves the previous window valid.
 struct ReadbackHistory {
     completed: AtomicU64,
+    /// Slots marked in the latest consume that were not marked in the previous one.
+    fresh: AtomicU64,
     seen: Box<[AtomicU32]>,
 }
 
 impl ReadbackHistory {
     fn new(slots: usize) -> Self {
-        Self { completed: AtomicU64::new(0), seen: (0..slots).map(|_| AtomicU32::new(0)).collect() }
+        Self { completed: AtomicU64::new(0), fresh: AtomicU64::new(0), seen: (0..slots).map(|_| AtomicU32::new(0)).collect() }
     }
 
     fn consume(&self, frame: u64, words: &[u32], mut on_mark: impl FnMut(u32)) -> u64 {
         let stamp = (frame as u32).max(1);
+        let prev = self.completed.load(Acquire);
         let mut marked = 0;
+        let mut fresh = 0;
         for (w, &word) in words.iter().enumerate() {
             if word == 0 {
                 continue;
@@ -338,13 +361,34 @@ impl ReadbackHistory {
             marked += u64::from(bits.count_ones());
             while bits != 0 {
                 let slot = w * 32 + bits.trailing_zeros() as usize;
-                self.seen[slot].store(stamp, Relaxed);
+                let old = self.seen[slot].swap(stamp, Relaxed);
+                if prev == 0 || old == 0 || !seen_since(old, prev) {
+                    fresh += 1;
+                }
                 on_mark(slot as u32);
                 bits &= bits - 1;
             }
         }
+        self.fresh.store(fresh, Relaxed);
         self.completed.store(frame, Release);
         marked
+    }
+
+    /// Frame of last completed readback that had slot `index` marked.
+    fn last_marked(&self, index: u32, from: u64) -> Option<Option<u64>> {
+        let completed = self.completed.load(Acquire);
+        if completed == 0 || completed < from {
+            return None;
+        }
+        let stamp = self.seen.get(index as usize)?.load(Relaxed);
+        if stamp == 0 {
+            return Some(None);
+        }
+        let age = (completed as u32).max(1).wrapping_sub(stamp);
+        if (age as i32) < 0 {
+            return None;
+        }
+        Some(Some(completed.saturating_sub(u64::from(age))))
     }
 
     fn marked_since(&self, index: u32, cutoff: impl FnOnce(u64) -> u64) -> Option<bool> {
@@ -366,6 +410,11 @@ impl ReadbackHistory {
 /// Whether a shader marked slot `index` in frame `cutoff` or later.
 pub(crate) fn sampled_since(index: u32, cutoff: u64) -> Option<bool> {
     MARKS.get()?.as_ref()?.history.marked_since(index, |_| cutoff)
+}
+
+/// For texture residency: last completed readback frame that marked `index`.
+pub(crate) fn last_marked(index: u32, from: u64) -> Option<Option<u64>> {
+    MARKS.get()?.as_ref()?.history.last_marked(index, from)
 }
 
 /// Whether the slot was marked in the latest completed sample's lookback

@@ -285,6 +285,9 @@ pub(crate) struct HostHeap {
     /// one of them stood in the queue of textures picked by index, ahead
     /// of or behind the ones shaders do pick by index.
     tabled: Vec<std::sync::atomic::AtomicU32>,
+    /// Texture residency mode 2: last table *read* stamp apart from span
+    /// ([`HostHeap::table_read_stamp`]); empty when residency mode 2 is off.
+    table_read: Vec<std::sync::atomic::AtomicU32>,
     /// The title memory each placed texture view of this heap describes,
     /// by slot and by address ([`Spans`]): which slots a newer view of
     /// other memory there makes stale, and which to look at again when the
@@ -438,6 +441,7 @@ pub(crate) static NEW_LATER: std::sync::atomic::AtomicU64 = std::sync::atomic::A
 /// one begun before that may still run (`crate::pool::begun_before`). The
 /// host texture is made here if it is not yet, as [`make`] would.
 fn begun_before(view: &View) -> Option<u64> {
+    let _describing = crate::descriptor::Describing::enter();
     // (Resolved first: the texture made here, a moment ago, is the case.)
     let shader = match view {
         View::Placed(false, resource, _) if resource[0] != 1 => placed_texture(view)?,
@@ -2301,12 +2305,17 @@ impl Due {
     /// [`Due::order`], and beside it what [`TextureQueue::checked`] said of
     /// each when they were taken.
     fn ordered(self, max: usize) -> (Vec<(u32, u64)>, Vec<Option<Checked>>) {
-        self.ordered_with(max, |index| crate::sampled::sampled_lately(index, 60) == Some(true))
+        let rechecks = if crate::resource::tex_residency_two() { recheck_share(max) } else { 0 };
+        self.ordered_with(max, rechecks, |index| crate::sampled::sampled_lately(index, 60) == Some(true))
     }
 
+    /// `rechecks`: of the rechecks due ([`FLAG_CHECKED`]), at most that many,
+    /// the longest due first, go before everything else (texture residency
+    /// mode 2, [`recheck_share`]); 0: none apart.
     fn ordered_with(
         self,
         max: usize,
+        rechecks: usize,
         mut hot_slot: impl FnMut(u32) -> bool,
     ) -> (Vec<(u32, u64)>, Vec<Option<Checked>>) {
         if max == 0 {
@@ -2316,6 +2325,24 @@ impl Due {
         let cap = (again.len() + fresh.len()).min(max);
         let mut order: Vec<(u32, u64)> = Vec::with_capacity(cap);
         let mut known: Vec<Option<Checked>> = Vec::with_capacity(cap);
+
+        // A share for the rechecks: with the marks on, the slots shaders
+        // sampled lately fill every pass to its time, and the rechecks waited
+        // behind them (texture residency mode 2).
+        let rechecks = rechecks.min(max);
+        if rechecks > 0 && again.iter().any(|e| e.2 != NO_CHECKED) {
+            let (mut checks, rest): (Vec<_>, Vec<_>) = again.into_iter().partition(|e| e.2 != NO_CHECKED);
+            again = rest;
+            if checks.len() > rechecks {
+                checks.select_nth_unstable_by_key(rechecks, |e| e.1);
+                again.extend(checks.drain(rechecks..));
+            }
+            checks.sort_unstable_by_key(|e| e.1);
+            for &(index, write, checked_pos) in &checks {
+                order.push((index, write));
+                known.push(Some(checked[checked_pos as usize]));
+            }
+        }
 
         // Missing or un-uploaded textures that shaders sampled recently go
         // first so speculative fingerprint rechecks (`FLAG_CHECKED`) never
@@ -2338,9 +2365,10 @@ impl Due {
             }
         });
         if !hot.is_empty() {
-            if hot.len() > max {
-                hot.select_nth_unstable_by_key(max, |e| std::cmp::Reverse(e.1));
-                hot.truncate(max);
+            let room = max - order.len();
+            if hot.len() > room {
+                hot.select_nth_unstable_by_key(room, |e| std::cmp::Reverse(e.1));
+                hot.truncate(room);
             }
             hot.sort_unstable_by_key(|e| std::cmp::Reverse(e.1));
             order.extend(hot);
@@ -3569,6 +3597,9 @@ impl HostHeap {
                 .collect(),
             due_hints: [const { std::sync::atomic::AtomicUsize::new(0) }; 3],
             tabled: (0..if sampler { 0 } else { count })
+                .map(|_| std::sync::atomic::AtomicU32::new(0))
+                .collect(),
+            table_read: (0..if sampler || !crate::resource::tex_residency_two() { 0 } else { count })
                 .map(|_| std::sync::atomic::AtomicU32::new(0))
                 .collect(),
             placed: {
@@ -4977,6 +5008,61 @@ impl HostHeap {
     /// ([`seen_since`]): a texture a draw reads through a table every frame
     /// never asks for its host copy again, so its last use says nothing of
     /// that.
+
+    /// For texture residency (`crate::resource`'s `texres`): every slot showing
+    /// one of the host textures `raws`.
+    pub(crate) fn slots_stamped(&self, raws: &std::collections::HashSet<usize>) -> Vec<(u32, usize, bool, u32, u32)> {
+        self.kept
+            .iter()
+            .enumerate()
+            .filter_map(|(i, slot)| {
+                let i = i as u32;
+                let raw = {
+                    let r = slot.lock().unwrap_or_else(|e| e.into_inner());
+                    windows::core::Interface::as_raw(r.as_ref()?) as usize
+                };
+                if !raws.contains(&raw) {
+                    return None;
+                }
+                let title = i < self.count && !self.sampler;
+                Some((i, raw, title, self.tabled_stamp(i) & !TABLED_READ, self.table_read_stamp(i)))
+            })
+            .collect()
+    }
+
+    /// For texture residency: what slot `index` shows now and its table stamps.
+    pub(crate) fn slot_stamped(&self, index: u32) -> (Option<usize>, u32, u32) {
+        (self.raw_in(index), self.tabled_stamp(index) & !TABLED_READ, self.table_read_stamp(index))
+    }
+
+    /// [`HostHeap::table_read`] of title slot `index` (0: never, or not kept).
+    pub(crate) fn table_read_stamp(&self, index: u32) -> u32 {
+        self.table_read
+            .get(index as usize)
+            .map_or(0, |s| s.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// For texture residency: hurry a texture pass before the next draw.
+    pub(crate) fn hurry_residency(&self) {
+        self.hurry.pending.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Texture residency mode 3: title slots due in this very pass.
+    pub(crate) fn texture_slots_due_now(&self, slots: &[u32], frame: u64) -> Vec<(u32, u64)> {
+        if self.sampler || slots.is_empty() {
+            return Vec::new();
+        }
+        let mut textures = self.queue(super::queue_site::MADE_DUE);
+        slots
+            .iter()
+            .filter(|&&index| index < self.count)
+            .map(|&index| {
+                textures.changed(index, frame, frame);
+                (index, textures.writes)
+            })
+            .collect()
+    }
+
     pub(crate) fn slots_showing(
         &self,
         raws: &std::collections::HashSet<usize>,
@@ -5203,6 +5289,12 @@ impl HostHeap {
                 stamp.store(now, Relaxed);
             }
             return;
+        }
+        // Texture residency mode 2: the read, kept apart ([`HostHeap::table_read`]).
+        if let Some(read_at) = self.table_read.get(index as usize)
+            && read_at.load(Relaxed) != now
+        {
+            read_at.store(now, Relaxed);
         }
         // Once per slot and frame: tables are read by every draw.
         if old != now | TABLED_READ {
@@ -7679,6 +7771,9 @@ fn make_twinned(
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
     twin: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
 ) -> Option<Kept> {
+    // (A host copy asked for here is a slot made, not a use of it:
+    // texture residency mode 2, `crate::descriptor::describing`.)
+    let _describing = crate::descriptor::Describing::enter();
     let host = host()?;
     let device = &host.device;
     match view {
@@ -8202,6 +8297,11 @@ fn meanwhile(keep: u8, kin: Option<Kin>, new_texture: bool) -> Meanwhile {
 /// Whether a hurry pass runs now ([`HostHeap::hurry_pass`]): slots are
 /// `pending`, the frame's own pass ran (`main_ran`; if not, it takes them
 /// first), and fewer than `most` hurry passes ran this frame.
+/// Texture residency mode 2: the rechecks served first in a pass of `max` slots.
+fn recheck_share(max: usize) -> usize {
+    (max / 16).clamp(1, 256)
+}
+
 fn hurry_due(pending: u64, main_ran: bool, passes: u32, most: u32) -> bool {
     pending > 0 && main_ran && passes < most
 }
@@ -8306,7 +8406,7 @@ impl HostHeap {
     /// texture (or the neutral one) for draws that read the new one.
     pub(crate) fn hurry_pass(&self, frame: u64) -> Option<std::sync::MutexGuard<'_, ()>> {
         use std::sync::atomic::Ordering::Relaxed;
-        if !hurry_on() || self.hurry.pending.load(Relaxed) == 0 {
+        if !(hurry_on() || crate::resource::tex_residency_on()) || self.hurry.pending.load(Relaxed) == 0 {
             return None;
         }
         if self.hurry.frame.swap(frame, Relaxed) != frame {
@@ -8337,7 +8437,8 @@ impl HostHeap {
     /// The guard the frame's own texture pass holds while it runs, with
     /// `VICTORY_KEEP_SHOWN=3` (no hurry pass runs beside it); else none.
     pub(crate) fn texture_pass_guard(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
-        hurry_on().then(|| self.hurry.pass.lock().unwrap_or_else(|e| e.into_inner()))
+        (hurry_on() || crate::resource::tex_residency_on())
+            .then(|| self.hurry.pass.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
@@ -11408,7 +11509,7 @@ void main() {
 
         let mut due = Due::default();
         let _ = q.collect_due_and_census_with(10, &mut due, |_| false);
-        let (order, known) = due.ordered_with(3, |slot| slot == 11 || slot == 12);
+        let (order, known) = due.ordered_with(3, 0, |slot| slot == 11 || slot == 12);
         let slots: Vec<u32> = order.iter().map(|&(s, _)| s).collect();
         // Hot missing/un-uploaded (12 newest, then 11) come before checked recheck (10).
         assert_eq!(slots, vec![12, 11, 10]);

@@ -1185,6 +1185,8 @@ const SMALL_PER_PASS: u32 = 512;
 /// Bytes (whole console layouts) of textures made small that a pass with room
 /// lets grow to their levels at most (`crate::resource::grow_small`).
 const GROW_PER_PASS: u64 = 64 << 20;
+/// With texture residency on: grow more small copies a pass.
+const GROW_PER_PASS_RESIDENCY: u64 = 256 << 20;
 /// Free bytes of the texture pool kept when copies made small grow there with
 /// the card short of room (`grow_small`).
 const GROW_KEEP_FREE: u64 = 512 << 20;
@@ -4316,7 +4318,15 @@ impl State {
         before(0, || {
             // Room again: the slots held back while the card was full are
             // due now (`full_card_pass`).
-            if room {
+            if crate::resource::tex_residency_three() {
+                crate::resource::tex_residency_grow(memory, frame);
+                if room {
+                    host.texture_slots_room(frame);
+                }
+            } else if room && crate::resource::tex_residency_on() {
+                crate::resource::grow_small(GROW_PER_PASS_RESIDENCY);
+                host.texture_slots_room(frame);
+            } else if room {
                 host.texture_slots_room(frame);
                 // And the textures made small for want of room get their
                 // levels, a part each pass (their copies are made at the
@@ -4368,6 +4378,49 @@ impl State {
                     }
                 }
             });
+        }
+        // Texture residency mode 2: slots of textures back from tiny copies go first.
+        let mut urgent: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        if crate::resource::tex_residency_two() && sync.is_none() {
+            let wanted = crate::resource::tex_residency_urgent(host.id());
+            if !wanted.is_empty() {
+                let wanted_set: std::collections::HashSet<u32> = wanted.iter().copied().collect();
+                let (mut first, mut first_known) = (Vec::new(), Vec::new());
+                let (mut rest, mut rest_known) = (Vec::with_capacity(due.len()), Vec::with_capacity(due.len()));
+                for (slot, knew) in due.drain(..).zip(known.drain(..)) {
+                    if wanted_set.contains(&slot.0) && urgent.insert(slot.0) {
+                        first.push(slot);
+                        first_known.push(knew);
+                    } else {
+                        rest.push(slot);
+                        rest_known.push(knew);
+                    }
+                }
+                first.extend(rest);
+                first_known.extend(rest_known);
+                (due, known) = (first, first_known);
+                let missed: Vec<u32> = wanted.into_iter().filter(|index| !urgent.contains(index)).collect();
+                if !missed.is_empty() && crate::resource::tex_residency_three() {
+                    let now = host.texture_slots_due_now(&missed, frame);
+                    if !now.is_empty() {
+                        let n = now.len();
+                        for &(index, _) in &now {
+                            urgent.insert(index);
+                        }
+                        let mut first: Vec<(u32, u64)> = now;
+                        first.append(&mut due);
+                        let mut first_known: Vec<_> = (0..n).map(|_| None).collect();
+                        first_known.append(&mut known);
+                        (due, known) = (first, first_known);
+                    }
+                    let still: Vec<u32> = missed.into_iter().filter(|index| !urgent.contains(index)).collect();
+                    if !still.is_empty() {
+                        crate::resource::tex_residency_urgent_again(host.id(), still);
+                    }
+                } else if !missed.is_empty() {
+                    crate::resource::tex_residency_urgent_again(host.id(), missed);
+                }
+            }
         }
         HEAP_TEXTURES_WAITING.store(census[0], Ordering::Relaxed);
         for (count, now) in HEAP_TEXTURES_QUEUE.iter().zip(census) {
@@ -4707,7 +4760,21 @@ impl State {
                     // its slot shows it, blurred, not the neutral texture or
                     // the texture it showed before; it grows when there is
                     // room (`resource::grow_small`).
-                    let small = !first_upload
+                    // A texture evicted to its tiny copy by texture residency:
+                    // that copy is made whatever the room (it is tiny).
+                    let is_urgent = urgent.contains(&index);
+                    let tiny = !first_upload
+                        && (is_urgent || crate::resource::tex_residency_watching()
+                        && match &held {
+                            Some(View::Shader(object, _)) => crate::resource::tex_residency_evicted(*object as This),
+                            Some(View::Placed(false, resource, desc)) if resource[0] != 1 => rest(1, || {
+                                let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+                                crate::resource::texture_at(address, &resource)
+                                    .is_some_and(crate::resource::tex_residency_evicted)
+                            }),
+                            _ => false,
+                        });
+                    let small = !first_upload && !tiny
                         && if small_made >= SMALL_PER_PASS {
                             crate::resource::SMALL_WHY[7].fetch_add(1, Ordering::Relaxed);
                             false
@@ -4740,6 +4807,8 @@ impl State {
                         };
                     if small {
                         small_made += 1;
+                    } else if tiny {
+                        // Tiny residency copy: admit without counting as small_made.
                     } else if !first_upload {
                         refused += 1;
                         outcome(slot_outcome::HELD);

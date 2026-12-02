@@ -382,7 +382,6 @@ pub(super) fn made(bytes: u64, from_views: bool) {
 
 /// A cut copy kept alive under another texture object (a move): counted
 /// alive again, not as made.
-#[allow(dead_code)] // Wave B texres demote call site
 pub(super) fn alive(bytes: u64) {
     COUNTS[0].fetch_add(1, Relaxed);
     COUNTS[1].fetch_add(bytes, Relaxed);

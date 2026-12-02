@@ -186,6 +186,7 @@ pub mod pipeline;
 mod picked;
 #[cfg(windows)]
 mod pool;
+mod pagemap;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod popwatch;
 #[cfg(windows)]
