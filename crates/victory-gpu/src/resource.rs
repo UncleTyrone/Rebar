@@ -17,6 +17,11 @@ use crate::object::{
     guid,
 };
 
+/// `VICTORY_TEXTURE_QUALITY=high|medium`: large textures' host copies made
+/// without their top level(s) for the run.
+#[cfg(windows)]
+pub(crate) mod quality;
+
 /// The interfaces every device child also answers for.
 pub(crate) const PAGEABLE_IIDS: [Iid; 3] = [
     guid(
@@ -1794,6 +1799,23 @@ struct Hosted {
     /// stand-in or another texture, until [`grow_small`] lets it have the
     /// levels its views ask for.
     small: std::sync::atomic::AtomicU32,
+    /// `VICTORY_TEXTURE_QUALITY`: the level its host copies begin at at
+    /// least for the run (0: whole), decided at its first copy
+    /// ([`quality::cut`]). Not small: such a copy never waits to grow.
+    cut: std::sync::atomic::AtomicU32,
+}
+
+/// [`parkable`]'s test of a texture by its description: one the title
+/// fills, of one sample, with no clear value, of a layout the upload reads
+/// (no XOR mode), and no levels on demand (`tiles`: reserved textures on the
+/// card). The texture pool takes such a one (`host_texture_as`).
+#[cfg(windows)]
+fn parkable(desc: &ResourceDesc, clear: bool, tiles: bool) -> bool {
+    fills(desc)
+        && desc.sample_count <= 1
+        && !clear
+        && !tiles
+        && texture_layout(desc).is_some_and(|t| !t.planes[0].layout.desc.swizzle.xor())
 }
 
 /// Whether a texture the title places in memory is read, kept and uploaded
@@ -5866,6 +5888,7 @@ fn hand_out_resource(
             slot_returned: std::sync::atomic::AtomicU64::new(0),
             twin_tried: std::sync::atomic::AtomicBool::new(false),
             small: std::sync::atomic::AtomicU32::new(0),
+            cut: std::sync::atomic::AtomicU32::new(0),
         },
     });
     // The host copy waits for the texture's first use ([`Hosted`]).
@@ -7198,7 +7221,7 @@ mod tests {
         }
     }
 
-    fn texture(width: u64, height: u32, format: u32, mips: u16) -> ResourceDesc {
+    pub(super) fn texture(width: u64, height: u32, format: u32, mips: u16) -> ResourceDesc {
         ResourceDesc {
             dimension: 3,
             width,
