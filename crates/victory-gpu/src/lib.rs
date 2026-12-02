@@ -30,6 +30,8 @@ mod mirror;
 mod capture;
 mod spin;
 #[cfg(windows)]
+mod cardledger;
+#[cfg(windows)]
 mod cardmeter;
 #[cfg(windows)]
 pub mod cardpool;

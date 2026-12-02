@@ -2407,6 +2407,11 @@ pub(crate) struct HostList {
     /// Physical-page ownership tracker for aliased transient RTs (`crate::alias_rt`),
     /// so aliasing barriers are emitted only on cross-resource write handoffs.
     alias_tracker: Mutex<crate::alias_rt::ListAliasTracker>,
+    /// Mode 2 (`crate::alias_rt::strict`): aliased textures whose
+    /// activation waits until after a batch of barriers
+    /// ([`HostList::flush_activations`]), each with whether the write it
+    /// follows sets every texel.
+    activations: Mutex<Vec<(std::sync::Arc<crate::resource::HostTexture>, bool)>>,
     /// Set once `deferred.prelude_uploads` is non-empty so `prelude_uploads`
     /// skips locking `deferred` on lists with none.
     has_prelude_uploads: std::sync::atomic::AtomicBool,
@@ -2711,7 +2716,11 @@ struct PreludePlan {
     barriers: Vec<D3D12_RESOURCE_BARRIER>,
     uploads: Vec<(crate::texture::PreludeUpload, bool)>,
     detiles: Vec<std::sync::Arc<crate::texture::Staging>>,
-    _aliased: Vec<std::sync::Arc<crate::resource::HostTexture>>,
+    _aliased: Vec<(std::sync::Arc<crate::resource::HostTexture>, bool)>,
+    /// Mode 2: prelude activations (texture, list-start state, whole init).
+    activations: Vec<(std::sync::Arc<crate::resource::HostTexture>, u32, bool)>,
+    /// Depth textures activated before prelude twin copies into them.
+    ahead_activations: Vec<std::sync::Arc<crate::resource::HostTexture>>,
     submission: u64,
     /// The submission's constant fills made by the card ([`card_fills`]):
     /// in the first list's prelude only, which runs in front of them all.
@@ -8225,7 +8234,11 @@ impl Host {
                 shared_scratch: Mutex::new(Scratch::shared()),
                 states: Mutex::default(),
                 twins: Mutex::default(),
-                alias_tracker: Mutex::default(),
+                alias_tracker: Mutex::new(
+                    crate::alias_rt::ListAliasTracker::new(crate::alias_rt::strict())
+                        .with_reads(crate::alias_rt::strict() || crate::alias_rt::check() != 0),
+                ),
+                activations: Mutex::default(),
                 has_prelude_uploads: std::sync::atomic::AtomicBool::new(false),
                 has_twins: std::sync::atomic::AtomicBool::new(false),
                 prelude,
@@ -11602,6 +11615,7 @@ impl HostList {
         if crate::query::enabled() {
             self.queries.lock().unwrap_or_else(|e| e.into_inner()).close(&self.list);
         }
+        self.flush_activations();
         self.twins_to_depth(false);
         self.textures_back();
         let scratch = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -11839,6 +11853,7 @@ impl HostList {
         self.states.lock().unwrap_or_else(|e| e.into_inner()).trim();
         self.twins.lock().unwrap_or_else(|e| e.into_inner()).trim();
         self.alias_tracker.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.activations.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.has_prelude_uploads.store(false, Ordering::Relaxed);
         self.has_twins.store(false, Ordering::Relaxed);
         self.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -12062,17 +12077,101 @@ impl HostList {
         // pages previously touched by a different aliased resource in this list.
         if let Some(copy) = aliased
             && let Some(ref fp) = copy.aliased_rt
-            && self
-                .alias_tracker
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .record_touch(copy.serial, &copy, fp, wanted)
+            && !crate::alias_rt::is_restoring()
         {
-            let barrier = crate::alias_rt::aliasing_barrier(texture);
-            // SAFETY: open command list and live aliased reserved texture.
-            unsafe { self.list.ResourceBarrier(&[barrier]) };
+            let mut tracker = self.alias_tracker.lock().unwrap_or_else(|e| e.into_inner());
+            let touch = tracker.record_use_site(
+                copy.serial,
+                &copy,
+                fp,
+                wanted,
+                crate::alias_rt::use_via(wanted),
+                crate::alias_rt::current_init(),
+                crate::alias_rt::current_site(),
+            );
+            drop(tracker);
+            if let Some(conflict) = touch.conflict {
+                crate::alias_rt::read_conflict(conflict);
+            }
+            if touch.activate {
+                if crate::alias_rt::strict() {
+                    self.activations
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((copy.clone(), touch.init || touch.kept));
+                } else {
+                    let barrier = crate::alias_rt::aliasing_barrier(texture);
+                    // SAFETY: open command list and live aliased reserved texture.
+                    unsafe { self.list.ResourceBarrier(&[barrier]) };
+                }
+            }
         }
         out
+    }
+
+    /// Whether the layer may read title texture `resource` here, at a place
+    /// where the title does not read it: yes unless it is aliased (mode 2) and
+    /// this list cannot show that it still holds its tiles.
+    pub(crate) fn layer_may_read(&self, resource: crate::object::This, site: crate::alias_rt::Site) -> bool {
+        if !crate::alias_rt::strict() {
+            return true;
+        }
+        let Some(copy) = crate::resource::host_copy(resource) else { return true };
+        let Some(fp) = &copy.aliased_rt else { return true };
+        let held = self.alias_tracker.lock().unwrap_or_else(|e| e.into_inner()).held_by(copy.serial, fp);
+        if !held {
+            crate::alias_rt::held(site);
+        }
+        held
+    }
+
+    /// Mode 2: a use of aliased host texture `copy` that `settle` records now.
+    fn alias_use_now(&self, copy: &std::sync::Arc<crate::resource::HostTexture>, wanted: u32) {
+        let Some(fp) = &copy.aliased_rt else { return };
+        if !crate::alias_rt::strict() {
+            return;
+        }
+        let touch = self.alias_tracker.lock().unwrap_or_else(|e| e.into_inner()).record_use_site(
+            copy.serial,
+            copy,
+            fp,
+            wanted,
+            crate::alias_rt::Via::Other,
+            false,
+            crate::alias_rt::Site::Twin,
+        );
+        if let Some(conflict) = touch.conflict {
+            crate::alias_rt::read_conflict(conflict);
+        }
+        if touch.activate {
+            // SAFETY: an open direct list; the list's states hold the texture.
+            unsafe { crate::alias_rt::record_activation(&self.list, &copy.texture, copy.flags(), wanted, false, false) };
+        }
+    }
+
+    /// Mode 2 (`crate::alias_rt::strict`): records pending aliased activations.
+    pub(crate) fn flush_activations(&self) {
+        let pending = {
+            let mut pending = self.activations.lock().unwrap_or_else(|e| e.into_inner());
+            if pending.is_empty() {
+                return;
+            }
+            std::mem::take(&mut *pending)
+        };
+        let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
+        let now: Vec<u32> = pending
+            .iter()
+            .map(|(copy, _)| {
+                states
+                    .get(&(std::sync::Arc::as_ptr(copy) as usize))
+                    .map_or_else(|| copy.state.load(Ordering::Relaxed), |s| s.1)
+            })
+            .collect();
+        drop(states);
+        for ((copy, init), state) in pending.iter().zip(now) {
+            // SAFETY: an open direct list; the list's states hold the texture.
+            unsafe { crate::alias_rt::record_activation(&self.list, &copy.texture, copy.flags(), state, false, *init) };
+        }
     }
 
     /// Moves host texture `copy` to `wanted` (a host state) in this list,
@@ -12203,6 +12302,7 @@ impl HostList {
         const PIXEL_SHADER_RESOURCE: u32 = 0x80;
         let Some(plane) = &twin.plane else { return };
         self.settle(depth, DEPTH_WRITE);
+        self.alias_use_now(depth, DEPTH_WRITE);
         self.settle(plane, PIXEL_SHADER_RESOURCE);
         record_plane_pass(&self.list, &depth.texture, &plane.texture, &twin.plane_views);
         self.settle(plane, UNORDERED_ACCESS);
@@ -12227,6 +12327,7 @@ impl HostList {
         };
         self.settle(from, COPY_SOURCE);
         self.settle(to, COPY_DEST);
+        self.alias_use_now(depth, if colour { COPY_SOURCE } else { COPY_DEST });
         record_twin_copy(&self.list, &depth.texture, twin, colour);
         self.settle(&twin.colour, UNORDERED_ACCESS);
     }
@@ -12234,11 +12335,15 @@ impl HostList {
     /// Publishes dirty twins to their depth textures for same-list or later reads.
     /// Closing a list also covers readers that index descriptors dynamically.
     fn twins_to_depth(&self, depth_planes_only: bool) {
+        self.twins_to_depth_where(|u| !depth_planes_only || u.twin.plane.is_some());
+    }
+
+    fn twins_to_depth_where(&self, which: impl Fn(&TwinUse) -> bool) {
         const SHADER_RESOURCE: u32 = 0x40 | 0x80;
         let mut twins = self.twins.lock().unwrap_or_else(|e| e.into_inner());
         let written: Vec<_> = twins
             .values_mut()
-            .filter(|u| (!depth_planes_only || u.twin.plane.is_some()) && (u.behind[0] == Some(true) || u.late))
+            .filter(|u| which(u) && (u.behind[0] == Some(true) || u.late))
             .map(|u| {
                 // Not copied again if the list copied since the last write
                 // and only the depth plane's pass is left.
@@ -12294,6 +12399,22 @@ impl HostList {
             if !target.fresh() || !target.can_land() {
                 continue;
             }
+            if let Some(fp) = &target.copy.aliased_rt {
+                let other = self
+                    .alias_tracker
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .written_by_other(target.copy.serial, fp);
+                if let Some(other) = other {
+                    if crate::alias_rt::check() != 0 {
+                        crate::alias_rt::warn_conflict("a read-back at the list's close", target.copy.serial, other);
+                    }
+                    if crate::alias_rt::strict() {
+                        crate::alias_rt::late_read_skipped();
+                        continue;
+                    }
+                }
+            }
             self.settle(&target.copy, COPY_SOURCE);
             if let Some(back) = crate::texback::record(&self.list, target) {
                 self.deferred().texture_backs.push(back);
@@ -12308,21 +12429,24 @@ impl HostList {
             return false;
         }
         let mut depth_planes = false;
+        let mut aliased = false;
         {
             let mut twins = self.twins.lock().unwrap_or_else(|e| e.into_inner());
             for u in twins.values_mut().filter(|u| u.writing) {
                 u.writing = false;
                 u.behind[0] = Some(true);
                 depth_planes |= u.twin.plane.is_some();
+                aliased |= u.depth.aliased_rt.is_some();
                 self.changed_something();
             }
         }
-        if depth_planes {
+        let aliased = aliased && crate::alias_rt::strict();
+        if depth_planes || aliased {
             self.flush_indirect();
             if let Some((run, _)) = self.indirect_run().as_mut() {
                 run.settled = false;
             }
-            self.twins_to_depth(true);
+            self.twins_to_depth_where(|u| u.twin.plane.is_some() || (aliased && u.depth.aliased_rt.is_some()));
         }
         depth_planes
     }
@@ -12363,19 +12487,6 @@ impl HostList {
         let detiles = self.deferred().detiles.clone();
         let states = self.states.lock().unwrap_or_else(|e| e.into_inner());
         let twins = self.twins.lock().unwrap_or_else(|e| e.into_inner());
-        let aliased_prelude = {
-            let tracker = self.alias_tracker.lock().unwrap_or_else(|e| e.into_inner());
-            crate::alias_rt::resolve_prelude(&tracker)
-        };
-        if twins.is_empty()
-            && uploads.is_empty()
-            && states.is_empty()
-            && detiles.is_empty()
-            && aliased_prelude.is_empty()
-            && card_fills.is_empty()
-        {
-            return None;
-        }
         // The copies (depth texture, twin, whether into the twin); the
         // sides are then as this list leaves them.
         let mut syncs = Vec::new();
@@ -12392,7 +12503,45 @@ impl HostList {
             let left = u32::from(left[0]) | (u32::from(left[1]) << 1);
             u.twin.behind.store(left, Ordering::Relaxed);
         }
+        let twins_empty = twins.is_empty();
         drop(twins);
+        let ahead: Vec<usize> = if crate::alias_rt::strict() {
+            (0..syncs.len()).filter(|&i| syncs[i].0.aliased_rt.is_some()).collect()
+        } else {
+            Vec::new()
+        };
+        let (aliased_prelude, ahead_activate) = {
+            let uses: Vec<crate::alias_rt::PreludeUse<'_>> = ahead
+                .iter()
+                .filter_map(|&i| {
+                    let (depth, _, colour) = &syncs[i];
+                    Some(crate::alias_rt::PreludeUse {
+                        serial: depth.serial,
+                        footprint: depth.aliased_rt.as_ref()?,
+                        write: !*colour,
+                    })
+                })
+                .collect();
+            let tracker = self.alias_tracker.lock().unwrap_or_else(|e| e.into_inner());
+            crate::alias_rt::resolve_prelude_after(&tracker, &uses)
+        };
+        let mut ahead_activations: Vec<std::sync::Arc<crate::resource::HostTexture>> = Vec::new();
+        for (k, &i) in ahead.iter().enumerate() {
+            if ahead_activate.get(k).copied().unwrap_or(false)
+                && !ahead_activations.iter().any(|d| std::sync::Arc::ptr_eq(d, &syncs[i].0))
+            {
+                ahead_activations.push(syncs[i].0.clone());
+            }
+        }
+        if twins_empty
+            && uploads.is_empty()
+            && states.is_empty()
+            && detiles.is_empty()
+            && aliased_prelude.is_empty()
+            && card_fills.is_empty()
+        {
+            return None;
+        }
         // A copy runs with its textures in the copy states: each moves
         // there from its real state, and from there to the state the list
         // starts with (back to its real state if the list does not use it).
@@ -12471,14 +12620,24 @@ impl HostList {
                     .then(|| transition(&copy.texture, host_state(real), host_state(*first)))
             }));
         }
-        for copy in &aliased_prelude {
-            aliasing.push(crate::alias_rt::aliasing_barrier(&copy.texture));
+        let mut activations = Vec::new();
+        if crate::alias_rt::strict() {
+            for (copy, init) in &aliased_prelude {
+                let key = std::sync::Arc::as_ptr(copy) as usize;
+                let first = states.get(&key).map_or_else(|| copy.state.load(Ordering::Relaxed), |s| s.0);
+                activations.push((copy.clone(), first, *init));
+            }
+        } else {
+            for (copy, _) in &aliased_prelude {
+                aliasing.push(crate::alias_rt::aliasing_barrier(&copy.texture));
+            }
         }
         if barriers.is_empty()
             && syncs.is_empty()
             && uploads.is_empty()
             && detiles.is_empty()
             && aliasing.is_empty()
+            && activations.is_empty()
             && card_fills.is_empty()
         {
             return None;
@@ -12491,6 +12650,8 @@ impl HostList {
             uploads,
             detiles,
             _aliased: aliased_prelude,
+            activations,
+            ahead_activations,
             submission,
             card_fills,
         })
@@ -12525,6 +12686,9 @@ impl HostList {
                 if !plan.to_copy.is_empty() {
                     crate::barstat::rb(list, &plan.to_copy);
                 }
+                for depth in &plan.ahead_activations {
+                    crate::alias_rt::record_activation(list, &depth.texture, depth.flags(), 0x400, true, false);
+                }
                 for (depth, twin, colour) in &plan.syncs {
                     record_twin_copy(list, &depth.texture, twin, *colour);
                 }
@@ -12537,6 +12701,9 @@ impl HostList {
                 }
                 if !plan.barriers.is_empty() {
                     crate::barstat::rb(list, &plan.barriers);
+                }
+                for (copy, state, init) in &plan.activations {
+                    crate::alias_rt::record_activation(list, &copy.texture, copy.flags(), *state, true, *init);
                 }
                 // Buffers only: the textures' states above are not touched.
                 for staging in &plan.detiles {
