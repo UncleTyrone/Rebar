@@ -224,6 +224,7 @@ macro_rules! once {
 
 pub(crate) mod fg_rect;
 pub(crate) mod fsr;
+pub(crate) mod gate;
 pub(crate) mod fsr_upscale;
 
 /// FSR upscaling was asked and its DLL is there ([`init`]); loaded on first use, with the host
@@ -2961,6 +2962,8 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         }
         false
     };
+    // Only while the title's own frames hold their rate ([`gate`]); asked on every title present.
+    let on = gate::allow("DLSS Frame Generation") && on;
     // What is asked right now (the F1 menu changes it while the title runs): off, or the frames
     // shown for each one rendered. The swap chain stays Streamline's proxy either way.
     // `VICTORY_FRAMEGEN_CYCLE=<presents>` (a check with nobody at the keys): the amount is asked
@@ -3736,10 +3739,13 @@ pub(crate) fn line(frames: f64) {
          {} still open; {takes} presents held off, {misses} presents not held off",
         BINK_MOVIES_OPEN.load(Relaxed)
     );
+    let gate_counts = gate::counts();
     if let Some((on, off, failed, hudless)) = fsr::line_counts() {
         let version = if fsr::ml_active() { "FSR 4" } else { "FSR 3" };
         tracing::info!(
-            "{version} frame generation: {on} presents with it on ({hudless} with the colour without the interface), {off} off, {failed} prepare dispatches failed"
+            "{version} frame generation: {on} presents with it on ({hudless} with the colour without the interface), {off} off, {failed} prepare dispatches failed; by the frame rate {} switches, {} presents held off",
+            gate_counts.0,
+            gate_counts.1
         );
     }
     let Some(plan) = PLAN.get() else { return };

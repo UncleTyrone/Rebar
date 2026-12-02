@@ -795,7 +795,8 @@ pub(crate) fn before_present(
     if video && line && super::framegen_wanted() != 0 {
         once!(info, "FSR 3 frame generation: held off for a movie plane letterbox");
     }
-    let wanted = super::framegen_wanted() != 0 && line && !video;
+    // Only while the title's own frames hold their rate (`super::gate`); asked on every title present.
+    let wanted = super::gate::allow("FSR frame generation") && super::framegen_wanted() != 0 && line && !video;
     // Take the newest inputs even while held off: leaving them queued would
     // let the first present after the movie generate from stale movie frames.
     let mut fresh = super::fresh_inputs().filter(|_| wanted);
