@@ -319,6 +319,7 @@ pub(super) fn whole_bytes(r: &Resource) -> Option<u64> {
 /// `len` bytes of texture `this` (as the texture pass weighs it), scaled to
 /// what of them the setting keeps (by its levels from 0: about the same
 /// share from any level).
+#[allow(dead_code)] // Wave B park_bytes call site
 pub(crate) fn scaled_len(this: This, len: u64) -> u64 {
     if this.is_null() || mode() == Quality::Full {
         return len;
@@ -381,6 +382,7 @@ pub(super) fn made(bytes: u64, from_views: bool) {
 
 /// A cut copy kept alive under another texture object (a move): counted
 /// alive again, not as made.
+#[allow(dead_code)] // Wave B texres demote call site
 pub(super) fn alive(bytes: u64) {
     COUNTS[0].fetch_add(1, Relaxed);
     COUNTS[1].fetch_add(bytes, Relaxed);

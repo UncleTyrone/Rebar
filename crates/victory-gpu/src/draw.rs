@@ -2676,12 +2676,23 @@ impl State {
             },
             (None, None) => return false,
         };
-        crate::list::ensure_state(list, lit as This, RENDER_TARGET);
-        // Both shader read states (0xC0), not pixel-only (0x80): graphics
-        // root descriptor tables are DATA_STATIC_WHILE_SET_AT_EXECUTE across
-        // all stages, so leaving `colour` in 0x80 tripped D3D12 debug layer
-        // message 538 on later draws that bound it.
-        crate::list::ensure_state(list, colour as This, SHADER_RESOURCE);
+        // The view's colour is read here, after the title's lighting, where
+        // the title does not read it: mode 2 reads it only if this list
+        // shows it still holds its tiles (the mask's draw or the lighting
+        // used it in this list, nothing on its pages since), else the
+        // light is held back for the frame (counted).
+        if !list.layer_may_read(colour as This, crate::alias_rt::Site::MirrorLight) {
+            return false;
+        }
+        // (The layer's own pass, `crate::alias_rt::Via::Layer`.)
+        crate::alias_rt::layer(crate::alias_rt::Site::MirrorLight, || {
+            crate::list::ensure_state(list, lit as This, RENDER_TARGET);
+            // Both shader read states (0xC0), not pixel-only (0x80): graphics
+            // root descriptor tables are DATA_STATIC_WHILE_SET_AT_EXECUTE across
+            // all stages, so leaving `colour` in 0x80 tripped D3D12 debug layer
+            // message 538 on later draws that bound it.
+            crate::list::ensure_state(list, colour as This, SHADER_RESOURCE);
+        });
         crate::mirror::light(list, lit as This, colour as This, rect)
     }
 
@@ -4263,6 +4274,7 @@ impl State {
         if !room {
             request_idle_reclaim();
         }
+        crate::resource::quality::report(frame);
         // Bytes uploaded by this pass since the card was last asked
         // whether it has room: asked again every 32 MiB (a pass may upload
         // 192 MB and more, and one asking a pass let the queue run some
@@ -5556,7 +5568,19 @@ impl State {
             } else {
                 SHADER_RESOURCE
             };
-            crate::list::ensure_state(list, resource as This, state);
+            // The depth is read by the pass, not by the title's program
+            // (a place of its tables it may not even declare): mode 2 reads
+            // an aliased one only if this list shows it still holds its
+            // tiles (the title's own use of it in this list, the program's
+            // binding included, nothing on its pages since); else no
+            // stand-in for this one (counted).
+            if !list.layer_may_read(resource as This, crate::alias_rt::Site::Ambient) {
+                return false;
+            }
+            // (The ambient pass's read: the layer's, `crate::alias_rt::Via::Layer`.)
+            crate::alias_rt::layer(crate::alias_rt::Site::Ambient, || {
+                crate::list::ensure_state(list, resource as This, state);
+            });
         }
         let ran = crate::ambient::after(list, role, &Views {
             image,
@@ -6026,7 +6050,10 @@ impl State {
                 }
                 crate::shadow::GROWN[2].fetch_add(1, Ordering::Relaxed);
             }
-            readable(list, u.kind, &view);
+            // Read through slot `index` of the title's heap: with the
+            // sampled marks on, a slot no shader sampled lately is no read
+            // (`crate::alias_rt::Via::Idle`).
+            crate::alias_rt::in_slot(index, || readable(list, u.kind, &view));
             // Up to date by this draw: not the texture pass's to make.
             if !already_tabled {
                 if crate::descriptor::host::is_texture_view(&view) {

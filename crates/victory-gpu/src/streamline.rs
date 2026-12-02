@@ -1768,10 +1768,15 @@ fn snapshot_fg_inputs(
     let snapshot = fg_snapshot(device, sources)?;
     for (index, input) in [DEPTH, MOTION].into_iter().enumerate() {
         let (resource, state) = up.resources[input];
-        crate::list::ensure_state(list, resource, D3D12_RESOURCE_STATE_COPY_SOURCE.0 as u32);
-        // SAFETY: the source is in COPY_SOURCE and the matching snapshot is in COPY_DEST.
-        unsafe { list.list.CopyResource(&snapshot.textures[index], sources[index]) };
-        crate::list::ensure_state(list, resource, plan::input_state(state));
+        // (The layer's own copy, made where the title's upscaling reads
+        // these: `crate::alias_rt::Site::FgSnapshot`.)
+        crate::alias_rt::layer(crate::alias_rt::Site::FgSnapshot, || {
+            crate::list::ensure_state(list, resource, D3D12_RESOURCE_STATE_COPY_SOURCE.0 as u32);
+            // SAFETY: the source is in COPY_SOURCE and the matching snapshot is in COPY_DEST.
+            unsafe { list.list.CopyResource(&snapshot.textures[index], sources[index]) };
+            // (Back to the state the evaluation reads it in: no use.)
+            crate::alias_rt::restoring(|| crate::list::ensure_state(list, resource, plan::input_state(state)));
+        });
     }
     // The preceding list commands may still write the snapshots after their IDs
     // leave the pending queue. Hold them until this recording is reset.
@@ -1853,7 +1858,19 @@ pub(crate) struct Inputs {
 }
 
 impl Source {
+    /// A host texture read at the present where the console does not read
+    /// it: an aliased one must still hold its tiles (mode 2's check,
+    /// `crate::alias_rt::Site::FgPresent`; snapshots are ours).
+    fn check_present(&self) {
+        if let Source::Host(t) = self
+            && let Some(fp) = &t.aliased_rt
+        {
+            crate::alias_rt::present_read(t.serial, fp);
+        }
+    }
+
     fn current(&self) -> (ID3D12Resource, u32) {
+        self.check_present();
         match self {
             Source::Host(t) => (t.texture.clone(), t.state.load(Relaxed)),
             Source::Snapshot(s, index) => (s.textures[*index].clone(), COPY_DEST),
@@ -2557,11 +2574,18 @@ pub(crate) fn before_target_draw(
     }
     let began = std::time::Instant::now();
     let id = HUD_NEXT_ID.fetch_add(1, Relaxed) + 1;
+    // Mode 2: an aliased target is read only if this list shows it still
+    // holds its tiles (the scene's composite drew it in this list, nothing
+    // on its pages since); else no copy for this frame (counted).
+    if !list.layer_may_read(target, crate::alias_rt::Site::HudCopy) {
+        return;
+    }
     let Some(copy) = hudless_texture(texture, id) else { return };
     // The target as a copy's source: the composite's own preparation makes
     // it a render target again.
     const COPY_SOURCE: u32 = 0x800;
-    crate::list::ensure_state(list, target, COPY_SOURCE);
+    // (The layer's own copy, `crate::alias_rt::Via::Layer`.)
+    crate::alias_rt::layer(crate::alias_rt::Site::HudCopy, || crate::list::ensure_state(list, target, COPY_SOURCE));
     // SAFETY: an open list; the source is in the copy source state in it,
     // ours stays a copy's destination; same size, one level, formats of one
     // family.

@@ -952,6 +952,7 @@ pub(crate) fn is_castable(t: &windows::Win32::Graphics::Direct3D12::ID3D12Resour
 /// making of a copy of its own, where the cut is decided: [`hosted_with`]).
 /// Always false with the switch off.
 #[cfg(windows)]
+#[allow(dead_code)] // Wave B park/demote call sites
 pub(crate) fn shares_copy(host: &HostTexture) -> bool {
     is_castable(&host.texture)
 }
@@ -1743,6 +1744,10 @@ pub(crate) struct HostTexture {
     /// Overflow tiles leased from `alias_rt`'s pool; dropped after `texture` so
     /// the tiles are returned only once the reserved resource is released.
     _overflow_tiles: Option<crate::alias_rt::OverflowLease>,
+    /// Made without its top level(s) for `VICTORY_TEXTURE_QUALITY`: the
+    /// console-layout bytes that saves (0: not cut), counted alive in
+    /// [`quality::COUNTS`] while it lives.
+    pub(crate) cut_saved: u64,
 }
 
 /// What a host copy was filled with last: the first level of it and the
@@ -1952,7 +1957,9 @@ pub(crate) fn want_level(this: This, first: u32) {
         r.host.wanted.fetch_min(first, Relaxed);
         return;
     }
-    if host.base == 0 || host.base <= base_level(&r.desc, first) {
+    // (A copy cut for `VICTORY_TEXTURE_QUALITY` begins a level or two after
+    // the one its views ask for: [`quality::target`].)
+    if host.base == 0 || host.base <= quality::target(r, base_level(&r.desc, first)) {
         return;
     }
     // One the host GPU wrote holds what title memory does not: made again
@@ -2022,6 +2029,19 @@ fn small_base(desc: &ResourceDesc, most: u64) -> u32 {
 #[cfg(windows)]
 static SMALL: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
+/// The level a held copy of `r` would begin at from its views alone
+/// ([`hosted_with`], before `VICTORY_TEXTURE_QUALITY`).
+#[cfg(windows)]
+fn views_base(r: &Resource) -> u32 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let wanted = r.host.wanted.load(Relaxed);
+    let viewed = crate::descriptor::host::first_viewed(r.data() as u64).unwrap_or(u32::MAX);
+    match wanted.min(viewed) {
+        u32::MAX => 0,
+        first => base_level(&r.desc, first),
+    }
+}
+
 /// Since the start: textures made small for want of room; those grown to
 /// their levels again; those gone before they grew.
 #[cfg(windows)]
@@ -2087,7 +2107,9 @@ pub(crate) fn make_small(this: This) -> bool {
     // views do not replace it (`want_level`) before there is room.
     if let Some((host, _)) = made.as_ref() {
         SMALL_WHY[4].fetch_add(1, Relaxed);
-        if host.base > 0 && r.host.small.load(Relaxed) == 0 {
+        // (One cut for `VICTORY_TEXTURE_QUALITY` alone is whole for the
+        // setting: not small, it waits for nothing.)
+        if host.base > quality::target(r, views_base(r)) && r.host.small.load(Relaxed) == 0 {
             r.host.small.store(host.base, Relaxed);
             drop(made);
             SMALL.lock().unwrap_or_else(|e| e.into_inner()).push(this as usize);
@@ -2102,6 +2124,16 @@ pub(crate) fn make_small(this: This) -> bool {
         return true;
     }
     let base = small_base(&r.desc, small_copy_most());
+    // `VICTORY_TEXTURE_QUALITY`: a copy cut at that level or later is as
+    // small as a small copy already and needs no growing: made as it is.
+    if base != 0 && quality::mode() != quality::Quality::Full && {
+        let views = views_base(r);
+        let cut = quality::target(r, views);
+        cut > views && base <= cut
+    } {
+        SMALL_COUNTS_WHOLE.fetch_add(1, Relaxed);
+        return true;
+    }
     if base == 0 {
         // No smaller level to begin at (one level, a layout not cut so),
         // but small whole: all of it, as cheap as a small copy (run lt6:
@@ -2172,7 +2204,9 @@ pub(crate) fn grow_small(most: u64) -> usize {
             let asked = r.host.wanted.load(Relaxed);
             if made
                 .as_ref()
-                .is_some_and(|(host, _)| host.base > 0 && (asked == u32::MAX || host.base > base_level(&r.desc, asked)))
+                .is_some_and(|(host, _)| {
+                    host.base > quality::target(r, if asked == u32::MAX { 0 } else { base_level(&r.desc, asked) })
+                })
             {
                 crate::texture::unstage(at as This);
                 r.host.grown.store(true, Relaxed);
@@ -2186,7 +2220,7 @@ pub(crate) fn grow_small(most: u64) -> usize {
                 // they show the small one.
                 remade_due(r);
             }
-            bytes += footprint(&r.desc).map_or(0, |f| f.size);
+            bytes += quality::whole_bytes(r).unwrap_or(0);
             grew += 1;
         }
     }
@@ -2701,16 +2735,44 @@ fn hosted_with(
         // The levels views show ([`held_only`]), those of the slots shaders
         // pick by index among them.
         let mut base = 0;
-        if shape_fits && r.host.placed.load(Relaxed) && held_only() && !is_aliased(this) {
-            let wanted = r.host.wanted.load(Relaxed);
-            let viewed = crate::descriptor::host::first_viewed(r.data() as u64).unwrap_or(u32::MAX);
-            let first = wanted.min(viewed);
-            if first != u32::MAX {
-                base = base_level(&r.desc, first);
-            }
+        // The level it would begin at without `VICTORY_TEXTURE_QUALITY`, and
+        // what the setting saves on it.
+        let mut held_base = u32::MAX;
+        let mut cut_saved = 0;
+        // Why not cut, for the setting's census (`None`: not counted).
+        let quality_on = quality::mode() != quality::Quality::Full && fills(&r.desc);
+        let mut why = None;
+        let aliased = shape_fits && r.host.placed.load(Relaxed) && held_only() && is_aliased(this);
+        if shape_fits && r.host.placed.load(Relaxed) && held_only() && !aliased {
+            base = views_base(r);
             // Made small for want of room ([`make_small`]): from that level
             // on (a level the host can have as level 0, as `base` is).
             base = base.max(r.host.small.load(Relaxed));
+            // `VICTORY_TEXTURE_QUALITY`: a level or two after the one its
+            // views show (a level the host can have as level 0 too).
+            if quality_on {
+                match quality::cut(this, r, base, false) {
+                    Ok(cut) => {
+                        cut_saved = quality::saved(&r.desc, base, cut);
+                        held_base = base;
+                        base = cut;
+                        why = Some(quality::Why::Reduced);
+                    }
+                    Err(w) => why = Some(w),
+                }
+            }
+        } else if quality_on {
+            why = Some(if tiled.is_some() || crate::tiles::wanted() {
+                quality::Why::LevelsOnDemand
+            } else if !shape_fits {
+                quality::why_not_desc(&r.desc, quality::mode(), 0).err().unwrap_or(quality::Why::Other)
+            } else if !r.host.placed.load(Relaxed) {
+                quality::Why::NotPoolPlaceable
+            } else if aliased {
+                quality::Why::AliasOrWritten
+            } else {
+                quality::Why::Other
+            });
         }
         let alias = (!fills(&r.desc)).then(|| (r.data() as usize, footprint(&r.desc).map_or(0, |f| f.size)));
         let created = match texture {
@@ -2747,7 +2809,16 @@ fn hosted_with(
         };
         host.base = base;
         host.grown.store(r.host.grown.swap(false, Relaxed), Relaxed);
-        if base > 0 {
+        if cut_saved > 0 {
+            host.cut_saved = cut_saved;
+            quality::made(cut_saved, held_base > 0);
+        }
+        if let Some(why) = why {
+            quality::census(why, host.bytes);
+        }
+        // (Counted as a copy of the levels its views show, not as low
+        // detail, when the setting alone cut it.)
+        if held_base.min(base) > 0 {
             HELD[0].fetch_add(1, Relaxed);
             HELD[1].fetch_add(host.bytes, Relaxed);
             HELD[3].fetch_add(footprint(&r.desc).map_or(0, |f| f.size), Relaxed);
@@ -2829,7 +2900,7 @@ pub(crate) fn object_texture_bytes(this: This) -> Option<u64> {
     if this.is_null() {
         return None;
     }
-    footprint(&resource(this).desc).map(|f| f.size)
+    quality::whole_bytes(resource(this))
 }
 
 /// Whether more host copies of textures the title fills may be made for
@@ -3498,7 +3569,7 @@ pub(crate) fn copy_state(this: This) -> Option<(u8, u64, u64)> {
     let made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
     Some(match made.as_ref() {
         Some((host, _)) => (2, host.bytes, memory),
-        None => (u8::from(r.host.gone.load(Relaxed)), footprint(&r.desc).map_or(0, |f| f.size), memory),
+        None => (u8::from(r.host.gone.load(Relaxed)), quality::whole_bytes(r).unwrap_or(0), memory),
     })
 }
 
@@ -5320,6 +5391,7 @@ impl HostTexture {
             flags,
             aliased_rt: None,
             _overflow_tiles: None,
+            cut_saved: 0,
         }
     }
 
@@ -5357,6 +5429,7 @@ impl HostTexture {
             flags,
             aliased_rt: Some(footprint),
             _overflow_tiles: Some(overflow),
+            cut_saved: 0,
         }
     }
 
@@ -5384,6 +5457,7 @@ impl HostTexture {
             flags,
             aliased_rt: None,
             _overflow_tiles: None,
+            cut_saved: 0,
         }
     }
 }
@@ -5396,6 +5470,9 @@ impl Drop for HostTexture {
         HOST_TEXTURES[1].fetch_sub(self.bytes, Relaxed);
         if let Some(fp) = &self.aliased_rt {
             crate::alias_rt::dropped(self.serial, fp);
+        }
+        if self.cut_saved > 0 {
+            quality::gone(self.cut_saved);
         }
         if self.filled {
             KINDS[0].fetch_sub(1, Relaxed);
@@ -9857,6 +9934,7 @@ float4 lit() : SV_Target { return 1.0; }
 /// Whether `at` can be a runtime object at all: a user-mode address
 /// (canonical, below the 47-bit line) on an 8-byte boundary. Free to check,
 /// unlike [`is_resource`], which reads the object.
+#[cfg_attr(not(test), allow(dead_code))]
 fn plausible_object(at: usize) -> bool {
     at >> 47 == 0 && at % align_of::<usize>() == 0
 }
