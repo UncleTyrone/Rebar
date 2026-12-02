@@ -865,16 +865,26 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
         // SAFETY: the answer buffer holds `count` entries.
-        let failed = unsafe {
-            GetWriteWatch(
-                WRITE_WATCH_FLAG_RESET,
-                (first * PAGE) as *const _,
-                (last - first) * PAGE,
-                found.as_mut_ptr().cast(),
-                &mut count,
-                &mut granularity,
-            )
-        } != 0;
+        let failed = {
+            let mut call = || unsafe {
+                GetWriteWatch(
+                    WRITE_WATCH_FLAG_RESET,
+                    (first * PAGE) as *const _,
+                    (last - first) * PAGE,
+                    found.as_mut_ptr().cast(),
+                    &mut count,
+                    &mut granularity,
+                )
+            };
+            let rc = if crate::host::watch_pipe::on() {
+                // `KERNEL_WATCH_LOCK` keeps `GetWriteWatch(RESET)` single-source across threads.
+                let _kernel_guard = KERNEL_WATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                call()
+            } else {
+                call()
+            };
+            rc != 0
+        };
         #[cfg(feature = "diagnostics")]
         {
             tally(10, u64::from(failed));
@@ -1182,10 +1192,116 @@ pub(crate) fn once() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_ASK_ONCE").is_none_or(|v| v != "0"))
 }
 
+/// Global monotonic `SeqCst` write epoch advanced when title memory is written,
+/// remapped, or freed while `VICTORY_SUBMIT_PIPE=1` is active, so overlapped
+/// `watch_pipe` snapshots can bound `hi_ep` against concurrent writes.
+static WRITING_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+const WRITE_LOG_CAP: usize = 256;
+
+struct WriteLog {
+    last_ep: u64,
+    min_lost_ep: u64,
+    entries: std::collections::VecDeque<(u64, usize, usize)>,
+}
+
+static WRITE_LOG: Mutex<WriteLog> = Mutex::new(WriteLog {
+    last_ep: 1,
+    min_lost_ep: 0,
+    entries: std::collections::VecDeque::new(),
+});
+
+/// Ordered strictly after [`ASKING`] (`ASKING` -> `KERNEL_WATCH_LOCK`).
+static KERNEL_WATCH_LOCK: Mutex<()> = Mutex::new(());
+
+/// Whether our writes into title memory are logged with write epochs
+/// ([`record_write_epoch`]): for `VICTORY_SUBMIT_PIPE`.
+pub(crate) fn epochs_on() -> bool {
+    crate::host::watch_pipe::on()
+}
+
+/// Advances and returns the global `SeqCst` write epoch without recording a
+/// specific range (causing [`writes_since_epoch`] for earlier epochs to fail
+/// closed to `None`).
+#[inline]
+pub(crate) fn begin_write_epoch() -> u64 {
+    WRITING_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+/// Advances the global `SeqCst` write epoch and logs `[at, at + len)` (along
+/// with any aliased views) into [`WRITE_LOG`] so `watch_pipe::finish_early_watch`
+/// can re-ask only intersecting intervals.
+pub(crate) fn record_write_epoch(at: usize, len: usize) -> u64 {
+    let aliases = if len > 0 { elsewhere(at, len) } else { Vec::new() };
+    let mut log = WRITE_LOG.lock().unwrap_or_else(|e| e.into_inner());
+    let ep = begin_write_epoch();
+    if ep != log.last_ep + 1 {
+        log.min_lost_ep = log.min_lost_ep.max(ep - 1);
+    }
+    log.last_ep = ep;
+    let push_entry = |log: &mut WriteLog, start: usize, end: usize| {
+        if log.entries.len() >= WRITE_LOG_CAP
+            && let Some((old_ep, _, _)) = log.entries.pop_front()
+        {
+            log.min_lost_ep = log.min_lost_ep.max(old_ep);
+        }
+        log.entries.push_back((ep, start, end));
+    };
+    push_entry(&mut log, at, at.saturating_add(len));
+    for (_, others) in aliases {
+        for other in others {
+            push_entry(&mut log, other, other.saturating_add(BLOCK));
+        }
+    }
+    ep
+}
+
+/// Returns non-empty byte ranges written strictly after `since_ep` if the
+/// write log still covers `(since_ep, current_write_epoch()]` completely, or
+/// `None` if the ring overflowed or saw an unlogged [`begin_write_epoch`].
+pub(crate) fn writes_since_epoch(since_ep: u64) -> Option<Vec<(usize, usize)>> {
+    if current_write_epoch() == since_ep {
+        return Some(Vec::new());
+    }
+    let log = WRITE_LOG.lock().unwrap_or_else(|e| e.into_inner());
+    let cur = current_write_epoch();
+    if cur == since_ep {
+        return Some(Vec::new());
+    }
+    if log.last_ep != cur
+        || since_ep < log.min_lost_ep
+        || log.entries.front().is_none_or(|e| e.0 > since_ep + 1)
+    {
+        return None;
+    }
+    let out: Vec<(usize, usize)> = log
+        .entries
+        .iter()
+        .filter_map(|&(ep, s, e)| (ep > since_ep && s < e).then_some((s, e)))
+        .collect();
+    Some(out)
+}
+
+/// Reads the current global `SeqCst` write epoch as Stage 1 `hi_ep` upper bound.
+#[inline]
+pub(crate) fn current_write_epoch() -> u64 {
+    WRITING_EPOCH.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// With [`once`]: asks about `ranges` (everything a submission's lists
 /// refresh) in a single pass, including lone ranges, and lets that asking
-/// stand until [`ask_once_end`].
+/// stand until [`ask_once_end`]. Routed onto the single `watch_pipe` collector
+/// thread when `VICTORY_SUBMIT_PIPE=1`.
 pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
+    if !once() {
+        return;
+    }
+    crate::host::watch_pipe::ask_once(ranges);
+}
+
+/// Direct single-source execution of [`ask_once`] called by `watch_pipe` (or
+/// inline when `VICTORY_SUBMIT_PIPE` is off).
+pub(crate) fn ask_once_direct(ranges: &[(usize, usize)]) {
     if !once() {
         return;
     }
@@ -1232,6 +1348,84 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
     for (page, parts) in written {
         j.note(page, parts, now);
     }
+    j.kept = !ahead.is_empty();
+    KEPT.store(j.kept, std::sync::atomic::Ordering::Release);
+    j.ahead = ahead;
+}
+
+/// Incrementally asks `uncovered` and re-asks `reask` (carving overlapping
+/// page spans out of `journal().ahead` so previously cached pages are
+/// refreshed) without resetting unaffected ranges already gathered by
+/// `early_watch`.
+pub(crate) fn ask_once_delta_reask_direct(uncovered: &[(usize, usize)], reask: &[(usize, usize)]) {
+    if !once() || (uncovered.is_empty() && reask.is_empty()) {
+        return;
+    }
+    if !reask.is_empty() {
+        let cuts = merged(
+            reask
+                .iter()
+                .filter(|&&(s, e)| s < e)
+                .map(|&(s, e)| (s / PAGE, e.div_ceil(PAGE)))
+                .collect(),
+        );
+        if !cuts.is_empty() {
+            let mut j = journal_mut();
+            let old = std::mem::take(&mut j.ahead);
+            for (mut a, b) in old {
+                for &(rs, re) in &cuts {
+                    if re <= a {
+                        continue;
+                    }
+                    if rs >= b {
+                        break;
+                    }
+                    if a < rs {
+                        j.ahead.push((a, rs));
+                    }
+                    a = a.max(re);
+                    if a >= b {
+                        break;
+                    }
+                }
+                if a < b {
+                    j.ahead.push((a, b));
+                }
+            }
+            j.kept = !j.ahead.is_empty();
+            KEPT.store(j.kept, std::sync::atomic::Ordering::Release);
+        }
+    }
+    crate::heap_hooks::tell_watch();
+    let owned_ranges = owned_snapshot();
+    let existing = journal().ahead.clone();
+    let mut pieces: Vec<(usize, usize)> = uncovered
+        .iter()
+        .chain(reask.iter())
+        .filter(|&&(start, end)| start < end && !published_after_tell(start, end))
+        .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
+        .filter(|&(first, last)| !ahead_contains(&existing, first, last) && !owned_in(&owned_ranges, first, last))
+        .collect();
+    if pieces.is_empty() {
+        return;
+    }
+    pieces.sort_unstable();
+    pieces.dedup();
+    let runs = ahead_runs(&pieces, ahead_gap());
+    let _held = Askings::hold_or_all(merged(runs.iter().map(|&(.., first, last)| (first, last)).collect()));
+    let (mut asked, mut written) = (Vec::new(), Vec::new());
+    for &(i, k, ..) in &runs {
+        ask_run_all(&pieces[i..k], &mut asked, &mut written);
+    }
+    note_hot(&written);
+    let mut j = journal_mut();
+    let now = next_asking();
+    j.ahead_asked = now;
+    for (page, parts) in written {
+        j.note(page, parts, now);
+    }
+    j.ahead.extend(asked);
+    let ahead = merged(std::mem::take(&mut j.ahead));
     j.kept = !ahead.is_empty();
     KEPT.store(j.kept, std::sync::atomic::Ordering::Release);
     j.ahead = ahead;
@@ -1441,7 +1635,13 @@ pub(crate) fn ask_once_end() {
 pub(crate) fn wrote(at: usize, len: usize) {
     // The arena uploaded on write has no guards to find it otherwise.
     crate::arena::wrote(at, len);
-    if len == 0 || !is_kept() {
+    if len == 0 {
+        return;
+    }
+    if epochs_on() {
+        record_write_epoch(at, len);
+    }
+    if !is_kept() {
         return;
     }
     let mut j = journal_mut();
@@ -1840,7 +2040,15 @@ pub(crate) fn nothing_new_all(looks: &[(usize, usize, Vec<u64>, u64)]) -> Vec<bo
 impl Tracked {
     /// Takes changed pages of `[from, to)`, cut to the tracked range. A
     /// partial page stays changed so a later take can read its other bytes.
+    /// Routed through the single `watch_pipe` collector thread when
+    /// `VICTORY_SUBMIT_PIPE=1`.
     pub(crate) fn take(&self, from: usize, to: usize) -> Vec<(usize, usize)> {
+        crate::host::watch_pipe::take_tracked(self, from, to)
+    }
+
+    /// Direct execution of [`Self::take`] called on the `watch_pipe` collector
+    /// thread (or inline when `VICTORY_SUBMIT_PIPE` is off).
+    pub(crate) fn take_direct(&self, from: usize, to: usize) -> Vec<(usize, usize)> {
         let (from, to) = (from.max(self.start), to.min(self.end));
         if from >= to {
             return Vec::new();
