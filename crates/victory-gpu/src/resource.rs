@@ -31,6 +31,11 @@ pub(crate) mod texres;
 #[cfg(windows)]
 mod park;
 
+/// `VICTORY_DEMOTE=1`: textures unused longest made small while the card is
+/// over budget (cardpool-safe; uses Sandbar slot_use).
+#[cfg(windows)]
+mod demote;
+
 /// Since the start, by `VICTORY_TEX_PARK=2`: copies parked and their bytes,
 /// copies brought back to the card and their bytes.
 #[cfg(windows)]
@@ -4160,6 +4165,7 @@ pub(crate) fn let_go_idle() {
     // (Its own thread, started once; nothing when off.)
     texres::start();
     park::start();
+    demote::start();
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_SWEEP").is_none_or(|v| v != "0")) {
         return;
