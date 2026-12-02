@@ -3060,6 +3060,7 @@ void main() {
         let (slow_from, slow_to) = (host.uav_buffer(64 << 20).unwrap(), host.uav_buffer(64 << 20).unwrap());
 
         let fills_before = DONE[0].load(Ordering::Relaxed);
+        let served_before = SERVED.load(Ordering::Relaxed);
         let refused_before = DONE[3].load(Ordering::Relaxed);
         let read_wait_before = LATE_WAITED[WHY_READ].load(Ordering::Relaxed);
         let mut submit_us = Vec::with_capacity(ROUNDS);
@@ -3157,6 +3158,7 @@ void main() {
 
         assert_eq!(host.log_messages(), None);
         let fills_done = DONE[0].load(Ordering::Relaxed) - fills_before;
+        let served = SERVED.load(Ordering::Relaxed) - served_before;
         let refused = DONE[3].load(Ordering::Relaxed) - refused_before;
         let read_wait_us = LATE_WAITED[WHY_READ].load(Ordering::Relaxed) - read_wait_before;
         submit_us.sort_unstable();
@@ -3164,11 +3166,17 @@ void main() {
         let total_us: u64 = submit_us.iter().sum();
         eprintln!(
             "[RTX bench mode={mode}] rounds={ROUNDS} median_submit={median_us} us total_submit={total_us} us \
-             card_fills={fills_done} refused={refused} read_wait={read_wait_us} us samples_us={submit_us:?}"
+             card_fills={fills_done} served={served} refused={refused} read_wait={read_wait_us} us samples_us={submit_us:?}"
         );
         if shared_on {
             assert_eq!(refused, 0, "expected 0 refusals with VICTORY_SCRATCH_SHARED=1");
-            assert_eq!(fills_done, (ROUNDS * 2) as u64, "expected 2 GPU fills per round");
+            // Fills overlapping the in-flight UAV copies may be served from the
+            // flight (SERVED) instead of counted as card-step fills (DONE[0]).
+            assert_eq!(
+                fills_done + served,
+                (ROUNDS * 2) as u64,
+                "expected 2 GPU fills per round (card-step or served from flight)"
+            );
             assert_eq!(read_wait_us, 0, "expected 0 us WHY_READ wait with VICTORY_SCRATCH_SHARED=1");
         } else {
             assert_eq!(refused, ROUNDS as u64, "expected 1 refusal per round with VICTORY_SCRATCH_SHARED=0");

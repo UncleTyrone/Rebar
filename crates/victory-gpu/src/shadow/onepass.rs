@@ -723,7 +723,8 @@ mod tests {
                                 break;
                             }
                             for b in &mut cpu[at..at + n] {
-                                *b = b.wrapping_add(1 + round as u8);
+                                // `1 + round as u8` is u8 add: overflows in debug when round & 0xff == 255.
+                                *b = b.wrapping_add(1u8.wrapping_add(round as u8));
                             }
                             // (Split at page ends, as a refresh tells them.)
                             let mut a = at;
