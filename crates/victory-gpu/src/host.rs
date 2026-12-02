@@ -2911,6 +2911,9 @@ pub(crate) fn compile(
 ) -> windows::core::Result<Vec<u8>> {
     // SAFETY: both are NUL-terminated literals of our own.
     let (entry, target) = unsafe { (entry.to_string().unwrap_or_default(), target.to_string().unwrap_or_default()) };
+    if let Some(bytes) = crate::shaders::find(source, &entry, &target) {
+        return Ok(bytes.to_vec());
+    }
     crate::hlsl::compile_for("a shader of ours", source, &entry, &target)
 }
 

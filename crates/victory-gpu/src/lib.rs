@@ -161,6 +161,10 @@ pub mod hwrt;
 mod indirect;
 #[cfg(windows)]
 mod hlsl;
+#[cfg(windows)]
+mod shader_sources;
+#[cfg(windows)]
+mod shaders;
 mod mesh_rest;
 #[cfg(windows)]
 mod inplace;
