@@ -4969,6 +4969,15 @@ impl HostHeap {
                 self.quick_is(f.index, 0);
                 self.made.set(f.index, f.key);
                 self.keep(f.index, kept);
+                // A moved park copy is shown, its upload run: later slots may be at once.
+                if let Some(View::Shader(resource, _)) = placed_texture(&view).or_else(|| Some(view.clone())) {
+                    let this = resource as crate::object::This;
+                    if crate::resource::park_moved(this) {
+                        crate::resource::PARK_CHECK[crate::resource::CHECK_FLIPPED]
+                            .fetch_add(1, Relaxed);
+                        crate::resource::park_moved_shown(this);
+                    }
+                }
                 #[cfg(feature = "diagnostics")]
                 if f.late.is_some() && was != 0 {
                     same_bytes(was, f.key);

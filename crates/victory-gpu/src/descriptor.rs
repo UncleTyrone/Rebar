@@ -2429,6 +2429,63 @@ pub(crate) fn evict_dead_rt_slots(
 }
 
 
+
+/// How the slots of one host texture were used, for demotion / park
+/// (`crate::resource`'s `demote` / `park`).
+#[cfg(windows)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct SlotUse {
+    pub(crate) slots: u32,
+    pub(crate) used: bool,
+    pub(crate) unknown: bool,
+}
+
+#[cfg(windows)]
+impl SlotUse {
+    pub(crate) fn add(&mut self, lately: bool, tabled: bool, indexed: bool, sampled: Option<bool>) {
+        self.slots += 1;
+        self.used |= lately;
+        if tabled {
+            return;
+        }
+        match (indexed, sampled) {
+            (true, Some(true)) => self.used = true,
+            (true, Some(false)) => {}
+            _ => self.unknown = true,
+        }
+    }
+
+    pub(crate) fn idle(&self) -> bool {
+        self.slots > 0 && !self.used && !self.unknown
+    }
+}
+
+/// For demotion / park: how the slots that show the host textures `raws`
+/// were used after frame `cutoff`, by raw pointer.
+#[cfg(windows)]
+pub(crate) fn slot_use(
+    raws: &std::collections::HashSet<usize>,
+    frame: u64,
+    cutoff: u64,
+) -> std::collections::HashMap<usize, SlotUse> {
+    let mut out: std::collections::HashMap<usize, SlotUse> = std::collections::HashMap::new();
+    if raws.is_empty() {
+        return out;
+    }
+    let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
+    for &(_, _, at) in heaps.iter() {
+        // SAFETY: a registered heap, live while the lock is held.
+        let Some(Some(host)) = unsafe { &*(at as *const Heap) }.host.get() else {
+            continue;
+        };
+        for (index, raw, _, ok, lately, indexed) in host.slots_showing(raws, frame, cutoff) {
+            let sampled = if indexed { crate::sampled::sampled_since(index, cutoff) } else { None };
+            out.entry(raw).or_default().add(lately, ok, indexed, sampled);
+        }
+    }
+    out
+}
+
 /// A slot that shows a host texture, as texture residency remembers it
 /// (`crate::resource`'s `texres`, `VICTORY_TEX_RESIDENCY=1`).
 #[cfg(windows)]

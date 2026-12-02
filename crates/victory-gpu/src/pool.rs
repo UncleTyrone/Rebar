@@ -788,6 +788,113 @@ pub(crate) unsafe fn texture_moved(
     None
 }
 
+
+// --- Wave B2 park cardpool glue (no parked CUSTOM heaps yet; B4 may thicken) ---
+
+/// `VICTORY_TEX_PARK` on (any non-`0` value): park without requiring a second guest heap.
+pub(crate) fn park_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("VICTORY_TEX_PARK");
+        if on {
+            tracing::info!(
+                "texture park (VICTORY_TEX_PARK): cardpool glue — parked CUSTOM heaps not allocated yet; \
+                 mode 2 moves remake on the card until B4 pool park lands (target {} MB)",
+                park_card_target() >> 20
+            );
+        }
+        on
+    })
+}
+
+/// Card use ceiling for park policy (DXGI figure), env-overridable.
+pub(crate) fn park_card_target() -> u64 {
+    static T: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *T.get_or_init(|| {
+        let mb = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|m| *m > 0);
+        if let Some(m) = mb("VICTORY_TEX_PARK_CARD_MB") {
+            return m.max(1024) << 20;
+        }
+        let percent = mb("VICTORY_TEX_PARK_PERCENT")
+            .or_else(|| mb("VICTORY_TEXTURE_ROOM_PERCENT"))
+            .unwrap_or(90)
+            .clamp(50, 90);
+        // Budget unknown at init: Darner default 9600 MiB.
+        (9600u64 * percent / 90).max(1024) << 20
+    })
+}
+
+/// Whether PC shared memory may take parked copies. Cardpool glue: always true
+/// (no parked pool pressure accounting yet).
+pub(crate) fn park_shared_room() -> bool {
+    true
+}
+
+/// Free bytes in parked pools. Cardpool glue: none allocated.
+pub(crate) fn parked_room() -> u64 {
+    0
+}
+
+/// Whether `texture` lives in a parked (PC-memory) pool.
+/// Cardpool glue: always `Some(false)` — no parked heaps yet.
+#[cfg(windows)]
+pub(crate) fn is_parked(
+    _texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+) -> Option<bool> {
+    Some(false)
+}
+
+/// Thousandths held per texture block for park emptiest-first order.
+/// Cardpool glue: empty — park falls back to 1000 fullness.
+#[cfg(windows)]
+pub(crate) fn card_block_fullness() -> std::collections::HashMap<(usize, usize), u64> {
+    std::collections::HashMap::new()
+}
+
+
+/// Park telemetry line (cardpool glue): counts from [`crate::resource`] park
+/// helpers and [`parked_room`]. Called from [`crate::resource::park`] when on.
+#[cfg(windows)]
+pub(crate) fn park_report(frame: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !park_on() || !frame.is_multiple_of(600) {
+        return;
+    }
+    let load = |a: &std::sync::atomic::AtomicU64| a.load(Relaxed);
+    let admits = (
+        load(&crate::resource::PARK_ADMITS[0]),
+        load(&crate::resource::PARK_ADMITS[1]),
+    );
+    let moves = (
+        load(&crate::resource::PARK_MOVES[0]),
+        load(&crate::resource::PARK_MOVES[1]),
+        load(&crate::resource::PARK_MOVES[2]),
+        load(&crate::resource::PARK_MOVES[3]),
+    );
+    let checks = (
+        load(&crate::resource::PARK_CHECK[crate::resource::CHECK_MOVED_EARLY]),
+        load(&crate::resource::PARK_CHECK[crate::resource::CHECK_OTHER_EARLY]),
+        load(&crate::resource::PARK_CHECK[crate::resource::CHECK_DEFERRED]),
+        load(&crate::resource::PARK_CHECK[crate::resource::CHECK_FLIPPED]),
+    );
+    tracing::info!(
+        frame,
+        parked_room_mb = parked_room() >> 20,
+        target_mb = park_card_target() >> 20,
+        admits_ok = admits.0,
+        admits_no = admits.1,
+        parked_n = moves.0,
+        parked_mb = moves.1 >> 20,
+        promoted_n = moves.2,
+        promoted_mb = moves.3 >> 20,
+        check_moved_early = checks.0,
+        check_other_early = checks.1,
+        check_deferred = checks.2,
+        check_flipped = checks.3,
+        "texture park (VICTORY_TEX_PARK): cardpool glue census"
+    );
+}
+
 /// The widest free range of the texture blocks now (both pools): a texture no
 /// wider is placed without a new block. Unlike [`texture_room`], pieces that
 /// rest are not in it, nor is free space split into ranges too small to use.

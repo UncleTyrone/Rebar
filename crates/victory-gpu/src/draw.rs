@@ -1187,6 +1187,15 @@ const SMALL_PER_PASS: u32 = 512;
 const GROW_PER_PASS: u64 = 64 << 20;
 /// With texture residency on: grow more small copies a pass.
 const GROW_PER_PASS_RESIDENCY: u64 = 256 << 20;
+/// Bytes admitted via park in one texture pass (`VICTORY_TEX_PARK=1`).
+const PARK_PER_PASS: u64 = 256 << 20;
+static PARK_PASS_FULL: AtomicU64 = AtomicU64::new(0);
+static PARK_THROUGH: AtomicU64 = AtomicU64::new(0);
+
+fn park_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_TEX_PARK_CHECK"))
+}
 /// Free bytes of the texture pool kept when copies made small grow there with
 /// the card short of room (`grow_small`).
 const GROW_KEEP_FREE: u64 = 512 << 20;
@@ -4774,7 +4783,28 @@ impl State {
                             }),
                             _ => false,
                         });
-                    let small = !first_upload && !tiny
+                    // `VICTORY_TEX_PARK=1`: prefer whole copy (card hole / remake) over make_small.
+                    let park_room = crate::pool::park_on();
+                    let admitted = if first_upload || tiny || !park_room {
+                        None
+                    } else {
+                        match &held {
+                            Some(View::Shader(object, _)) => {
+                                let object = *object as This;
+                                rest(1, || crate::resource::park_admit(object).then_some(object))
+                            }
+                            Some(View::Placed(false, resource, desc)) if resource[0] != 1 => rest(1, || {
+                                let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
+                                crate::resource::texture_at(address, &resource).filter(|&t| crate::resource::park_admit(t))
+                            }),
+                            _ => None,
+                        }
+                    };
+                    if admitted.is_some() {
+                        PARK_THROUGH.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let _ = (PARK_PER_PASS, PARK_PASS_FULL.load(Ordering::Relaxed));
+                    let small = !first_upload && !tiny && admitted.is_none()
                         && if small_made >= SMALL_PER_PASS {
                             crate::resource::SMALL_WHY[7].fetch_add(1, Ordering::Relaxed);
                             false
@@ -4909,6 +4939,13 @@ impl State {
             // A view over a texture the host copied into takes its levels
             // from it first (`crate::texture::seed_later`).
             crate::texture::seed_pending(list, resource);
+            if park_check() {
+                crate::resource::park_check_at_once(resource);
+            }
+            let moved = crate::resource::park_moved(resource);
+            if moved {
+                crate::resource::PARK_CHECK[crate::resource::CHECK_DEFERRED].fetch_add(1, Ordering::Relaxed);
+            }
             let Ok(texture) = timed(5, || crate::resource::host_resource_for_upload(resource)) else {
                 served = false;
                 break;

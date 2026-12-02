@@ -26,6 +26,83 @@ pub(crate) mod quality;
 #[cfg(windows)]
 pub(crate) mod texres;
 
+/// `VICTORY_TEX_PARK=2`: host copies moved whole between the card and the
+/// PC's memory (cardpool glue: remake path only until parked heaps land).
+#[cfg(windows)]
+mod park;
+
+/// Since the start, by `VICTORY_TEX_PARK=2`: copies parked and their bytes,
+/// copies brought back to the card and their bytes.
+#[cfg(windows)]
+pub(crate) use park::MOVES as PARK_MOVES;
+
+/// `VICTORY_TEX_PARK_CHECK=1` (off by default; counted always, said with
+/// the park's line): what proves that no slot shows a host copy before its
+/// bytes are in. Since the start, by the indices below.
+#[cfg(windows)]
+pub(crate) static PARK_CHECK: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+#[cfg(windows)]
+pub(crate) const CHECK_MOVED_EARLY: usize = 0;
+#[cfg(windows)]
+pub(crate) const CHECK_OTHER_EARLY: usize = 1;
+#[cfg(windows)]
+pub(crate) const CHECK_DEFERRED: usize = 2;
+#[cfg(windows)]
+pub(crate) const CHECK_FLIPPED: usize = 3;
+
+/// Whether title texture `this`'s host copy was moved whole and its new
+/// copy is not known shown yet ([`Hosted::moved`]).
+#[cfg(windows)]
+pub(crate) fn park_moved(this: This) -> bool {
+    !this.is_null() && resource(this).host.moved.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A slot was made again from the moved copy of title texture `this` after
+/// its upload had run: later slots of it may be made at once.
+#[cfg(windows)]
+pub(crate) fn park_moved_shown(this: This) {
+    if !this.is_null() {
+        resource(this).host.moved.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// [`PARK_CHECK`]: a slot of title texture `this` is made at once from its
+/// host copy; counted when no upload has filled that copy yet.
+#[cfg(windows)]
+pub(crate) fn park_check_at_once(this: This) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if this.is_null() {
+        return;
+    }
+    let Some(copy) = made_copy(this) else { return };
+    if copy.holds.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+        return;
+    }
+    let i = if park_moved(this) { CHECK_MOVED_EARLY } else { CHECK_OTHER_EARLY };
+    PARK_CHECK[i].fetch_add(1, Relaxed);
+}
+
+/// Since the start, with `VICTORY_TEX_PARK=1` (`crate::pool::park_on`):
+/// textures admitted whole into a card hole (else would park); those that
+/// could not be ([`park_admit`]).
+#[cfg(windows)]
+pub(crate) static PARK_ADMITS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// `VICTORY_TEX_PARK=1`: whether title texture `this` may be made whole now
+/// (pool places it; cardpool: parkable fills texture).
+#[cfg(windows)]
+pub(crate) fn park_admit(this: This) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if this.is_null() || !crate::pool::park_on() {
+        return false;
+    }
+    let r = resource(this);
+    let ok = parkable(&r.desc, r.host.clear.is_some(), false) && fills(&r.desc);
+    PARK_ADMITS[usize::from(!ok)].fetch_add(1, Relaxed);
+    ok
+}
+
+
 
 /// Whether texture residency is on (`VICTORY_TEX_RESIDENCY=1` with
 /// `VICTORY_SAMPLED_MARKS=1`).
@@ -1899,10 +1976,16 @@ struct Hosted {
     /// host copy (a draw, a copy, a list; `crate::descriptor::describing`
     /// says which is which); 0 never.
     asked: std::sync::atomic::AtomicU64,
+    /// Its next host copy is made in the PC's memory (`VICTORY_TEX_PARK=2`,
+    /// [`park`]): set when the copy is parked, cleared when it is promoted.
+    park: std::sync::atomic::AtomicBool,
     /// `VICTORY_TEXTURE_QUALITY`: the level its host copies begin at at
     /// least for the run (0: whole), decided at its first copy
     /// ([`quality::cut`]). Not small: such a copy never waits to grow.
     cut: std::sync::atomic::AtomicU32,
+    /// Its host copy was moved whole ([`park`]) and the new one's upload has
+    /// not been seen run by a slot yet.
+    moved: std::sync::atomic::AtomicBool,
 }
 
 /// [`parkable`]'s test of a texture by its description: one the title
@@ -3042,6 +3125,16 @@ fn hosted_with(
             r.host.slot_returned.store(now.max(1), Relaxed);
         }
     }
+    // Cardpool glue: parked CUSTOM heaps not allocated — drop park intent so
+    // the remake stays on the card (mode 2 still remade_due's the slots).
+    if r.host.park.swap(false, Relaxed) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            tracing::info!(
+                "texture park: remake stayed on the card (cardpool glue; parked heaps deferred to B4)"
+            );
+        });
+    }
     // Texture residency mode 2: asked for by a list, not by a slot's making.
     if texres::two() && !crate::descriptor::describing() {
         let frame = crate::frame::current();
@@ -4066,6 +4159,7 @@ pub(crate) fn let_go_idle() {
     let flush = FLUSH_ASKED.swap(0, Relaxed);
     // (Its own thread, started once; nothing when off.)
     texres::start();
+    park::start();
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if !*ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_SWEEP").is_none_or(|v| v != "0")) {
         return;
@@ -6174,7 +6268,9 @@ fn hand_out_resource(
             twin_tried: std::sync::atomic::AtomicBool::new(false),
             small: std::sync::atomic::AtomicU32::new(0),
             asked: std::sync::atomic::AtomicU64::new(0),
+            park: std::sync::atomic::AtomicBool::new(false),
             cut: std::sync::atomic::AtomicU32::new(0),
+            moved: std::sync::atomic::AtomicBool::new(false),
         },
     });
     // The host copy waits for the texture's first use ([`Hosted`]).
