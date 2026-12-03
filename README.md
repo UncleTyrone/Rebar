@@ -136,6 +136,13 @@ cargo build --release --locked -p victory
 .\target\release\victory.exe play 'D:\Games\MyDump\game_scarlett_master.exe'
 ```
 
+Before you push, run the same checks as GitHub CI (clippy, clippy with
+`--all-features`, then `cargo test --workspace`):
+
+```powershell
+.\scripts\ci.ps1
+```
+
 The script launcher, its options, Steam and data folders:
 [docs/launcher.md](docs/launcher.md).
 
