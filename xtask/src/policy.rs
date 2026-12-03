@@ -18,7 +18,7 @@ const MAX_ENCODED_RUN: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
-    "py",
+    "py", "xaml",
 ];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",
@@ -48,6 +48,26 @@ const EXCEPTIONS: &[(&str, &str)] = &[
     (
         "tools/native-dstorage-bridge/bridge.cpp",
         "C++ source of the opt-in DirectStorage bridge DLL from PR #2157 (nawnie), merged by the owner: our own code, no title bytes; only its .cpp type is off the allowlist",
+    ),
+    (
+        "launcher/docs/build-tools.png",
+        "SandBar launcher README screenshot of the Build & tools page: our own UI capture, no title bytes; .png off the allowlist",
+    ),
+    (
+        "launcher/docs/game-files.png",
+        "SandBar launcher README screenshot of the Hash Check / game files page: our own UI capture, no title bytes; .png off the allowlist",
+    ),
+    (
+        "launcher/docs/logs.png",
+        "SandBar launcher README screenshot of the Logs page: our own UI capture, no title bytes; .png off the allowlist",
+    ),
+    (
+        "launcher/docs/settings.png",
+        "SandBar launcher README screenshot of the Settings page: our own UI capture, no title bytes; .png off the allowlist",
+    ),
+    (
+        "launcher/ui/play-background.jpg",
+        "SandBar WPF play-page background (small JPEG we ship with the launcher UI): our own asset, no title bytes; .jpg off the allowlist",
     ),
 ];
 
