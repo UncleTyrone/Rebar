@@ -283,8 +283,16 @@ pub fn run(
     jobs: Option<usize>,
 ) -> Result<()> {
     // Dumped shaders and validator reports are game-derived (rule #1).
-    if let Some(dir) = std::env::var_os("REBAR_EMIT_DUMP") {
+    for dir in ["REBAR_EMIT_DUMP", "REBAR_FAIL_DUMP"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+    {
         rebar_core::ensure_outside_repo(Path::new(&dir))?;
+    }
+    if let Ok(spec) = std::env::var("REBAR_DUMP_MATCH")
+        && let Some((dir, _)) = spec.split_once(';')
+    {
+        rebar_core::ensure_outside_repo(Path::new(dir))?;
     }
     let paths = crate::default_paths(paths)?;
     // The same title profile as the run: what it says of shaders decides
@@ -901,8 +909,8 @@ fn translate_programs(
 /// static count of the whole program, not of one thread's path), and the
 /// host module's instructions by kind (`emit::census::KINDS`).
 fn census_line(label: &str, native: &NativeProgram, p: &ir::Program, shader: &emit::HostShader) {
-    use std::io::Write;
     use rebar_shader::gfx10::Fields;
+    use std::io::Write;
     static OUT: std::sync::OnceLock<Option<Mutex<std::fs::File>>> = std::sync::OnceLock::new();
     let Some(out) = OUT.get_or_init(|| {
         let path = std::env::var_os("REBAR_SHADER_CENSUS")?;
@@ -1266,21 +1274,36 @@ mod tests {
         );
     }
 
-    /// Shader dumps are game-derived, so a dump directory in the repo is refused.
+    /// Shader dumps are game-derived, so a dump directory in the repo is refused, by
+    /// `translate` and by `shader-info`, before either reads anything.
     #[test]
-    fn emit_dump_inside_repo_is_refused() {
-        // SAFETY: no other test in this binary touches the environment.
-        unsafe { std::env::set_var("REBAR_EMIT_DUMP", env!("CARGO_MANIFEST_DIR")) };
+    fn dump_inside_repo_is_refused() {
+        let repo = env!("CARGO_MANIFEST_DIR");
         let missing = std::env::temp_dir().join("rebar-translate-no-such-dir");
-        let err = super::run(vec![missing], false, false, false, Some(1)).unwrap_err();
-        // SAFETY: as above; unset so a later test's `run` is not refused.
-        unsafe { std::env::remove_var("REBAR_EMIT_DUMP") };
-        assert!(
-            matches!(
-                err.downcast_ref(),
-                Some(rebar_core::PolicyError::InsideRepo { .. })
-            ),
-            "{err}"
-        );
+        for (switch, value, shader_info) in [
+            ("REBAR_EMIT_DUMP", repo.to_owned(), false),
+            ("REBAR_FAIL_DUMP", repo.to_owned(), false),
+            ("REBAR_DUMP_MATCH", format!("{repo};#"), false),
+            ("REBAR_SHADER_SAVE", repo.to_owned(), true),
+        ] {
+            // SAFETY: no other test in this binary touches the environment, and this one
+            // sets one switch at a time.
+            unsafe { std::env::set_var(switch, &value) };
+            let err = if shader_info {
+                crate::shader::run(vec![missing.clone()], false, false)
+            } else {
+                super::run(vec![missing.clone()], false, false, false, Some(1))
+            }
+            .unwrap_err();
+            // SAFETY: as above; unset so a later run is not refused.
+            unsafe { std::env::remove_var(switch) };
+            assert!(
+                matches!(
+                    err.downcast_ref(),
+                    Some(rebar_core::PolicyError::InsideRepo { .. })
+                ),
+                "{switch}: {err}"
+            );
+        }
     }
 }

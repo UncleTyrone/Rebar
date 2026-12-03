@@ -95,6 +95,11 @@ struct Totals {
 }
 
 pub fn run(paths: Vec<PathBuf>, verbose: bool, disasm: bool) -> Result<()> {
+    let save = std::env::var_os("REBAR_SHADER_SAVE").map(PathBuf::from);
+    // Saved shaders are game-derived (rule #1).
+    if let Some(dir) = &save {
+        rebar_core::ensure_outside_repo(dir)?;
+    }
     let paths = crate::default_paths(paths)?;
     let mut t = Totals::default();
     // `REBAR_SHADER_ONLY=<hash>,<hash>`: only the containers with these hashes (the 16
@@ -106,7 +111,6 @@ pub fn run(paths: Vec<PathBuf>, verbose: bool, disasm: bool) -> Result<()> {
             .filter(|h| !h.is_empty())
             .collect()
     });
-    let save = std::env::var_os("REBAR_SHADER_SAVE").map(PathBuf::from);
     for root in &paths {
         for entry in walkdir::WalkDir::new(root)
             .into_iter()
