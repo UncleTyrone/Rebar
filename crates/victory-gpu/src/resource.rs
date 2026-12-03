@@ -7876,8 +7876,17 @@ mod tests {
     fn union_bytes_merges_overlapping_title_ranges() {
         const MIB: u64 = 1 << 20;
         assert_eq!(union_bytes(Vec::new()), 0);
-        assert_eq!(union_bytes(vec![(10 * MIB, 8 * MIB)]), 18 * MIB);
+        // Two targets at one address, one inside another, one apart.
+        let ranges = vec![
+            (100 * MIB, 16 * MIB),
+            (100 * MIB, 8 * MIB),
+            (104 * MIB, 4 * MIB),
+            (200 * MIB, 2 * MIB),
+        ];
+        assert_eq!(union_bytes(ranges), 18 * MIB);
+        // Overlapping in part, in any order.
         assert_eq!(union_bytes(vec![(10 * MIB, 10 * MIB), (0, 15 * MIB)]), 20 * MIB);
+        // Touching ranges.
         assert_eq!(union_bytes(vec![(0, MIB), (MIB, MIB)]), 2 * MIB);
     }
 

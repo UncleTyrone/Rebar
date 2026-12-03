@@ -506,6 +506,16 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "AND THE TIME EACH FRAME TAKES.",
             "",
         ],
+        HUD_SIDE => [
+            "WHERE THE FPS LINE AND THE STATS PANEL SIT: TOP LEFT OR",
+            "TOP RIGHT. LIVE: MOVES THEM WITHOUT A RESTART.",
+            "",
+        ],
+        "VICTORY_KEY_STICK_MENU" => [
+            "HOW FAR THE KEYS PUSH THE STICK IN THE MAP AND MENUS, SO",
+            "WASD MOVES THE SELECTION SLOWER. 1 IS FULL SPEED, AS THE",
+            "GAME HAS IT. DEFAULT 0.5. ON FOOT KEYS ARE NOT CHANGED.",
+        ],
         "VICTORY_PANEL" => [
             "A PANEL OF NUMBERS: FRAME TIMES, CARD AND MEMORY USE,",
             "WHAT WAS SKIPPED OR IS WAITED FOR. F3 TURNS IT ON OR",

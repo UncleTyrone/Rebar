@@ -71,10 +71,13 @@ pub(crate) fn counts() -> (u64, u64) {
 /// `VICTORY_HDR_CLAMP=0`, `VICTORY_SAMPLED_MARKS=1` or `VICTORY_DEFRAG=0` still
 /// were. The other switches the translator reads are in the key another way or
 /// change no translation: the tests check each of them.
-const KEYED: [&str; 54] = [
+const KEYED: [&str; 59] = [
     "VICTORY_EXACT64",
     "VICTORY_WAVE_WIDE",
     "VICTORY_WATER_VOLUME_PORTALS",
+    "VICTORY_WATER_ALL_WRITE",
+    "VICTORY_WATER_LOCAL_PLAIN",
+    "VICTORY_WATER_TILE_APPEND",
     "VICTORY_WAVE_DEEP_SKIPS",
     "VICTORY_WAVE_OWN_BITS",
     "VICTORY_WAVE_LOCAL",
@@ -82,6 +85,8 @@ const KEYED: [&str; 54] = [
     "VICTORY_LDS_LAST_RESORT",
     "VICTORY_WAVE_WIDE_FALLBACK",
     "VICTORY_WAVE_WIDE_FALLBACK_SKIP",
+    "VICTORY_WAVE_WIDE_REFUSED",
+    "VICTORY_HWRT_MIN_T",
     "VICTORY_F16_NEAREST",
     "VICTORY_FILTER_3D",
     "VICTORY_HELPER_OWN",
@@ -1095,6 +1100,8 @@ mod tests {
             "VICTORY_REQUIRE_HW_GPU",
             // (the lane-exact model's tests: where the console programs are)
             "VICTORY_EXACT64_SHADERS",
+            // Local title compute path for an ignored HW RT test, not a translation key.
+            "VICTORY_HWRT_SHADER",
         ];
         let read: Vec<&str> = victory_shader::emit::SWITCHES.split(',').filter(|s| !s.is_empty()).collect();
         assert!(read.contains(&"VICTORY_WAVE_WIDE"), "the translator's switches are listed: {read:?}");
