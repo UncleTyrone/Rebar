@@ -3252,13 +3252,9 @@ mod tests {
 
         assert!(!super::super::library::wanted_early(&p.key));
         let r = ready(&p);
-        if compute_waits() {
-            // A compute pipeline is made on the asking thread (#243,
-            // `VICTORY_PIPELINE_COMPUTE_WAIT`, on by default): nothing waits
-            // for the next launch.
-            assert!(p.made.get().is_some());
-            return;
-        }
+        // Compute waits are timed (`wait_compute`); recording never calls
+        // unbounded `p.make()`. With the worker stuck in MAKING, the pipeline
+        // stays unset and is noted for the next launch.
         assert!(r.is_none());
         assert!(p.made.get().is_none());
         assert!(super::super::library::wanted_early(&p.key));
