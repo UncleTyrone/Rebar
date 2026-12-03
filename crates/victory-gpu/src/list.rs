@@ -2391,6 +2391,7 @@ extern "system" fn clear_rtv(
             list.flush_activations();
             list.list.ClearRenderTargetView(rtv, color, rects);
         }
+        list.target_written(record.resource);
     }
     #[cfg(not(windows))]
     let _ = (this, handle, color, count, rects);

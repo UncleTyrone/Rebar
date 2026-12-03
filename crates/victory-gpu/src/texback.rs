@@ -10,12 +10,18 @@
 //! nothing had written (run rw1, `VICTORY_READ_WATCH=1`: about 30 places in
 //! the title read those two kinds), and boats sank.
 //!
+//! Inland water is the same, through a render target as well (#4533): a
+//! 256x256 R8_UNORM target around the player (128 where the water is calm),
+//! read about ten times a second. Without it rivers and pools pushed the
+//! player and vehicles out like a strong current.
+//!
 //! For textures of the kinds in `VICTORY_TEXTURE_BACK` (comma-separated
 //! `<width>x<height>f<format>`; unset or `1`: the four water formats found by
-//! the upstream trace; `0`: none), a list in which shaders write one copies it
-//! into a read-back buffer of ours when it closes, and once the list has run
-//! the texels are tiled into the texture's title memory in the console's
-//! layout, as the console's GPU would have left them.
+//! the upstream trace; `0`: none), a list that writes one (unordered access,
+//! a draw into it as a target, or a clear; `VICTORY_TEXTURE_BACK_TARGETS=0`:
+//! not targets) copies it into a read-back buffer of ours when it closes, and
+//! once the list has run the texels are tiled into the texture's title memory
+//! in the console's layout, as the console's GPU would have left them.
 //!
 //! shortcut: by kind, not by texture: textures of those kinds the title never
 //! reads are copied back too (about a megabyte per such list). The copy shows

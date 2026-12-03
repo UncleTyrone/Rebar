@@ -5,14 +5,20 @@
 // does not need one (issue #407: under Wine the run-time compiler refused them). Nothing here may
 // name the crate: build.rs includes this file as it is.
 
-/// Moved unchanged from `compose.rs` (used there under its old name).
+/// Display compose: placement rects, shadow lift, NaN-safe saturate, and
+/// `ps_single` for packed-float planes (R11G11B10 / R9G9B9E5) that no swap
+/// chain can copy. Matches `compose.rs` (SandBar / Darner), not foxhound's
+/// older fit-bars program.
 pub(crate) const COMPOSE: &str = r#"
-#define RS "DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), RootConstants(num32BitConstants=4, b0), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+#define RS "RootConstants(num32BitConstants=18, b0, visibility=SHADER_VISIBILITY_PIXEL), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
 Texture2D<float4> scene : register(t0);
 Texture2D<float4> over : register(t1);
 SamplerState smooth_ : register(s0);
-// `single`: one plane (the picture fitted into bars): no interface over it.
-cbuffer Fit : register(b0) { float2 span; uint fitted; uint single; };
+cbuffer Planes : register(b0) {
+    float4 scene_source; float4 scene_place;
+    float4 over_source; float4 over_place;
+    uint has_over; float shadow_lift;
+};
 struct V { float4 at : SV_Position; float2 uv : TEXCOORD0; };
 [RootSignature(RS)]
 V vs(uint id : SV_VertexID) {
@@ -21,19 +27,49 @@ V vs(uint id : SV_VertexID) {
     v.at = float4(v.uv * float2(2, -2) + float2(-1, 1), 0, 1);
     return v;
 }
-[RootSignature(RS)]
-float4 ps(V v) : SV_Target {
-    float2 uv = v.uv;
-    if (fitted != 0) {
-        float2 offset = (1 - span) * 0.5;
-        if (any(uv < offset) || any(uv > offset + span)) return float4(0, 0, 0, 1);
-        uv = (uv - offset) / span;
+// A plane at screen position `uv`: its source rectangle stretched over its
+// place, nothing (zero) outside that place.
+float4 plane(Texture2D<float4> t, float4 source, float4 place, float2 uv) {
+    float2 f = (uv - place.xy) / (place.zw - place.xy);
+    if (any(f < 0) || any(f > 1)) return 0;
+    float2 sample_uv = lerp(source.xy, source.zw, f);
+    if (any(source.xy != 0) || any(source.zw != 1)) {
+        // The sampler clamps at the texture edge. When a crop is enlarged,
+        // clamp at its outer texel centres so the filter stays inside it.
+        uint width, height;
+        t.GetDimensions(width, height);
+        float2 half_texel = 0.5 / float2(width, height);
+        sample_uv = clamp(sample_uv, source.xy + half_texel, source.zw - half_texel);
     }
-    float4 s = scene.SampleLevel(smooth_, uv, 0);
-    // (Blended over itself the picture came out rgb * (2 - alpha): up to
-    // twice as bright where the title leaves its alpha below one.)
-    float4 o = single != 0 ? float4(0, 0, 0, 0) : over.SampleLevel(smooth_, uv, 0);
-    return float4(saturate(o.rgb + s.rgb * (1 - saturate(o.a))), 1);
+    return t.SampleLevel(smooth_, sample_uv, 0);
+}
+[RootSignature(RS)]
+// Bit-level NaN/Inf-safe saturate (from aki-runtime 33c21b9 via ProjectLeonida/mandy a8d2f48):
+// plain saturate(NaN) evaluates to 0.0 (black specks / black sun).
+float clean1(float x) {
+#if CLEAN
+    return (asuint(x) & 0x7FFFFFFFu) > 0x7F800000u ? 1.0 : saturate(x);
+#else
+    return saturate(x);
+#endif
+}
+float3 clean(float3 x) {
+    return float3(clean1(x.r), clean1(x.g), clean1(x.b));
+}
+float4 ps(V v) : SV_Target {
+    float4 s = plane(scene, scene_source, scene_place, v.uv);
+    // Preserve bright and saturated highlights. The overlay is blended only
+    // afterwards, so opaque phone/interface pixels retain their own colour.
+    float dark = saturate(1.0 - 2.0 * max(s.r, max(s.g, s.b)));
+    s.rgb += shadow_lift * dark * dark;
+    float4 o = has_over != 0 ? plane(over, over_source, over_place, v.uv) : 0;
+    return float4(clean(o.rgb + s.rgb * (1 - clean1(o.a))), 1);
+}
+// One plane alone, unclamped: what a copy into a swap chain of its family
+// would show (a float swap chain keeps values above one).
+[RootSignature(RS)]
+float4 ps_single(V v) : SV_Target {
+    return float4(scene.SampleLevel(smooth_, v.uv, 0).rgb, 1);
 }
 "#;
 
@@ -1098,8 +1134,12 @@ pub(crate) const INDIRECT_WIDEST: [u32; 2] = [65_535, 1 << 20];
 #[allow(dead_code)]
 pub(crate) fn forms() -> Vec<(String, &'static str, &'static str)> {
     let mut out = vec![
-        (COMPOSE.to_owned(), "vs", "vs_5_1"),
-        (COMPOSE.to_owned(), "ps", "ps_5_1"),
+        (format!("#define CLEAN 1\n{COMPOSE}"), "vs", "vs_5_1"),
+        (format!("#define CLEAN 1\n{COMPOSE}"), "ps", "ps_5_1"),
+        (format!("#define CLEAN 1\n{COMPOSE}"), "ps_single", "ps_5_1"),
+        (format!("#define CLEAN 0\n{COMPOSE}"), "vs", "vs_5_1"),
+        (format!("#define CLEAN 0\n{COMPOSE}"), "ps", "ps_5_1"),
+        (format!("#define CLEAN 0\n{COMPOSE}"), "ps_single", "ps_5_1"),
         (HWRT_CLAMP.to_owned(), "clamp", "cs_5_1"),
         (STRETCH.to_owned(), "stretch", "cs_5_1"),
         (AWAKE_COUNT.to_owned(), "main", "cs_5_1"),
