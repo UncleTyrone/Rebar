@@ -7,25 +7,25 @@
 $root = New-TempDir "machine [b]"
 $builds = [IO.Path]::Combine($root, "builds")
 foreach ($name in "old", "new [x]", "no-exe") { [void][IO.Directory]::CreateDirectory([IO.Path]::Combine($builds, $name)) }
-$oldExe = [IO.Path]::Combine($builds, "old\victory.exe")
-$newExe = [IO.Path]::Combine($builds, "new [x]\victory.exe")
+$oldExe = [IO.Path]::Combine($builds, "old\rebar.exe")
+$newExe = [IO.Path]::Combine($builds, "new [x]\rebar.exe")
 [IO.File]::WriteAllText($oldExe, "old build")
 [IO.File]::WriteAllText($newExe, "new build")
 [IO.File]::SetLastWriteTime($oldExe, (Get-Date).AddDays(-2))
 [IO.File]::SetLastWriteTime($newExe, (Get-Date).AddDays(-1))
 $freeDir = [IO.Path]::Combine($root, "target [d]\diag")
 [void][IO.Directory]::CreateDirectory($freeDir)
-$freeExe = [IO.Path]::Combine($freeDir, "victory.exe")
+$freeExe = [IO.Path]::Combine($freeDir, "rebar.exe")
 [IO.File]::WriteAllText($freeExe, "free build")
 
-$list = @(Get-VictoryBuilds $builds)
-Assert-Equal @("new [x]", "old") @($list | ForEach-Object { $_.Name }) "builds are found newest first, a folder without victory.exe is skipped"
+$list = @(Get-RebarBuilds $builds)
+Assert-Equal @("new [x]", "old") @($list | ForEach-Object { $_.Name }) "builds are found newest first, a folder without rebar.exe is skipped"
 Assert-Equal $newExe $list[0].Exe "a build path with [ ] is kept literally"
-$withFree = @(Get-VictoryBuilds $builds $freeExe)
+$withFree = @(Get-RebarBuilds $builds $freeExe)
 Assert-True ($withFree.Count -eq 3 -and $withFree[2].Exe -eq $freeExe -and -not $withFree[2].Listed) "a free Exe path outside builds is added"
-Assert-Equal 2 @(Get-VictoryBuilds $builds $oldExe.ToUpperInvariant()).Count "a free Exe path that is a listed build is not added twice"
-Assert-Equal 2 @(Get-VictoryBuilds $builds ([IO.Path]::Combine($root, "gone\victory.exe"))).Count "a missing free Exe path is not added"
-Assert-Equal 0 @(Get-VictoryBuilds ([IO.Path]::Combine($root, "nowhere"))).Count "no builds folder lists none"
+Assert-Equal 2 @(Get-RebarBuilds $builds $oldExe.ToUpperInvariant()).Count "a free Exe path that is a listed build is not added twice"
+Assert-Equal 2 @(Get-RebarBuilds $builds ([IO.Path]::Combine($root, "gone\rebar.exe"))).Count "a missing free Exe path is not added"
+Assert-Equal 0 @(Get-RebarBuilds ([IO.Path]::Combine($root, "nowhere"))).Count "no builds folder lists none"
 Assert-Equal "new [x]" (Get-DefaultBuild $withFree).Name "the default build is the newest listed one"
 Assert-Equal $freeExe (Get-DefaultBuild @($withFree[2])).Exe "the free Exe is the default when it is the only one"
 Assert-True ($null -eq (Get-DefaultBuild @())) "no builds gives no default"
@@ -33,31 +33,31 @@ Assert-True ($null -eq (Get-DefaultBuild @())) "no builds gives no default"
 $srcRepo = [IO.Path]::Combine($root, "wt-102-test")
 foreach ($p in "target\diag", "target\release") { [void][IO.Directory]::CreateDirectory([IO.Path]::Combine($srcRepo, $p)) }
 [IO.File]::WriteAllText([IO.Path]::Combine($srcRepo, "Cargo.toml"), "[workspace]`n")
-$srcDiag = [IO.Path]::Combine($srcRepo, "target\diag\victory.exe")
-$srcRel = [IO.Path]::Combine($srcRepo, "target\release\victory.exe")
+$srcDiag = [IO.Path]::Combine($srcRepo, "target\diag\rebar.exe")
+$srcRel = [IO.Path]::Combine($srcRepo, "target\release\rebar.exe")
 [IO.File]::WriteAllText($srcDiag, "diag build")
 [IO.File]::WriteAllText($srcRel, "rel build")
-$withSrc = @(Get-VictoryBuilds $builds $srcDiag $srcRepo)
+$withSrc = @(Get-RebarBuilds $builds $srcDiag $srcRepo)
 Assert-Equal 4 $withSrc.Count "SourceDir target\diag and target\release builds are discovered without duplicating ExtraExe"
 Assert-True ((@($withSrc | Where-Object { $_.Exe -eq $srcDiag })).Count -eq 1 -and (@($withSrc | Where-Object { $_.Exe -eq $srcRel })).Count -eq 1) "both diag and release builds from SourceDir are listed"
 Assert-Equal "wt-102-test (diag)" (@($withSrc | Where-Object { $_.Exe -eq $srcDiag })[0].Name) "SourceDir build carries repo name and profile"
-Assert-Equal $srcRepo (Find-SourceDirFromExe $srcDiag) "Find-SourceDirFromExe infers repo root from target\diag\victory.exe"
-Assert-Equal $srcRepo (Find-SourceDirFromExe $srcRel) "Find-SourceDirFromExe infers repo root from target\release\victory.exe"
+Assert-Equal $srcRepo (Find-SourceDirFromExe $srcDiag) "Find-SourceDirFromExe infers repo root from target\diag\rebar.exe"
+Assert-Equal $srcRepo (Find-SourceDirFromExe $srcRel) "Find-SourceDirFromExe infers repo root from target\release\rebar.exe"
 Assert-Equal "" (Find-SourceDirFromExe $oldExe) "Find-SourceDirFromExe returns empty for non-target paths"
 
 $nvBuildsDir = [IO.Path]::Combine($root, "nv-builds")
 [void][IO.Directory]::CreateDirectory([IO.Path]::Combine($nvBuildsDir, "nv-drop"))
-$nvDropExe = [IO.Path]::Combine($nvBuildsDir, "nv-drop\victory.exe")
+$nvDropExe = [IO.Path]::Combine($nvBuildsDir, "nv-drop\rebar.exe")
 [IO.File]::WriteAllText($nvDropExe, "nv build")
-$nvRepo = [IO.Path]::Combine($root, "SandBar")
+$nvRepo = [IO.Path]::Combine($root, "Rebar")
 [void][IO.Directory]::CreateDirectory([IO.Path]::Combine($nvRepo, "target\release"))
 [IO.File]::WriteAllText([IO.Path]::Combine($nvRepo, "Cargo.toml"), "[workspace]`n")
-$nvTargetExe = [IO.Path]::Combine($nvRepo, "target\release\victory.exe")
+$nvTargetExe = [IO.Path]::Combine($nvRepo, "target\release\rebar.exe")
 [IO.File]::WriteAllText($nvTargetExe, "nv release build")
-$nvFound = @(Get-VictoryBuilds $nvBuildsDir $nvTargetExe $nvRepo)
-Assert-Equal 2 $nvFound.Count "Get-VictoryBuilds discovers victory.exe in builds\ and SourceDir\target\ without duplicates"
-Assert-True ((@($nvFound | Where-Object { $_.Exe -eq $nvDropExe })).Count -eq 1 -and (@($nvFound | Where-Object { $_.Exe -eq $nvTargetExe })).Count -eq 1) "both builds\ and target\ victory.exe entries are returned"
-Assert-Equal $nvRepo (Find-SourceDirFromExe $nvTargetExe) "Find-SourceDirFromExe infers repo root from target\release\victory.exe"
+$nvFound = @(Get-RebarBuilds $nvBuildsDir $nvTargetExe $nvRepo)
+Assert-Equal 2 $nvFound.Count "Get-RebarBuilds discovers rebar.exe in builds\ and SourceDir\target\ without duplicates"
+Assert-True ((@($nvFound | Where-Object { $_.Exe -eq $nvDropExe })).Count -eq 1 -and (@($nvFound | Where-Object { $_.Exe -eq $nvTargetExe })).Count -eq 1) "both builds\ and target\ rebar.exe entries are returned"
+Assert-Equal $nvRepo (Find-SourceDirFromExe $nvTargetExe) "Find-SourceDirFromExe infers repo root from target\release\rebar.exe"
 
 # ---------------------------------------------------------------- hashing
 
@@ -88,28 +88,28 @@ Assert-True ($cache.Count -ge 3) "the job fills the shared cache"
 
 # ---------------------------------------------------------------- containment
 
-$exe = "C:\SandBar\builds\b1\victory.exe"
+$exe = "C:\Rebar\builds\b1\rebar.exe"
 function New-FakeRule([string]$Name, [int]$Direction, [string]$App = $exe, [int]$Action = 0, [bool]$Enabled = $true, [int]$Profiles = 0x7FFFFFFF) {
     [pscustomobject]@{ Name = $Name; Direction = $Direction; ApplicationName = $App; Action = $Action; Enabled = $Enabled; Profiles = $Profiles }
 }
-$both = Get-ContainmentFromRules $exe @((New-FakeRule "sandbar-block b1 in" 1), (New-FakeRule "sandbar-block b1 out" 2))
-Assert-True ($both.BlockIn -and $both.BlockOut) "sandbar-block rules count"
+$both = Get-ContainmentFromRules $exe @((New-FakeRule "rebar-block b1 in" 1), (New-FakeRule "rebar-block b1 out" 2))
+Assert-True ($both.BlockIn -and $both.BlockOut) "rebar-block rules count"
 $oldRules = Get-ContainmentFromRules $exe @((New-FakeRule "cgbj-block b1 in" 1), (New-FakeRule "cgbj-block b1 out" 2 $exe.ToUpperInvariant()))
 Assert-True ($oldRules.BlockIn -and $oldRules.BlockOut) "old cgbj-block rules still count, path case does not matter"
-$mixed = Get-ContainmentFromRules $exe @((New-FakeRule "cgbj-block b1 in" 1), (New-FakeRule "sandbar-block b1 out" 2))
+$mixed = Get-ContainmentFromRules $exe @((New-FakeRule "cgbj-block b1 in" 1), (New-FakeRule "rebar-block b1 out" 2))
 Assert-True ($mixed.BlockIn -and $mixed.BlockOut) "one old and one new rule together count"
 $cases = [ordered]@{
     "another rule name"      = (New-FakeRule "my own rule" 2)
-    "an allow rule"          = (New-FakeRule "sandbar-block b1 out" 2 -Action 1)
-    "a disabled rule"        = (New-FakeRule "sandbar-block b1 out" 2 -Enabled $false)
-    "a rule on another path" = (New-FakeRule "sandbar-block b1 out" 2 "C:\SandBar\builds\b1-diag\victory.exe")
-    "a rule on one profile"  = (New-FakeRule "sandbar-block b1 out" 2 -Profiles 4)
+    "an allow rule"          = (New-FakeRule "rebar-block b1 out" 2 -Action 1)
+    "a disabled rule"        = (New-FakeRule "rebar-block b1 out" 2 -Enabled $false)
+    "a rule on another path" = (New-FakeRule "rebar-block b1 out" 2 "C:\Rebar\builds\b1-diag\rebar.exe")
+    "a rule on one profile"  = (New-FakeRule "rebar-block b1 out" 2 -Profiles 4)
 }
 foreach ($case in $cases.Keys) {
     $c = Get-ContainmentFromRules $exe @($cases[$case])
     Assert-False ($c.BlockIn -or $c.BlockOut) "$case does not count"
 }
-Assert-True ((Test-ContainmentRuleName "sandbar-block x in") -and (Test-ContainmentRuleName "cgbj-block x out") -and -not (Test-ContainmentRuleName "sandbar-blockx")) "rule names"
+Assert-True ((Test-ContainmentRuleName "rebar-block x in") -and (Test-ContainmentRuleName "cgbj-block x out") -and -not (Test-ContainmentRuleName "rebar-blockx")) "rule names"
 $state = Get-ContainmentState $oldExe
 Assert-False $state.Contained "a temp build without rules is not contained (read-only firewall check)"
 Assert-Equal @("outbound block rule", "inbound block rule") @(Get-ContainmentProblems $state) "what is missing is named"
@@ -170,7 +170,7 @@ Assert-True ($lines -contains "moved aside: SARC_A" -and ($lines -join " ") -mat
 
 # ---------------------------------------------------------------- folders
 
-Assert-Equal '"C:\SandBar\runs"' (Get-ExplorerArgument "C:\SandBar\runs\") "explorer gets one quoted argument without a trailing backslash"
+Assert-Equal '"C:\Rebar\runs"' (Get-ExplorerArgument "C:\Rebar\runs\") "explorer gets one quoted argument without a trailing backslash"
 Assert-Equal '"D:\."' (Get-ExplorerArgument "D:\") "a drive root keeps its quote unescaped"
 Assert-Equal '"C:\a b [c]"' (Get-ExplorerArgument "C:\a b [c]") "spaces and brackets stay inside the quotes"
 $missingDir = [IO.Path]::Combine($root, "not here")
@@ -180,27 +180,27 @@ Assert-False ([IO.Directory]::Exists($missingDir)) "-WhatIf creates and opens no
 
 # ---------------------------------------------------------------- scripts
 
-foreach ($file in @(Get-ChildItem -LiteralPath $SandBarAppRoot -Recurse -Filter "*.ps1" -File)) {
+foreach ($file in @(Get-ChildItem -LiteralPath $RebarAppRoot -Recurse -Filter "*.ps1" -File)) {
     $tokens = $null; $errors = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
     Assert-Equal 0 @($errors).Count "$($file.Name) parses ($(@($errors | ForEach-Object { $_.Message }) -join '; '))"
 }
-foreach ($gone in "Launch-VIctory.ps1", "Install-Launcher.ps1", "Set-CodecContainment.ps1") {
-    Assert-False ([IO.File]::Exists([IO.Path]::Combine($SandBarAppRoot, $gone))) "$gone is gone"
+foreach ($gone in "Launch-Rebar.ps1", "Install-Launcher.ps1", "Set-CodecContainment.ps1") {
+    Assert-False ([IO.File]::Exists([IO.Path]::Combine($RebarAppRoot, $gone))) "$gone is gone"
 }
 # Refuses before it touches anything: without admin it stops at the admin check, with admin at
 # the relative path. Either way no rule is made.
-$contain = [IO.Path]::Combine($SandBarAppRoot, "Set-SandBarContainment.ps1")
+$contain = [IO.Path]::Combine($RebarAppRoot, "Set-RebarContainment.ps1")
 $psExe = [IO.Path]::Combine($PSHOME, "powershell.exe")
 # Continue here: under Stop, PowerShell 5.1 turns the child's stderr into a terminating error.
 $refusal = & {
     $ErrorActionPreference = "Continue"
-    $text = & $psExe -NoProfile -ExecutionPolicy Bypass -File $contain -Exe "builds\x\victory.exe" 2>&1 | Out-String
+    $text = & $psExe -NoProfile -ExecutionPolicy Bypass -File $contain -Exe "builds\x\rebar.exe" 2>&1 | Out-String
     [pscustomobject]@{ Code = $LASTEXITCODE; Text = $text }
 }
-Assert-True ($refusal.Code -ne 0 -and $refusal.Text -match "administrator|absolute") "Set-SandBarContainment.ps1 refuses a relative path or a normal user (exit $($refusal.Code))"
-$install = [IO.File]::ReadAllText([IO.Path]::Combine($SandBarAppRoot, "Install-SandBar.ps1"))
-Assert-True ($install -match 'SandBar Launcher\.lnk' -and $install -match 'SandBar\.ps1' -and $install -match '-WindowStyle Hidden') "the shortcut is 'SandBar Launcher' to SandBar.ps1 with a hidden console"
+Assert-True ($refusal.Code -ne 0 -and $refusal.Text -match "administrator|absolute") "Set-RebarContainment.ps1 refuses a relative path or a normal user (exit $($refusal.Code))"
+$install = [IO.File]::ReadAllText([IO.Path]::Combine($RebarAppRoot, "Install-Rebar.ps1"))
+Assert-True ($install -match 'Rebar Launcher\.lnk' -and $install -match 'Rebar\.ps1' -and $install -match '-WindowStyle Hidden') "the shortcut is 'Rebar Launcher' to Rebar.ps1 with a hidden console"
 
 # ---------------------------------------------------------------- Direct3D 12
 

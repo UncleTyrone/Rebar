@@ -142,7 +142,7 @@ $game = [IO.Path]::Combine($dir, "Game Files")
 [void][IO.Directory]::CreateDirectory($game)
 [IO.File]::WriteAllText([IO.Path]::Combine($game, "MicrosoftGame.config"), "<Game><TitleId>0000ABCD</TitleId></Game>")
 $folders = [ordered]@{ Root = [IO.Path]::Combine($dir, "work"); GameDir = $game; SourceDir = ""; FidelityFxDir = ""; DataDir = [IO.Path]::Combine($dir, "data"); CacheDir = [IO.Path]::Combine($dir, "cache") }
-$s = New-SandBarSettings
+$s = New-RebarSettings
 $s.BackupOn = $false
 $off = Invoke-LaunchBackup $s $folders "r1"
 Assert-True ($off.Record -eq "off" -and $off.Note -eq "save backup off") "Save backups off: nothing is copied and result.json says off"

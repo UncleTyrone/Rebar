@@ -1,35 +1,35 @@
-# tests/TestHelpers.ps1: a small test runner and assertions for SandBar.ps1 -SelfTest, so the
+# tests/TestHelpers.ps1: a small test runner and assertions for Rebar.ps1 -SelfTest, so the
 # tests need no Pester. Each tests\*.Tests.ps1 is a plain script run in its own scope; it calls
 # the Assert-* functions below and New-TempDir for scratch folders (removed after each file).
 #
-# The runner keeps its results in $SandBarTestLog and $SandBarTestTemp, local to
-# Invoke-SandBarTests; the assertions find them through PowerShell's dynamic scoping because
+# The runner keeps its results in $RebarTestLog and $RebarTestTemp, local to
+# Invoke-RebarTests; the assertions find them through PowerShell's dynamic scoping because
 # every test file runs below that function.
 
-function Invoke-SandBarTests([string]$TestsDir, [string]$AppRoot) {
+function Invoke-RebarTests([string]$TestsDir, [string]$AppRoot) {
     # Runs every *.Tests.ps1 in $TestsDir in name order and prints the results. Returns
     # Passed, Failed and the failure lines.
-    $SandBarTestLog = New-Object System.Collections.Generic.List[object]
-    $SandBarTestTemp = New-Object System.Collections.Generic.List[string]
-    $SandBarAppRoot = $AppRoot
+    $RebarTestLog = New-Object System.Collections.Generic.List[object]
+    $RebarTestTemp = New-Object System.Collections.Generic.List[string]
+    $RebarAppRoot = $AppRoot
     $files = @(Get-ChildItem -LiteralPath $TestsDir -Filter "*.Tests.ps1" -File | Sort-Object Name)
     foreach ($file in $files) {
-        $SandBarTestFile = $file.Name
-        $before = $SandBarTestLog.Count
+        $RebarTestFile = $file.Name
+        $before = $RebarTestLog.Count
         try { & $file.FullName | Out-Host }
         catch {
-            $SandBarTestLog.Add([pscustomobject]@{ File = $file.Name; Ok = $false; What = "crashed: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim()))" })
+            $RebarTestLog.Add([pscustomobject]@{ File = $file.Name; Ok = $false; What = "crashed: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim()))" })
         } finally {
-            foreach ($dir in $SandBarTestTemp) {
+            foreach ($dir in $RebarTestTemp) {
                 if ([IO.Directory]::Exists($dir)) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
             }
-            $SandBarTestTemp.Clear()
+            $RebarTestTemp.Clear()
         }
-        $mine = @($SandBarTestLog | Select-Object -Skip $before)
+        $mine = @($RebarTestLog | Select-Object -Skip $before)
         Write-Host ("{0}: {1} passed, {2} failed" -f $file.Name, @($mine | Where-Object { $_.Ok }).Count, @($mine | Where-Object { -not $_.Ok }).Count)
     }
-    $failed = @($SandBarTestLog | Where-Object { -not $_.Ok })
-    $passed = $SandBarTestLog.Count - $failed.Count
+    $failed = @($RebarTestLog | Where-Object { -not $_.Ok })
+    $passed = $RebarTestLog.Count - $failed.Count
     if ($files.Count -eq 0) { $failed = @([pscustomobject]@{ File = "(none)"; Ok = $false; What = "no *.Tests.ps1 in $TestsDir" }) }
     if ($failed.Count -eq 0) {
         Write-Host "SELFTEST OK ($passed checks in $($files.Count) files)"
@@ -41,7 +41,7 @@ function Invoke-SandBarTests([string]$TestsDir, [string]$AppRoot) {
 }
 
 function Add-TestResult([bool]$Ok, [string]$What) {
-    $SandBarTestLog.Add([pscustomobject]@{ File = $SandBarTestFile; Ok = $Ok; What = $What })
+    $RebarTestLog.Add([pscustomobject]@{ File = $RebarTestFile; Ok = $Ok; What = $What })
 }
 
 function Assert-True([bool]$Condition, [string]$What) {
@@ -81,8 +81,8 @@ function Assert-NoThrow([scriptblock]$Block, [string]$What) {
 function New-TempDir([string]$Name = "t") {
     # A new empty folder under %TEMP%, removed after the test file. $Name may hold [ and ] to test
     # that paths are taken literally.
-    $dir = [IO.Path]::Combine([IO.Path]::GetTempPath(), "sandbar-test-$PID-$([guid]::NewGuid().ToString('N').Substring(0, 8))-$Name")
+    $dir = [IO.Path]::Combine([IO.Path]::GetTempPath(), "rebar-test-$PID-$([guid]::NewGuid().ToString('N').Substring(0, 8))-$Name")
     [void][IO.Directory]::CreateDirectory($dir)
-    $SandBarTestTemp.Add($dir)
+    $RebarTestTemp.Add($dir)
     $dir
 }

@@ -5,16 +5,16 @@ README. Back to the [README](../README.md).
 
 ## Choosing a GPU on a PC with more than one
 
-If VIctory picks a different GPU than you intended, open PowerShell in the
-folder containing `victory.exe`. Set `VICTORY_ADAPTER` and launch from the same
+If Rebar picks a different GPU than you intended, open PowerShell in the
+folder containing `rebar.exe`. Set `REBAR_ADAPTER` and launch from the same
 window.
 
 ```powershell
-$env:VICTORY_ADAPTER = 'RTX 5070 Ti'
-.\victory.exe
+$env:REBAR_ADAPTER = 'RTX 5070 Ti'
+.\rebar.exe
 ```
 
-Replace `RTX 5070 Ti` with a distinctive part of your GPU's name. VIctory
+Replace `RTX 5070 Ti` with a distinctive part of your GPU's name. Rebar
 uses the first hardware adapter whose name contains that text, ignoring case.
 If no name matches, it uses its default selection. Check the `adapter` field
 on the `host device on the card` line in the play log to see which GPU it chose.
@@ -26,12 +26,12 @@ In F1, **CONTROLS** selects Auto, Keyboard, Gamepad, or DualSense (Native). Save
 - **F1** brings up the settings menu (arrow keys + Enter, or mouse hover,
   left-click `<`/`>`/actions, right-click back/close, and scroll wheel): DLSS,
   frame generation, frame rate cap, `VEHICLE AUTO-CENTER`, and more.
-- For controller navigation in F1, set `VICTORY_MENU_PAD=menu` before
+- For controller navigation in F1, set `REBAR_MENU_PAD=menu` before
   launch. Open F1 with the keyboard or a spare controller button mapped
   to F1 in your input software. On the physical pad in slot 0, D-pad
   up/down picks a row, left/right changes its value, A (Cross) activates it
   and B (Circle) goes back. Select **STATS PANEL (F3)** to toggle F3.
-- To also open or close F1 with L3+R3, use `VICTORY_MENU_PAD=1`. Press the
+- To also open or close F1 with L3+R3, use `REBAR_MENU_PAD=1`. Press the
   two sticks within 250 ms of each other while they overlap. Release both
   to rearm. When the game uses that pad, both clicks reach it on their original samples,
   so this shortcut can also trigger a game binding. Use `menu` with a
@@ -55,28 +55,28 @@ In F1, **CONTROLS** selects Auto, Keyboard, Gamepad, or DualSense (Native). Save
   look-alike layout (Logitech and Nintendo pads get those makers' usual
   numbering, not tested here). A flight stick or a wheel is read as a pad
   too; if one moves the camera by itself, turn generic pads off (below). If
-  yours comes out wrong, run `victory.exe pads` in a command prompt and
+  yours comes out wrong, run `rebar.exe pads` in a command prompt and
   press each button: it shows the number each one sends. Then add a line
-  `VICTORY_PAD_BUTTONS=` to `%LOCALAPPDATA%\victory\sandbar-settings.txt`,
+  `REBAR_PAD_BUTTONS=` to `%LOCALAPPDATA%\rebar\rebar-settings.txt`,
   with the numbers for A,B,X,Y,LB,RB,LT,RT,View,Menu,LS,RS (A is the bottom
-  button). The default is `VICTORY_PAD_BUTTONS=3,2,4,1,5,6,7,8,9,10,11,12`.
-  `VICTORY_GENERIC_PADS=0` turns generic pads off (`VICTORY_DUALSENSE=0`
+  button). The default is `REBAR_PAD_BUTTONS=3,2,4,1,5,6,7,8,9,10,11,12`.
+  `REBAR_GENERIC_PADS=0` turns generic pads off (`REBAR_DUALSENSE=0`
   turns off only the PlayStation pads).
 - **F8** toggles vehicle camera auto-center bypass live (bypassed by default;
-  `VICTORY_VEHICLE_AUTO_CENTER=1` or **F1 > VEHICLE AUTO-CENTER** re-enables it).
+  `REBAR_VEHICLE_AUTO_CENTER=1` or **F1 > VEHICLE AUTO-CENTER** re-enables it).
 - **F9** manually toggles mouse cursor capture; **`[`** / **`]`** step mouse
   sensitivity down/up by 15%.
-- **Native 1:1 mouse aiming & keyboard controls** (`VICTORY_NATIVE_MOUSE=1` by
-  default; `=0` falls back to `VICTORY_MOUSE_CAPTURE`):
+- **Native 1:1 mouse aiming & keyboard controls** (`REBAR_NATIVE_MOUSE=1` by
+  default; `=0` falls back to `REBAR_MOUSE_CAPTURE`):
   - **Camera & menus**: raw mouse deltas drive 1:1 camera radians with native
     ADS/zoom scaling, and automatically release/restore the cursor on the Pause
     menu, Map, Shop/Modal UI, and the **F1** overlay (click back in to re-lock
     without firing or aiming).
-  - **World Map (`VICTORY_MENU_MOUSE=1` by default)**: drag with `LMB` (past
+  - **World Map (`REBAR_MENU_MOUSE=1` by default)**: drag with `LMB` (past
     4 px threshold) or `MMB` for 1:1 cursor-anchored panning, `LMB` click =
     `A` (select / waypoint), `MMB` click = `X`, `RMB` = `B` (back), wheel =
     native cursor-pivot zoom in/out, `Mouse4`/`Mouse5` = `LB`/`RB` tabs.
-  - **In-game menus (`VICTORY_MENU_MOUSE=1` by default)**: hover mouse to
+  - **In-game menus (`REBAR_MENU_MOUSE=1` by default)**: hover mouse to
     select menu items, `LMB` = `A` (select), `RMB` = `B` (back), scroll wheel =
     fast D-pad `Up` / `Down`, `Mouse4`/`Mouse5` = `LB` / `RB` tabs.
   - **On foot / aircraft**: `WASD` move/pitch, `LMB` = RT (fire), `RMB` = LT
@@ -85,17 +85,17 @@ In F1, **CONTROLS** selects Auto, Keyboard, Gamepad, or DualSense (Native). Save
     `Tab` = View, Arrow keys = D-pad (when no controller is attached, `IJKL` and
     `Z`/`C` also drive the stand-in right stick and triggers).
   - **Radial wheel (`Q`)**: moving the mouse selects sectors; scrolling the
-    mouse wheel cycles sub-slot items via `RT` / `LT` (`VICTORY_WHEEL_SCROLL_INVERT=1`
+    mouse wheel cycles sub-slot items via `RT` / `LT` (`REBAR_WHEEL_SCROLL_INVERT=1`
     inverts wheel direction).
   - **Driving (non-aircraft vehicles)**: `W` = RT (throttle), `S` = LT
     (brake/reverse), `A`/`D` steer, `LShift`/`LCtrl` pitch forward/back
     (bikes/boats), `Space` = A, `E` = RB (handbrake), `F` = L3 (horn), `MMB` = R3
     (look behind), and when the radial wheel is closed `RMB` = LB / `LMB` = RB.
-  - **Tuning env vars**: `VICTORY_MOUSE_SENS` (default `0.0015`),
-    `VICTORY_MOUSE_INVERT_Y=1`, `VICTORY_WHEEL_SENS` (default `0.008`),
-    `VICTORY_WHEEL_SCROLL_INVERT=1`, `VICTORY_MAP_DRAG_SENS` (default `2.5`),
-    `VICTORY_MAP_DRAG_INVERT=1`, `VICTORY_MENU_MOUSE=0`,
-    `VICTORY_VEHICLE_AUTO_CENTER=1`, `VICTORY_NATIVE_MOUSE=0`. With native
+  - **Tuning env vars**: `REBAR_MOUSE_SENS` (default `0.0015`),
+    `REBAR_MOUSE_INVERT_Y=1`, `REBAR_WHEEL_SENS` (default `0.008`),
+    `REBAR_WHEEL_SCROLL_INVERT=1`, `REBAR_MAP_DRAG_SENS` (default `2.5`),
+    `REBAR_MAP_DRAG_INVERT=1`, `REBAR_MENU_MOUSE=0`,
+    `REBAR_VEHICLE_AUTO_CENTER=1`, `REBAR_NATIVE_MOUSE=0`. With native
     aiming disabled, the existing **F1 > MOUSE AND KEYBOARD** mode uses the
     custom keys and sensitivity in `bindings.ini`.
 
@@ -112,7 +112,7 @@ PAGE row they turn the page. The three lines at the bottom of the menu say what
 the highlighted row does.
 
 - **Changes are saved as you make them** to
-  `%LOCALAPPDATA%\victory\sandbar-settings.txt` (or `VICTORY_HOME`).
+  `%LOCALAPPDATA%\rebar\rebar-settings.txt` (or `REBAR_HOME`).
 - **Most settings apply at the next start.** Use **SAVE AND RESTART NOW** to
   apply them right away. The ones marked *live* below change at once.
 - **A value in amber** is one you changed from the default.
@@ -244,7 +244,7 @@ input gets slightly more delay.
 | --- | --- | --- | --- |
 | **CONTROLS** | AUTO, KEYBOARD, GAMEPAD, DUALSENSE (NATIVE) | **AUTO** | AUTO shows controller prompts, or keyboard prompts when MOUSE AND KEYBOARD is on. KEYBOARD makes the game always see keyboard and mouse. GAMEPAD and DUALSENSE are controllers only; DUALSENSE reads a PlayStation 5 controller directly, over USB or Bluetooth. |
 | **MOUSE CAPTURE** | OFF, ON | **OFF** | ON keeps the mouse inside the game window and hides the pointer while you play. |
-| **MOUSE AND KEYBOARD** | OFF, ON | **OFF** | ON lets you play with keyboard and mouse, with keyboard prompts. The keys are set in KEY BINDINGS (saved in `%LOCALAPPDATA%\victory\bindings.ini`). |
+| **MOUSE AND KEYBOARD** | OFF, ON | **OFF** | ON lets you play with keyboard and mouse, with keyboard prompts. The keys are set in KEY BINDINGS (saved in `%LOCALAPPDATA%\rebar\bindings.ini`). |
 | **KEY BINDINGS** | ENTER OPENS | **(no setting: a button)** | Opens the list of actions and their keys. Pick one, press Enter, then press the new key or mouse button. Needs MOUSE AND KEYBOARD on (and a restart after turning it on). |
 | **VEHICLE AUTO-CENTER** *(live)* | OFF, ON | **OFF** | ON swings the camera back behind a vehicle you drive. OFF leaves the camera where you turned it. |
 | **ENGLISH KEYBOARD** | OFF, ON | **OFF** | ON uses an English keyboard layout in the game window, so another language's input method does not take the keys. |

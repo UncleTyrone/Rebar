@@ -1,10 +1,10 @@
 # Known stops, by address
 
-When the game stops, `%LOCALAPPDATA%\VIctory\data\7952987A\crashes.log` gets an
+When the game stops, `%LOCALAPPDATA%\Rebar\data\7952987A\crashes.log` gets an
 entry like this one:
 
 ```
-VIctory: unhandled exception 0x80000003 at victory-image-b99f876b74d4a77f.dll+0x2219650
+Rebar: unhandled exception 0x80000003 at rebar-image-b99f876b74d4a77f.dll+0x2219650
 ```
 
 The part after `+` is where in the game the stop happened. `b99f876b…` is the
@@ -22,10 +22,10 @@ that.
   `r8 = rsi = 0x10000`.
 - **What it is:** the Series S game stops when its scene is DLAA's 1920x1080
   (CONSOLE: SERIES S with DLSS at DLAA, or SERIES S PICTURE: 1920X1080 (DLAA)).
-- **What to do:** edit `%LOCALAPPDATA%\victory\sandbar-settings.txt`:
-  - change `VICTORY_MENU_S_RES=1080` to `720`. On Series S that line sets the
-    DLSS mode, so changing `VICTORY_MENU_DLSS` alone is not enough;
-  - or change `VICTORY_MENU_CONSOLE=series-s` to `series-x`. Series X runs DLAA;
+- **What to do:** edit `%LOCALAPPDATA%\rebar\rebar-settings.txt`:
+  - change `REBAR_MENU_S_RES=1080` to `720`. On Series S that line sets the
+    DLSS mode, so changing `REBAR_MENU_DLSS` alone is not enough;
+  - or change `REBAR_MENU_CONSOLE=series-s` to `series-x`. Series X runs DLAA;
   - or delete the file.
 - **Fix:** #750. **Reports:** #707, #710, #969, #1130, #1152, #1210, #1228.
 
@@ -37,15 +37,15 @@ that.
   `appdata0.rpf` and no other archive.
 - **What it is:** the game sets up its package mounts (`packroot:/`,
   `packcache:/config`) and one step failed. This comes from a static reading of
-  the function in Marvisak/VIctory#8. Upstream reproduced it by removing
-  `appdata0.rpf` (Marvisak/VIctory#12). In #1102, an `appdata0.rpf` of the right
+  the function in Marvisak/Rebar#8. Upstream reproduced it by removing
+  `appdata0.rpf` (Marvisak/Rebar#12). In #1102, an `appdata0.rpf` of the right
   size but other contents stopped here, and a copy from another source got
   past it.
   At `+0x2237178`, the registers `rax = rbx = rcx = 0`, `rdx = 0x66` are the ones a missing
   `appdata0.rpf` gives.
 - **What to do:**
   - Keep `game_scarlett_master.exe` in the folder that holds the package's
-    archives. VIctory maps the game's `G:` drive to the executable's folder. In
+    archives. Rebar maps the game's `G:` drive to the executable's folder. In
     #1255 the executables were at the root and the package one folder deeper,
     so the game's lookup of `G:\appdata0.rpf` missed.
   - Check the archives are there under their own names: a download's second
@@ -71,7 +71,7 @@ that.
   the loading screen is up. The stack is `+0x2225c03`, `+0x21b7851`,
   `+0x2afe5c3`.
 - **What it is:** a lookup table of the game's own is left almost empty. In
-  Marvisak/VIctory#3492, three files had the right sizes but zero-filled blocks,
+  Marvisak/Rebar#3492, three files had the right sizes but zero-filled blocks,
   written by a download that was paused and resumed. One of them was
   `pack\story000_restofworld\story000_restofworld.rpf`, with its first 16 MiB
   zeroed. Replacing them ended the stop.
@@ -89,12 +89,12 @@ that.
 - **What it is:** the game crashes on purpose when its main loop's heartbeat
   has not changed for 30 one-second ticks (#1428 found the loop). It shows what
   stalled, not why.
-- **What to do:** if it happens on the first start after a new `victory.exe`,
+- **What to do:** if it happens on the first start after a new `rebar.exe`,
   the shaders are most likely being made again. Run F1, PRELOAD SHADERS (or
-  `victory.exe play --preload`) once. The maintainer follows these stalls in
+  `rebar.exe play --preload`) once. The maintainer follows these stalls in
   #628, and #846 and #990 hold more of them. To see what the stall turns into,
   a diagnostics build can keep the game going through it:
-  `--set VICTORY_POKE=71b6340:1` sets the watchdog's quit flag (#1428).
+  `--set REBAR_POKE=71b6340:1` sets the watchdog's quit flag (#1428).
 - **Reports:** #628, #846, #990, #1031, #1100, #1180, #1221, #1419.
 
 ## `+0x3e42541`: after the title screen

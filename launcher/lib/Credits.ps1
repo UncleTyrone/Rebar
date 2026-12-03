@@ -1,5 +1,5 @@
 # lib/Credits.ps1: the credits shown one at a time on the Play page, read from credits.md next to
-# SandBar.ps1. One entry per line, "- **Name**: quote" (or "* " bullets); every other line is
+# Rebar.ps1. One entry per line, "- **Name**: quote" (or "* " bullets); every other line is
 # ignored. A missing, unreadable or non-UTF-8 file gives no credits, never an error, so the window
 # always opens. Functions only.
 
@@ -19,7 +19,7 @@ function ConvertTo-CreditText([string]$Text, [int]$Max) {
     $clean
 }
 
-function Read-SandBarCredits([string]$Path) {
+function Read-RebarCredits([string]$Path) {
     # Every valid entry in $Path as (Name, Quote), in file order; nothing when there is none.
     if ($Path -eq "" -or -not [IO.File]::Exists($Path)) { return }
     try { $bytes = [IO.File]::ReadAllBytes($Path) }

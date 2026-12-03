@@ -1,7 +1,7 @@
 # lib/Tools.ps1: Compile (cargo, in its own visible console) and Use this build, and Preload
-# shaders (victory.exe shaders, then warm --used, in a visible console) with its per-build marker.
+# shaders (rebar.exe shaders, then warm --used, in a visible console) with its per-build marker.
 # Functions only. The command builders are separate from the start functions, so the tests check
-# every command line without starting cargo or victory.exe.
+# every command line without starting cargo or rebar.exe.
 
 # ---------------------------------------------------------------- visible consoles
 
@@ -11,14 +11,14 @@ function Test-CmdSafePath([string]$Path) {
     $Path -ne "" -and -not $Path.Contains("%") -and -not $Path.Contains('"')
 }
 
-function Start-SandBarConsole([string]$WorkingDir, [string]$Command, $Environment = $null) {
+function Start-RebarConsole([string]$WorkingDir, [string]$Command, $Environment = $null) {
     # Starts "cmd.exe /s /k <Command>" in a new visible console window and returns the cmd.exe
     # process. /k keeps the window (and its output) open after the command ends.
     # The launcher itself runs with a hidden console, so the child must be started through
     # ShellExecute to get a window of its own. ShellExecute ignores ProcessStartInfo's environment
     # and hands the child the launcher's own, so when $Environment is given the launcher's
-    # VICTORY_* variables are swapped for it just around the start and put back right after.
-    # The child then has exactly $Environment's VICTORY_* variables, as a run does.
+    # REBAR_* variables are swapped for it just around the start and put back right after.
+    # The child then has exactly $Environment's REBAR_* variables, as a run does.
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = [IO.Path]::Combine($env:SystemRoot, "System32\cmd.exe")
     $psi.Arguments = '/s /k "' + $Command + '"'
@@ -28,11 +28,11 @@ function Start-SandBarConsole([string]$WorkingDir, [string]$Command, $Environmen
     $saved = @{}
     if ($null -ne $Environment) {
         $current = [Environment]::GetEnvironmentVariables()
-        foreach ($k in @($current.Keys)) { if ([string]$k -like "VICTORY_*") { $saved[[string]$k] = [string]$current[$k] } }
+        foreach ($k in @($current.Keys)) { if ([string]$k -like "REBAR_*") { $saved[[string]$k] = [string]$current[$k] } }
         foreach ($k in @($Environment.Keys)) { if (-not $saved.ContainsKey([string]$k)) { $saved[[string]$k] = [Environment]::GetEnvironmentVariable([string]$k) } }
     }
     try {
-        foreach ($k in @($saved.Keys)) { if ($k -like "VICTORY_*") { [Environment]::SetEnvironmentVariable($k, $null) } }
+        foreach ($k in @($saved.Keys)) { if ($k -like "REBAR_*") { [Environment]::SetEnvironmentVariable($k, $null) } }
         if ($null -ne $Environment) { foreach ($k in @($Environment.Keys)) { [Environment]::SetEnvironmentVariable([string]$k, [string]$Environment[$k]) } }
         [System.Diagnostics.Process]::Start($psi)
     } finally {
@@ -106,11 +106,11 @@ function Get-CompileMissing {
         [scriptblock]$MsvcQuery = { param([string]$Vswhere) Get-MsvcInstallPath $Vswhere }
     )
     $missing = New-Object System.Collections.Generic.List[string]
-    if ([string]$SourceDir -eq "") { $missing.Add("Source folder: not set. Pick a clone of SandBar or SandBar in Settings.") }
+    if ([string]$SourceDir -eq "") { $missing.Add("Source folder: not set. Pick a clone of Rebar or Rebar in Settings.") }
     elseif (-not [IO.Directory]::Exists($SourceDir)) { $missing.Add("Source folder: $SourceDir does not exist.") }
     else {
         foreach ($name in "Cargo.toml", "rust-toolchain.toml") {
-            if (-not [IO.File]::Exists([IO.Path]::Combine($SourceDir, $name))) { $missing.Add("$name in $SourceDir (is it a clone of SandBar or SandBar?)") }
+            if (-not [IO.File]::Exists([IO.Path]::Combine($SourceDir, $name))) { $missing.Add("$name in $SourceDir (is it a clone of Rebar or Rebar?)") }
         }
     }
     if ((Find-Cargo $UserProfile $PathVar) -eq "") { $missing.Add("cargo: not in %USERPROFILE%\.cargo\bin or on PATH. Install Rust with rustup.") }
@@ -128,22 +128,22 @@ function Get-CompileArguments([string]$CompileProfile = "diag") {
     # cargo's arguments for one profile. diag has the diagnostics feature that Advanced logging
     # needs; release caps its log at info.
     switch -CaseSensitive ($CompileProfile) {
-        "diag" { return "build --locked --profile diag -p victory --features diagnostics" }
-        "release" { return "build --locked --release -p victory" }
+        "diag" { return "build --locked --profile diag -p rebar --features diagnostics" }
+        "release" { return "build --locked --release -p rebar" }
     }
     throw "Unknown compile profile '$CompileProfile' (diag or release)."
 }
 
 function Get-CompileOutput([string]$SourceDir, [string]$CompileProfile = "diag") {
-    # Where cargo puts victory.exe for this profile: target\diag or target\release.
+    # Where cargo puts rebar.exe for this profile: target\diag or target\release.
     [void](Get-CompileArguments $CompileProfile)
-    [IO.Path]::Combine($SourceDir, "target", $CompileProfile, "victory.exe")
+    [IO.Path]::Combine($SourceDir, "target", $CompileProfile, "rebar.exe")
 }
 
 function Get-CompileCommandLine([string]$CargoExe, [string]$CompileProfile = "diag") {
-    # The command for Start-SandBarConsole (run from SourceDir). cargo may fetch crates here; that
+    # The command for Start-RebarConsole (run from SourceDir). cargo may fetch crates here; that
     # is the launcher's one network use, in this visible console the user started.
-    "title SandBar compile $CompileProfile & `"$CargoExe`" $(Get-CompileArguments $CompileProfile) & echo. & echo When cargo says Finished, press Use this build in SandBar. You can close this window."
+    "title Rebar compile $CompileProfile & `"$CargoExe`" $(Get-CompileArguments $CompileProfile) & echo. & echo When cargo says Finished, press Use this build in Rebar. You can close this window."
 }
 
 function Start-Compile($Folders, [string]$CompileProfile = "diag") {
@@ -161,7 +161,7 @@ function Start-Compile($Folders, [string]$CompileProfile = "diag") {
     $bin = [IO.Path]::GetDirectoryName($cargo)
     try {
         if (-not (@($env:PATH -split ";") -contains $bin)) { $env:PATH = "$bin;$env:PATH" }
-        $result.Process = Start-SandBarConsole $Folders.SourceDir (Get-CompileCommandLine $cargo $CompileProfile)
+        $result.Process = Start-RebarConsole $Folders.SourceDir (Get-CompileCommandLine $cargo $CompileProfile)
     } finally { $env:PATH = $saved }
     $result
 }
@@ -222,7 +222,7 @@ function Get-CompiledBuildName([string]$SourceDir, [string]$CompileProfile, [dat
 }
 
 function Import-CompiledBuild([string]$SourceDir, [string]$CompileProfile, [string]$BuildsDir, [datetime]$Now = (Get-Date)) {
-    # "Use this build": copies target\<profile>\victory.exe to <BuildsDir>\<name>\victory.exe and
+    # "Use this build": copies target\<profile>\rebar.exe to <BuildsDir>\<name>\rebar.exe and
     # returns Name, Exe and Reused. Same SHA under that name is reused; a different exe overwrites
     # the folder in place (no -2/-3 suffixes). The new path has no firewall rules yet: the UI shows
     # it as not blocked, with the Block button.
@@ -248,12 +248,12 @@ function Import-CompiledBuild([string]$SourceDir, [string]$CompileProfile, [stri
 
 function Get-PreloadSteps { @("shaders", "warm") }
 
-function Get-PreloadMarkerPath($Folders) { [IO.Path]::Combine([string]$Folders.CacheDir, "sandbar-preload.json") }
+function Get-PreloadMarkerPath($Folders) { [IO.Path]::Combine([string]$Folders.CacheDir, "rebar-preload.json") }
 
 function Get-PreloadStatusPath($Folders) {
     # The preload console appends each step's name here when that step succeeds; Update-Preload
     # moves it into the marker.
-    [IO.Path]::Combine([string]$Folders.CacheDir, "sandbar-preload.status")
+    [IO.Path]::Combine([string]$Folders.CacheDir, "rebar-preload.status")
 }
 
 function Read-PreloadMarker([string]$Path) {
@@ -300,27 +300,27 @@ function Get-PreloadDone($Marker, [string]$Sha256) {
 # ---------------------------------------------------------------- preload shaders: command and start
 
 function Get-PreloadCommandLine([string]$Exe, [string]$GameDir, [string]$StatusPath) {
-    # The command for Start-SandBarConsole: shaders, then warm --used (only if shaders
+    # The command for Start-RebarConsole: shaders, then warm --used (only if shaders
     # succeeded), each appending its name to $StatusPath when it succeeds. warm --used builds
-    # only the pipelines earlier runs recorded (Record pipelines sets VICTORY_PIPELINE_BOOK=1).
+    # only the pipelines earlier runs recorded (Record pipelines sets REBAR_PIPELINE_BOOK=1).
     # A trailing backslash would escape the closing quote, so a drive root gets a "." after it.
     $game = $GameDir.TrimEnd("\")
     if ($game -match '^[A-Za-z]:$') { $game += "\." }
-    "title SandBar preload shaders & (`"$Exe`" shaders `"$game`" && echo shaders>>`"$StatusPath`" && `"$Exe`" warm --used && echo warm>>`"$StatusPath`") & echo. & echo Preload ended. SandBar shows the result; you can close this window."
+    "title Rebar preload shaders & (`"$Exe`" shaders `"$game`" && echo shaders>>`"$StatusPath`" && `"$Exe`" warm --used && echo warm>>`"$StatusPath`") & echo. & echo Preload ended. Rebar shows the result; you can close this window."
 }
 
 function Get-PreloadProblems($Settings, $Folders, $Containment, [bool]$GameRunning = $false, $HeldLocks = @()) {
     # Why Preload cannot start, as sentences; empty when it can. $Containment is
     # Get-ContainmentState's answer for the selected build ($null when there is no build): the
-    # same rule as Launch, every victory.exe the launcher starts is cut off from the network.
+    # same rule as Launch, every rebar.exe the launcher starts is cut off from the network.
     # $HeldLocks is Get-HeldLocks' answer: no preload while another job holds the PC.
     $problems = New-Object System.Collections.Generic.List[string]
     $exe = [string]$Settings.Exe
-    if ($GameRunning) { $problems.Add("A victory.exe is already running. Wait for it to end, then preload.") }
+    if ($GameRunning) { $problems.Add("A rebar.exe is already running. Wait for it to end, then preload.") }
     foreach ($p in @(Get-LockProblems $HeldLocks "preload")) { $problems.Add($p) }
-    if ($exe -eq "" -or -not [IO.File]::Exists($exe)) { $problems.Add("Pick a build: no victory.exe selected.") }
+    if ($exe -eq "" -or -not [IO.File]::Exists($exe)) { $problems.Add("Pick a build: no rebar.exe selected.") }
     elseif ([string]::Equals([IO.Path]::GetFileName($exe), (Get-GameExeName), [StringComparison]::OrdinalIgnoreCase)) {
-        $problems.Add("Wrong exe selected: game_scarlett_master.exe belongs in Settings -> Game folder. Pick victory.exe as the Build.")
+        $problems.Add("Wrong exe selected: game_scarlett_master.exe belongs in Settings -> Game folder. Pick rebar.exe as the Build.")
     }
     elseif ($null -eq $Containment -or -not $Containment.Contained) {
         $why = if ($null -eq $Containment) { "not checked" } else { (Get-ContainmentProblems $Containment) -join ", " }
@@ -336,11 +336,11 @@ function Get-PreloadProblems($Settings, $Folders, $Containment, [bool]$GameRunni
 }
 
 function Start-Preload($Settings, $Folders, $HashCache = $null) {
-    # Checks first (containment and machine locks exactly as Launch), then takes sandbar.lock and
+    # Checks first (containment and machine locks exactly as Launch), then takes rebar.lock and
     # starts shaders + warm --used with the selected build in a visible console, with a run's
     # environment (cache and data folders). Returns the state Update-Preload follows; Problems is
     # non-empty when nothing started.
-    $ownLock = (Get-SandBarPaths $Folders).OwnLock
+    $ownLock = (Get-RebarPaths $Folders).OwnLock
     $state = @{ Problems = @(); Process = $null; Exe = [string]$Settings.Exe; Sha256 = ""; MarkerPath = (Get-PreloadMarkerPath $Folders); StatusPath = (Get-PreloadStatusPath $Folders); Done = $null; LockPath = $ownLock; LockLine = "" }
     $containment = $null
     if ($state.Exe -ne "" -and [IO.File]::Exists($state.Exe)) { $containment = Get-ContainmentState $state.Exe }
@@ -355,7 +355,7 @@ function Start-Preload($Settings, $Folders, $HashCache = $null) {
         [void][IO.Directory]::CreateDirectory([string]$Folders.CacheDir)
         if ([IO.File]::Exists($state.StatusPath)) { [IO.File]::Delete($state.StatusPath) }
         $command = Get-PreloadCommandLine $state.Exe ([string]$Folders.GameDir) $state.StatusPath
-        $state.Process = Start-SandBarConsole ([IO.Path]::GetDirectoryName($state.Exe)) $command (Get-GameEnvironment $Settings $Folders)
+        $state.Process = Start-RebarConsole ([IO.Path]::GetDirectoryName($state.Exe)) $command (Get-GameEnvironment $Settings $Folders)
     } catch {
         $state.Problems = @("Could not start the preload: $($_.Exception.Message)")
         [void](Exit-OwnLock $state.LockPath $state.LockLine); $state.LockLine = ""
@@ -366,7 +366,7 @@ function Start-Preload($Settings, $Folders, $HashCache = $null) {
 function Update-Preload($State) {
     # Moves the steps the console reported into the marker (for the build's SHA-256) and returns
     # Running (the console window is still open) and Done (Get-PreloadDone). Call it on a timer
-    # while Running, and once more after. Once the console has closed, sandbar.lock is let go.
+    # while Running, and once more after. Once the console has closed, rebar.lock is let go.
     if ([IO.File]::Exists($State.StatusPath)) {
         $lines = @([IO.File]::ReadAllLines($State.StatusPath) | ForEach-Object { $_.Trim() })
         $marker = Read-PreloadMarker $State.MarkerPath
@@ -396,7 +396,7 @@ function Get-WarmupStepArguments([string]$Step, [string]$GameDir) {
 }
 
 function Get-WarmupProgressFromLine([string]$Line) {
-    # Parses progress lines from victory.exe shaders / warm stdout.
+    # Parses progress lines from rebar.exe shaders / warm stdout.
     if ([string]::IsNullOrEmpty($Line)) { return $null }
     $plain = ($Line -replace "$([char]27)\[[0-9;]*m", "").Trim()
     if ($plain -eq "") { return $null }
@@ -413,7 +413,7 @@ function Get-WarmupProgressFromLine([string]$Line) {
 }
 
 function Start-WarmupStep([string]$Exe, [string]$Step, [string]$GameDir, $Environment) {
-    # Runs one warm-up step ("shaders" or "warm") with CreateNoWindow and clean VICTORY_* isolation,
+    # Runs one warm-up step ("shaders" or "warm") with CreateNoWindow and clean REBAR_* isolation,
     # draining stdout to a shared temp log file so the UI timer can parse progress safely on PS 5.1.
     $stepArgs = Get-WarmupStepArguments $Step $GameDir
     $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -422,11 +422,11 @@ function Start-WarmupStep([string]$Exe, [string]$Step, [string]$GameDir, $Enviro
     $psi.WorkingDirectory = [IO.Path]::GetDirectoryName($Exe)
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
-    foreach ($k in @($psi.EnvironmentVariables.Keys)) { if ($k -like "VICTORY_*") { $psi.EnvironmentVariables.Remove($k) } }
+    foreach ($k in @($psi.EnvironmentVariables.Keys)) { if ($k -like "REBAR_*") { $psi.EnvironmentVariables.Remove($k) } }
     if ($null -ne $Environment) {
         foreach ($k in $Environment.Keys) { $psi.EnvironmentVariables[[string]$k] = [string]$Environment[$k] }
     }
-    $outPath = [IO.Path]::Combine([IO.Path]::GetTempPath(), "sandbar-warmup-$Step-$([guid]::NewGuid().ToString('N').Substring(0,8)).log")
+    $outPath = [IO.Path]::Combine([IO.Path]::GetTempPath(), "rebar-warmup-$Step-$([guid]::NewGuid().ToString('N').Substring(0,8)).log")
     $outFile = New-Object System.IO.FileStream $outPath, ([IO.FileMode]::Create), ([IO.FileAccess]::Write), ([IO.FileShare]::ReadWrite), 1
     $errFile = [IO.Stream]::Null
     $p = New-Object System.Diagnostics.Process
@@ -481,8 +481,8 @@ function Close-WarmupStep($StepRun) {
 
 function Start-WarmupSession($Settings, $Folders, $HashCache = $null) {
     # Starts the 2-step in-window warm-up ("shaders", then "warm --used") after checking
-    # containment, locks, game folder and cache folder. Holds sandbar.lock until finished/cancelled.
-    $ownLock = (Get-SandBarPaths $Folders).OwnLock
+    # containment, locks, game folder and cache folder. Holds rebar.lock until finished/cancelled.
+    $ownLock = (Get-RebarPaths $Folders).OwnLock
     $session = @{
         Problems = @(); Steps = @(Get-PreloadSteps); StepIndex = 0; StepRun = $null
         Exe = [string]$Settings.Exe; Sha256 = ""; GameDir = [string]$Folders.GameDir
@@ -513,7 +513,7 @@ function Start-WarmupSession($Settings, $Folders, $HashCache = $null) {
 
 function Update-WarmupSession($Session) {
     # Polls active warm-up step, parses stdout progress lines, records completed steps to the
-    # preload marker, advances shaders -> warm, and releases sandbar.lock when done.
+    # preload marker, advances shaders -> warm, and releases rebar.lock when done.
     if ($null -eq $Session -or $Session.Completed -or $null -eq $Session.StepRun) { return }
     $sr = $Session.StepRun
     foreach ($line in @(Read-WarmupStepLines $sr)) {
@@ -559,7 +559,7 @@ function Update-WarmupSession($Session) {
 
 function Stop-WarmupSession($Session) {
     # Cancels an active warm-up session, killing the full process tree (including child warm
-    # worker processes) and releasing sandbar.lock.
+    # worker processes) and releasing rebar.lock.
     if ($null -eq $Session) { return }
     $Session.Cancelled = $true
     $Session.Completed = $true

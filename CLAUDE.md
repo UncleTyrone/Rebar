@@ -7,8 +7,8 @@ Read and follow [AGENTS.md](AGENTS.md) before doing anything in this repository.
 AGENTS.md describes. Most problems have already been reported, and many already have a fix
 waiting. These rules are required, not optional:
 
-- **Which repository:** this is VIctory-SandBar, and its own repository
-  (`https://github.com/SandBar-developer/VIctory-SandBar`) is the upstream. Every issue and pull
+- **Which repository:** this is Rebar, and its own repository
+  (`https://github.com/Rebar-developer/Rebar`) is the upstream. Every issue and pull
   request is searched and filed there. See "Which repository" in AGENTS.md.
 
 - **Exactly the same problem already open:** don't open a new issue or pull request. Add your

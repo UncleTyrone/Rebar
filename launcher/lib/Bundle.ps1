@@ -132,7 +132,7 @@ function Get-SystemSummaryText([string]$ExeSha = "", [string]$GameCheckSummary =
     # launcher version, the build's SHA-256 and the game check summary. A query that fails says
     # so on its line; it never stops the bundle. No computer or user name is read.
     $lines = New-Object System.Collections.Generic.List[string]
-    $lines.Add("SandBar $(Get-SandBarVersion)")
+    $lines.Add("Rebar $(Get-RebarVersion)")
     try {
         $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
         $lines.Add("Windows: $($os.Caption) $($os.OSArchitecture), version $($os.Version) (build $($os.BuildNumber))")
@@ -249,7 +249,7 @@ function Get-LogBundlePreview {
     [pscustomobject]@{
         RunName    = $runName
         RunDir     = $RunDir
-        ZipPath    = [IO.Path]::Combine($DestinationDir, "sandbar-logs-$runName.zip")
+        ZipPath    = [IO.Path]::Combine($DestinationDir, "rebar-logs-$runName.zip")
         Files      = $files.ToArray()
         Excluded   = $excluded.ToArray()
         Notes      = $notes.ToArray()
@@ -329,9 +329,9 @@ function Get-BundleManifestText($Preview, $Files, $Totals, $Rules) {
     # MANIFEST.txt: every file with its size in the zip and its redaction counts, then what was
     # left out and why.
     $lines = New-Object System.Collections.Generic.List[string]
-    $lines.Add("SandBar log bundle")
+    $lines.Add("Rebar log bundle")
     $lines.Add("Run:      $($Preview.RunName)")
-    $lines.Add("Made:     $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') by SandBar $(Get-SandBarVersion)")
+    $lines.Add("Made:     $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') by Rebar $(Get-RebarVersion)")
     $lines.Add("Redacted: " + ((@($Rules) | ForEach-Object { "$($_.Label) -> $($_.With)" }) -join ", ") + " (case-insensitive, in every text file)")
     $lines.Add("")
     $lines.Add(("{0,-28} {1,14} {2,8} {3,6} {4,4}  {5}" -f "file", "bytes", "profile", "user", "pc", "note"))
@@ -341,7 +341,7 @@ function Get-BundleManifestText($Preview, $Files, $Totals, $Rules) {
     $lines.Add(("{0,-28} {1,14} {2,8} {3,6} {4,4}" -f "total redacted", "", $Totals.profile, $Totals.user, $Totals.pc))
     $lines.Add("")
     $lines.Add("Left out:")
-    $lines.Add("  saves, and every capture or dump output (VICTORY_CAPTURE, DUMP_TARGETS, XMA_DUMP, AUDIO_CAPTURE)")
+    $lines.Add("  saves, and every capture or dump output (REBAR_CAPTURE, DUMP_TARGETS, XMA_DUMP, AUDIO_CAPTURE)")
     foreach ($x in $Preview.Excluded) { $lines.Add("  $($x.Name): $($x.Reason)") }
     ($lines -join "`r`n") + "`r`n"
 }

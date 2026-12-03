@@ -1,6 +1,6 @@
-# lib/Locks.ps1: machine locks. SandBar refuses Launch and Preload while another job on this PC
-# holds a lock file (the team's PR tester, for one), and holds its own <Root>\sandbar.lock while a
-# run or a preload is active, so a second SandBar window refuses too. Reading a lock is cheap: the
+# lib/Locks.ps1: machine locks. Rebar refuses Launch and Preload while another job on this PC
+# holds a lock file (the team's PR tester, for one), and holds its own <Root>\rebar.lock while a
+# run or a preload is active, so a second Rebar window refuses too. Reading a lock is cheap: the
 # file's existence and its first line. Functions only.
 
 function Format-LockHolder([string]$Line) {
@@ -32,14 +32,14 @@ function Read-LockLine([string]$Path) {
 }
 
 function New-OwnLockLine([string]$Kind, [int]$ProcessId = $PID, [datetime]$Now = (Get-Date)) {
-    # "sandbar <pid> <run|preload> <local time>": the first line of sandbar.lock.
-    "sandbar $ProcessId $Kind $($Now.ToString('yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture))"
+    # "rebar <pid> <run|preload> <local time>": the first line of rebar.lock.
+    "rebar $ProcessId $Kind $($Now.ToString('yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture))"
 }
 
 function Test-OwnLockStale([string]$Line) {
-    # A sandbar.lock is stale when its line does not parse, its process is gone, or that pid now
+    # A rebar.lock is stale when its line does not parse, its process is gone, or that pid now
     # belongs to a process started after the lock was written (Windows reuses pids).
-    if ($Line -notmatch '^sandbar (\d+) (run|preload) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})$') { return $true }
+    if ($Line -notmatch '^rebar (\d+) (run|preload) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})$') { return $true }
     # It matched but may still not convert (a pid past Int32, 02-30, hour 25): that too does not parse.
     $holderPid = 0
     $at = [datetime]::MinValue
@@ -55,7 +55,7 @@ function Test-OwnLockStale([string]$Line) {
 
 function Get-HeldLocks([string]$OwnLock, [string[]]$LockFiles) {
     # Every lock held now, as Path, Holder (the sanitized first line), Mine and Kind; empty when the
-    # PC is free. $OwnLock (sandbar.lock) comes first and counts only when it is not stale; Mine is
+    # PC is free. $OwnLock (rebar.lock) comes first and counts only when it is not stale; Mine is
     # true when this process holds it (its pid is ours), and Kind is then its run or preload. One
     # exists check per file and the first line of each that exists, so it is cheap enough for the UI
     # timer.
@@ -69,7 +69,7 @@ function Get-HeldLocks([string]$OwnLock, [string[]]$LockFiles) {
         if ($path -eq $OwnLock) {
             if (Test-OwnLockStale $line) { continue }
             # Not stale, so the line parses and its pid is a live process: ours when it is this one.
-            if ($line -match '^sandbar (\d+) (run|preload) ' -and [int]$Matches[1] -eq $PID) { $mine = $true; $kind = $Matches[2] }
+            if ($line -match '^rebar (\d+) (run|preload) ' -and [int]$Matches[1] -eq $PID) { $mine = $true; $kind = $Matches[2] }
         }
         $held.Add([pscustomobject]@{ Path = [string]$path; Holder = (Format-LockHolder $line); Mine = $mine; Kind = $kind })
     }
@@ -88,7 +88,7 @@ function Get-LockProblems($Held, [string]$Action = "launch") {
 }
 
 function Enter-OwnLock([string]$Path, [string]$Kind) {
-    # Takes sandbar.lock for a run or a preload and returns the line written; throws when a live
+    # Takes rebar.lock for a run or a preload and returns the line written; throws when a live
     # holder has it. The line goes into a temp file that is then moved into place: the lock never
     # exists half-written, and the move fails when the lock exists. A stale lock is deleted first,
     # only while it still reads the same.
@@ -103,7 +103,7 @@ function Enter-OwnLock([string]$Path, [string]$Kind) {
             catch [System.IO.IOException] {
                 $current = Read-LockLine $Path
                 if ($null -eq $current) { continue }   # removed meanwhile: try again
-                if (-not (Test-OwnLockStale $current)) { throw "SandBar is already busy on this PC: $Path is held by '$(Format-LockHolder $current)'." }
+                if (-not (Test-OwnLockStale $current)) { throw "Rebar is already busy on this PC: $Path is held by '$(Format-LockHolder $current)'." }
                 if ((Read-LockLine $Path) -ceq $current) { [IO.File]::Delete($Path) }
             }
         }
@@ -114,7 +114,7 @@ function Enter-OwnLock([string]$Path, [string]$Kind) {
 }
 
 function Exit-OwnLock([string]$Path, [string]$Line) {
-    # Removes sandbar.lock only while its first line is still $Line (ours). True when removed.
+    # Removes rebar.lock only while its first line is still $Line (ours). True when removed.
     if ([string]$Line -eq "" -or [string]$Path -eq "") { return $false }
     $current = Read-LockLine $Path
     if ($null -eq $current -or $current -cne $Line) { return $false }

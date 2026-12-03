@@ -133,7 +133,7 @@ function Invoke-LaunchBackup($Settings, $Folders, [string]$RunName) {
     # copy fails (Backup-Saves).
     if (-not $Settings.BackupOn) { return [pscustomobject]@{ Record = "off"; Note = "save backup off" } }
     $saves = Get-SavesDir ([string]$Folders.DataDir) (Get-TitleId ([string]$Folders.GameDir))
-    $b = Backup-Saves -SavesDir $saves -BackupsDir (Get-SandBarPaths $Folders).BackupsDir -Keep ([int]$Settings.BackupKeep) -RunName $RunName
+    $b = Backup-Saves -SavesDir $saves -BackupsDir (Get-RebarPaths $Folders).BackupsDir -Keep ([int]$Settings.BackupKeep) -RunName $RunName
     $record = $b.Status
     if ($b.Status -eq "copied") { $record = $b.Folder }
     [pscustomobject]@{ Record = $record; Note = $b.Message }

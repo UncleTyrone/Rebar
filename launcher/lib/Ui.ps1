@@ -1,29 +1,29 @@
-# lib/Ui.ps1: the SandBar window (WPF). Loads ui\*.xaml, binds the view to the settings, wires
+﻿# lib/Ui.ps1: the Rebar window (WPF). Loads ui\*.xaml, binds the view to the settings, wires
 # every handler and runs the long work (hashing, the game check, the logs bundle, Use this build)
 # in background runspaces that a DispatcherTimer polls, so the window never freezes.
-# Functions only; SandBar.ps1 calls Show-SandBarWindow. New-SandBarWindow builds everything
+# Functions only; Rebar.ps1 calls Show-RebarWindow. New-RebarWindow builds everything
 # without showing it, which is what the tests and the headless renders (-Shots) use.
 #
 # Loose XAML has no code behind, and WPF runs a handler later, outside the function that wired it,
 # so handlers are built from a function name (Add-UiHandler) and reach the launcher's state through
-# $script:SandBarApp (Get-SandBarApp), as the old WinForms launcher reached $script:App.
+# $script:RebarApp (Get-RebarApp), as the old WinForms launcher reached $script:App.
 #
 # This file stays ASCII: Windows PowerShell 5.1 reads a .ps1 without a BOM as ANSI.
 
 # ---------------------------------------------------------------- XAML
 
-function Get-SandBarApp { $script:SandBarApp }
+function Get-RebarApp { $script:RebarApp }
 
 function Test-UiAnimations {
     # Windows "Show animations in Windows" (Settings, Accessibility, Visual effects).
     [bool][System.Windows.SystemParameters]::ClientAreaAnimation
 }
 
-function Add-SandBarAssemblies {
+function Add-RebarAssemblies {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Windows.Forms, System.Data, Microsoft.VisualBasic
 }
 
-function ConvertFrom-SandBarXaml {
+function ConvertFrom-RebarXaml {
     # Parses a XAML file (or -Text) with ui\Theme.xaml put first into the resources of the element
     # named Root (else the document root), so every StaticResource resolves while parsing and the
     # styles stay with Root when Root is rendered on its own. -Animate:$false sets every Dur*
@@ -77,13 +77,13 @@ function Add-UiRoutedHandler($Element, $RoutedEvent, [string]$Handler) {
 
 function Invoke-UiAction([string]$Handler, $Control, $Info) {
     # The window has no console (the shortcut hides it), so a failure is shown, never lost.
-    $app = Get-SandBarApp
+    $app = Get-RebarApp
     try { & $Handler $app $Control $Info }
-    catch { Show-SandBarError $_ }
+    catch { Show-RebarError $_ }
 }
 
-function Show-SandBarError($Problem, [string]$Title = "Error") {
-    $app = Get-SandBarApp
+function Show-RebarError($Problem, [string]$Title = "Error") {
+    $app = Get-RebarApp
     $message = [string]$Problem
     $details = ""
     if ($Problem -is [System.Management.Automation.ErrorRecord]) {
@@ -102,15 +102,15 @@ function Show-SandBarError($Problem, [string]$Title = "Error") {
         if ($app.ShowingError) { return }
         $app.ShowingError = $true
     }
-    try { [void](Show-SandBarDialog -Title $Title -Message $message -Details $details -Kind "error" -Buttons @("Close")) }
-    catch { [void][System.Windows.MessageBox]::Show("$message`r`n`r`n$details", "SandBar") }
+    try { [void](Show-RebarDialog -Title $Title -Message $message -Details $details -Kind "error" -Buttons @("Close")) }
+    catch { [void][System.Windows.MessageBox]::Show("$message`r`n`r`n$details", "Rebar") }
     finally { if ($null -ne $app) { $app.ShowingError = $false } }
 }
 
 function Invoke-UiDispatcherError($App, $Control, $Info) {
     # Anything a handler did not catch: show it and keep the window alive.
     $Info.Handled = $true
-    Show-SandBarError $Info.Exception
+    Show-RebarError $Info.Exception
 }
 
 # ---------------------------------------------------------------- dialogs
@@ -146,15 +146,15 @@ function Get-DialogXaml {
 '@
 }
 
-function New-SandBarDialogWindow {
+function New-RebarDialogWindow {
     # The dialog window, not shown. The first button is the primary one; the last is the answer
     # when the dialog is closed with Esc. Returns Window, Root and Names.
     param([string]$Title, [string]$Message, [string]$Details = "", [string]$Kind = "info", [string[]]$Buttons = @("OK"))
-    $app = Get-SandBarApp
+    $app = Get-RebarApp
     $animate = $true
     $theme = ""
     if ($null -ne $app) { $animate = $app.Animate; $theme = $app.ThemePath }
-    $dlg = ConvertFrom-SandBarXaml -Text (Get-DialogXaml) -ThemePath $theme -Animate $animate
+    $dlg = ConvertFrom-RebarXaml -Text (Get-DialogXaml) -ThemePath $theme -Animate $animate
     $n = $dlg.Names
     $n.TitleText.Text = $Title
     $n.MessageText.Text = $Message
@@ -190,19 +190,19 @@ function New-SandBarDialogWindow {
     [pscustomobject]@{ Window = $dlg.Root; Root = $dlg.Names.Root; Names = $n }
 }
 
-function Show-SandBarDialog {
+function Show-RebarDialog {
     # A styled modal dialog. Returns the label of the button pressed (the last one on Esc). When the
     # launcher runs headless (tests, -Shots) nothing is shown: the answer is the next one queued in
     # App.DialogAnswers, else the last button, and the dialog is recorded in App.DialogLog.
     param([string]$Title, [string]$Message, [string]$Details = "", [string]$Kind = "info", [string[]]$Buttons = @("OK"))
-    $app = Get-SandBarApp
+    $app = Get-RebarApp
     if ($null -ne $app -and $app.Headless) {
         $answer = $Buttons[$Buttons.Count - 1]
         if ($app.DialogAnswers.Count -gt 0) { $answer = $app.DialogAnswers.Dequeue() }
         $app.DialogLog.Add([pscustomobject]@{ Title = $Title; Message = $Message; Details = $Details; Kind = $Kind; Answer = $answer })
         return $answer
     }
-    $dlg = New-SandBarDialogWindow -Title $Title -Message $Message -Details $Details -Kind $Kind -Buttons $Buttons
+    $dlg = New-RebarDialogWindow -Title $Title -Message $Message -Details $Details -Kind $Kind -Buttons $Buttons
     if ($null -ne $app -and $null -ne $app.Window -and $app.Window.IsVisible) { $dlg.Window.Owner = $app.Window }
     else { $dlg.Window.WindowStartupLocation = "CenterScreen" }
     [void]$dlg.Window.ShowDialog()
@@ -214,7 +214,7 @@ function Show-SandBarDialog {
 function Set-UiAnimation {
     # Animates one property, or sets it at once when animations are off. -Forever repeats it.
     param($Target, $Property, [double]$From = [double]::NaN, [double]$To, [int]$Ms = 220, [switch]$Forever, [switch]$AutoReverse, [switch]$Ease)
-    $app = Get-SandBarApp
+    $app = Get-RebarApp
     if ($null -eq $app -or -not $app.Animate) {
         $Target.BeginAnimation($Property, $null)
         $Target.SetValue($Property, $To)
@@ -244,7 +244,7 @@ function Get-TemplatePart($Control, [string]$Name) {
 function Set-Shimmer($Control, [bool]$On, [double]$Travel = 420) {
     # The sweep of light across the Launch button (while ready) or a progress bar (while busy):
     # a repeating animation, so it only runs when animations are on.
-    $app = Get-SandBarApp
+    $app = Get-RebarApp
     $shine = Get-TemplatePart $Control "Shine"
     if ($null -eq $shine) { return }
     $x = [System.Windows.Media.TranslateTransform]::XProperty
@@ -267,7 +267,7 @@ function Set-Shimmer($Control, [bool]$On, [double]$Travel = 420) {
 function Set-Pulse($Element, [bool]$On) {
     # The slow breathing of a status dot while the game runs (a steady dot without animations).
     $op = [System.Windows.UIElement]::OpacityProperty
-    $app = Get-SandBarApp
+    $app = Get-RebarApp
     if ($On -and $app.Animate) { Set-UiAnimation -Target $Element -Property $op -From 1 -To 0.3 -Ms 900 -Forever -AutoReverse }
     else { Stop-UiAnimation $Element $op 1 }
 }
@@ -296,7 +296,7 @@ function Get-CachedSha256([string]$Path, $Cache) {
     ""
 }
 
-function Copy-SandBarSettings($Settings) {
+function Copy-RebarSettings($Settings) {
     # A run gets its own copy, so changing the form while the game runs does not change its guard.
     $copy = [ordered]@{}
     foreach ($k in $Settings.Keys) { $copy[$k] = $Settings[$k] }
@@ -328,7 +328,7 @@ function Update-GameFilesStatus($App) {
     $e = $App.El
     $ref = $App.Reference
     $gameDir = [string]$App.Folders.GameDir
-    $gameExe = (Get-SandBarPaths $App.Folders).GameExe
+    $gameExe = (Get-RebarPaths $App.Folders).GameExe
     $hasGame = ($gameDir -ne "" -and [IO.File]::Exists($gameExe))
     $r = $App.CheckResult
     $brush = "Bad"
@@ -404,7 +404,7 @@ function Get-D3d12NoticeText($D3d12Result) {
         $detail = [string]$D3d12Result.Detail
     }
     $lines = New-Object System.Collections.Generic.List[string]
-    $lines.Add("Direct3D 12 is not currently enabled on this PC. SandBar requires Direct3D 12 (feature level 12_0) to run the game.")
+    $lines.Add("Direct3D 12 is not currently enabled on this PC. Rebar requires Direct3D 12 (feature level 12_0) to run the game.")
     if ($detail -ne "") { $lines.Add("Detected: $detail") }
     $lines.Add("")
     $lines.Add("To enable Direct3D 12:")
@@ -426,7 +426,7 @@ function Test-ShouldShowD3d12Notice($App) {
 
 function Show-D3d12InstallNotice($App) {
     $App.D3d12Notified = $true
-    $answer = Show-SandBarDialog -Title "Direct3D 12 not enabled" -Kind "warn" -Buttons @("Check again", "Dismiss") `
+    $answer = Show-RebarDialog -Title "Direct3D 12 not enabled" -Kind "warn" -Buttons @("Check again", "Dismiss") `
         -Message (Get-D3d12NoticeText $App.D3d12)
     if ($answer -eq "Check again") {
         Update-D3d12Status $App
@@ -476,7 +476,7 @@ function Invoke-UiShaderStatusClick($App, $Control, $Info) {
 }
 
 function Test-ShouldShowMetricsPrompt($App) {
-    # Never: SandBar does not ask for metrics, diagnostics, or reporting opt-in.
+    # Never: Rebar does not ask for metrics, diagnostics, or reporting opt-in.
     $false
 }
 
@@ -526,30 +526,30 @@ function Invoke-UiMetricsPromptSkip($App, $Control, $Info) { Complete-MetricsPro
 function Save-AppSettings($App) {
     try {
         [void][IO.Directory]::CreateDirectory([string]$App.Folders.Root)
-        Save-SandBarSettings $App.Settings (Get-SandBarPaths $App.Folders).SettingsPath
+        Save-RebarSettings $App.Settings (Get-RebarPaths $App.Folders).SettingsPath
     } catch {
         Set-Status $App "Could not save the settings: $($_.Exception.Message)" "bad"
     }
 }
 
 function Open-UiFolder($App, [string]$Path, [switch]$Create, [string]$What = "folder") {
-    if ($Path -eq "") { [void](Show-SandBarDialog -Title "No $What set" -Message "Set the $What in Settings, Folders first." -Kind "info"); return }
+    if ($Path -eq "") { [void](Show-RebarDialog -Title "No $What set" -Message "Set the $What in Settings, Folders first." -Kind "info"); return }
     if ($App.Headless) { $App.Opened.Add($Path); return }
     try { Open-Folder -Path $Path -Create:$Create }
     catch [System.Management.Automation.RuntimeException] {
-        [void](Show-SandBarDialog -Title "Cannot open the $What" -Message $_.Exception.Message -Kind "warn")
+        [void](Show-RebarDialog -Title "Cannot open the $What" -Message $_.Exception.Message -Kind "warn")
     }
 }
 
 function Open-UiTextFile($App, [string]$Path) {
-    if (-not [IO.File]::Exists($Path)) { [void](Show-SandBarDialog -Title "No log" -Message "There is no $Path." -Kind "info"); return }
+    if (-not [IO.File]::Exists($Path)) { [void](Show-RebarDialog -Title "No log" -Message "There is no $Path." -Kind "info"); return }
     if ($App.Headless) { $App.Opened.Add($Path); return }
     Start-Process -FilePath "notepad.exe" -ArgumentList ('"' + $Path + '"')
 }
 
 # ---------------------------------------------------------------- background jobs
 
-function Get-SandBarLibFunctions([string]$AppRoot) {
+function Get-RebarLibFunctions([string]$AppRoot) {
     # Every function the lib files define (except this UI file), for background runspaces.
     $lib = [IO.Path]::Combine($AppRoot, "lib") + "\"
     @(Get-ChildItem -Path function: | Where-Object {
@@ -562,7 +562,7 @@ function Start-UiJob($App, [string]$Name, [string]$Script, [object[]]$Arguments,
     # Runs $Script (text with a param block) in its own runspace with the lib functions loaded.
     # Update-UiJobs calls $OnDone ($App, $Output, $ErrorText) on the UI thread when it ends.
     $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
-    foreach ($fn in Get-SandBarLibFunctions $App.AppRoot) {
+    foreach ($fn in Get-RebarLibFunctions $App.AppRoot) {
         $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry $fn.Name, $fn.ScriptBlock.ToString()))
     }
     $runspace = [runspacefactory]::CreateRunspace($iss)
@@ -611,7 +611,7 @@ function Stop-UiJobs($App) {
 
 # ---------------------------------------------------------------- the window
 
-function New-SandBarWindow {
+function New-RebarWindow {
     # Builds the window and its state without showing it. -Headless: no dialog is shown, no folder
     # or editor opened, no timer started, and every animation is off (tests and -Shots).
     # -FoldersPath, -KnownGoodPath and -BundleDir point the launcher elsewhere for tests.
@@ -626,9 +626,9 @@ function New-SandBarWindow {
         [scriptblock]$D3d12Probe = $null,
         [switch]$Headless
     )
-    Add-SandBarAssemblies
+    Add-RebarAssemblies
     if ($FoldersPath -eq "") {
-        $FoldersPath = [IO.Path]::Combine($AppRoot, "sandbar-folders.json")
+        $FoldersPath = [IO.Path]::Combine($AppRoot, "rebar-folders.json")
         if ($LegacyFoldersPath -eq "") { $LegacyFoldersPath = [IO.Path]::Combine($AppRoot, "launcher-folders.json") }
     }
     if ($KnownGoodPath -eq "") { $KnownGoodPath = Get-KnownGoodPath $AppRoot }
@@ -649,32 +649,44 @@ function New-SandBarWindow {
         Run = $null; Memory = $null; Preload = $null; PreloadRunning = $false; PreloadTick = 0; Warmup = $null; LaunchAfterWarmup = $false; Compile = $null; Prereqs = $null
         Elevated = $null; Jobs = (New-Object System.Collections.Generic.List[object])
         Loading = $false; Page = ""; DisclaimerOpen = $false; ShowingError = $false; SwitchTable = $null
-        SaveKeys = @((Get-SaveChoices).Keys); ResolutionKeys = @((Get-SandBarResolutions).Keys); OfferLegacyRoot = ""
+        SaveKeys = @((Get-SaveChoices).Keys); ResolutionKeys = @((Get-RebarResolutions).Keys); OfferLegacyRoot = ""
         DialogAnswers = (New-Object System.Collections.Generic.Queue[string]); DialogLog = (New-Object System.Collections.Generic.List[object])
         Opened = (New-Object System.Collections.Generic.List[string]); Errors = (New-Object System.Collections.Generic.List[string])
         StatusLog = (New-Object System.Collections.Generic.List[string])
-        Credits = @(Read-SandBarCredits $CreditsPath); CreditIndex = 0; CreditNext = 0
+        Credits = @(Read-RebarCredits $CreditsPath); CreditIndex = 0; CreditNext = 0
         RunTimer = $null; PollTimer = $null; CreditTimer = $null; Ready = $false
     }
-    $script:SandBarApp = $app
+    $script:RebarApp = $app
 
-    $main = ConvertFrom-SandBarXaml -Path ([IO.Path]::Combine($uiDir, "Main.xaml")) -ThemePath $themePath -Animate $animate
+    $main = ConvertFrom-RebarXaml -Path ([IO.Path]::Combine($uiDir, "Main.xaml")) -ThemePath $themePath -Animate $animate
     $app.Window = $main.Root
     $app.El = $main.Names
     $app.Root = $main.Names.Root
-    $disc = ConvertFrom-SandBarXaml -Path ([IO.Path]::Combine($uiDir, "Disclaimer.xaml")) -ThemePath $themePath -Animate $animate
+    $disc = ConvertFrom-RebarXaml -Path ([IO.Path]::Combine($uiDir, "Disclaimer.xaml")) -ThemePath $themePath -Animate $animate
     $app.Disclaimer = $disc
     [void]$app.El.DisclaimerHost.Children.Add($disc.Root)
 
     # folders, then the settings that live in the work folder
-    $read = Read-SandBarFolders $FoldersPath $LegacyFoldersPath
+    $read = Read-RebarFolders $FoldersPath $LegacyFoldersPath
     $app.Folders = $read.Folders
     foreach ($n in $read.Notes) { $app.Notes.Add($n) }
     if ($read.Source -eq "defaults") { $app.OfferLegacyRoot = Find-LegacyRoot }
     Import-AppSettings $app
-    # victory.exe that opened us (or a packager) can name the build ahead of Browse.
-    if ([string]$app.Settings.Exe -eq "" -and -not [string]::IsNullOrWhiteSpace($env:SANDBAR_BUILD_EXE) -and [IO.File]::Exists($env:SANDBAR_BUILD_EXE)) {
-        $app.Settings.Exe = $env:SANDBAR_BUILD_EXE
+    # rebar.exe that opened us (embedded or packager) is always the build — no Browse required.
+    if (-not [string]::IsNullOrWhiteSpace($env:REBAR_BUILD_EXE) -and [IO.File]::Exists($env:REBAR_BUILD_EXE)) {
+        $app.Settings.Exe = $env:REBAR_BUILD_EXE
+    }
+    # Game beside rebar.exe, or REBAR_GAME_DIR from the host, when no folder is set yet.
+    $gameOk = [string]$app.Folders.GameDir -ne "" -and [IO.File]::Exists((Get-RebarPaths $app.Folders).GameExe)
+    if (-not $gameOk) {
+        $hint = $null
+        if (-not [string]::IsNullOrWhiteSpace($env:REBAR_GAME_DIR) -and [IO.Directory]::Exists($env:REBAR_GAME_DIR)) {
+            $hint = $env:REBAR_GAME_DIR
+        } elseif (-not [string]::IsNullOrWhiteSpace($env:REBAR_BUILD_EXE)) {
+            $beside = [IO.Path]::Combine([IO.Path]::GetDirectoryName($env:REBAR_BUILD_EXE), (Get-GameExeName))
+            if ([IO.File]::Exists($beside)) { $hint = [IO.Path]::GetDirectoryName($beside) }
+        }
+        if ($hint) { [void](Set-AppGameDir $app $hint) }
     }
 
     # the game check reference and cache
@@ -682,9 +694,9 @@ function New-SandBarWindow {
     $app.CheckCache = Read-GameCheckCache (Get-GameCheckCachePath $app.Folders)
 
     # fixed lists
-    $app.El.PresetPicker.ItemsSource = @((Get-SandBarPresets).Keys)
+    $app.El.PresetPicker.ItemsSource = @((Get-RebarPresets).Keys)
     if ($app.El.ContainsKey("ResolutionPicker")) {
-        $app.El.ResolutionPicker.ItemsSource = @((Get-SandBarResolutions).Values | ForEach-Object { [string]$_.Label })
+        $app.El.ResolutionPicker.ItemsSource = @((Get-RebarResolutions).Values | ForEach-Object { [string]$_.Label })
     }
     $app.El.LogLevel.ItemsSource = @(Get-LogLevels)
     $app.El.SaveChoice.ItemsSource = @((Get-SaveChoices).Values)
@@ -693,9 +705,9 @@ function New-SandBarWindow {
     [void]$table.Columns.Add("Value", [string])
     $app.SwitchTable = $table
     $app.El.SwitchGrid.ItemsSource = $table.DefaultView
-    if ($app.El.ContainsKey("VersionText")) { $app.El.VersionText.Text = "version $(Get-SandBarVersion)" }
-    $app.El.StatusRight.Text = "SandBar $(Get-SandBarVersion)"
-    $disc.Names.DisclaimerVersion.Text = "SandBar $(Get-SandBarVersion)"
+    if ($app.El.ContainsKey("VersionText")) { $app.El.VersionText.Text = "version $(Get-RebarVersion)" }
+    $app.El.StatusRight.Text = "Rebar $(Get-RebarVersion)"
+    $disc.Names.DisclaimerVersion.Text = "Rebar $(Get-RebarVersion)"
 
     $playBgPath = [IO.Path]::Combine($AppRoot, "ui\play-background.jpg")
     if ([IO.File]::Exists($playBgPath) -and $app.El.ContainsKey("PlayBgRect")) {
@@ -715,7 +727,7 @@ function New-SandBarWindow {
         } catch { }
     }
 
-    Connect-SandBarHandlers $app
+    Connect-RebarHandlers $app
     Set-PlayView $app
     Set-CreditsView $app
     Set-SettingsView $app
@@ -736,7 +748,7 @@ function New-SandBarWindow {
     Show-Page $app "Play"
     Update-ReadyState $app
 
-    if ([string]$app.Settings.DisclaimerAccepted -ne (Get-SandBarVersion)) { Show-Disclaimer $app }
+    if ([string]$app.Settings.DisclaimerAccepted -ne (Get-RebarVersion)) { Show-Disclaimer $app }
     if ($app.Notes.Count -gt 0) { Set-Status $app "Some saved settings were invalid; defaults used." "warn" }
     else { Set-Status $app "Ready." "ok" }
 
@@ -754,35 +766,35 @@ function New-SandBarWindow {
 }
 
 function Import-AppSettings($App) {
-    # Reads sandbar-launcher-settings.json from the work folder (or the old launcher-settings.json once).
-    $paths = Get-SandBarPaths $App.Folders
-    $s = Read-SandBarSettings $paths.SettingsPath $paths.LegacySettingsPath
+    # Reads rebar-launcher-settings.json from the work folder (or the old launcher-settings.json once).
+    $paths = Get-RebarPaths $App.Folders
+    $s = Read-RebarSettings $paths.SettingsPath $paths.LegacySettingsPath
     $App.Settings = $s.Settings
     foreach ($n in $s.FellBack) { $App.Notes.Add($n) }
 }
 
-function Show-SandBarWindow {
-    # The entry SandBar.ps1 calls. With -Shots <dir> it renders every page to PNG files headless
+function Show-RebarWindow {
+    # The entry Rebar.ps1 calls. With -Shots <dir> it renders every page to PNG files headless
     # (with this PC's own folders and settings, read only) instead of showing the window.
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$AppRoot, [string]$Shots = "")
     if ($Shots -ne "") {
-        $app = New-SandBarWindow -AppRoot $AppRoot -Headless
-        try { Save-SandBarShots $app $Shots } finally { Stop-UiJobs $app }
+        $app = New-RebarWindow -AppRoot $AppRoot -Headless
+        try { Save-RebarShots $app $Shots } finally { Stop-UiJobs $app }
         return
     }
-    $app = New-SandBarWindow -AppRoot $AppRoot
+    $app = New-RebarWindow -AppRoot $AppRoot
     try { [void]$app.Window.ShowDialog() }
     finally {
         $app.RunTimer.Stop(); $app.PollTimer.Stop(); $app.CreditTimer.Stop()
         Stop-UiJobs $app
-        # A preload still open in its console: sandbar.lock goes with this window (a run's goes
+        # A preload still open in its console: rebar.lock goes with this window (a run's goes
         # in Complete-Run, which closing the window always reaches).
         if ($null -ne $app.Preload -and $app.Preload.LockLine -ne "") { [void](Exit-OwnLock $app.Preload.LockPath $app.Preload.LockLine) }
     }
 }
 
-function Connect-SandBarHandlers($App) {
+function Connect-RebarHandlers($App) {
     $e = $App.El
     Add-UiHandler $App.Window.Dispatcher "UnhandledException" "Invoke-UiDispatcherError"
     Add-UiHandler $App.Window "Loaded" "Invoke-UiWindowLoaded"
@@ -891,14 +903,14 @@ function Invoke-UiWindowLoaded($App, $Control, $Info) {
     Start-CreditRotation $App
     if ($App.OfferLegacyRoot -ne "") { Request-LegacyRoot $App }
     if ($App.Notes.Count -gt 0) {
-        [void](Show-SandBarDialog -Title "Saved settings reset" -Kind "warn" -Message "Some saved values were invalid and reset to defaults. Review them in Settings." -Details ($App.Notes -join "`r`n"))
+        [void](Show-RebarDialog -Title "Saved settings reset" -Kind "warn" -Message "Some saved values were invalid and reset to defaults. Review them in Settings." -Details ($App.Notes -join "`r`n"))
     }
 }
 
 function Test-ShouldAutoCheckGameFiles($App) {
     if ($null -eq $App -or $null -eq $App.Reference -or $null -ne $App.CheckJob) { return $false }
     $gameDir = [string]$App.Folders.GameDir
-    if ($gameDir -eq "" -or -not [IO.File]::Exists((Get-SandBarPaths $App.Folders).GameExe)) { return $false }
+    if ($gameDir -eq "" -or -not [IO.File]::Exists((Get-RebarPaths $App.Folders).GameExe)) { return $false }
     if ($null -ne $App.CheckResult) { return $false }
     Test-GameCheckNeeded $App.CheckCache $App.Reference $gameDir
 }
@@ -918,8 +930,8 @@ function Request-LegacyRoot($App) {
     # First start only: offer the old launcher's work folder, which holds its builds.
     $legacy = $App.OfferLegacyRoot
     $App.OfferLegacyRoot = ""
-    $answer = Show-SandBarDialog -Title "Use the old work folder?" -Kind "question" -Buttons @("Use $legacy", "Keep $($App.Folders.Root)") `
-        -Message "$legacy holds builds from the old launcher. SandBar can use it as its work folder (builds, runs, cache and data), or start fresh in $($App.Folders.Root)."
+    $answer = Show-RebarDialog -Title "Use the old work folder?" -Kind "question" -Buttons @("Use $legacy", "Keep $($App.Folders.Root)") `
+        -Message "$legacy holds builds from the old launcher. Rebar can use it as its work folder (builds, runs, cache and data), or start fresh in $($App.Folders.Root)."
     $folders = $App.Folders
     if ($answer -eq "Use $legacy") {
         $folders = [ordered]@{}
@@ -932,8 +944,8 @@ function Request-LegacyRoot($App) {
 
 function Invoke-UiWindowClosing($App, $Control, $Info) {
     if ($null -ne $App.Run -and $App.Run.Started -and -not $App.Run.Completed) {
-        $answer = Show-SandBarDialog -Title "The game is still running" -Kind "warn" -Buttons @("End it and close", "Keep it running") `
-            -Message ("Closing SandBar ends the game and every process it started" + $(if ($App.Run.Dir -ne "") { ", then writes the run's result.json." } else { "." }))
+        $answer = Show-RebarDialog -Title "The game is still running" -Kind "warn" -Buttons @("End it and close", "Keep it running") `
+            -Message ("Closing Rebar ends the game and every process it started" + $(if ($App.Run.Dir -ne "") { ", then writes the run's result.json." } else { "." }))
         if ($answer -ne "End it and close") { $Info.Cancel = $true; return }
         # The timer keeps ticking under the dialog: the game may have ended meanwhile.
         if (-not $App.Run.Completed) {
@@ -1060,23 +1072,23 @@ function Show-Disclaimer($App) {
 }
 
 function Invoke-UiDisclaimerAccept($App, $Control, $Info) {
-    $App.Settings.DisclaimerAccepted = Get-SandBarVersion
+    $App.Settings.DisclaimerAccepted = Get-RebarVersion
     Save-AppSettings $App
     $App.DisclaimerOpen = $false
     $App.El.DisclaimerHost.Visibility = "Collapsed"
     Update-ReadyState $App
-    Set-Status $App "Notice accepted ($(Get-SandBarVersion))." "ok"
+    Set-Status $App "Notice accepted ($(Get-RebarVersion))." "ok"
     if (-not $App.Headless -and (Test-ShouldShowD3d12Notice $App)) { Show-D3d12InstallNotice $App }
 }
 
 # ---------------------------------------------------------------- Play: builds and containment
 
 function Update-BuildList($App, [string]$Select = "") {
-    # Lists builds\<name>\victory.exe, <SourceDir>\target\{diag,release}\victory.exe, and the free
+    # Lists builds\<name>\rebar.exe, <SourceDir>\target\{diag,release}\rebar.exe, and the free
     # Exe path, selects one and starts hashing whatever is not hashed yet (off the UI thread).
-    $paths = Get-SandBarPaths $App.Folders
+    $paths = Get-RebarPaths $App.Folders
     $dot = Get-Dot
-    $builds = @(Get-VictoryBuilds $paths.BuildsDir ([string]$App.Settings.Exe) ([string]$App.Folders.SourceDir))
+    $builds = @(Get-RebarBuilds $paths.BuildsDir ([string]$App.Settings.Exe) ([string]$App.Folders.SourceDir))
     $items = @($builds | ForEach-Object {
             $where = "builds\"
             if (-not $_.Listed) { $where = [IO.Path]::GetDirectoryName($_.Exe) }
@@ -1112,9 +1124,9 @@ function Update-BuildDetails($App) {
     $exe = [string]$App.Settings.Exe
     $t = $App.El.BuildSha
     if ($exe -eq "") {
-        $msg = "Needs both: victory.exe (Build & tools) + game_scarlett_master.exe (Game folder)."
+        $msg = "Needs both: rebar.exe (Build & tools) + game_scarlett_master.exe (Game folder)."
         $t.Text = $msg
-        $t.ToolTip = "Source zips do not include victory.exe. Compile one in Build & tools (or Browse for a prebuilt exe) AND set Settings -> Game folder to the folder holding game_scarlett_master.exe."
+        $t.ToolTip = "Source zips do not include rebar.exe. Compile one in Build & tools (or Browse for a prebuilt exe) AND set Settings -> Game folder to the folder holding game_scarlett_master.exe."
         return
     }
     $sha = Get-CachedSha256 $exe $App.HashCache
@@ -1205,17 +1217,17 @@ function Invoke-UiBuildBrowse($App, $Control, $Info) {
     if ($App.Headless) { return }
     $pick = New-Object Microsoft.Win32.OpenFileDialog
     $pick.Title = "Pick a runtime build exe"
-    $pick.Filter = "Runtime exe (victory.exe)|victory.exe|Executables (*.exe)|*.exe"
+    $pick.Filter = "Runtime exe (rebar.exe)|rebar.exe|Executables (*.exe)|*.exe"
     $pick.CheckFileExists = $true
     $current = [string]$App.Settings.Exe
     if ($current -ne "" -and [IO.File]::Exists($current)) { $pick.InitialDirectory = [IO.Path]::GetDirectoryName($current) }
     if ($pick.ShowDialog($App.Window) -ne $true) { return }
     if (-not (Test-FullFolderPath $pick.FileName)) {
-        [void](Show-SandBarDialog -Title "Not a drive path" -Kind "warn" -Message "Pick an exe on a drive letter (like C:\...). Network paths are not used for builds.")
+        [void](Show-RebarDialog -Title "Not a drive path" -Kind "warn" -Message "Pick an exe on a drive letter (like C:\...). Network paths are not used for builds.")
         return
     }
     if ([string]::Equals([IO.Path]::GetFileName($pick.FileName), (Get-GameExeName), [StringComparison]::OrdinalIgnoreCase)) {
-        [void](Show-SandBarDialog -Title "That is the Xbox game exe" -Kind "warn" -Message "game_scarlett_master.exe belongs in Settings -> Game folder, not as the Build exe.`r`n`r`nPick your locally built victory.exe instead.")
+        [void](Show-RebarDialog -Title "That is the Xbox game exe" -Kind "warn" -Message "game_scarlett_master.exe belongs in Settings -> Game folder, not as the Build exe.`r`n`r`nPick your locally built rebar.exe instead.")
         return
     }
     Set-SelectedBuildExe $App $pick.FileName
@@ -1233,16 +1245,16 @@ function Invoke-UiContainCheck($App, $Control, $Info) {
 }
 
 function Invoke-UiContainBlock($App, $Control, $Info) {
-    # Set-SandBarContainment.ps1 needs admin, so it runs elevated in its own window; when that
-    # window closes, SandBar checks again by itself.
+    # Set-RebarContainment.ps1 needs admin, so it runs elevated in its own window; when that
+    # window closes, Rebar checks again by itself.
     $exe = [string]$App.Settings.Exe
     if ($exe -eq "") { return }
-    $script = [IO.Path]::Combine($App.AppRoot, "Set-SandBarContainment.ps1")
-    if (-not [IO.File]::Exists($script)) { [void](Show-SandBarDialog -Title "Missing script" -Kind "error" -Message "Set-SandBarContainment.ps1 is not next to SandBar.ps1 ($script)."); return }
+    $script = [IO.Path]::Combine($App.AppRoot, "Set-RebarContainment.ps1")
+    if (-not [IO.File]::Exists($script)) { [void](Show-RebarDialog -Title "Missing script" -Kind "error" -Message "Set-RebarContainment.ps1 is not next to Rebar.ps1 ($script)."); return }
     if ($App.Headless) { $App.Opened.Add("elevated: $exe"); return }
     try {
         $App.Elevated = Start-Process -FilePath "powershell.exe" -Verb RunAs -PassThru -ArgumentList ("-NoProfile -ExecutionPolicy Bypass -NoExit -File `"$script`" -Exe `"$exe`"")
-        Set-Status $App "Set-SandBarContainment.ps1 runs elevated in its own window. Close it when it has printed the rules; SandBar checks again then." "info"
+        Set-Status $App "Set-RebarContainment.ps1 runs elevated in its own window. Close it when it has printed the rules; Rebar checks again then." "info"
     } catch [System.InvalidOperationException] {
         Set-Status $App "The elevated start did not happen (cancelled?): $($_.Exception.Message)" "warn"
     }
@@ -1287,7 +1299,7 @@ function Update-PlayDerived($App) {
     # What follows from the form: the preset note and "modified" chip, the log level lock, fps note.
     $s = $App.Settings
     $e = $App.El
-    $preset = (Get-SandBarPresets)[[string]$s.Preset]
+    $preset = (Get-RebarPresets)[[string]$s.Preset]
     $note = ""
     if ($null -ne $preset) { $note = [string]$preset.Note }
     $e.PresetNote.Text = $note
@@ -1295,7 +1307,7 @@ function Update-PlayDerived($App) {
     if (Test-PresetModified $s) { $e.PresetModified.Visibility = "Visible" } else { $e.PresetModified.Visibility = "Collapsed" }
     $e.PresetModified.ToolTip = "The switch grid differs from this preset; result.json records preset_modified."
     if ($e.ContainsKey("ResolutionNote")) {
-        $resModes = Get-SandBarResolutions
+        $resModes = Get-RebarResolutions
         $resKey = if ($s.Contains("Resolution")) { [string]$s.Resolution } else { "default" }
         if ($resModes.Contains($resKey)) { $e.ResolutionNote.Text = [string]$resModes[$resKey].Note }
         else { $e.ResolutionNote.Text = [string]$resModes["default"].Note }
@@ -1305,14 +1317,14 @@ function Update-PlayDerived($App) {
     $keep = [bool]$s.KeepLogs
     $e.AdvancedLogging.IsEnabled = $keep
     $e.LogLevel.IsEnabled = $keep -and -not [bool]$s.AdvancedLogging
-    if (-not $keep) { $e.LogLevel.ToolTip = "Turn on Save run logs on the Logs page first. Until then VICTORY_LOG stays at warn." }
-    elseif ($s.AdvancedLogging) { $e.LogLevel.ToolTip = "Advanced logging sets VICTORY_LOG=debug." }
-    else { $e.LogLevel.ToolTip = "VICTORY_LOG for the run. info shows fps." }
+    if (-not $keep) { $e.LogLevel.ToolTip = "Turn on Save run logs on the Logs page first. Until then REBAR_LOG stays at warn." }
+    elseif ($s.AdvancedLogging) { $e.LogLevel.ToolTip = "Advanced logging sets REBAR_LOG=debug." }
+    else { $e.LogLevel.ToolTip = "REBAR_LOG for the run. info shows fps." }
     if ($keep) {
-        $tip = "Sets VICTORY_LOG=debug and VICTORY_D3D12_DRED=light. The extra detail needs a diag build (--features diagnostics); a release build caps its log at info."
+        $tip = "Sets REBAR_LOG=debug and REBAR_D3D12_DRED=light. The extra detail needs a diag build (--features diagnostics); a release build caps its log at info."
         $e.LoggingNeedsKeepLogs.Visibility = "Collapsed"
     } else {
-        $tip = "Turn on Save run logs on the Logs page first. Until then Advanced logging does nothing: VICTORY_LOG stays at warn and DRED is not set."
+        $tip = "Turn on Save run logs on the Logs page first. Until then Advanced logging does nothing: REBAR_LOG stays at warn and DRED is not set."
         $e.LoggingNeedsKeepLogs.Visibility = "Visible"
     }
     $e.AdvancedLoggingPanel.ToolTip = $tip
@@ -1336,7 +1348,7 @@ function Invoke-UiPresetPicked($App, $Control, $Info) {
     Read-SwitchGrid $App
     $custom = @(Get-CustomSwitchRows $App.Settings)
     if ($custom.Count -gt 0) {
-        $answer = Show-SandBarDialog -Title "Drop your custom switches?" -Kind "question" -Buttons @("Drop them and switch", "Keep my switches") `
+        $answer = Show-RebarDialog -Title "Drop your custom switches?" -Kind "question" -Buttons @("Drop them and switch", "Keep my switches") `
             -Message "'$new' replaces the whole switch grid. These $($custom.Count) row(s) are not part of '$old' as it is, and would be dropped:" `
             -Details (($custom | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join "`r`n")
         if ($answer -ne "Drop them and switch") {
@@ -1371,7 +1383,7 @@ function Update-ReadyState($App) {
     if ($e.ContainsKey("ResolutionPicker")) { $e.ResolutionPicker.IsEnabled = $true }
     $e.Launch.Visibility = "Visible"; $e.Stop.Visibility = "Collapsed"
     $exe = [string]$App.Settings.Exe
-    $game = (Get-SandBarPaths $App.Folders).GameExe
+    $game = (Get-RebarPaths $App.Folders).GameExe
     $text = "Ready to launch"; $brush = "Ok"
     $busy = @($App.HeldLocks).Count -gt 0
     $foreign = @($App.HeldLocks | Where-Object { -not $_.Mine })
@@ -1406,7 +1418,7 @@ function Test-ShouldPromptShaderWarmup($App) {
     $exe = [string]$App.Settings.Exe
     if ($exe -eq "" -or -not [IO.File]::Exists($exe)) { return $false }
     if ($null -eq $App.Containment -or -not $App.Containment.Contained) { return $false }
-    $game = (Get-SandBarPaths $App.Folders).GameExe
+    $game = (Get-RebarPaths $App.Folders).GameExe
     if (-not [IO.File]::Exists($game)) { return $false }
     if (@($App.HeldLocks).Count -gt 0) { return $false }
     if (@(Get-SettingsProblems $App.Settings).Count -gt 0) { return $false }
@@ -1416,7 +1428,7 @@ function Test-ShouldPromptShaderWarmup($App) {
 
 function Invoke-LaunchWithWarmupCheck($App) {
     if (-not $App.Headless -and (Test-ShouldPromptShaderWarmup $App)) {
-        $answer = Show-SandBarDialog -Title "Shaders are cold" -Kind "question" -Buttons @("Warm up & Launch", "Launch anyway", "Cancel") `
+        $answer = Show-RebarDialog -Title "Shaders are cold" -Kind "question" -Buttons @("Warm up & Launch", "Launch anyway", "Cancel") `
             -Message "Shaders have not been warmed for this build yet. Warming shaders before launching reduces stutter and gives smoother performance right away."
         if ($answer -eq "Warm up & Launch") {
             [void](Start-UiWarmup $App -LaunchAfter)
@@ -1438,7 +1450,7 @@ function Invoke-UiLaunch($App, $Control, $Info) {
     Save-AppSettings $App
     Set-LaunchProblems $App @()
     # Before the first launch, and whenever a key game file changed since the last passing check.
-    $game = (Get-SandBarPaths $App.Folders).GameExe
+    $game = (Get-RebarPaths $App.Folders).GameExe
     if ($null -ne $App.Reference -and [IO.File]::Exists($game) -and (Test-GameCheckNeeded $App.CheckCache $App.Reference $App.Folders.GameDir)) {
         if (Start-UiGameCheck $App) {
             $App.PendingLaunch = $true
@@ -1460,7 +1472,7 @@ function Complete-PendingLaunch($App, $Result, [string]$ErrorText) {
             $summary = Get-GameCheckSummary $Result
             $details = (@($Result.Rows | Where-Object { $_.Result -ne "OK" }) | ForEach-Object { "{0,-10} {1}  {2}" -f $_.Result, $_.Path, $_.Detail }) -join "`r`n"
         }
-        $answer = Show-SandBarDialog -Title "Your game files differ" -Kind "warn" -Buttons @("Launch anyway", "Cancel") `
+        $answer = Show-RebarDialog -Title "Your game files differ" -Kind "warn" -Buttons @("Launch anyway", "Cancel") `
             -Message "$summary. Launch is not blocked, but results may differ from the reference build." -Details $details
         if ($answer -ne "Launch anyway") { Set-Status $App "Launch cancelled after the game file check." "warn"; return }
     }
@@ -1468,7 +1480,7 @@ function Complete-PendingLaunch($App, $Result, [string]$ErrorText) {
 }
 
 function Invoke-StartRun($App) {
-    $state = Start-Run (Copy-SandBarSettings $App.Settings) $App.Folders $App.HashCache
+    $state = Start-Run (Copy-RebarSettings $App.Settings) $App.Folders $App.HashCache
     if (-not $state.Started) {
         Set-LaunchProblems $App $state.Problems
         Set-Status $App "Not launched: $(@($state.Problems)[0])" "bad"
@@ -1489,8 +1501,8 @@ function Invoke-UiStop($App, $Control, $Info) {
     if ($null -eq $App.Run -or $App.Run.Completed) { return }
     $kept = ""
     if ($App.Run.Dir -ne "") { $kept = " The run's logs and result.json are kept." }
-    $answer = Show-SandBarDialog -Title "End the game now?" -Kind "question" -Buttons @("End the game", "Keep playing") `
-        -Message "Stop ends victory.exe and every process it started.$kept"
+    $answer = Show-RebarDialog -Title "End the game now?" -Kind "question" -Buttons @("End the game", "Keep playing") `
+        -Message "Stop ends rebar.exe and every process it started.$kept"
     if ($answer -eq "End the game" -and -not $App.Run.Completed) {
         Stop-Run $App.Run "stopped from the launcher"
         Set-Status $App "Stopping the game..." "warn"
@@ -1548,7 +1560,7 @@ function Complete-RunView($App) {
         Set-Status $App "Run $($r.Name) ended: $($r.StopReason), exit code $($r.ExitCode)  $dot  $elapsed" $kind
         if ($r.Errors.Count -gt 0) { Set-LaunchProblems $App $r.Errors.ToArray() }
     } finally {
-        try { Update-LockState $App -Force } catch { Set-Status $App "Could not read the machine locks: $($_.Exception.Message)" "warn" }   # sandbar.lock is gone now
+        try { Update-LockState $App -Force } catch { Set-Status $App "Could not read the machine locks: $($_.Exception.Message)" "warn" }   # rebar.lock is gone now
         Update-ReadyState $App
         Update-LogsView $App
         Update-PreloadView $App
@@ -1560,7 +1572,7 @@ function Complete-RunView($App) {
 function Update-LockState($App, [switch]$Force) {
     # Reads the machine locks (each file's existence and first line; cheap, so the run timer calls
     # it every second) and redraws what depends on them when they changed.
-    $held = @(Get-HeldLocks (Get-SandBarPaths $App.Folders).OwnLock @($App.Settings.LockFiles))
+    $held = @(Get-HeldLocks (Get-RebarPaths $App.Folders).OwnLock @($App.Settings.LockFiles))
     $key = (@($held) | ForEach-Object { "$($_.Path)|$($_.Holder)" }) -join "`n"
     if (-not $Force -and $key -ceq $App.LockKey) { return }
     $App.LockKey = $key
@@ -1570,11 +1582,11 @@ function Update-LockState($App, [switch]$Force) {
     if ($held.Count -eq 0) { $e.LockBox.Visibility = "Collapsed"; $e.LockText.Text = "" }
     elseif ($foreign.Count -gt 0) {
         $lines = @($foreign | ForEach-Object { "$($_.Path) is held by '$($_.Holder)'." })
-        $e.LockText.Text = ($lines -join "`n") + "`nAnother job is using this PC. Launch and Preload wait until it is gone; SandBar checks every second."
+        $e.LockText.Text = ($lines -join "`n") + "`nAnother job is using this PC. Launch and Preload wait until it is gone; Rebar checks every second."
         $e.LockCheck.Visibility = "Visible"
         $e.LockBox.Visibility = "Visible"
     } else {
-        # Only our own sandbar.lock: this window's run or preload, not another job.
+        # Only our own rebar.lock: this window's run or preload, not another job.
         $e.LockText.Text = "$(Get-OwnLockText $held[0]). Launch and Preload wait until it ends."
         $e.LockCheck.Visibility = "Collapsed"
         $e.LockBox.Visibility = "Visible"
@@ -1584,7 +1596,7 @@ function Update-LockState($App, [switch]$Force) {
 }
 
 function Get-OwnLockText($Lock) {
-    # What this window's own sandbar.lock means, for the Play page.
+    # What this window's own rebar.lock means, for the Play page.
     if ($Lock.Kind -eq "preload") { "Preload running from this window" } else { "Game running from this window" }
 }
 
@@ -1634,7 +1646,7 @@ function Start-UiGameCheck($App) {
     if ($null -ne $App.CheckJob) { return $false }
     if ($null -eq $App.Reference) {
         Update-GameFilesStatus $App
-        [void](Show-SandBarDialog -Title "No reference list" -Kind "error" -Message "data\known-good.json could not be read, so there is nothing to check against: $($App.ReferenceError)")
+        [void](Show-RebarDialog -Title "No reference list" -Kind "error" -Message "data\known-good.json could not be read, so there is nothing to check against: $($App.ReferenceError)")
         return $false
     }
     $App.CheckError = ""
@@ -1781,7 +1793,7 @@ function Get-CompileProfile($App) { if ($App.El.ProfileRelease.IsChecked) { "rel
 function Update-ToolsView($App, [switch]$Recheck) {
     $e = $App.El
     $src = [string]$App.Folders.SourceDir
-    if ($src -eq "") { $e.CompileSource.Text = "not set: pick a clone of SandBar or SandBar" } else { $e.CompileSource.Text = $src }
+    if ($src -eq "") { $e.CompileSource.Text = "not set: pick a clone of Rebar or Rebar" } else { $e.CompileSource.Text = $src }
     if ($Recheck -or $null -eq $App.Prereqs -or $App.Prereqs.Source -ne $src) {
         # Reads files and asks vswhere (a quick, read-only lookup).
         $App.Prereqs = @{ Source = $src; Missing = @(Get-CompileMissing $src) }
@@ -1789,8 +1801,8 @@ function Update-ToolsView($App, [switch]$Recheck) {
     $e.CompilePrereqs.ItemsSource = @(Get-PrereqRows $App.Prereqs.Missing $src)
     $e.CompileStart.IsEnabled = $App.Prereqs.Missing.Count -eq 0
     $profile = Get-CompileProfile $App
-    if ($profile -eq "diag") { $e.ProfileNote.Text = "target\diag\victory.exe, with the diagnostics Advanced logging needs." }
-    else { $e.ProfileNote.Text = "target\release\victory.exe; its logs stop at info." }
+    if ($profile -eq "diag") { $e.ProfileNote.Text = "target\diag\rebar.exe, with the diagnostics Advanced logging needs." }
+    else { $e.ProfileNote.Text = "target\release\rebar.exe; its logs stop at info." }
     Update-CompileUse $App
     Update-PreloadView $App
 }
@@ -1801,7 +1813,7 @@ function Update-CompileUse($App) {
     if ($src -ne "") { $out = Get-CompileOutput $src (Get-CompileProfile $App) }
     $App.El.CompileUse.IsEnabled = $out -ne "" -and [IO.File]::Exists($out)
     if ($App.El.CompileUse.IsEnabled) { $App.El.CompileUse.ToolTip = "Copy $out into builds\ and select it" }
-    else { $App.El.CompileUse.ToolTip = "Enabled once cargo has written victory.exe" }
+    else { $App.El.CompileUse.ToolTip = "Enabled once cargo has written rebar.exe" }
 }
 
 function Invoke-UiCompileRecheck($App, $Control, $Info) { Update-ToolsView $App -Recheck; Set-Status $App "Checked the compile prerequisites." "info" }
@@ -1810,10 +1822,10 @@ function Invoke-UiProfileChanged($App, $Control, $Info) { if ($App.Ready) { Upda
 
 function Invoke-UiCompileStart($App, $Control, $Info) {
     $profile = Get-CompileProfile $App
-    # Compile starts no victory.exe, so a held lock only warns: it still competes for the PC.
+    # Compile starts no rebar.exe, so a held lock only warns: it still competes for the PC.
     Update-LockState $App -Force
     if (@($App.HeldLocks).Count -gt 0) {
-        $answer = Show-SandBarDialog -Title "The PC is busy" -Kind "warn" -Buttons @("Compile anyway", "Cancel") `
+        $answer = Show-RebarDialog -Title "The PC is busy" -Kind "warn" -Buttons @("Compile anyway", "Cancel") `
             -Message "Another job holds a machine lock. Compiling now slows that job down and may change its results." `
             -Details ((@($App.HeldLocks) | ForEach-Object { "$($_.Path)  held by '$($_.Holder)'" }) -join "`r`n")
         if ($answer -ne "Compile anyway") { Set-Status $App "Compile not started: the PC is busy." "warn"; return }
@@ -1821,7 +1833,7 @@ function Invoke-UiCompileStart($App, $Control, $Info) {
     if ($App.Headless) { $App.Opened.Add("compile: $profile"); return }
     $r = Start-Compile $App.Folders $profile
     if (@($r.Problems).Count -gt 0) {
-        [void](Show-SandBarDialog -Title "Compile cannot start" -Kind "warn" -Message "SandBar needs these first:" -Details (@($r.Problems) -join "`r`n"))
+        [void](Show-RebarDialog -Title "Compile cannot start" -Kind "warn" -Message "Rebar needs these first:" -Details (@($r.Problems) -join "`r`n"))
         Update-ToolsView $App -Recheck
         return
     }
@@ -1835,14 +1847,14 @@ function Invoke-UiCompileUse($App, $Control, $Info) {
     $profile = Get-CompileProfile $App
     $App.El.CompileUse.IsEnabled = $false
     $App.El.CompileStatus.Text = "Copying the build into builds\ ..."
-    [void](Start-UiJob $App "import" 'param($Src, $Profile, $Builds) Import-CompiledBuild $Src $Profile $Builds' @($src, $profile, (Get-SandBarPaths $App.Folders).BuildsDir) "Complete-ImportBuild")
+    [void](Start-UiJob $App "import" 'param($Src, $Profile, $Builds) Import-CompiledBuild $Src $Profile $Builds' @($src, $profile, (Get-RebarPaths $App.Folders).BuildsDir) "Complete-ImportBuild")
 }
 
 function Complete-ImportBuild($App, $Result, [string]$ErrorText) {
     Update-CompileUse $App
     if ($ErrorText -ne "" -or $null -eq $Result) {
         $App.El.CompileStatus.Text = "Use this build failed: $ErrorText"
-        [void](Show-SandBarDialog -Title "Use this build failed" -Kind "error" -Message $ErrorText)
+        [void](Show-RebarDialog -Title "Use this build failed" -Kind "error" -Message $ErrorText)
         return
     }
     $App.Settings.Exe = $Result.Exe
@@ -1906,7 +1918,7 @@ function Show-WarmupOverlay($App, [string]$BuildName) {
     if ($e.ContainsKey("WarmupBuild")) { $e.WarmupBuild.Text = $BuildName }
     if ($e.ContainsKey("WarmupStep")) { $e.WarmupStep.Text = "Step 1 of 2: Translating shaders..." }
     if ($e.ContainsKey("WarmupBar")) { $e.WarmupBar.IsIndeterminate = $true; $e.WarmupBar.Minimum = 0; $e.WarmupBar.Maximum = 100; $e.WarmupBar.Value = 0 }
-    if ($e.ContainsKey("WarmupDetail")) { $e.WarmupDetail.Text = "Starting victory.exe shaders..." }
+    if ($e.ContainsKey("WarmupDetail")) { $e.WarmupDetail.Text = "Starting rebar.exe shaders..." }
     if ($e.ContainsKey("WarmupElapsed")) { $e.WarmupElapsed.Text = "0:00:00" }
     $e.WarmupHost.Visibility = "Visible"
 }
@@ -1921,16 +1933,16 @@ function Start-UiWarmup($App, [switch]$LaunchAfter) {
     $exe = [string]$App.Settings.Exe
     if ((Get-CachedSha256 $exe $App.HashCache) -eq "") { Set-Status $App "Wait until the build is hashed." "warn"; return $false }
     if ($App.Headless) { $App.Opened.Add("preload: $exe"); return $true }
-    $session = Start-WarmupSession (Copy-SandBarSettings $App.Settings) $App.Folders $App.HashCache
+    $session = Start-WarmupSession (Copy-RebarSettings $App.Settings) $App.Folders $App.HashCache
     if (@($session.Problems).Count -gt 0) {
-        [void](Show-SandBarDialog -Title "Preload cannot start" -Kind "warn" -Message "Not started:" -Details (@($session.Problems) -join "`r`n"))
+        [void](Show-RebarDialog -Title "Preload cannot start" -Kind "warn" -Message "Not started:" -Details (@($session.Problems) -join "`r`n"))
         Update-Containment $App
         return $false
     }
     $App.Warmup = $session
     $App.LaunchAfterWarmup = [bool]$LaunchAfter
     $App.PreloadRunning = $true
-    $App.LockKey = $null   # sandbar.lock is ours now
+    $App.LockKey = $null   # rebar.lock is ours now
     $buildName = [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($exe))
     $picked = @($App.Builds | Where-Object { [string]::Equals($_.Exe, $exe, [StringComparison]::OrdinalIgnoreCase) })
     if ($picked.Count -gt 0) { $buildName = [string]$picked[0].Name }
@@ -1987,12 +1999,12 @@ function Update-WarmupUi($App) {
     } elseif (-not $w.Cancelled) {
         $errMsg = [string]$w.Error
         if ($errMsg -match '-1073741515') {
-            $errMsg += "`r`n`r`nExit code -1073741515 (0xC0000135) means Windows could not find a required DLL.`r`n- Make sure your selected Build is victory.exe, NOT game_scarlett_master.exe.`r`n- Check that all DLLs shipped alongside the build exe are still in the same folder.`r`n- Install the latest Microsoft Visual C++ Redistributable (x64) if missing."
+            $errMsg += "`r`n`r`nExit code -1073741515 (0xC0000135) means Windows could not find a required DLL.`r`n- Make sure your selected Build is rebar.exe, NOT game_scarlett_master.exe.`r`n- Check that all DLLs shipped alongside the build exe are still in the same folder.`r`n- Install the latest Microsoft Visual C++ Redistributable (x64) if missing."
         }
         $App.El.PreloadProgress.Value = 0
         $App.El.PreloadStatus.Text = "Warm-up failed: $($w.Error)"
         Set-Status $App "Shader warm-up failed: $($w.Error)" "warn"
-        [void](Show-SandBarDialog -Title "Shader warm-up failed" -Kind "warn" -Message $errMsg)
+        [void](Show-RebarDialog -Title "Shader warm-up failed" -Kind "warn" -Message $errMsg)
     }
 }
 
@@ -2024,7 +2036,7 @@ function Update-PreloadJob($App) {
     if ($u.Running) { return }
     $u = Update-Preload $App.Preload
     $App.PreloadRunning = $false
-    Update-LockState $App -Force   # sandbar.lock is let go
+    Update-LockState $App -Force   # rebar.lock is let go
     Set-Shimmer $App.El.PreloadProgress $false
     if ($u.Done.Done) { $App.El.PreloadStatus.Text = "Done for this build."; Set-Status $App "Preload done for this build." "ok" }
     elseif ($u.Done.Shaders) { $App.El.PreloadStatus.Text = "shaders finished; warm --used did not. See its window."; Set-Status $App "Preload: warm did not finish." "warn"; $App.El.PreloadProgress.Value = 0.5 }
@@ -2132,7 +2144,7 @@ function Invoke-UiSaveLogsDir($App, $Control = $null, $Info = $null) {
         [void][IO.Directory]::CreateDirectory($dir)
         [void][IO.Directory]::CreateDirectory([string]$App.Folders.Root)
         $App.Settings.LogsDir = $dir
-        Save-SandBarSettings $App.Settings (Get-SandBarPaths $App.Folders).SettingsPath
+        Save-RebarSettings $App.Settings (Get-RebarPaths $App.Folders).SettingsPath
     } catch {
         $App.Settings.LogsDir = $prev
         if ($e.ContainsKey("LogsDirSave")) { Set-SaveButtonState $App $e.LogsDirSave "error" }
@@ -2213,7 +2225,7 @@ function Invoke-UiPlayKeepLogsChanged($App, $Control, $Info) {
 }
 
 function Show-NoRunLogs($App) {
-    [void](Show-SandBarDialog -Title "No logs saved" -Message (Get-NoRunLogsText ([bool]$App.Settings.KeepLogs)) -Kind "info")
+    [void](Show-RebarDialog -Title "No logs saved" -Message (Get-NoRunLogsText ([bool]$App.Settings.KeepLogs)) -Kind "info")
 }
 
 function Get-SelectedRunDir($App) {
@@ -2234,9 +2246,9 @@ function Invoke-UiRunsOpenLast($App, $Control, $Info) {
     Open-UiTextFile $App ([IO.Path]::Combine($dir, "game.log"))
 }
 function Invoke-UiRunsOpenFolder($App, $Control, $Info) { Open-UiFolder $App (Get-RunsDir $App.Folders $App.Settings) -Create -What "runs folder" }
-function Invoke-UiOpenBuilds($App, $Control, $Info) { Open-UiFolder $App (Get-SandBarPaths $App.Folders).BuildsDir -Create -What "builds folder" }
+function Invoke-UiOpenBuilds($App, $Control, $Info) { Open-UiFolder $App (Get-RebarPaths $App.Folders).BuildsDir -Create -What "builds folder" }
 function Invoke-UiRunsRefresh($App, $Control, $Info) { Update-LogsView $App }
-function Invoke-UiBackupsOpen($App, $Control, $Info) { Open-UiFolder $App (Get-SandBarPaths $App.Folders).BackupsDir -Create -What "backups folder" }
+function Invoke-UiBackupsOpen($App, $Control, $Info) { Open-UiFolder $App (Get-RebarPaths $App.Folders).BackupsDir -Create -What "backups folder" }
 
 function Get-BundlePreviewText($Preview) {
     $lines = New-Object System.Collections.Generic.List[string]
@@ -2265,7 +2277,7 @@ function Invoke-UiDumpLogs($App, $Control, $Info) {
     if ($dir -eq "") { Show-NoRunLogs $App; return }
     $shots = [bool]$App.El.DumpShots.IsChecked
     $preview = Get-LogBundlePreview -RunDir $dir -Folders $App.Folders -IncludeScreenshots:$shots -DestinationDir $App.BundleDir
-    $answer = Show-SandBarDialog -Title "Dump the logs of $($preview.RunName)?" -Kind "question" -Buttons @("Write zip", "Cancel") `
+    $answer = Show-RebarDialog -Title "Dump the logs of $($preview.RunName)?" -Kind "question" -Buttons @("Write zip", "Cancel") `
         -Message ("Writes {0} (about {1} uncompressed) locally." -f $preview.ZipPath, (Format-Bytes $preview.TotalBytes)) `
         -Details (Get-BundlePreviewText $preview)
     if ($answer -ne "Write zip") { return }
@@ -2286,7 +2298,7 @@ function Complete-DumpLogs($App, $Result, [string]$ErrorText) {
     $App.El.DumpLogs.IsEnabled = $true
     if ($ErrorText -ne "" -or $null -eq $Result) {
         $App.El.DumpStatus.Text = "Dump logs failed: $ErrorText"
-        [void](Show-SandBarDialog -Title "Dump logs failed" -Kind "error" -Message $ErrorText)
+        [void](Show-RebarDialog -Title "Dump logs failed" -Kind "error" -Message $ErrorText)
         return
     }
     $App.LastBundle = $Result.Path
@@ -2323,7 +2335,7 @@ function Set-SettingsView($App) {
     if ($saves -eq "") { $e.SavesPath.Text = "unknown: no title id in the game folder's MicrosoftGame.config"; $e.SavesOpen.IsEnabled = $false }
     else { $e.SavesPath.Text = $saves; $e.SavesOpen.IsEnabled = $true }
     $e.SavesPath.ToolTip = $e.SavesPath.Text
-    $e.LockProblems.Text = "Also holds sandbar.lock in the work folder during runs and preloads."
+    $e.LockProblems.Text = "Also holds rebar.lock in the work folder during runs and preloads."
     $e.LockProblems.Foreground = Get-UiBrush $App "Dim"
     $e.FoldersProblems.Text = "Saved in $($App.FoldersPath)"
     $e.FoldersProblems.Foreground = Get-UiBrush $App "Dim"
@@ -2449,7 +2461,7 @@ function Invoke-UiFoldersSave($App, $Control, $Info) {
 function Set-AppGameDir($App, [string]$NewGameDir, [switch]$AutoCheck) {
     $clean = Format-FolderPath $NewGameDir
     if (-not (Test-FullFolderPath $clean)) {
-        [void](Show-SandBarDialog -Title "Not a drive path" -Kind "warn" -Message "Pick a game folder on a drive letter (like D:\Game Files).")
+        [void](Show-RebarDialog -Title "Not a drive path" -Kind "warn" -Message "Pick a game folder on a drive letter (like D:\Game Files).")
         return $false
     }
     $folders = [ordered]@{}
@@ -2457,7 +2469,7 @@ function Set-AppGameDir($App, [string]$NewGameDir, [switch]$AutoCheck) {
     $folders.GameDir = $clean
     Set-AppFolders $App $folders
     Set-Status $App "Game folder set to $clean." "ok"
-    if ($AutoCheck -and [IO.File]::Exists((Get-SandBarPaths $App.Folders).GameExe)) {
+    if ($AutoCheck -and [IO.File]::Exists((Get-RebarPaths $App.Folders).GameExe)) {
         [void](Start-UiGameCheck $App)
     }
     $true
@@ -2487,7 +2499,7 @@ function Set-AppFolders($App, $Folders, [switch]$ReloadSettings) {
     $rootChanged = -not [string]::Equals([string]$App.Folders.Root, [string]$Folders.Root, [StringComparison]::OrdinalIgnoreCase)
     $sourceChanged = -not [string]::Equals($oldSource, $newSource, [StringComparison]::OrdinalIgnoreCase)
     if (-not $ReloadSettings) { Read-PlayView $App; Read-SwitchGrid $App }
-    Save-SandBarFolders $Folders $App.FoldersPath
+    Save-RebarFolders $Folders $App.FoldersPath
     $App.Folders = $Folders
     if ($ReloadSettings -and $rootChanged) {
         Import-AppSettings $App
@@ -2564,7 +2576,7 @@ function Invoke-UiSwitchRowsChanged($App, $Control, $Info) {
 }
 
 function Invoke-UiSwitchAdd($App, $Control, $Info) {
-    [void]$App.SwitchTable.Rows.Add("VICTORY_", "")
+    [void]$App.SwitchTable.Rows.Add("REBAR_", "")
     $grid = $App.El.SwitchGrid
     $last = $grid.Items[$grid.Items.Count - 1]
     $grid.SelectedItem = $last
@@ -2584,7 +2596,7 @@ function Invoke-UiSwitchReset($App, $Control, $Info) {
     $preset = [string]$App.Settings.Preset
     $custom = @(Get-CustomSwitchRows $App.Settings)
     if ($custom.Count -gt 0) {
-        $answer = Show-SandBarDialog -Title "Reset to '$preset'?" -Kind "question" -Buttons @("Reset", "Cancel") `
+        $answer = Show-RebarDialog -Title "Reset to '$preset'?" -Kind "question" -Buttons @("Reset", "Cancel") `
             -Message "This puts back the preset's switches, console and ray tracing, and drops these row(s):" `
             -Details (($custom | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join "`r`n")
         if ($answer -ne "Reset") { return }
@@ -2620,7 +2632,7 @@ function Save-UiShot($Element, [string]$Path, [double]$Width = 1120, [double]$He
     $Path
 }
 
-function Save-SandBarShots($App, [string]$Dir) {
+function Save-RebarShots($App, [string]$Dir) {
     # Every page, the disclaimer card and a dialog as PNG files in $Dir, from a headless window.
     # The window is never shown: Root is taken out of it and rendered on its own.
     [void][IO.Directory]::CreateDirectory($Dir)
@@ -2644,7 +2656,7 @@ function Save-SandBarShots($App, [string]$Dir) {
     $settingsScroll.ScrollToHome()
     Show-Page $App "Play"
     $files.Add((Save-UiShot $App.Root ([IO.Path]::Combine($Dir, "page-play-150.png")) -Scale 1.5))
-    $dlg = New-SandBarDialogWindow -Title "Your game files differ" -Kind "warn" -Buttons @("Launch anyway", "Cancel") `
+    $dlg = New-RebarDialogWindow -Title "Your game files differ" -Kind "warn" -Buttons @("Launch anyway", "Cancel") `
         -Message "Checked 18 files against 1.0.2.1: 1 different. Launch is not blocked, but results may differ from the reference build." `
         -Details "DIFFERENT  example.dll  hash differs"
     $dlg.Window.Content = $null

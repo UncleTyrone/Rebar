@@ -1,7 +1,7 @@
 # Troubleshooting
 
 The questions asked most often in the issues, with the answers given there.
-Before opening a new issue at `https://github.com/SandBar-developer/VIctory-SandBar`, update to the latest
+Before opening a new issue at `https://github.com/Rebar-developer/Rebar`, update to the latest
 release (or build the latest `main`) and look for your error below. Many crashes reported on older releases are
 already fixed.
 
@@ -11,12 +11,12 @@ Attach **both** logs from the run that went wrong. Without them we can only
 guess. Paste `%LOCALAPPDATA%` into the address bar of File Explorer to get
 there.
 
-- **The play log**, in `%LOCALAPPDATA%\victory\logs\`: the newest
-  `victory-sandbar-play-<date>-<time>-<number>.log`. The window shows its path
+- **The play log**, in `%LOCALAPPDATA%\rebar\logs\`: the newest
+  `rebar-play-<date>-<time>-<number>.log`. The window shows its path
   on the `Log: ...` line at the start.
-- **The crash log**: `%LOCALAPPDATA%\VIctory\data\7952987A\crashes.log`, and
-  the newest `victory-<date>-<time>-<number>.crash.log` in
-  `%LOCALAPPDATA%\VIctory\data\7952987A\temp\` if there is one from that run.
+- **The crash log**: `%LOCALAPPDATA%\Rebar\data\7952987A\crashes.log`, and
+  the newest `rebar-<date>-<time>-<number>.crash.log` in
+  `%LOCALAPPDATA%\Rebar\data\7952987A\temp\` if there is one from that run.
 
 Also say:
 
@@ -36,7 +36,7 @@ in `crashes.log`), add your logs to that issue rather than opening a new one.
 ### `0x887E0003`, "The D3D12 SDK version configuration of the host exe is invalid"
 
 Often seen with `D3D12SerializeVersionedRootSignature` in the log. Windows
-refused to start Direct3D 12 because `victory.exe` asked for a version of
+refused to start Direct3D 12 because `rebar.exe` asked for a version of
 Microsoft's Direct3D 12 runtime that was not there.
 
 - **Update to v2026.11.27.6 or later.** Earlier releases always asked for
@@ -49,15 +49,15 @@ Microsoft's Direct3D 12 runtime that was not there.
 ### Crash at `+0xb5a5f8` on Windows 10
 
 Windows 10's own Direct3D 12 stops at shader model 6.5 and refuses some of
-the game's shaders, which need 6.6. `victory.exe` uses Microsoft's newer
+the game's shaders, which need 6.6. `rebar.exe` uses Microsoft's newer
 runtime (the D3D12 Agility SDK, `D3D12Core.dll`, about 22 MB from nuget.org)
 in a `D3D12` folder beside it.
 
 - With v2026.11.27.6 or later, the first start on Windows 10 offers to fetch
   it.
-- To fetch it by hand, open a command prompt in the folder with `victory.exe`
+- To fetch it by hand, open a command prompt in the folder with `rebar.exe`
   (type `cmd` in File Explorer's address bar there) and run
-  `victory.exe get-d3d12`.
+  `rebar.exe get-d3d12`.
 
 Windows 11 uses its own runtime and needs nothing.
 
@@ -84,18 +84,18 @@ with logs are still welcome.
 
 That is on purpose. The first start of each new version runs the game for
 about 20 seconds to warm up, says so at the top of the picture, and restarts
-it. If it closes and doesn't come back, start `victory.exe` again by hand: the
+it. If it closes and doesn't come back, start `rebar.exe` again by hand: the
 second start goes straight in.
 
-### Microsoft Defender reports `victory.exe` as a trojan
+### Microsoft Defender reports `rebar.exe` as a trojan
 
-A false positive: `victory.exe` isn't signed, and it loads and patches the
+A false positive: `rebar.exe` isn't signed, and it loads and patches the
 game's exe in memory, which looks like what malware does. To be sure your copy
 is the released one, compare its SHA-256 with the one listed on the release
 page:
 
 ```
-certutil -hashfile victory.exe SHA256
+certutil -hashfile rebar.exe SHA256
 ```
 
 You can also build it yourself from the source (see the [README](../README.md)).
@@ -129,19 +129,19 @@ offline local user, and the game carries on.
   graphics settings, then restart the PC.
 - **On an RTX 20 or 30:** NVIDIA doesn't offer DLSS frame generation on these
   cards, so AMD FSR 3 frame generation (2x at most) is used instead. It needs
-  AMD's FidelityFX files: run `victory.exe get-fsr`.
+  AMD's FidelityFX files: run `rebar.exe get-fsr`.
 - Frames are only generated while the game's window has the focus, and about
   a second passes after a change before they come.
 
 ### I pressed N when asked to download NVIDIA's or AMD's files
 
-`victory.exe` remembers the answer and doesn't ask again. To get the files:
+`rebar.exe` remembers the answer and doesn't ask again. To get the files:
 
-- run `victory.exe get-dlss` (NVIDIA's DLSS and frame generation files) or
-  `victory.exe get-fsr` (AMD's FSR 3 files) from a command prompt in the
-  folder with `victory.exe`;
-- or delete the `declined` file in `%LOCALAPPDATA%\victory\nvidia-sdk\` or
-  `%LOCALAPPDATA%\victory\amd-fidelityfx\`, and start again to be asked once
+- run `rebar.exe get-dlss` (NVIDIA's DLSS and frame generation files) or
+  `rebar.exe get-fsr` (AMD's FSR 3 files) from a command prompt in the
+  folder with `rebar.exe`;
+- or delete the `declined` file in `%LOCALAPPDATA%\rebar\nvidia-sdk\` or
+  `%LOCALAPPDATA%\rebar\amd-fidelityfx\`, and start again to be asked once
   more.
 
 ### `NGX evaluate feature failed 0xbad00005`
@@ -163,7 +163,7 @@ from your own copy of the game.
 
 The log shows textures over the card's budget. Try the Series S profile (F1,
 **CONSOLE**, **SERIES S (FASTER)**) and DLSS. Without NVIDIA's files (see
-`victory.exe get-dlss` above), the game renders at full resolution with no
+`rebar.exe get-dlss` above), the game renders at full resolution with no
 upscaling.
 
 ### Faces or objects missing on the first loads
@@ -183,19 +183,19 @@ Fixed in v2026.11.27.4 (PR #58). Update to the latest release.
 
 ### C: drive full
 
-Set `VICTORY_HOME` to another folder once, in a command prompt:
+Set `REBAR_HOME` to another folder once, in a command prompt:
 
 ```
-setx VICTORY_HOME D:\victory
+setx REBAR_HOME D:\rebar
 ```
 
-Then start `victory.exe` from a new window. Settings, saves, caches, logs and
-downloads go to that folder instead of `%LOCALAPPDATA%\victory`. To keep what
+Then start `rebar.exe` from a new window. Settings, saves, caches, logs and
+downloads go to that folder instead of `%LOCALAPPDATA%\rebar`. To keep what
 you have, move that folder's contents there first.
 
 ## Known problems
 
-- **No ray tracing.** The title's own is off (`VICTORY_BVH_BUILDER=1`, or the
+- **No ray tracing.** The title's own is off (`REBAR_BVH_BUILDER=1`, or the
   menu's RAY TRACING, turns it on: slow and with a broken picture on this
   base). An estimate stands in for indirect light and reflections.
 - **Frame generation needs room in the card's memory.** The layer fills the

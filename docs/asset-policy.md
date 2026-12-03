@@ -25,22 +25,22 @@ In any form (files, string literals, fixtures, snapshots, docs):
 
 ## Exceptions (in `xtask/src/policy.rs`)
 
-* `crates/victory-formats/src/bcpack-tables.bin` (about 78 KB): the constant
+* `crates/rebar-formats/src/bcpack-tables.bin` (about 78 KB): the constant
   tables of the BCPack format (entropy models, index rank tables, control
   codes, per-format dictionaries). A BCPack stream cannot be decoded without
   exactly these tables and they cannot be derived, so they ship by the project
   owner's decision (2026-11-23). They are part of the format, not our work, and
   the repository's licence does not cover them.
-* SandBar launcher UI: `launcher/docs/*.png` (README screenshots of our own
+* Rebar launcher UI: `launcher/docs/*.png` (README screenshots of our own
   WPF pages) and `launcher/ui/play-background.jpg` (play-page background). Our
   own captures/assets, no title bytes; only their image types are off the
   text allowlist. WPF `.xaml` is an allowed text extension.
 
 ## Where data lives
 
-Outside the repository, configured in `victory.toml`: `game_dir` (the
+Outside the repository, configured in `rebar.toml`: `game_dir` (the
 user's dump), `test_titles`, and `cache_dir` for everything derived
-(default `%LOCALAPPDATA%\victory\cache`).
+(default `%LOCALAPPDATA%\rebar\cache`).
 
 ## Enforcement
 
@@ -51,7 +51,7 @@ user's dump), `test_titles`, and `cache_dir` for everything derived
    signatures, and hold no long hex/base64 runs. Exceptions need an entry
    with a reason in `xtask/src/policy.rs`.
 3. At runtime, everything that writes derived data calls
-   `victory_core::ensure_outside_repo`.
+   `rebar_core::ensure_outside_repo`.
 4. Tests that need real files take their paths from environment variables
    and skip when unset. They assert on properties, never on snapshots.
 

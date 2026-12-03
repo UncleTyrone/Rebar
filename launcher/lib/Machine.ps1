@@ -4,12 +4,12 @@
 # ---------------------------------------------------------------- builds
 
 function Get-RunningRuntimeProcesses {
-    # Any currently running AMD (victory) or NVIDIA (victory) runtime process.
-    @(Get-Process -Name "victory", "victory" -ErrorAction SilentlyContinue)
+    # Any currently running AMD (rebar) or NVIDIA (rebar) runtime process.
+    @(Get-Process -Name "rebar", "rebar" -ErrorAction SilentlyContinue)
 }
 
 function Find-SourceDirFromExe([string]$ExePath) {
-    # If $ExePath is <repo>\target\{diag,release}\{victory.exe,victory.exe} and <repo>
+    # If $ExePath is <repo>\target\{diag,release}\{rebar.exe,rebar.exe} and <repo>
     # looks like a Rust/git checkout (Cargo.toml or .git), returns <repo>; else "".
     if ($ExePath -eq "") { return "" }
     try {
@@ -30,8 +30,8 @@ function Find-SourceDirFromExe([string]$ExePath) {
     ""
 }
 
-function Get-VictoryBuilds([string]$BuildsDir, [string]$ExtraExe = "", [string]$SourceDir = "") {
-    # Every <BuildsDir>\<name>\{victory.exe,victory.exe}, newest first, plus compiled
+function Get-RebarBuilds([string]$BuildsDir, [string]$ExtraExe = "", [string]$SourceDir = "") {
+    # Every <BuildsDir>\<name>\{rebar.exe,rebar.exe}, newest first, plus compiled
     # builds under <SourceDir>\target\{diag,release}\, plus $ExtraExe when it exists and is not
     # already listed. No hashing here: that runs off the UI thread.
     $exeNames = Get-BuildExeNames
@@ -131,9 +131,9 @@ function Stop-FileHashJob {
 # ---------------------------------------------------------------- containment
 
 function Test-ContainmentRuleName([string]$Name) {
-    # Ours: "sandbar-block <folder> in|out" (Set-SandBarContainment.ps1) or the old launcher's
+    # Ours: "rebar-block <folder> in|out" (Set-RebarContainment.ps1) or the old launcher's
     # "cgbj-block <folder> in|out", which still count.
-    $Name -like "sandbar-block *" -or $Name -like "cgbj-block *"
+    $Name -like "rebar-block *" -or $Name -like "cgbj-block *"
 }
 
 function Get-ContainmentFromRules([string]$Exe, $Rules) {
@@ -324,11 +324,11 @@ function Test-Direct3D12 {
     if (-not $hasDll) {
         return [pscustomobject]@{ IsWindows = $true; HasDll = $false; Enabled = $false; HResult = -1; Detail = "d3d12.dll not found in System32." }
     }
-    if (-not ("SandBar.D3d12Native" -as [type])) {
+    if (-not ("Rebar.D3d12Native" -as [type])) {
         $code = @'
 using System;
 using System.Runtime.InteropServices;
-namespace SandBar {
+namespace Rebar {
     public static class D3d12Native {
         [DllImport("d3d12.dll", ExactSpelling = true)]
         private static extern int D3D12CreateDevice(
@@ -350,7 +350,7 @@ namespace SandBar {
         }
     }
     try {
-        $hr = [SandBar.D3d12Native]::ProbeFeatureLevel12_0()
+        $hr = [Rebar.D3d12Native]::ProbeFeatureLevel12_0()
         if ($hr -ge 0) {
             return [pscustomobject]@{ IsWindows = $true; HasDll = $true; Enabled = $true; HResult = $hr; Detail = "Direct3D 12 (feature level 12_0)" }
         }

@@ -9,9 +9,9 @@ function Format-Elapsed([TimeSpan]$Span) {
 }
 
 function Get-FpsFromLogText([string]$Text) {
-    # The last "victory_gpu::host: 19.6 fps, 51.0 ms/frame" figure in a piece of game.log, or "".
+    # The last "rebar_gpu::host: 19.6 fps, 51.0 ms/frame" figure in a piece of game.log, or "".
     $plain = $Text -replace "$([char]27)\[[0-9;]*m", ""
-    $found = [regex]::Matches($plain, "victory_gpu::host: ([0-9.]+ fps, [0-9.]+ ms/frame)")
+    $found = [regex]::Matches($plain, "rebar_gpu::host: ([0-9.]+ fps, [0-9.]+ ms/frame)")
     if ($found.Count -eq 0) { return "" }
     $found[$found.Count - 1].Groups[1].Value
 }
@@ -32,7 +32,7 @@ function Read-LogTail([string]$Path) {
 # ---------------------------------------------------------------- processes
 
 function Start-LoggedProcess([string]$Exe, [string]$Arguments, $Environment, [string]$ErrPath, [string]$OutPath) {
-    # Starts $Exe in its own folder with $Environment set for that child only (every VICTORY_* the
+    # Starts $Exe in its own folder with $Environment set for that child only (every REBAR_* the
     # launcher itself has is dropped), stderr and stdout copied to files as they come. An empty
     # path drains that stream into nothing instead: the pipe must always be read, or the game
     # blocks once its buffer is full. Close-LoggedProcess after it exits.
@@ -42,7 +42,7 @@ function Start-LoggedProcess([string]$Exe, [string]$Arguments, $Environment, [st
     $psi.WorkingDirectory = [IO.Path]::GetDirectoryName($Exe)
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardError = $true; $psi.RedirectStandardOutput = $true
-    foreach ($k in @($psi.EnvironmentVariables.Keys)) { if ($k -like "VICTORY_*") { $psi.EnvironmentVariables.Remove($k) } }
+    foreach ($k in @($psi.EnvironmentVariables.Keys)) { if ($k -like "REBAR_*") { $psi.EnvironmentVariables.Remove($k) } }
     foreach ($k in $Environment.Keys) { $psi.EnvironmentVariables[$k] = $Environment[$k] }
     # Unbuffered (size 1) and shared, so the status line can read game.log while it grows.
     $errFile = [IO.Stream]::Null; $outFile = [IO.Stream]::Null
@@ -64,7 +64,7 @@ function Close-LoggedProcess($Logged) {
 }
 
 function Get-RelaunchedProcess([int]$ParentId, [string]$Name, [datetime]$NotBefore) {
-    # The title's XLaunchNewGame makes victory.exe start a new victory.exe (its child, same exe)
+    # The title's XLaunchNewGame makes rebar.exe start a new rebar.exe (its child, same exe)
     # and then exit. Returns that child, or $null. The start time check keeps a reused parent pid
     # from matching an unrelated process.
     $found = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = '$Name' AND ParentProcessId = $ParentId" -ErrorAction SilentlyContinue)
@@ -103,11 +103,11 @@ function Add-ScreenSizeType {
     # sized from Bounds lose the right and bottom of the screen. The screen DC's DESKTOPHORZRES/
     # DESKTOPVERTRES are the physical size. Types are shared by the whole process, so the evidence
     # runspace can use it once this has run.
-    if ($null -ne ('SandBarScreen' -as [type])) { return }
+    if ($null -ne ('RebarScreen' -as [type])) { return }
     Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
-public static class SandBarScreen {
+public static class RebarScreen {
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
     [DllImport("gdi32.dll")] static extern int GetDeviceCaps(IntPtr hdc, int index);
@@ -146,7 +146,7 @@ function Get-EvidenceScript {
                     [IO.File]::AppendAllText($mem, ("{0}`t{1:N2}`t{2:N2}`t{3:N2}`r`n" -f $t, ($p.WorkingSet64 / 1GB), ($p.PrivateMemorySize64 / 1GB), ($info.AvailablePhysicalMemory / 1GB)))
                     if ($ShotEvery -gt 0 -and $t -ge $nextShot) {
                         $nextShot = $t + $ShotEvery
-                        $size = [SandBarScreen]::PhysicalSize()
+                        $size = [RebarScreen]::PhysicalSize()
                         if ($size[0] -le 0 -or $size[1] -le 0) { $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $size = @($b.Width, $b.Height) }
                         $bmp = New-Object System.Drawing.Bitmap $size[0], $size[1]
                         $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -201,16 +201,16 @@ function Get-LaunchCheck($Settings, $Folders) {
     $problems = New-Object System.Collections.Generic.List[string]
     foreach ($p in @(Get-SettingsProblems $Settings)) { $problems.Add($p) }
     foreach ($p in @(Get-FolderProblems $Folders)) { $problems.Add($p) }
-    if (@(Get-RunningRuntimeProcesses).Count -gt 0) { $problems.Add("A victory.exe is already running (a test run or an earlier game). Wait for it to end, then launch.") }
-    $paths = Get-SandBarPaths $Folders
-    # Another job on this PC (the team's PR tester, another SandBar window) holds a lock.
+    if (@(Get-RunningRuntimeProcesses).Count -gt 0) { $problems.Add("A rebar.exe is already running (a test run or an earlier game). Wait for it to end, then launch.") }
+    $paths = Get-RebarPaths $Folders
+    # Another job on this PC (the team's PR tester, another Rebar window) holds a lock.
     foreach ($p in @(Get-LockProblems @(Get-HeldLocks $paths.OwnLock @($Settings.LockFiles)) "launch")) { $problems.Add($p) }
     if (-not [IO.File]::Exists($paths.GameExe)) { $problems.Add("The game is missing: $($paths.GameExe). Set the game folder in Settings.") }
     $containment = $null
     $exe = [string]$Settings.Exe
-    if ($exe -eq "" -or -not [IO.File]::Exists($exe)) { $problems.Add("Pick a build: no victory.exe or victory.exe selected (compile one in Build & tools if you only have source).") }
+    if ($exe -eq "" -or -not [IO.File]::Exists($exe)) { $problems.Add("Pick a build: no rebar.exe or rebar.exe selected (compile one in Build & tools if you only have source).") }
     elseif ([string]::Equals([IO.Path]::GetFileName($exe), (Get-GameExeName), [StringComparison]::OrdinalIgnoreCase)) {
-        $problems.Add("Wrong exe selected: game_scarlett_master.exe belongs in Settings -> Game folder. Pick victory.exe (AMD) or victory.exe (NVIDIA) as the Build.")
+        $problems.Add("Wrong exe selected: game_scarlett_master.exe belongs in Settings -> Game folder. Pick rebar.exe (AMD) or rebar.exe (NVIDIA) as the Build.")
     }
     else {
         $containment = Get-ContainmentState $exe
@@ -231,13 +231,13 @@ function Get-LaunchCheck($Settings, $Folders) {
 
 function Start-Run($Settings, $Folders, $HashCache = $null) {
     # Checks everything first and changes nothing when a check fails (State.Problems says why).
-    # Only then: sandbar.lock, the save backup, the DPI override, the converted-save reset, the run
+    # Only then: rebar.lock, the save backup, the DPI override, the converted-save reset, the run
     # folder (KeepLogs only) and the start. A failed backup stops the launch before anything else changes.
     $state = New-RunState $Settings $Folders
     $check = Get-LaunchCheck $Settings $Folders
     if ($check.Problems.Count -gt 0) { $state.Problems = $check.Problems; return $state }
     $exe = [string]$Settings.Exe
-    $paths = Get-SandBarPaths $Folders
+    $paths = Get-RebarPaths $Folders
     $notes = New-Object System.Collections.Generic.List[string]
     try { $state.LockLine = Enter-OwnLock $paths.OwnLock "run"; $state.LockPath = $paths.OwnLock }
     catch { $state.Problems = @("Not launching: $($_.Exception.Message)"); return $state }
@@ -279,7 +279,7 @@ function Start-RunProcess($State, [string]$FilePath, [string]$Arguments, $Enviro
     # Starts any program as the run's game. With KeepLogs on: the run folder ($RunDir, else a new
     # one), env.txt, game.log (stderr), game.out (stdout) and, with Evidence, the evidence thread.
     # With KeepLogs off: no folder and no files; stderr and stdout are only drained, and State.Dir
-    # stays "". Start-Run calls it for victory.exe; tests call it directly with cmd.exe. Throws
+    # stays "". Start-Run calls it for rebar.exe; tests call it directly with cmd.exe. Throws
     # when the program does not start (nothing is left running then).
     $keep = [bool]$State.Settings.KeepLogs
     $errPath = ""; $outPath = ""
@@ -376,7 +376,7 @@ function Complete-Run($State) {
     }
     try { Close-LoggedProcess $State.Logged } catch { $State.Errors.Add("logs: $($_.Exception.Message)") }
     try { if ($State.LockLine -ne "") { [void](Exit-OwnLock $State.LockPath $State.LockLine); $State.LockLine = "" } }
-    catch { $State.Errors.Add("sandbar.lock: $($_.Exception.Message)") }
+    catch { $State.Errors.Add("rebar.lock: $($_.Exception.Message)") }
     try { $State.ExitCode = $p.ExitCode } catch { $State.Errors.Add("exit code: $($_.Exception.Message)") }
     if ($State.Dir -eq "") {
         # KeepLogs off: nothing is written.
@@ -395,7 +395,7 @@ function Complete-Run($State) {
             advanced_logging = [bool]$State.Settings.AdvancedLogging; log = [string]$State.Settings.LogLevel
             stop = $State.StopReason; exit_code = $State.ExitCode; seconds = $seconds
             peak_private_gb = [math]::Round($State.PeakPrivate, 2); min_available_gb = [math]::Round($State.MinAvailable, 2)
-            relaunches = $State.Relaunches; backup = [string]$State.Backup; launcher_version = (Get-SandBarVersion)
+            relaunches = $State.Relaunches; backup = [string]$State.Backup; launcher_version = (Get-RebarVersion)
             notes = @($State.Notes); errors = @($State.Errors)
         }
         Write-JsonFile $result $State.ResultPath

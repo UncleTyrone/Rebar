@@ -1,15 +1,15 @@
-﻿# lib/Core.ps1: folders, settings, presets, switch grid rules, the game environment and JSON I/O.
-# Functions only; SandBar.ps1 dot-sources this file. Nothing here touches the UI, the firewall
+# lib/Core.ps1: folders, settings, presets, switch grid rules, the game environment and JSON I/O.
+# Functions only; Rebar.ps1 dot-sources this file. Nothing here touches the UI, the firewall
 # or the registry.
 
-function Get-SandBarVersion {
+function Get-RebarVersion {
     # The launcher version. The disclaimer is shown again whenever this changes.
     "1.1.0"
 }
 
 function Get-GameExeName { "game_scarlett_master.exe" }
 
-function Get-BuildExeNames { @("victory.exe") }
+function Get-BuildExeNames { @("rebar.exe") }
 
 # ---------------------------------------------------------------- JSON I/O
 
@@ -37,7 +37,7 @@ function Write-JsonFile($Value, [string]$Path) {
 # ---------------------------------------------------------------- folders
 
 function Get-FolderKeys {
-    # Every key of sandbar-folders.json, in file order.
+    # Every key of rebar-folders.json, in file order.
     @("Root", "GameDir", "SourceDir", "FidelityFxDir", "DataDir", "CacheDir")
 }
 
@@ -65,7 +65,7 @@ function Get-DefaultFolders {
     # [IO.Path]::Combine, not Join-Path, for every folder here: Join-Path throws when the drive is
     # not there (unplugged, or a letter this PC never had), and a missing folder is a normal case.
     $folders = [ordered]@{
-        Root = "C:\SandBar"; GameDir = [IO.Path]::Combine([Environment]::GetFolderPath("Desktop"), "Game Files")
+        Root = "C:\Rebar"; GameDir = [IO.Path]::Combine([Environment]::GetFolderPath("Desktop"), "Game Files")
         SourceDir = ""; FidelityFxDir = ""; DataDir = ""; CacheDir = ""
     }
     Resolve-FolderDefaults $folders
@@ -90,13 +90,13 @@ function Get-FolderProblems($Folders) {
     foreach ($key in Get-FolderKeys) {
         $value = [string]$Folders[$key]
         if ($value -eq "" -and $key -in "SourceDir", "FidelityFxDir") { continue }
-        if (-not (Test-FullFolderPath $value)) { $problems.Add("$($labels[$key]) '$value' is not a full path on a drive (like C:\SandBar).") }
+        if (-not (Test-FullFolderPath $value)) { $problems.Add("$($labels[$key]) '$value' is not a full path on a drive (like C:\Rebar).") }
     }
     $problems
 }
 
-function Read-SandBarFolders([string]$Path, [string]$LegacyPath = "") {
-    # Never throws. Reads sandbar-folders.json, or once an old launcher-folders.json when the new
+function Read-RebarFolders([string]$Path, [string]$LegacyPath = "") {
+    # Never throws. Reads rebar-folders.json, or once an old launcher-folders.json when the new
     # file is missing. A missing or unusable value keeps its default. Returns Folders, Source
     # (file | legacy | defaults) and Notes (one sentence per value that fell back).
     $folders = Get-DefaultFolders
@@ -122,24 +122,24 @@ function Read-SandBarFolders([string]$Path, [string]$LegacyPath = "") {
     [pscustomobject]@{ Folders = (Resolve-FolderDefaults $folders); Source = $source; Notes = $notes.ToArray() }
 }
 
-function Save-SandBarFolders($Folders, [string]$Path) {
+function Save-RebarFolders($Folders, [string]$Path) {
     $out = [ordered]@{}
     foreach ($key in Get-FolderKeys) { $out[$key] = [string]$Folders[$key] }
     Write-JsonFile $out $Path
 }
 
-function Get-SandBarPaths($Folders) {
+function Get-RebarPaths($Folders) {
     # The files and folders that follow from the configured folders. Creates nothing.
     [pscustomobject]@{
         BuildsDir          = [IO.Path]::Combine($Folders.Root, "builds")
         RunsDir            = [IO.Path]::Combine($Folders.Root, "runs")
-        SettingsPath       = [IO.Path]::Combine($Folders.Root, "sandbar-launcher-settings.json")
-        # Older installs used launcher-settings.json; migrate once into sandbar-launcher-settings.json.
+        SettingsPath       = [IO.Path]::Combine($Folders.Root, "rebar-launcher-settings.json")
+        # Older installs used launcher-settings.json; migrate once into rebar-launcher-settings.json.
         LegacySettingsPath = [IO.Path]::Combine($Folders.Root, "launcher-settings.json")
         ConvertedSaveDir   = [IO.Path]::Combine($Folders.Root, "cgbj-save")
         SaveAsideDir       = [IO.Path]::Combine($Folders.Root, "save-aside")
         BackupsDir         = [IO.Path]::Combine($Folders.Root, "save-backups")
-        OwnLock            = [IO.Path]::Combine($Folders.Root, "sandbar.lock")
+        OwnLock            = [IO.Path]::Combine($Folders.Root, "rebar.lock")
         GameExe            = [IO.Path]::Combine($Folders.GameDir, (Get-GameExeName))
     }
 }
@@ -160,12 +160,12 @@ function Get-RunsDir($Folders, $Settings = $null) {
     if ($null -ne $Settings -and $Settings.Contains("LogsDir") -and [string]$Settings.LogsDir -ne "") {
         return [string]$Settings.LogsDir
     }
-    (Get-SandBarPaths $Folders).RunsDir
+    (Get-RebarPaths $Folders).RunsDir
 }
 
 # ---------------------------------------------------------------- presets and switches
 
-function Get-SwitchNamePattern { '^VICTORY_[A-Z0-9_]+$' }
+function Get-SwitchNamePattern { '^REBAR_[A-Z0-9_]+$' }
 
 function Get-Consoles { @("series-x", "series-s") }
 
@@ -181,65 +181,65 @@ function Get-SaveChoices {
 function Get-ReservedSwitches {
     # Switches the grid may not set, because they have their own controls.
     [ordered]@{
-        VICTORY_GAME_DIR       = "is the game folder (set in Settings, Folders)"
-        VICTORY_CACHE_DIR      = "is the cache folder (set in Settings, Folders)"
-        VICTORY_DATA_DIR       = "is the data folder (set in Settings, Folders)"
-        VICTORY_FIDELITYFX_DIR = "is the FidelityFX folder (set in Settings, Folders)"
-        VICTORY_BVH_BUILDER    = "is set by the Ray tracing toggle"
-        VICTORY_LOG            = "is set by Advanced logging and the Log level list"
-        VICTORY_D3D12_DRED     = "is set by Advanced logging"
+        REBAR_GAME_DIR       = "is the game folder (set in Settings, Folders)"
+        REBAR_CACHE_DIR      = "is the cache folder (set in Settings, Folders)"
+        REBAR_DATA_DIR       = "is the data folder (set in Settings, Folders)"
+        REBAR_FIDELITYFX_DIR = "is the FidelityFX folder (set in Settings, Folders)"
+        REBAR_BVH_BUILDER    = "is set by the Ray tracing toggle"
+        REBAR_LOG            = "is set by Advanced logging and the Log level list"
+        REBAR_D3D12_DRED     = "is set by Advanced logging"
     }
 }
 
 function Get-PlayDefaults {
-    # Same set as apps/victory/src/play.rs `SETTINGS`: upstream SandBar play defaults
+    # Same set as apps/rebar/src/play.rs `SETTINGS`: upstream Rebar play defaults
     # + foxhound (TEXSPK_PASS_MS / PASSES_HOT / HELPER_PRIORITY / KEEP_SHOWN /
     # TITLE_PRIORITY_MAX) + this fork's cardpool stack. Not Darner's permanent GPU
     # SKIP paths (PAGE_BUFFERS, HEAP_TWIN, CBV_ALIGN, ASK_JOIN_COST,
     # DLSS_WINDOW_HOLD, LEAVE_OUT hashes, selective EXACT64).
     # TEX_PARK=1 is cardpool-safe (block gating only; no PARKED heaps).
-    # VICTORY_POOL_MIRROR stays at the Series S size here; `victory play` raises it
+    # REBAR_POOL_MIRROR stays at the Series S size here; `rebar play` raises it
     # to 2199 on Series X unless overridden with --set.
     [ordered]@{
-        VICTORY_THIN = "1"; VICTORY_JOIN_PARTS = "8"; VICTORY_RELAY = "2"; VICTORY_RELAY_COPY = "1"
-        VICTORY_WIDE_BACK = "1"; VICTORY_CARD_REHASH_RUNS = "1"; VICTORY_JOIN_COPIES = "1"; VICTORY_CARD_STEPS = "2"
-        VICTORY_CARD_BUFFERS_MIN_KB = "64"; VICTORY_INDIRECT_WINDOW = "1"; VICTORY_INDIRECT_BATCH = "2"
-        VICTORY_UPLOAD_AHEAD = "1"; VICTORY_SHOW_AFTER = "1"; VICTORY_KEEP_SHOWN = "2"; VICTORY_MAP_THREADS = "1"
-        VICTORY_TEXSPK_PASS_MS = "8"; VICTORY_PASSES_HOT = "1"; VICTORY_HELPER_PRIORITY = "1"
-        VICTORY_TITLE_PRIORITY_MAX = "0"
-        VICTORY_WC_NO_BACK = "1"; VICTORY_WC_NO_BACK_MIN_KB = "1024"; VICTORY_SOFT_VIEWS = "copies"
-        VICTORY_TEXTURE_POOL = "1"; VICTORY_RIPE_BLOCKS = "0"; VICTORY_TEXTURE_NO_WAIT = "1"
+        REBAR_THIN = "1"; REBAR_JOIN_PARTS = "8"; REBAR_RELAY = "2"; REBAR_RELAY_COPY = "1"
+        REBAR_WIDE_BACK = "1"; REBAR_CARD_REHASH_RUNS = "1"; REBAR_JOIN_COPIES = "1"; REBAR_CARD_STEPS = "2"
+        REBAR_CARD_BUFFERS_MIN_KB = "64"; REBAR_INDIRECT_WINDOW = "1"; REBAR_INDIRECT_BATCH = "2"
+        REBAR_UPLOAD_AHEAD = "1"; REBAR_SHOW_AFTER = "1"; REBAR_KEEP_SHOWN = "2"; REBAR_MAP_THREADS = "1"
+        REBAR_TEXSPK_PASS_MS = "8"; REBAR_PASSES_HOT = "1"; REBAR_HELPER_PRIORITY = "1"
+        REBAR_TITLE_PRIORITY_MAX = "0"
+        REBAR_WC_NO_BACK = "1"; REBAR_WC_NO_BACK_MIN_KB = "1024"; REBAR_SOFT_VIEWS = "copies"
+        REBAR_TEXTURE_POOL = "1"; REBAR_RIPE_BLOCKS = "0"; REBAR_TEXTURE_NO_WAIT = "1"
         # Darner foliage recipe: POOL_SMALL=0, LEVELS_ON_DEMAND=0, SAMPLED_EVICT=0,
-        # NO_NEUTRAL unset (not their tree fix). Fold-before-wave-wide is in victory-shader.
-        VICTORY_TEXTURE_CATCHUP = "0"; VICTORY_TEXTURE_STAGE_MS = "32"
-        VICTORY_AHEAD_CARD_PCT = "95"; VICTORY_AHEAD_NORMAL = "1"; VICTORY_BUFFERS_KEPT = "2048"
-        VICTORY_WAIT_RESIDENT = "textures"; VICTORY_LEVELS_ON_DEMAND = "0"
-        VICTORY_TEX_PARK = "1"; VICTORY_TEX_COMPACT = "1"; VICTORY_POOL_TRIM = "1"
-        VICTORY_SLOT_EVICT_KEPT = "1"
-        VICTORY_PRELUDE_UPLOADS = "1"; VICTORY_SHOW_NEW_LATER = "1"; VICTORY_POOL_SMALL = "0"
-        VICTORY_TABLED_REREAD = "1"; VICTORY_QUEUE_HOST_TEXTURES = "0"
-        # HEAP_SYNC off here (Darner FIRST/AT_SUBMIT=1); SandBar waits were ~250 ms/frame.
-        VICTORY_HEAP_SYNC = "0"; VICTORY_HEAP_SYNC_FIRST = "0"; VICTORY_SYNC_IN_PLACE = "1"
-        VICTORY_SPANS_QUICK = "1"; VICTORY_SYNC_FINE = "1"; VICTORY_HEAP_SYNC_AT_SUBMIT = "0"
-        VICTORY_AMBIENT = "0.8"; VICTORY_AMBIENT_AIR = "1"; VICTORY_BVH_MISS = "1"; VICTORY_NAN_SCRUB = "1"
-        VICTORY_EARLY_DEPTH = "1"; VICTORY_EXACT64 = "1"; VICTORY_PIPELINE_BOOK = "1"
+        # NO_NEUTRAL unset (not their tree fix). Fold-before-wave-wide is in rebar-shader.
+        REBAR_TEXTURE_CATCHUP = "0"; REBAR_TEXTURE_STAGE_MS = "32"
+        REBAR_AHEAD_CARD_PCT = "95"; REBAR_AHEAD_NORMAL = "1"; REBAR_BUFFERS_KEPT = "2048"
+        REBAR_WAIT_RESIDENT = "textures"; REBAR_LEVELS_ON_DEMAND = "0"
+        REBAR_TEX_PARK = "1"; REBAR_TEX_COMPACT = "1"; REBAR_POOL_TRIM = "1"
+        REBAR_SLOT_EVICT_KEPT = "1"
+        REBAR_PRELUDE_UPLOADS = "1"; REBAR_SHOW_NEW_LATER = "1"; REBAR_POOL_SMALL = "0"
+        REBAR_TABLED_REREAD = "1"; REBAR_QUEUE_HOST_TEXTURES = "0"
+        # HEAP_SYNC off here (Darner FIRST/AT_SUBMIT=1); Rebar waits were ~250 ms/frame.
+        REBAR_HEAP_SYNC = "0"; REBAR_HEAP_SYNC_FIRST = "0"; REBAR_SYNC_IN_PLACE = "1"
+        REBAR_SPANS_QUICK = "1"; REBAR_SYNC_FINE = "1"; REBAR_HEAP_SYNC_AT_SUBMIT = "0"
+        REBAR_AMBIENT = "0.8"; REBAR_AMBIENT_AIR = "1"; REBAR_BVH_MISS = "1"; REBAR_NAN_SCRUB = "1"
+        REBAR_EARLY_DEPTH = "1"; REBAR_EXACT64 = "1"; REBAR_PIPELINE_BOOK = "1"
         # Darner: workers not LOWEST-starved; slow list not 1/4-throttled at world entry.
-        VICTORY_PIPELINE_LOWEST = "0"; VICTORY_PIPELINE_SLOW = "0"; VICTORY_PIPELINE_WORKERS = "12"
-        VICTORY_PIPELINE_COMPUTE_WAIT_MS = "3000"
-        VICTORY_RT_BIG_ASIDE = "40000"
-        VICTORY_SLOT_EVICT = "1"; VICTORY_SAMPLED_MARKS = "0"; VICTORY_SAMPLED_EVICT = "0"
-        VICTORY_ALLOCATOR_TRIM = "1"; VICTORY_BUDGET_PACK = "1"; VICTORY_CARD_ALL = "1"
-        VICTORY_WAIT_SHARE = "1"; VICTORY_QUIET_WAITS = "1"; VICTORY_TEXTURE_SOFT_MB = "3000"
-        VICTORY_LAZY_COMPARE_MB = "64"; VICTORY_LAZY_NARROW = "1"; VICTORY_TABLE_SAME = "1"
-        VICTORY_CARD_CPU_FILE = "1"
-        VICTORY_CARD_POOLS = "185:38:47"; VICTORY_HEAP_HOOKS = "1"; VICTORY_CARD_FILLS = "1"
-        VICTORY_ARENA_UPLOAD = "1"; VICTORY_LAND_IN_PLACE = "2"; VICTORY_POOL_MIRROR = "1277"
-        VICTORY_POOL_MIRROR_TEXTURES = "1"; VICTORY_POOL_BACK = "0"
-        VICTORY_POOL_COHERENT = "1"; VICTORY_POOL_COHERENT_DIFF = "1"; VICTORY_POOL_COHERENT_NARROW = "1"
-        VICTORY_NO_GUARDS = "1"; VICTORY_COMING_AT_SUBMIT = "1"
-        VICTORY_SUBMIT_FRAMES = "2"; VICTORY_SUBMIT_DEPTH = "128"
-        VICTORY_WINDOW_KB = "256"; VICTORY_WINDOW_TAILS = "1"; VICTORY_STREAM_BOUND = "1"
-        VICTORY_DYNAMIC_CHUNK = "256"
+        REBAR_PIPELINE_LOWEST = "0"; REBAR_PIPELINE_SLOW = "0"; REBAR_PIPELINE_WORKERS = "12"
+        REBAR_PIPELINE_COMPUTE_WAIT_MS = "3000"
+        REBAR_RT_BIG_ASIDE = "40000"
+        REBAR_SLOT_EVICT = "1"; REBAR_SAMPLED_MARKS = "0"; REBAR_SAMPLED_EVICT = "0"
+        REBAR_ALLOCATOR_TRIM = "1"; REBAR_BUDGET_PACK = "1"; REBAR_CARD_ALL = "1"
+        REBAR_WAIT_SHARE = "1"; REBAR_QUIET_WAITS = "1"; REBAR_TEXTURE_SOFT_MB = "3000"
+        REBAR_LAZY_COMPARE_MB = "64"; REBAR_LAZY_NARROW = "1"; REBAR_TABLE_SAME = "1"
+        REBAR_CARD_CPU_FILE = "1"
+        REBAR_CARD_POOLS = "185:38:47"; REBAR_HEAP_HOOKS = "1"; REBAR_CARD_FILLS = "1"
+        REBAR_ARENA_UPLOAD = "1"; REBAR_LAND_IN_PLACE = "2"; REBAR_POOL_MIRROR = "1277"
+        REBAR_POOL_MIRROR_TEXTURES = "1"; REBAR_POOL_BACK = "0"
+        REBAR_POOL_COHERENT = "1"; REBAR_POOL_COHERENT_DIFF = "1"; REBAR_POOL_COHERENT_NARROW = "1"
+        REBAR_NO_GUARDS = "1"; REBAR_COMING_AT_SUBMIT = "1"
+        REBAR_SUBMIT_FRAMES = "2"; REBAR_SUBMIT_DEPTH = "128"
+        REBAR_WINDOW_KB = "256"; REBAR_WINDOW_TAILS = "1"; REBAR_STREAM_BOUND = "1"
+        REBAR_DYNAMIC_CHUNK = "256"
     }
 }
 
@@ -248,24 +248,24 @@ function Get-TeamSwitches([switch]$Safe) {
     # (THIN / JOIN_PARTS / UPLOAD_AHEAD) and forces UNDER_WIDE / LAND_ECHO off.
     $set = Get-PlayDefaults
     if ($Safe) {
-        foreach ($k in @("VICTORY_THIN", "VICTORY_JOIN_PARTS", "VICTORY_UPLOAD_AHEAD")) {
+        foreach ($k in @("REBAR_THIN", "REBAR_JOIN_PARTS", "REBAR_UPLOAD_AHEAD")) {
             if ($set.Contains($k)) { $set.Remove($k) }
         }
-        $set["VICTORY_UNDER_WIDE"] = "0"
-        $set["VICTORY_LAND_ECHO"] = "0"
+        $set["REBAR_UNDER_WIDE"] = "0"
+        $set["REBAR_LAND_ECHO"] = "0"
     }
     $set
 }
 
-function Get-DefaultPresetName { "SandBar default (Series X, ray tracing on)" }
+function Get-DefaultPresetName { "Rebar default (Series X, ray tracing on)" }
 
-function Get-SandBarPresets {
+function Get-RebarPresets {
     # Game settings only: console, ray tracing and the switch grid. The launcher options (save,
     # evidence, guard, logging) are left as they are when a preset is picked.
     $team = Get-TeamSwitches
     $presets = [ordered]@{}
-    $presets[(Get-DefaultPresetName)] = [pscustomobject]@{ Console = "series-x"; RayTracing = $true; Switches = $team; Note = "victory play SETTINGS (SandBar + foxhound + cardpool)" }
-    $presets["SandBar safe mode"] = [pscustomobject]@{ Console = "series-x"; RayTracing = $true; Switches = (Get-TeamSwitches -Safe); Note = "Without THIN / JOIN_PARTS / UPLOAD_AHEAD; UNDER_WIDE and LAND_ECHO off" }
+    $presets[(Get-DefaultPresetName)] = [pscustomobject]@{ Console = "series-x"; RayTracing = $true; Switches = $team; Note = "rebar play SETTINGS (Rebar + foxhound + cardpool)" }
+    $presets["Rebar safe mode"] = [pscustomobject]@{ Console = "series-x"; RayTracing = $true; Switches = (Get-TeamSwitches -Safe); Note = "Without THIN / JOIN_PARTS / UPLOAD_AHEAD; UNDER_WIDE and LAND_ECHO off" }
     $presets["Ray tracing off (faster)"] = [pscustomobject]@{ Console = "series-x"; RayTracing = $false; Switches = $team; Note = "" }
     $presets["Series S (low memory)"] = [pscustomobject]@{ Console = "series-s"; RayTracing = $true; Switches = $team; Note = "Series S profile; POOL_MIRROR stays 1277" }
     $presets
@@ -287,31 +287,31 @@ function Get-DefaultLockFiles {
 
 function Get-MaxLockFiles { 20 }
 
-function Get-SandBarResolutions {
-    # Resolution modes. "default" matches `victory play` (--res 1440 → VICTORY_NATIVE_1440P).
-    # Other rows set VICTORY_OUTPUT / VICTORY_RENDER_SCALE via --set (play clears non-KEPT env).
+function Get-RebarResolutions {
+    # Resolution modes. "default" matches `rebar play` (--res 1440 → REBAR_NATIVE_1440P).
+    # Other rows set REBAR_OUTPUT / REBAR_RENDER_SCALE via --set (play clears non-KEPT env).
     [ordered]@{
-        "default"      = [pscustomobject]@{ Key = "default";      Label = "1440p native (play default)"; PlayRes = "1440";       Output = "";          RenderScale = "";    Note = "victory play --res 1440 (VICTORY_NATIVE_1440P)" }
-        "1080to1440"   = [pscustomobject]@{ Key = "1080to1440";   Label = "1080p -> 1440p";              PlayRes = "1080to1440"; Output = "";          RenderScale = "";    Note = "victory play --res 1080to1440" }
-        "4k"           = [pscustomobject]@{ Key = "4k";           Label = "4K (stock)";                 PlayRes = "4k";         Output = "";          RenderScale = "";    Note = "victory play --res 4k" }
-        "720p-1080p"   = [pscustomobject]@{ Key = "720p-1080p";   Label = "720p -> 1080p";              PlayRes = "";           Output = "1920x1080"; RenderScale = "";    Note = "Sets VICTORY_OUTPUT=1920x1080 (2/3 scale)" }
-        "960p-1440p"   = [pscustomobject]@{ Key = "960p-1440p";   Label = "960p -> 1440p";              PlayRes = "";           Output = "2560x1440"; RenderScale = "";    Note = "Sets VICTORY_OUTPUT=2560x1440 (2/3 scale)" }
-        "480p-720p"    = [pscustomobject]@{ Key = "480p-720p";    Label = "480p -> 720p";               PlayRes = "";           Output = "1280x720";  RenderScale = "";    Note = "Sets VICTORY_OUTPUT=1280x720 (2/3 scale)" }
-        "1080p-native" = [pscustomobject]@{ Key = "1080p-native"; Label = "1080p native";               PlayRes = "";           Output = "1920x1080"; RenderScale = "1.0"; Note = "Sets VICTORY_OUTPUT=1920x1080, VICTORY_RENDER_SCALE=1.0" }
-        "1440p-native" = [pscustomobject]@{ Key = "1440p-native"; Label = "1440p native";               PlayRes = "";           Output = "2560x1440"; RenderScale = "1.0"; Note = "Sets VICTORY_OUTPUT=2560x1440, VICTORY_RENDER_SCALE=1.0" }
-        "4k-native"    = [pscustomobject]@{ Key = "4k-native";    Label = "4K native OUTPUT";           PlayRes = "";           Output = "3840x2160"; RenderScale = "1.0"; Note = "Sets VICTORY_OUTPUT=3840x2160, VICTORY_RENDER_SCALE=1.0" }
+        "default"      = [pscustomobject]@{ Key = "default";      Label = "1440p native (play default)"; PlayRes = "1440";       Output = "";          RenderScale = "";    Note = "rebar play --res 1440 (REBAR_NATIVE_1440P)" }
+        "1080to1440"   = [pscustomobject]@{ Key = "1080to1440";   Label = "1080p -> 1440p";              PlayRes = "1080to1440"; Output = "";          RenderScale = "";    Note = "rebar play --res 1080to1440" }
+        "4k"           = [pscustomobject]@{ Key = "4k";           Label = "4K (stock)";                 PlayRes = "4k";         Output = "";          RenderScale = "";    Note = "rebar play --res 4k" }
+        "720p-1080p"   = [pscustomobject]@{ Key = "720p-1080p";   Label = "720p -> 1080p";              PlayRes = "";           Output = "1920x1080"; RenderScale = "";    Note = "Sets REBAR_OUTPUT=1920x1080 (2/3 scale)" }
+        "960p-1440p"   = [pscustomobject]@{ Key = "960p-1440p";   Label = "960p -> 1440p";              PlayRes = "";           Output = "2560x1440"; RenderScale = "";    Note = "Sets REBAR_OUTPUT=2560x1440 (2/3 scale)" }
+        "480p-720p"    = [pscustomobject]@{ Key = "480p-720p";    Label = "480p -> 720p";               PlayRes = "";           Output = "1280x720";  RenderScale = "";    Note = "Sets REBAR_OUTPUT=1280x720 (2/3 scale)" }
+        "1080p-native" = [pscustomobject]@{ Key = "1080p-native"; Label = "1080p native";               PlayRes = "";           Output = "1920x1080"; RenderScale = "1.0"; Note = "Sets REBAR_OUTPUT=1920x1080, REBAR_RENDER_SCALE=1.0" }
+        "1440p-native" = [pscustomobject]@{ Key = "1440p-native"; Label = "1440p native";               PlayRes = "";           Output = "2560x1440"; RenderScale = "1.0"; Note = "Sets REBAR_OUTPUT=2560x1440, REBAR_RENDER_SCALE=1.0" }
+        "4k-native"    = [pscustomobject]@{ Key = "4k-native";    Label = "4K native OUTPUT";           PlayRes = "";           Output = "3840x2160"; RenderScale = "1.0"; Note = "Sets REBAR_OUTPUT=3840x2160, REBAR_RENDER_SCALE=1.0" }
     }
 }
 
-function New-SandBarSettings {
-    # Defaults: the SandBar play preset, saves kept, run logs off (so evidence too; shots every
+function New-RebarSettings {
+    # Defaults: the Rebar play preset, saves kept, run logs off (so evidence too; shots every
     # 30 s once both are on), guard 0.6 GB, the PR tester's lock watched, saves backed up before
     # each launch (newest 10 kept).
     $settings = [ordered]@{
         Exe = ""; Preset = ""; Console = ""; RayTracing = $false; Resolution = "default"; KeepLogs = $false; AdvancedLogging = $false; LogLevel = "warn"
         SaveChoice = "keep"; Evidence = $false; ShotEvery = 30; GuardOn = $true; GuardGB = 0.6
         RecordPipelines = $false; LockFiles = (Get-DefaultLockFiles); BackupOn = $true; BackupKeep = 10
-        # MetricsPrompted stays true: SandBar never pops a metrics/diagnostics opt-in.
+        # MetricsPrompted stays true: Rebar never pops a metrics/diagnostics opt-in.
         Switches = @(); DisclaimerAccepted = ""; MetricsPrompted = $true; IncludeScreenshots = $false; LogsDir = ""
     }
     Set-SettingsPreset -Settings $settings -Preset (Get-DefaultPresetName)
@@ -320,7 +320,7 @@ function New-SandBarSettings {
 
 function Set-SettingsPreset($Settings, [string]$Preset) {
     # Replaces console, ray tracing and the whole grid. Ask first if Get-CustomSwitchRows is not empty.
-    $presets = Get-SandBarPresets
+    $presets = Get-RebarPresets
     if (-not $presets.Contains($Preset)) { throw "unknown preset '$Preset'" }
     $p = $presets[$Preset]
     $Settings.Preset = $Preset
@@ -343,7 +343,7 @@ function Get-GridTable($Settings) {
 function Get-CustomSwitchRows($Settings) {
     # The grid rows that are not part of the settings' preset as it is (added names or changed
     # values): what picking another preset would drop.
-    $presets = Get-SandBarPresets
+    $presets = Get-RebarPresets
     $base = [ordered]@{}
     if ($presets.Contains([string]$Settings.Preset)) { $base = $presets[[string]$Settings.Preset].Switches }
     $grid = Get-GridTable $Settings
@@ -352,7 +352,7 @@ function Get-CustomSwitchRows($Settings) {
 
 function Test-PresetModified($Settings) {
     # True when the grid differs from the preset's switch set (order does not matter).
-    $presets = Get-SandBarPresets
+    $presets = Get-RebarPresets
     if (-not $presets.Contains([string]$Settings.Preset)) { return $true }
     $base = $presets[[string]$Settings.Preset].Switches
     $grid = Get-GridTable $Settings
@@ -378,7 +378,7 @@ function Get-SettingsProblems($Settings) {
         if ($name -eq "" -and $value -eq "") { continue }
         if ($name -eq "") { $problems.Add("Switch row ${row}: it has a value but no switch name."); continue }
         if (-not (Test-SwitchName $name)) {
-            $problems.Add("Switch row ${row}: '$name' is not a switch name. Names are VICTORY_ followed by capital letters, digits or _ (pattern $pattern).")
+            $problems.Add("Switch row ${row}: '$name' is not a switch name. Names are REBAR_ followed by capital letters, digits or _ (pattern $pattern).")
             continue
         }
         if ($reserved.Contains($name)) { $problems.Add("Switch row ${row}: $name $($reserved[$name]), so it cannot be set here."); continue }
@@ -406,10 +406,10 @@ function Get-SettingRules {
     # A value of the wrong kind or out of range falls back to the default.
     [ordered]@{
         Exe                = @{ Kind = "path" }
-        Preset             = @{ Kind = "choice"; Allowed = @((Get-SandBarPresets).Keys) }
+        Preset             = @{ Kind = "choice"; Allowed = @((Get-RebarPresets).Keys) }
         Console            = @{ Kind = "choice"; Allowed = (Get-Consoles) }
         RayTracing         = @{ Kind = "bool" }
-        Resolution         = @{ Kind = "choice"; Allowed = @((Get-SandBarResolutions).Keys) }
+        Resolution         = @{ Kind = "choice"; Allowed = @((Get-RebarResolutions).Keys) }
         KeepLogs           = @{ Kind = "bool" }
         AdvancedLogging    = @{ Kind = "bool" }
         LogLevel           = @{ Kind = "choice"; Allowed = (Get-LogLevels) }
@@ -457,12 +457,12 @@ function ConvertTo-CheckedSetting($Value, $Rule) {
     @($false, $null)
 }
 
-function Read-SandBarSettings([string]$Path, [string]$LegacyPath = "") {
-    # Never throws. Reads sandbar-launcher-settings.json, or once an old launcher-settings.json when the new
+function Read-RebarSettings([string]$Path, [string]$LegacyPath = "") {
+    # Never throws. Reads rebar-launcher-settings.json, or once an old launcher-settings.json when the new
     # file is missing. Every field is range-checked; a bad one keeps its default. An unknown preset
     # (every preset of the old launcher) brings the Team default's console, ray tracing and grid.
     # Returns Settings, Source (file | legacy | defaults) and FellBack (one sentence each).
-    $settings = New-SandBarSettings
+    $settings = New-RebarSettings
     $fellBack = New-Object System.Collections.Generic.List[string]
     $source = "defaults"
     $file = ""
@@ -477,13 +477,13 @@ function Read-SandBarSettings([string]$Path, [string]$LegacyPath = "") {
         $rules = Get-SettingRules
         $presetName = ""
         if ($null -ne $props["Preset"]) { $presetName = [string]$props["Preset"].Value }
-        # SandBar / early SandBar preset titles.
+        # Rebar / early Rebar preset titles.
         $presetAliases = @{
             "Team default (Series X, ray tracing on)" = (Get-DefaultPresetName)
-            "Team safe mode"                          = "SandBar safe mode"
+            "Team safe mode"                          = "Rebar safe mode"
         }
         if ($presetAliases.ContainsKey($presetName)) { $presetName = $presetAliases[$presetName] }
-        $knownPreset = (Get-SandBarPresets).Contains($presetName)
+        $knownPreset = (Get-RebarPresets).Contains($presetName)
         foreach ($key in $rules.Keys) {
             $prop = $props[$key]
             if ($null -eq $prop) { continue }
@@ -511,7 +511,7 @@ function Read-SandBarSettings([string]$Path, [string]$LegacyPath = "") {
     [pscustomobject]@{ Settings = $settings; Source = $source; FellBack = $fellBack.ToArray() }
 }
 
-function Save-SandBarSettings($Settings, [string]$Path) {
+function Save-RebarSettings($Settings, [string]$Path) {
     $out = [ordered]@{}
     foreach ($key in $Settings.Keys) { $out[$key] = $Settings[$key] }
     $out.Switches = @(@($Settings.Switches) | ForEach-Object { [ordered]@{ Name = [string]$_.Name; Value = [string]$_.Value } })
@@ -523,21 +523,21 @@ function Save-SandBarSettings($Settings, [string]$Path) {
 # ---------------------------------------------------------------- the game process
 
 function Get-GameEnvironment($Settings, $Folders) {
-    # Only KEPT paths / log for the child: `victory play` clears every other VICTORY_* and
+    # Only KEPT paths / log for the child: `rebar play` clears every other REBAR_* and
     # applies play.rs SETTINGS, then --set from Get-GameArguments. Putting the switch grid
     # here would be wiped.
     $envs = [ordered]@{}
     if (-not $Settings.KeepLogs) {
-        $envs["VICTORY_LOG"] = "warn"
+        $envs["REBAR_LOG"] = "warn"
     } elseif ($Settings.AdvancedLogging) {
-        $envs["VICTORY_LOG"] = "debug"
+        $envs["REBAR_LOG"] = "debug"
     } else {
-        $envs["VICTORY_LOG"] = [string]$Settings.LogLevel
+        $envs["REBAR_LOG"] = [string]$Settings.LogLevel
     }
-    $envs["VICTORY_GAME_DIR"] = [string]$Folders.GameDir
-    $envs["VICTORY_CACHE_DIR"] = [string]$Folders.CacheDir
-    $envs["VICTORY_DATA_DIR"] = [string]$Folders.DataDir
-    if ([string]$Folders.FidelityFxDir -ne "") { $envs["VICTORY_FIDELITYFX_DIR"] = [string]$Folders.FidelityFxDir }
+    $envs["REBAR_GAME_DIR"] = [string]$Folders.GameDir
+    $envs["REBAR_CACHE_DIR"] = [string]$Folders.CacheDir
+    $envs["REBAR_DATA_DIR"] = [string]$Folders.DataDir
+    if ([string]$Folders.FidelityFxDir -ne "") { $envs["REBAR_FIDELITYFX_DIR"] = [string]$Folders.FidelityFxDir }
     $envs
 }
 
@@ -554,24 +554,24 @@ function Get-LaunchSetOverrides($Settings) {
     }
     # Safe mode drops THIN / JOIN_PARTS / UPLOAD_AHEAD from the grid; force them off so
     # play's SETTINGS cannot put them back.
-    foreach ($k in @("VICTORY_THIN", "VICTORY_JOIN_PARTS", "VICTORY_UPLOAD_AHEAD")) {
+    foreach ($k in @("REBAR_THIN", "REBAR_JOIN_PARTS", "REBAR_UPLOAD_AHEAD")) {
         if ($base.Contains($k) -and -not $grid.Contains($k)) { $sets[$k] = "0" }
     }
-    if ($Settings.RayTracing) { $sets["VICTORY_BVH_BUILDER"] = "1" }
-    else { $sets["VICTORY_BVH_BUILDER"] = "0" }
+    if ($Settings.RayTracing) { $sets["REBAR_BVH_BUILDER"] = "1" }
+    else { $sets["REBAR_BVH_BUILDER"] = "0" }
     $resKey = ""
     if ($Settings.Contains("Resolution")) { $resKey = [string]$Settings.Resolution }
-    $resModes = Get-SandBarResolutions
+    $resModes = Get-RebarResolutions
     if ($resKey -ne "" -and $resModes.Contains($resKey)) {
         $mode = $resModes[$resKey]
-        if ([string]$mode.Output -ne "") { $sets["VICTORY_OUTPUT"] = [string]$mode.Output }
-        if ([string]$mode.RenderScale -ne "") { $sets["VICTORY_RENDER_SCALE"] = [string]$mode.RenderScale }
+        if ([string]$mode.Output -ne "") { $sets["REBAR_OUTPUT"] = [string]$mode.Output }
+        if ([string]$mode.RenderScale -ne "") { $sets["REBAR_RENDER_SCALE"] = [string]$mode.RenderScale }
     }
-    if ($Settings.KeepLogs -and $Settings.AdvancedLogging) { $sets["VICTORY_D3D12_DRED"] = "light" }
+    if ($Settings.KeepLogs -and $Settings.AdvancedLogging) { $sets["REBAR_D3D12_DRED"] = "light" }
     # RecordPipelines on reinforces PIPELINE_BOOK (already 1 in play SETTINGS). Off leaves the
     # play default alone — do not force 0.
     if ($Settings.Contains("RecordPipelines") -and $Settings.RecordPipelines) {
-        $sets["VICTORY_PIPELINE_BOOK"] = "1"
+        $sets["REBAR_PIPELINE_BOOK"] = "1"
     }
     $sets
 }
@@ -592,7 +592,7 @@ function Test-FpsLogged($Settings) {
 }
 
 function Get-GameArguments($Settings, $Folders) {
-    # `victory play` clears non-KEPT env and applies play.rs SETTINGS, so console / RT /
+    # `rebar play` clears non-KEPT env and applies play.rs SETTINGS, so console / RT /
     # resolution / grid diffs must arrive as CLI flags and --set (not only in the environment).
     $parts = New-Object System.Collections.Generic.List[string]
     [void]$parts.Add("play")
@@ -601,7 +601,7 @@ function Get-GameArguments($Settings, $Folders) {
     if ([string]$Settings.Console -eq "series-s") { [void]$parts.Add("--series-s") }
     $resKey = ""
     if ($Settings.Contains("Resolution")) { $resKey = [string]$Settings.Resolution }
-    $resModes = Get-SandBarResolutions
+    $resModes = Get-RebarResolutions
     if ($resKey -ne "" -and $resModes.Contains($resKey) -and [string]$resModes[$resKey].PlayRes -ne "") {
         [void]$parts.Add("--res")
         [void]$parts.Add((Format-PlayArg ([string]$resModes[$resKey].PlayRes)))

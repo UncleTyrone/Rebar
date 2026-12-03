@@ -2,9 +2,9 @@
 
 # SandBar
 
-**SandBar (VIctory-SandBar) is an emulator for Xbox Series X|S games on Windows PCs.** It runs a
+**SandBar (Rebar-SandBar) is an emulator for Xbox Series X|S games on Windows PCs.** It runs a
 game's own code natively and emulates the console's system and graphics, from files **you**
-supply. It continues the [VIctory](https://github.com/Marvisak/VIctory) line (DLSS, frame
+supply. It continues the [Rebar](https://github.com/Marvisak/Rebar) line (DLSS, frame
 generation, the F1 menu), and its own focus is the **memory model**: the title's memory placed
 in the card's memory over resizable BAR ("ReBar"), instead of copied there every frame. It is
 in early development: one game runs so far, and compatibility with others varies.
@@ -40,16 +40,16 @@ in early development: one game runs so far, and compatibility with others varies
 
 > **Reporting a problem?** Please attach **both** logs from the run that went
 > wrong. Without them we can only guess. Paste `%LOCALAPPDATA%` into the address
-> bar of File Explorer for the default paths below. With `VICTORY_HOME` set,
-> look for `logs` there. `victory.exe config` shows the active `data_dir` for crash logs.
+> bar of File Explorer for the default paths below. With `REBAR_HOME` set,
+> look for `logs` there. `rebar.exe config` shows the active `data_dir` for crash logs.
 >
-> 1. **The play log**, in `%LOCALAPPDATA%\victory\logs\`: the newest
->    `victory-sandbar-play-<date>-<time>-<number>.log` (from `victory.exe`) or
->    `victory-nvidia-<date>-<time>.log` (from the script launcher). The window
+> 1. **The play log**, in `%LOCALAPPDATA%\rebar\logs\`: the newest
+>    `rebar-sandbar-play-<date>-<time>-<number>.log` (from `rebar.exe`) or
+>    `rebar-nvidia-<date>-<time>.log` (from the script launcher). The window
 >    shows its path at the start, on the line `Log: ...`.
-> 2. **The crash log**: `%LOCALAPPDATA%\VIctory\data\<title id>\crashes.log`, and,
->    if there is one from that run, the newest `victory-<date>-<time>-<number>.crash.log`
->    in `%LOCALAPPDATA%\VIctory\data\<title id>\temp\`.
+> 2. **The crash log**: `%LOCALAPPDATA%\Rebar\data\<title id>\crashes.log`, and,
+>    if there is one from that run, the newest `rebar-<date>-<time>-<number>.crash.log`
+>    in `%LOCALAPPDATA%\Rebar\data\<title id>\temp\`.
 >
 > Also say which GPU, Windows version (10 or 11) and release you used.
 >
@@ -72,17 +72,17 @@ in early development: one game runs so far, and compatibility with others varies
   switches it off or on.
 - FSR 3 needs DLSS upscaling on, on both consoles (so does a Series S picture
   other than 1280x720; with DLSS off the start says what was turned off).
-- FSR 3 needs AMD FidelityFX DLLs (~30 MB); first start can fetch them (`victory get-fsr`). Details / MFG Unlocker: [docs/dlss.md](docs/dlss.md).
+- FSR 3 needs AMD FidelityFX DLLs (~30 MB); first start can fetch them (`rebar get-fsr`). Details / MFG Unlocker: [docs/dlss.md](docs/dlss.md).
 
 ## Quick start: how to run it
 
 **The easy way: one file, nothing to build**
 
 1. Download a package from the
-   [latest release](https://github.com/SandBar-developer/VIctory-SandBar/releases/latest),
+   [latest release](https://github.com/SandBar-developer/Rebar-SandBar/releases/latest),
    **or** build one with `.\scripts\build.ps1` (lands in
    `builds\sandbar-<version>-release\`, e.g. `sandbar-0.3.2-release`).
-2. Double-click `victory.exe` (or `launcher\SandBar-Launcher.exe`). The
+2. Double-click `rebar.exe` (or `launcher\SandBar-Launcher.exe`). The
    **SandBar launcher** opens (Play / Hash Check / Build & tools / Logs /
    Settings): set the **Game folder**, pick the build, **Block (admin)** once,
    then **LAUNCH**.
@@ -100,7 +100,7 @@ PAGE row they turn the page. The three lines at the bottom of the menu say what
 the highlighted row does.
 
 - **Changes are saved as you make them** to
-  `%LOCALAPPDATA%\victory\sandbar-settings.txt` (or `VICTORY_HOME`).
+  `%LOCALAPPDATA%\rebar\sandbar-settings.txt` (or `REBAR_HOME`).
 - **Most settings apply at the next start.** Use **SAVE AND RESTART NOW** to
   apply them right away. The ones marked *live* below change at once.
 - **A value in amber** is one you changed from the default.
@@ -231,7 +231,7 @@ input gets slightly more delay.
 | --- | --- | --- | --- |
 | **CONTROLS** | AUTO, KEYBOARD, GAMEPAD, DUALSENSE (NATIVE) | **AUTO** | AUTO shows controller prompts, or keyboard prompts when MOUSE AND KEYBOARD is on. KEYBOARD makes the game always see keyboard and mouse. GAMEPAD and DUALSENSE are controllers only; DUALSENSE reads a PlayStation 5 controller directly, over USB or Bluetooth. |
 | **MOUSE CAPTURE** | OFF, ON | **OFF** | ON keeps the mouse inside the game window and hides the pointer while you play. |
-| **MOUSE AND KEYBOARD** | OFF, ON | **OFF** | ON lets you play with keyboard and mouse, with keyboard prompts. The keys are set in KEY BINDINGS (saved in `%LOCALAPPDATA%\victory\bindings.ini`). |
+| **MOUSE AND KEYBOARD** | OFF, ON | **OFF** | ON lets you play with keyboard and mouse, with keyboard prompts. The keys are set in KEY BINDINGS (saved in `%LOCALAPPDATA%\rebar\bindings.ini`). |
 | **KEY BINDINGS** | ENTER OPENS | **(no setting: a button)** | Opens the list of actions and their keys. Pick one, press Enter, then press the new key or mouse button. Needs MOUSE AND KEYBOARD on (and a restart after turning it on). |
 | **VEHICLE AUTO-CENTER** *(live)* | OFF, ON | **OFF** | ON swings the camera back behind a vehicle you drive. OFF leaves the camera where you turned it. |
 | **ENGLISH KEYBOARD** | OFF, ON | **OFF** | ON uses an English keyboard layout in the game window, so another language's input method does not take the keys. |
@@ -242,8 +242,8 @@ None of these change performance.
 
 | Setting / action | What it does |
 | --- | --- |
-| **VICTORY FOLDER** | Where settings, saves, logs and downloads are kept (`VICTORY_HOME`). Default is `%LOCALAPPDATA%\victory`. Pick a drive folder; the next start copies them over and moves the shader cache. A `VICTORY_HOME` set in Windows wins over this. |
-| **SHADER CACHE FOLDER** | Where translated shaders and pipelines are kept (`VICTORY_CACHE_DIR`). Default is inside the Victory folder. The next start moves the cache there. |
+| **REBAR FOLDER** | Where settings, saves, logs and downloads are kept (`REBAR_HOME`). Default is `%LOCALAPPDATA%\rebar`. Pick a drive folder; the next start copies them over and moves the shader cache. A `REBAR_HOME` set in Windows wins over this. |
+| **SHADER CACHE FOLDER** | Where translated shaders and pipelines are kept (`REBAR_CACHE_DIR`). Default is inside the Rebar folder. The next start moves the cache there. |
 | **PRELOAD SHADERS (RESTARTS THE GAME)** | Saves, closes the game and builds every shader it knows of before starting again (progress window with Play now / Quit). That can take a while, but afterwards there are far fewer stutters while you play. Press Enter twice to confirm. |
 | **CLEAR SHADER CACHE (RESTARTS THE GAME)** | Deletes the built shaders and starts again. Use it if the picture is broken after an update. Expect stutters until the shaders are built again (or preload them). |
 | **RESET ALL TO PLAY DEFAULTS** | Deletes your saved settings: the defaults return at the next start. Your game saves are kept. |
@@ -290,14 +290,14 @@ only to test a problem, and change it back if nothing improves.
 - **Odd colors in reflections**: turn REFLECTION ESTIMATE off.
 - **Picture broken after an update**: TOOLS > CLEAR SHADER CACHE, then RESET ALL TO PLAY DEFAULTS if it is still broken.
 
-## VICTORY_ settings (advanced)
+## REBAR_ settings (advanced)
 
-Everything F1 changes, and much more, is a `VICTORY_...` line. **Most players only need F1.**
+Everything F1 changes, and much more, is a `REBAR_...` line. **Most players only need F1.**
 
 **How to change one:**
 
-- Add `VICTORY_NAME=value` to `%LOCALAPPDATA%\victory\sandbar-settings.txt`, or
-- `victory.exe --set VICTORY_NAME=value` (repeat `--set` for more).
+- Add `REBAR_NAME=value` to `%LOCALAPPDATA%\rebar\sandbar-settings.txt`, or
+- `rebar.exe --set REBAR_NAME=value` (repeat `--set` for more).
 - A Windows environment variable wins over both. Restart after changing.
 
 Memory-model switches (card pools, mirrors, coherent ranges) and how to turn
@@ -307,8 +307,8 @@ one off: [docs/memory.md](docs/memory.md). DLSS / frame gen:
 ## What SandBar brings
 
 - **Launcher** — SandBar WPF app (`launcher/`): game folder, firewall
-  containment, launch settings. Double-click `victory.exe` opens it.
-  In-game settings / saves / caches under `%LOCALAPPDATA%\victory`.
+  containment, launch settings. Double-click `rebar.exe` opens it.
+  In-game settings / saves / caches under `%LOCALAPPDATA%\rebar`.
 - **Cardpool / ReBar** — title memory on the card over resizable BAR (Win11 24H2+,
   RTX 30+, ReBar). Without that, the game still runs without the pools.
 - **DLSS and frame generation** — including FSR 3 and optional MFG Unlocker on older RTX.
@@ -330,7 +330,7 @@ Details: [docs/memory.md](docs/memory.md#measured-results).
 
 **Known issues:** ReBar placement still new; some faces may load gray; smeared /
 sky-only reflections being looked into; no RT by default; first run of a new
-build stutters until shaders build; `victory.exe` unsigned (AV false positives).
+build stutters until shaders build; `rebar.exe` unsigned (AV false positives).
 More: [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ## Building from source
@@ -338,13 +338,13 @@ More: [docs/troubleshooting.md](docs/troubleshooting.md).
 Needs [Rust](https://rustup.rs) and VS Build Tools with "Desktop development with C++".
 
 ```powershell
-git clone https://github.com/SandBar-developer/VIctory-SandBar
-cd VIctory-SandBar
-cargo build --release --locked -p victory
+git clone https://github.com/SandBar-developer/Rebar-SandBar
+cd Rebar-SandBar
+cargo build --release --locked -p rebar
 .\Get-NVIDIA-DLSS.cmd   # once: NVIDIA Streamline / DLSS (~70 MB)
 .\Get-D3D12.cmd         # once, Windows 10 only
-.\target\release\victory.exe play 'D:\Games\MyDump\game_scarlett_master.exe'
-.\scripts\verify.ps1 -Fast     # local loop (skips victory-shader + 2nd clippy)
+.\target\release\rebar.exe play 'D:\Games\MyDump\game_scarlett_master.exe'
+.\scripts\verify.ps1 -Fast     # local loop (skips rebar-shader + 2nd clippy)
 .\scripts\verify.ps1 -Smoke    # app crates only (~lib tests)
 .\scripts\verify.ps1           # full gate before you push
 ```
@@ -367,17 +367,17 @@ Script launcher options, Steam, rig launcher:
 
 A tree of other people's work with a little on top.
 
-- **trustno1** / [VIctory-NVIDIA / Darner](https://git.gtahub.st/trustno1/Darner) — play app and settings surface this fork continues.
-- **[foxhound](https://github.com/readmet3xt-lab/foxhound)** → **[VIctory](https://github.com/Marvisak/VIctory)** and the forks foxhound names (fxceless, 7900XTX, cool_fox, DexNom, Belobug, …).
-- **[lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem)** — inspiration for SandBar's cardpool / ReBar model (no code reused).
+- **trustno1** / [Rebar-NVIDIA / Darner](https://git.gtahub.st/trustno1/Darner) — play app and settings surface this fork continues.
+- **[foxhound](https://github.com/readmet3xt-lab/foxhound)** → **[Rebar](https://github.com/Marvisak/Rebar)** and the forks foxhound names (fxceless, 7900XTX, cool_fox, DexNom, Belobug, …).
+- **[lobomfz/Rebar-xmem](https://github.com/lobomfz/Rebar-xmem)** — inspiration for SandBar's cardpool / ReBar model (no code reused).
 - Save-sharing testers: [DueTonight](https://github.com/DueTonight), [mikan123pro](https://github.com/mikan123pro).
-- Detail of what carried over: [docs/findings.md](docs/findings.md#what-victory-sandbar-carries-from-earlier-victory-forks).
+- Detail of what carried over: [docs/findings.md](docs/findings.md#what-rebar-sandbar-carries-from-earlier-rebar-forks).
 - NVIDIA Streamline / DLSS / Reflex are NVIDIA's, loaded at run time.
 - Much of this fork was written with [Claude Code](https://claude.com/claude-code).
 
 ## License
 
-GPL-3.0-or-later, as VIctory and foxhound. See [LICENSE](LICENSE);
+GPL-3.0-or-later, as Rebar and foxhound. See [LICENSE](LICENSE);
 [docs/asset-policy.md](docs/asset-policy.md) names the one file not covered.
 NVIDIA's, AMD's and Microsoft's files are fetched at run time under their own
 licences and are not part of this repository or its releases.

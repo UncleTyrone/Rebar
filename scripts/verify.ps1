@@ -13,7 +13,7 @@ Default steps (in order):
   5. cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
   6. cargo test  --workspace --locked
 
-Wall time is dominated by step 6 (especially victory-shader). For a tight local
+Wall time is dominated by step 6 (especially rebar-shader). For a tight local
 loop use -Fast or -Smoke; use default / -CiOnly before you push.
 
 .PARAMETER CiOnly
@@ -24,10 +24,10 @@ Fmt + policy + clippy (once); skip all-features clippy and tests.
 
 .PARAMETER Fast
 Human-fast local gate: fmt + policy + one clippy (no all-features) + tests with
-victory-shader excluded. Fail-fast. Not CI-complete — run default before push.
+rebar-shader excluded. Fail-fast. Not CI-complete - run default before push.
 
 .PARAMETER Smoke
-App/UI loop: fmt + clippy + lib tests for victory, victory-core, victory-gpu only.
+App/UI loop: fmt + clippy + lib tests for rebar, rebar-core, rebar-gpu only.
 
 .PARAMETER SkipFmt
 Skip rustfmt --check.
@@ -39,7 +39,7 @@ Skip cargo xtask policy.
 Skip the all-features clippy pass (implied by -Fast / -Quick / -Smoke).
 
 .PARAMETER SkipShader
-Exclude victory-shader from clippy and tests (implied by -Fast).
+Exclude rebar-shader from clippy and tests (implied by -Fast).
 
 .PARAMETER Lib
 Pass --lib to cargo test.
@@ -105,7 +105,7 @@ if ($Smoke) {
     $FailFast = $true
     $Lib = $true
     if ($Package.Count -eq 0) {
-        $Package = @('victory', 'victory-core', 'victory-gpu')
+        $Package = @('rebar', 'rebar-core', 'rebar-gpu')
     }
 }
 if ($Quick) {
@@ -173,7 +173,7 @@ function Invoke-VerifyStep {
 }
 
 function Get-ScopeArgs {
-    # Workspace selection for clippy/test: -p…, or --workspace [--exclude victory-shader].
+    # Workspace selection for clippy/test: -p…, or --workspace [--exclude rebar-shader].
     $args = [System.Collections.Generic.List[string]]::new()
     $named = @($Package | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     if ($named.Count -gt 0) {
@@ -185,7 +185,7 @@ function Get-ScopeArgs {
         [void]$args.Add('--workspace')
         if ($SkipShader) {
             [void]$args.Add('--exclude')
-            [void]$args.Add('victory-shader')
+            [void]$args.Add('rebar-shader')
         }
     }
     $args.ToArray()
@@ -205,21 +205,21 @@ function Invoke-Cargo {
 }
 
 $total = [Diagnostics.Stopwatch]::StartNew()
-Write-Host "verify — $Repo" -ForegroundColor Cyan
+Write-Host "verify - $Repo" -ForegroundColor Cyan
 Write-Host "Jobs: $Jobs (logical CPUs: $cpus)"
 if ($CiOnly) {
     Write-Host "Mode: CiOnly (clippy x2 + cargo test --workspace --locked)."
 } elseif ($Smoke) {
     Write-Host "Mode: Smoke (fmt + one clippy + lib tests for $($Package -join ', '))."
 } elseif ($Fast) {
-    Write-Host "Mode: Fast (fmt + policy + one clippy + tests excluding victory-shader). Not CI-complete." -ForegroundColor Yellow
+    Write-Host "Mode: Fast (fmt + policy + one clippy + tests excluding rebar-shader). Not CI-complete." -ForegroundColor Yellow
 } elseif ($Quick) {
     Write-Host "Mode: Quick (fmt + policy + one clippy; no tests)."
 } else {
     Write-Host "Mode: default (fmt, policy, clippy x2, cargo test --workspace --locked)."
 }
 if ($SkipShader -and -not $Fast) {
-    Write-Host "Skipping victory-shader (-SkipShader)." -ForegroundColor Yellow
+    Write-Host "Skipping rebar-shader (-SkipShader)." -ForegroundColor Yellow
 }
 
 $doFmt = -not $SkipFmt -and -not $CiOnly

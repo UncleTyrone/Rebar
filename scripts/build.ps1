@@ -1,17 +1,17 @@
 ﻿# SPDX-License-Identifier: GPL-3.0-or-later
 <#
 .SYNOPSIS
-Build SandBar (victory.exe + launcher) into builds\<name>\.
+Build SandBar (rebar.exe + launcher) into builds\<name>\.
 
 .DESCRIPTION
-Compiles a release (or diag) victory.exe, rebuilds SandBar-Launcher.exe, then
+Compiles a release (or diag) rebar.exe, rebuilds SandBar-Launcher.exe, then
 copies a complete runnable package into builds\<sandbar-<version>-<profile>\>
 (version from the workspace `Cargo.toml`, e.g. 0.3.2), overwriting that folder:
 
   builds\sandbar-0.3.2-release\
-    victory.exe
+    rebar.exe
     README.txt
-    launcher\          # WPF launcher (double-click victory.exe opens this)
+    launcher\          # WPF launcher (double-click rebar.exe opens this)
       SandBar.ps1
       SandBar-Launcher.exe
       lib\, ui\, data\, …
@@ -26,7 +26,7 @@ Root for packaged builds. Default: <repo>\builds
 Delete OutDir entirely before packaging this build.
 
 .PARAMETER SkipLauncher
-Do not rebuild or copy the WPF launcher (victory.exe only).
+Do not rebuild or copy the WPF launcher (rebar.exe only).
 
 .PARAMETER Jobs
 CARGO_BUILD_JOBS. 0 = logical CPU count. Default 0.
@@ -55,7 +55,7 @@ function Get-GitShortHash([string]$Dir) {
     ""
 }
 
-function Get-VictoryVersion([string]$Dir) {
+function Get-RebarVersion([string]$Dir) {
     # workspace.package.version in the root Cargo.toml (e.g. 0.3.2).
     $toml = Join-Path $Dir "Cargo.toml"
     if (-not (Test-Path -LiteralPath $toml)) { return "" }
@@ -74,7 +74,7 @@ function Get-VictoryVersion([string]$Dir) {
 }
 
 function Get-PackageName([string]$ProfileName) {
-    $ver = Get-VictoryVersion $Repo
+    $ver = Get-RebarVersion $Repo
     if ($ver -eq "") { throw "No workspace.package.version in $Repo\Cargo.toml" }
     "sandbar-$ver-$ProfileName"
 }
@@ -116,10 +116,10 @@ function Copy-LauncherTree([string]$Src, [string]$Dst) {
     $launcherReadme = @"
 SandBar Launcher
 ================
-Double-click SandBar-Launcher.exe, or let victory.exe beside this folder open it.
+Double-click SandBar-Launcher.exe, or let rebar.exe beside this folder open it.
 
 Set Game folder (Settings) to your dump with game_scarlett_master.exe.
-On Play: pick this build's victory.exe if needed, Block (admin) once, then LAUNCH.
+On Play: pick this build's rebar.exe if needed, Block (admin) once, then LAUNCH.
 "@
     Set-Content -LiteralPath (Join-Path $Dst "README.txt") -Value $launcherReadme -Encoding UTF8
 }
@@ -134,7 +134,7 @@ $env:CARGO_BUILD_JOBS = "$Jobs"
 
 Push-Location $Repo
 try {
-    $cargoArgs = @("build", "-p", "victory", "--locked")
+    $cargoArgs = @("build", "-p", "rebar", "--locked")
     if ($Profile -eq "release") {
         $cargoArgs += "--release"
     } else {
@@ -144,7 +144,7 @@ try {
     & cargo @cargoArgs
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
 
-    $exeSrc = Join-Path $Repo "target\$Profile\victory.exe"
+    $exeSrc = Join-Path $Repo "target\$Profile\rebar.exe"
     if (-not (Test-Path -LiteralPath $exeSrc)) {
         throw "Missing $exeSrc after cargo build."
     }
@@ -171,7 +171,7 @@ try {
     Write-Host ">> packaging $pkg (overwrite in place)"
     New-Item -ItemType Directory -Force -Path $pkg | Out-Null
     # Copy over existing files so a running launcher.exe does not block the whole package.
-    Copy-Item -LiteralPath $exeSrc -Destination (Join-Path $pkg "victory.exe") -Force
+    Copy-Item -LiteralPath $exeSrc -Destination (Join-Path $pkg "rebar.exe") -Force
 
     if (-not $SkipLauncher) {
         $launcherDst = Join-Path $pkg "launcher"
@@ -191,22 +191,22 @@ try {
 
     $note = @"
 SandBar package: $name
-Version: $(Get-VictoryVersion $Repo)
+Version: $(Get-RebarVersion $Repo)
 Built: $(Get-Date -Format "yyyy-MM-dd HH:mm:ss")
 Profile: $Profile
 Git: $(Get-GitShortHash $Repo)
-SHA-256 victory.exe: $sha
+SHA-256 rebar.exe: $sha
 
-Double-click victory.exe to open the SandBar launcher.
+Double-click rebar.exe to open the SandBar launcher.
 Or open launcher\SandBar-Launcher.exe, set Game folder, Block (admin), LAUNCH.
 
-CLI: victory.exe play `"D:\path\to\game_scarlett_master.exe`"
+CLI: rebar.exe play `"D:\path\to\game_scarlett_master.exe`"
 "@
     Set-Content -LiteralPath (Join-Path $pkg "README.txt") -Value $note -Encoding UTF8
 
     Write-Host ""
     Write-Host "Done: $pkg"
-    Write-Host "  victory.exe + launcher ready to copy or run."
+    Write-Host "  rebar.exe + launcher ready to copy or run."
 } finally {
     Pop-Location
 }

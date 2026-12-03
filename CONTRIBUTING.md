@@ -30,8 +30,8 @@ go up.
 3. Otherwise, open one issue per problem, with both logs (see the top of the
    [README](README.md)), your GPU, Windows version and release.
 
-Issues, pull requests and questions all go to VIctory-SandBar's own repository,
-`https://github.com/SandBar-developer/VIctory-SandBar`; ask questions in its Discussions.
+Issues, pull requests and questions all go to Rebar's own repository,
+`https://github.com/Rebar-developer/Rebar`; ask questions in its Discussions.
 
 ## Sending a pull request
 
@@ -42,7 +42,7 @@ Issues, pull requests and questions all go to VIctory-SandBar's own repository,
 3. Make one change per pull request, on a branch from the latest `main`.
 4. Fill in the template. If it fixes an issue, write `Fixes #123`. Start the title
    with tags such as `[pr-fix][memory]`, which a bot turns into
-   labels (the list is at `https://github.com/SandBar-developer/VIctory-SandBar/labels`).
+   labels (the list is at `https://github.com/Rebar-developer/Rebar/labels`).
 5. Say what you tested and what you didn't. For speed claims, give before and
    after numbers from the same scene, settings and hardware.
 6. Before opening another, update or close any of yours that conflict with `main`,

@@ -1,9 +1,9 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+﻿# SPDX-License-Identifier: GPL-3.0-or-later
 [CmdletBinding()]
 param(
     [int]$ProcessId = 0,
     [ValidateRange(1,3600)][int]$Seconds = 60,
-    [string]$OutputDir = (Join-Path $env:LOCALAPPDATA ('victory\lowspec-audit-' + (Get-Date -Format 'yyyyMMdd-HHmmss')))
+    [string]$OutputDir = (Join-Path $env:LOCALAPPDATA ('rebar\lowspec-audit-' + (Get-Date -Format 'yyyyMMdd-HHmmss')))
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
@@ -34,8 +34,8 @@ $rows = for ($i=0; $i -lt $Seconds; $i++) {
         utc=(Get-Date).ToUniversalTime().ToString('o')
         availableBytes=$m.AvailableBytes; committedBytes=$m.CommittedBytes; commitLimit=$m.CommitLimit
         systemPageReadsPerSec=$m.PageReadsPersec; systemPagesInputPerSec=$m.PagesInputPersec
-        workingSetBytes=if($p){$p.WorkingSet64}; privateBytes=if($p){$p.PrivateMemorySize64}
-        processId=if($p){$p.Id}; cpuPercent=$sys.PercentProcessorTime
+        workingSetBytes=$(if($p){$p.WorkingSet64}); privateBytes=$(if($p){$p.PrivateMemorySize64})
+        processId=$(if($p){$p.Id}); cpuPercent=$sys.PercentProcessorTime
     }
     Start-Sleep -Seconds 1
 }

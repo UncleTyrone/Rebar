@@ -221,6 +221,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
+name = "include_dir"
+version = "0.7.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "923d117408f1e49d914f1a379a309cffe4f18c05cf4e3d12e613a15fc81bd0dd"
+dependencies = [
+ "include_dir_macros",
+]
+
+[[package]]
+name = "include_dir_macros"
+version = "0.7.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7cab85a7ed0bd5f0e76d93846e0147172bed2e2d3f859bcc33a8d9699cad1a75"
+dependencies = [
+ "proc-macro2",
+ "quote",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -364,6 +383,163 @@ name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+
+[[package]]
+name = "rebar"
+version = "0.3.2"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "clap",
+ "include_dir",
+ "memchr",
+ "rebar-core",
+ "rebar-formats",
+ "rebar-game",
+ "rebar-gpu",
+ "rebar-hle",
+ "rebar-loader",
+ "rebar-pe",
+ "rebar-profile",
+ "rebar-shader",
+ "tempfile",
+ "walkdir",
+ "windows-sys",
+]
+
+[[package]]
+name = "rebar-core"
+version = "0.3.2"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "rebar-formats"
+version = "0.3.2"
+
+[[package]]
+name = "rebar-game"
+version = "0.3.2"
+dependencies = [
+ "memchr",
+ "rebar-core",
+ "rebar-formats",
+ "rebar-loader",
+ "thiserror",
+ "tracing",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "rebar-gpu"
+version = "0.3.2"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "mimalloc",
+ "rebar-core",
+ "rebar-formats",
+ "rebar-pipeline",
+ "rebar-profile",
+ "rebar-shader",
+ "rebar-simd",
+ "tempfile",
+ "tracing",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "rebar-hle"
+version = "0.3.2"
+dependencies = [
+ "opus-pure",
+ "rebar-core",
+ "rebar-formats",
+ "rebar-gpu",
+ "rebar-loader",
+ "rebar-pe",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+ "windows",
+ "windows-core",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "rebar-loader"
+version = "0.3.2"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "rebar-core",
+ "rebar-pe",
+ "rebar-profile",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "windows-sys",
+]
+
+[[package]]
+name = "rebar-pe"
+version = "0.3.2"
+dependencies = [
+ "object",
+ "thiserror",
+]
+
+[[package]]
+name = "rebar-pipeline"
+version = "0.3.2"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "rebar-core",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
+name = "rebar-profile"
+version = "0.3.2"
+dependencies = [
+ "blake3",
+ "serde",
+ "tempfile",
+ "toml",
+ "tracing",
+]
+
+[[package]]
+name = "rebar-shader"
+version = "0.3.2"
+dependencies = [
+ "blake3",
+ "rebar-profile",
+ "thiserror",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "rebar-simd"
+version = "0.3.2"
+dependencies = [
+ "tracing",
+]
 
 [[package]]
 name = "regex-automata"
@@ -664,162 +840,6 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
-
-[[package]]
-name = "victory"
-version = "0.3.2"
-dependencies = [
- "anyhow",
- "blake3",
- "clap",
- "memchr",
- "tempfile",
- "victory-core",
- "victory-formats",
- "victory-game",
- "victory-gpu",
- "victory-hle",
- "victory-loader",
- "victory-pe",
- "victory-profile",
- "victory-shader",
- "walkdir",
- "windows-sys",
-]
-
-[[package]]
-name = "victory-core"
-version = "0.3.2"
-dependencies = [
- "anyhow",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "toml",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "victory-formats"
-version = "0.3.2"
-
-[[package]]
-name = "victory-game"
-version = "0.3.2"
-dependencies = [
- "memchr",
- "thiserror",
- "tracing",
- "victory-core",
- "victory-formats",
- "victory-loader",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "victory-gpu"
-version = "0.3.2"
-dependencies = [
- "anyhow",
- "blake3",
- "mimalloc",
- "tempfile",
- "tracing",
- "victory-core",
- "victory-formats",
- "victory-pipeline",
- "victory-profile",
- "victory-shader",
- "victory-simd",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "victory-hle"
-version = "0.3.2"
-dependencies = [
- "opus-pure",
- "tempfile",
- "tracing",
- "tracing-subscriber",
- "victory-core",
- "victory-formats",
- "victory-gpu",
- "victory-loader",
- "victory-pe",
- "windows",
- "windows-core",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "victory-loader"
-version = "0.3.2"
-dependencies = [
- "anyhow",
- "blake3",
- "tempfile",
- "thiserror",
- "tracing",
- "victory-core",
- "victory-pe",
- "victory-profile",
- "windows-sys",
-]
-
-[[package]]
-name = "victory-pe"
-version = "0.3.2"
-dependencies = [
- "object",
- "thiserror",
-]
-
-[[package]]
-name = "victory-pipeline"
-version = "0.3.2"
-dependencies = [
- "anyhow",
- "blake3",
- "tempfile",
- "tracing",
- "victory-core",
-]
-
-[[package]]
-name = "victory-profile"
-version = "0.3.2"
-dependencies = [
- "blake3",
- "serde",
- "tempfile",
- "toml",
- "tracing",
-]
-
-[[package]]
-name = "victory-shader"
-version = "0.3.2"
-dependencies = [
- "blake3",
- "thiserror",
- "victory-profile",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "victory-simd"
-version = "0.3.2"
-dependencies = [
- "tracing",
-]
 
 [[package]]
 name = "walkdir"

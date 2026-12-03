@@ -8,7 +8,7 @@ function Write-Credits([string]$Name, [string]$Text) {
     [IO.File]::WriteAllText($path, $Text, (New-Object System.Text.UTF8Encoding $false))
     $path
 }
-function Get-Credits([string]$Path) { , @(Read-SandBarCredits $Path) }
+function Get-Credits([string]$Path) { , @(Read-RebarCredits $Path) }
 
 # ---------------------------------------------------------------- valid entries
 
@@ -61,7 +61,7 @@ Assert-False ([char]::IsHighSurrogate($pair[0].Quote[$pair[0].Quote.Length - 1])
 
 # ---------------------------------------------------------------- files that give no credits
 
-Assert-NoThrow { Read-SandBarCredits ([IO.Path]::Combine($dir, "no such file.md")) } "a missing file does not throw"
+Assert-NoThrow { Read-RebarCredits ([IO.Path]::Combine($dir, "no such file.md")) } "a missing file does not throw"
 Assert-Equal 0 (Get-Credits ([IO.Path]::Combine($dir, "no such file.md"))).Count "and gives no credits"
 Assert-Equal 0 (Get-Credits "").Count "no path gives no credits"
 Assert-Equal 0 (Get-Credits (Write-Credits "empty.md" "")).Count "an empty file gives no credits"
@@ -77,7 +77,7 @@ Assert-Equal 0 (Get-Credits $utf16).Count "a UTF-16 file (Notepad's 'Unicode') g
 $locked = Write-Credits "locked.md" "- **Locked Person**: Cannot be read."
 $stream = [IO.File]::Open($locked, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
 try {
-    Assert-NoThrow { Read-SandBarCredits $locked } "a file another program holds open does not throw"
+    Assert-NoThrow { Read-RebarCredits $locked } "a file another program holds open does not throw"
     Assert-Equal 0 (Get-Credits $locked).Count "and gives no credits"
 } finally { $stream.Dispose() }
 $folder = [IO.Path]::Combine($dir, "folder.md")
@@ -86,8 +86,8 @@ Assert-Equal 0 (Get-Credits $folder).Count "a folder named credits.md gives no c
 
 # ---------------------------------------------------------------- the shipped file
 
-$shipped = [IO.Path]::Combine($SandBarAppRoot, "credits.md")
-Assert-True ([IO.File]::Exists($shipped)) "credits.md ships next to SandBar.ps1"
+$shipped = [IO.Path]::Combine($RebarAppRoot, "credits.md")
+Assert-True ([IO.File]::Exists($shipped)) "credits.md ships next to Rebar.ps1"
 $lines = @([IO.File]::ReadAllLines($shipped))
 Assert-Equal "# Credits" $lines[0] "it starts with its heading"
 Assert-True (@($lines | Where-Object { $_ -like "One line per person*" }).Count -eq 1) "and says the format in one line"

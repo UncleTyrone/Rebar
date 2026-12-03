@@ -19,7 +19,7 @@ function Find-Row($Result, [string]$Path) { @($Result.Rows | Where-Object { $_.P
 
 # ---------------------------------------------------------------- the shipped reference
 
-$shipped = Read-KnownGood (Get-KnownGoodPath $SandBarAppRoot)
+$shipped = Read-KnownGood (Get-KnownGoodPath $RebarAppRoot)
 Assert-True (@($shipped.Files).Count -gt 0) "data/known-good.json loads"
 Assert-True ($shipped.Version -match '^\d+(\.\d+)+$') "the shipped reference has a version"
 Assert-True (@($shipped.Files | Where-Object { $_.Path -eq "game_scarlett_master.exe" }).Count -eq 1) "the shipped reference lists the exe"

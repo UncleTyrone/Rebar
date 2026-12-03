@@ -1,16 +1,16 @@
-param([string]$VictoryKey)
+param([string]$RebarKey)
 
-function Get-VictoryLanguage([string]$Language, [string]$SettingsFile) {
-    foreach ($tag in $Language, $env:VICTORY_MENU_LANGUAGE) {
+function Get-RebarLanguage([string]$Language, [string]$SettingsFile) {
+    foreach ($tag in $Language, $env:REBAR_MENU_LANGUAGE) {
         if ($tag -and $tag.Trim()) { return $tag.Trim() }
     }
 
-    $homeDir = if ($env:VICTORY_HOME) { $env:VICTORY_HOME } else { Join-Path $env:LOCALAPPDATA 'victory' }
-    foreach ($file in $SettingsFile, (Join-Path $homeDir 'sandbar-settings.txt')) {
+    $homeDir = if ($env:REBAR_HOME) { $env:REBAR_HOME } else { Join-Path $env:LOCALAPPDATA 'rebar' }
+    foreach ($file in $SettingsFile, (Join-Path $homeDir 'rebar-settings.txt')) {
         if (!$file -or !(Test-Path -LiteralPath $file -PathType Leaf)) { continue }
         $saved = $null
         foreach ($line in Get-Content -LiteralPath $file -Encoding UTF8 -ErrorAction SilentlyContinue) {
-            if ($line -match '^\s*VICTORY_MENU_LANGUAGE\s*=(.*)$') { $saved = $Matches[1].Trim() }
+            if ($line -match '^\s*REBAR_MENU_LANGUAGE\s*=(.*)$') { $saved = $Matches[1].Trim() }
         }
         if ($saved) { return $saved }
     }
@@ -18,7 +18,7 @@ function Get-VictoryLanguage([string]$Language, [string]$SettingsFile) {
     'auto'
 }
 
-function Read-VictoryCatalog([string]$Path) {
+function Read-RebarCatalog([string]$Path) {
     try {
         $json = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 -ErrorAction Stop
         ConvertFrom-Json -InputObject $json -ErrorAction Stop
@@ -26,17 +26,17 @@ function Read-VictoryCatalog([string]$Path) {
     catch { }
 }
 
-function Get-VictoryMessages([string]$Language) {
+function Get-RebarMessages([string]$Language) {
     if ($Language -in 'auto', 'system') { $Language = [Globalization.CultureInfo]::CurrentUICulture.Name }
     $tag = ($Language.Trim() -split '[.@]', 2)[0].Replace('_', '-')
     $dir = Join-Path (Split-Path $PSScriptRoot -Parent) 'locales'
-    $english = Read-VictoryCatalog (Join-Path $dir 'en.json')
+    $english = Read-RebarCatalog (Join-Path $dir 'en.json')
     $selected = $null
     if ($tag -and $tag -ne 'en') {
         $catalogs = @($english)
         $catalogs += @(Get-ChildItem -LiteralPath $dir -Filter '*.json' -File -ErrorAction SilentlyContinue |
             Where-Object Name -ne 'en.json' | Sort-Object Name |
-            ForEach-Object { Read-VictoryCatalog $_.FullName })
+            ForEach-Object { Read-RebarCatalog $_.FullName })
         while ($tag) {
             $selected = $catalogs | Where-Object { $_.tag -eq $tag } | Select-Object -First 1
             if (!$selected) { $selected = $catalogs | Where-Object { $tag -in $_.aliases } | Select-Object -First 1 }
@@ -53,12 +53,12 @@ function Get-VictoryMessages([string]$Language) {
     return $messages
 }
 
-function Get-VictoryText([string]$Key) {
-    if ($victoryMessages -and $victoryMessages.ContainsKey($Key)) { return $victoryMessages[$Key] }
+function Get-RebarText([string]$Key) {
+    if ($rebarMessages -and $rebarMessages.ContainsKey($Key)) { return $rebarMessages[$Key] }
     $Key
 }
 
-if ($VictoryKey) {
-    $victoryMessages = Get-VictoryMessages (Get-VictoryLanguage)
-    [Console]::Error.WriteLine((Get-VictoryText $VictoryKey))
+if ($RebarKey) {
+    $rebarMessages = Get-RebarMessages (Get-RebarLanguage)
+    [Console]::Error.WriteLine((Get-RebarText $RebarKey))
 }

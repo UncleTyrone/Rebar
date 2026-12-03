@@ -1,5 +1,5 @@
 # The preload's progress window: the title's splash screen with the step the preload is at, how far it is, and
-# about how long is left. play-nvidia.ps1 dot-sources this and passes it every line `victory preload` prints;
+# about how long is left. play-nvidia.ps1 dot-sources this and passes it every line `rebar preload` prints;
 # the window runs on a thread of its own, so it stays responsive while the preload is quiet. Skip (or Esc) ends
 # the preload (what it did is kept) and lets the game start; the window closes when the game's window opens.
 # Nothing here is needed for a start: if the window cannot open, the preload goes on in the console alone.
@@ -12,12 +12,12 @@
 . (Join-Path $PSScriptRoot 'locale.ps1')
 
 # The picture behind the window: -Splash when given (a file, or an http(s) URL fetched once into
-# splash under VICTORY_HOME, default %LOCALAPPDATA%\victory), else the title's own splash screen
+# splash under REBAR_HOME, default %LOCALAPPDATA%\rebar), else the title's own splash screen
 # (SplashScreenImage in MicrosoftGame.config beside the executable). '' when there is none: the window is then plain.
 function Get-SplashImage([string]$Exe, [string]$Splash, [string]$HomeDir) {
     if ($Splash -match '^https?://') {
         if (-not $HomeDir) {
-            $HomeDir = if ($env:VICTORY_HOME) { $env:VICTORY_HOME } else { Join-Path $env:LOCALAPPDATA 'victory' }
+            $HomeDir = if ($env:REBAR_HOME) { $env:REBAR_HOME } else { Join-Path $env:LOCALAPPDATA 'rebar' }
         }
         $dir = Join-Path $HomeDir 'splash'
         $name = [IO.Path]::GetFileName(([Uri]$Splash).AbsolutePath)
@@ -31,13 +31,13 @@ function Get-SplashImage([string]$Exe, [string]$Splash, [string]$HomeDir) {
                 Move-Item -LiteralPath "$file.part" $file -Force
             } catch {
                 Remove-Item -LiteralPath "$file.part" -ErrorAction SilentlyContinue
-                Write-Host ((Get-VictoryText 'launcher.splash.load_failed') -f $Splash, $_.Exception.Message)
+                Write-Host ((Get-RebarText 'launcher.splash.load_failed') -f $Splash, $_.Exception.Message)
             }
         }
         if (Test-Path -LiteralPath $file) { return $file }
     } elseif ($Splash) {
         if (Test-Path -LiteralPath $Splash) { return (Resolve-Path -LiteralPath $Splash).Path }
-        Write-Host ((Get-VictoryText 'launcher.splash.missing') -f $Splash)
+        Write-Host ((Get-RebarText 'launcher.splash.missing') -f $Splash)
     }
     $dir = [IO.Path]::GetDirectoryName($Exe)
     $name = 'xbs_splash.png'
@@ -67,13 +67,13 @@ $script:PreloadWindowUi = {
     param($sync)
     try {
         . $sync.LocaleScript
-        $victoryMessages = $sync.Messages
+        $rebarMessages = $sync.Messages
         Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-        if (-not ('VictoryPreloadNative' -as [type])) {
+        if (-not ('RebarPreloadNative' -as [type])) {
             Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class VictoryPreloadNative {
+public static class RebarPreloadNative {
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool ReleaseCapture();
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
@@ -82,7 +82,7 @@ public static class VictoryPreloadNative {
 '@
         }
         # Sharp text at any display scale (the console is another process: it is not affected).
-        [void][VictoryPreloadNative]::SetProcessDPIAware()
+        [void][RebarPreloadNative]::SetProcessDPIAware()
         [Windows.Forms.Application]::EnableVisualStyles()
 
         $ink = [Drawing.Color]::FromArgb(255, 18, 7, 30)        # the splash's own dark purple
@@ -160,10 +160,10 @@ public static class VictoryPreloadNative {
         }
         function Format-Clock([double]$s) { '{0}:{1:00}' -f [int][Math]::Floor($s / 60), [int][Math]::Floor($s % 60) }
         function Format-Left([double]$s) {
-            if ($s -lt 45) { Get-VictoryText 'launcher.preload.under_minute' }
-            elseif ($s -lt 90) { Get-VictoryText 'launcher.preload.about_minute' }
-            elseif ($s -lt 5400) { (Get-VictoryText 'launcher.preload.minutes_left') -f [int][Math]::Round($s / 60) }
-            else { (Get-VictoryText 'launcher.preload.hours_left') -f ($s / 3600) }
+            if ($s -lt 45) { Get-RebarText 'launcher.preload.under_minute' }
+            elseif ($s -lt 90) { Get-RebarText 'launcher.preload.about_minute' }
+            elseif ($s -lt 5400) { (Get-RebarText 'launcher.preload.minutes_left') -f [int][Math]::Round($s / 60) }
+            else { (Get-RebarText 'launcher.preload.hours_left') -f ($s / 3600) }
         }
         # How far the step is, 0 to 1, or -1 when it cannot be told.
         function Get-Fraction {
@@ -177,7 +177,7 @@ public static class VictoryPreloadNative {
         $form.FormBorderStyle = 'None'
         $form.StartPosition = 'CenterScreen'
         $form.ClientSize = New-Object Drawing.Size($W, $H)
-        $form.Text = Get-VictoryText 'launcher.preload.window_title'
+        $form.Text = Get-RebarText 'launcher.preload.window_title'
         $form.BackColor = $ink
         $form.KeyPreview = $true
         $form.GetType().GetProperty('DoubleBuffered', [Reflection.BindingFlags]'Instance,NonPublic').SetValue($form, $true, $null)
@@ -192,13 +192,13 @@ public static class VictoryPreloadNative {
         $skip = {
             if ($sync.Phase -ne 'preload' -or $sync.Skipped) { return }
             $answer = [Windows.Forms.MessageBox]::Show($form,
-                ((Get-VictoryText 'launcher.preload.confirm_skip') + [Environment]::NewLine * 2 +
-                    (Get-VictoryText 'launcher.preload.resume_note')),
-                'Victory', 'YesNo', 'Question')
+                ((Get-RebarText 'launcher.preload.confirm_skip') + [Environment]::NewLine * 2 +
+                    (Get-RebarText 'launcher.preload.resume_note')),
+                'Rebar', 'YesNo', 'Question')
             if ($answer -ne 'Yes' -or $sync.Phase -ne 'preload') { return }
             $sync.Skipped = $true
-            # `victory preload` is the launcher's child; /T takes the pipeline processes it started with it.
-            Get-CimInstance Win32_Process -Filter "ParentProcessId=$($sync.HostPid) AND Name='victory.exe'" -ErrorAction SilentlyContinue |
+            # `rebar preload` is the launcher's child; /T takes the pipeline processes it started with it.
+            Get-CimInstance Win32_Process -Filter "ParentProcessId=$($sync.HostPid) AND Name='rebar.exe'" -ErrorAction SilentlyContinue |
                 ForEach-Object { & taskkill.exe /T /F /PID $_.ProcessId 2>&1 | Out-Null }
             $form.Invalidate()
         }
@@ -216,40 +216,40 @@ public static class VictoryPreloadNative {
                 $view.SkipRect = $null
 
                 if ($phase -eq 'preload') {
-                    $eyebrow = Get-VictoryText 'launcher.preload.active'
+                    $eyebrow = Get-RebarText 'launcher.preload.active'
                     $title = switch ($step) {
-                        1 { Get-VictoryText 'launcher.preload.translate_shaders' }
-                        2 { Get-VictoryText 'launcher.preload.build_pipelines' }
-                        default { Get-VictoryText 'launcher.preload.store_pipelines' }
+                        1 { Get-RebarText 'launcher.preload.translate_shaders' }
+                        2 { Get-RebarText 'launcher.preload.build_pipelines' }
+                        default { Get-RebarText 'launcher.preload.store_pipelines' }
                     }
                     $done = [int]$sync.Done; $total = [int]$sync.Total
                     $parts = @()
                     $parts += switch ($step) {
-                        1 { if ($total -gt 0) { (Get-VictoryText 'launcher.preload.shader_count_estimate') -f $done, $total } else { (Get-VictoryText 'launcher.preload.shader_count') -f $done } }
-                        2 { if ($sync.Counted -and $total -eq 0) { Get-VictoryText 'launcher.preload.no_new_pipelines' } elseif ($total -gt 0) { (Get-VictoryText 'launcher.preload.pipeline_count') -f $done, $total } else { Get-VictoryText 'launcher.preload.counting_pipelines' } }
-                        default { if ($total -gt 0) { (Get-VictoryText 'launcher.preload.stored_pipeline_count') -f $done, $total } else { Get-VictoryText 'launcher.preload.counting_pipelines' } }
+                        1 { if ($total -gt 0) { (Get-RebarText 'launcher.preload.shader_count_estimate') -f $done, $total } else { (Get-RebarText 'launcher.preload.shader_count') -f $done } }
+                        2 { if ($sync.Counted -and $total -eq 0) { Get-RebarText 'launcher.preload.no_new_pipelines' } elseif ($total -gt 0) { (Get-RebarText 'launcher.preload.pipeline_count') -f $done, $total } else { Get-RebarText 'launcher.preload.counting_pipelines' } }
+                        default { if ($total -gt 0) { (Get-RebarText 'launcher.preload.stored_pipeline_count') -f $done, $total } else { Get-RebarText 'launcher.preload.counting_pipelines' } }
                     }
-                    if ($step -eq 2 -and [int]$sync.Failed -gt 0) { $parts += (Get-VictoryText 'launcher.preload.failure_count') -f [int]$sync.Failed }
+                    if ($step -eq 2 -and [int]$sync.Failed -gt 0) { $parts += (Get-RebarText 'launcher.preload.failure_count') -f [int]$sync.Failed }
                     $inStep = ($now - $sync.StepBegan).TotalSeconds
                     if ($fraction -ge 0.01 -and $fraction -lt 1 -and $inStep -ge 8) {
-                        $parts += (Get-VictoryText 'launcher.preload.current_step_time') -f (Format-Left ($inStep * (1 - $fraction) / $fraction))
+                        $parts += (Get-RebarText 'launcher.preload.current_step_time') -f (Format-Left ($inStep * (1 - $fraction) / $fraction))
                     }
-                    $parts += (Get-VictoryText 'launcher.preload.elapsed') -f (Format-Clock ($now - $sync.Began).TotalSeconds)
+                    $parts += (Get-RebarText 'launcher.preload.elapsed') -f (Format-Clock ($now - $sync.Began).TotalSeconds)
                     # (Characters past ASCII by their codes: Windows PowerShell reads a .ps1 without a BOM as ANSI.)
                     $stats = $parts -join "   $([char]0x00B7)   "
                     $detail = [string]$sync.Last
-                    if ($sync.Skipped) { $title = Get-VictoryText 'launcher.preload.stopping'; $stats = Get-VictoryText 'launcher.preload.progress_kept' }
+                    if ($sync.Skipped) { $title = Get-RebarText 'launcher.preload.stopping'; $stats = Get-RebarText 'launcher.preload.progress_kept' }
                 } else {
-                    $eyebrow = if ($sync.Ok) { Get-VictoryText 'launcher.preload.ready' } else { Get-VictoryText 'launcher.preload.stopped' }
-                    $title = Get-VictoryText 'launcher.preload.starting_game'
+                    $eyebrow = if ($sync.Ok) { Get-RebarText 'launcher.preload.ready' } else { Get-RebarText 'launcher.preload.stopped' }
+                    $title = Get-RebarText 'launcher.preload.starting_game'
                     $stats = [string]$sync.Note
-                    $detail = Get-VictoryText 'launcher.preload.close_when_game_opens'
+                    $detail = Get-RebarText 'launcher.preload.close_when_game_opens'
                 }
 
                 # Eyebrow, and the three steps on its right: done ones pink, this one white, the rest dim.
                 Write-Text $g $eyebrow $fEyebrow $pink $pad $yEyebrow ($wide / 2) $sfL
                 $cx = $W - $pad
-                $names = (Get-VictoryText 'launcher.preload.tab_shaders'), (Get-VictoryText 'launcher.preload.tab_pipelines'), (Get-VictoryText 'launcher.preload.tab_library')
+                $names = (Get-RebarText 'launcher.preload.tab_shaders'), (Get-RebarText 'launcher.preload.tab_pipelines'), (Get-RebarText 'launcher.preload.tab_library')
                 for ($i = 2; $i -ge 0; $i--) {
                     $size = $g.MeasureString($names[$i], $fEyebrow, [Drawing.PointF]::Empty, $sfL)
                     $cx -= $size.Width
@@ -286,7 +286,7 @@ public static class VictoryPreloadNative {
                 # Stats, and Skip on their right while the preload runs.
                 $skipW = 0
                 if ($phase -eq 'preload' -and -not $sync.Skipped) {
-                    $label = (Get-VictoryText 'launcher.preload.skip_and_start') + "  $([char]0x203A)"
+                    $label = (Get-RebarText 'launcher.preload.skip_and_start') + "  $([char]0x203A)"
                     $skipW = $g.MeasureString($label, $fSkip, [Drawing.PointF]::Empty, $sfL).Width + 4 * $u
                     $view.SkipRect = New-Object Drawing.RectangleF(($W - $pad - $skipW - 8 * $u), ($yStats - 6 * $u), ($skipW + 16 * $u), (32 * $u))
                     $color = if ($view.Hover) { $orange } else { $pink }
@@ -308,14 +308,14 @@ public static class VictoryPreloadNative {
             if ($e.Button -ne 'Left') { return }
             if ($view.SkipRect -and $view.SkipRect.Contains([single]$e.X, [single]$e.Y)) { & $skip; return }
             # Anywhere else drags the window.
-            [void][VictoryPreloadNative]::ReleaseCapture()
-            [void][VictoryPreloadNative]::SendMessage($form.Handle, 0xA1, [IntPtr]2, [IntPtr]::Zero)
+            [void][RebarPreloadNative]::ReleaseCapture()
+            [void][RebarPreloadNative]::SendMessage($form.Handle, 0xA1, [IntPtr]2, [IntPtr]::Zero)
         })
         $form.Add_KeyDown({ param($sender, $e) if ($e.KeyCode -eq 'Escape') { & $skip } })
         $form.Add_HandleCreated({
             # Windows 11's rounded corners (DWMWA_WINDOW_CORNER_PREFERENCE = round); refused, harmlessly, on 10.
             $round = 2
-            [void][VictoryPreloadNative]::DwmSetWindowAttribute($form.Handle, 33, [ref]$round, 4)
+            [void][RebarPreloadNative]::DwmSetWindowAttribute($form.Handle, 33, [ref]$round, 4)
         })
         # In front once when it opens (Windows may otherwise keep it behind the window in use), not after: a
         # long preload leaves the PC free for other things.
@@ -338,7 +338,7 @@ public static class VictoryPreloadNative {
                 if (-not $view.WaitFrom) { $view.WaitFrom = $now }
                 if (-not $view.Fading -and $now -ge $view.NextCheck) {
                     $view.NextCheck = $now.AddSeconds(1)
-                    $game = Get-Process victory -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+                    $game = Get-Process rebar -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
                     if ($game -or ($now - $view.WaitFrom).TotalSeconds -gt 180) { $view.Fading = $true }
                 }
                 if ($view.Fading) {
@@ -380,12 +380,12 @@ function Start-PreloadWindow([string]$Splash, [string]$Icon, [string]$StateFile,
         $sync.PowerShell = $ps
         return $sync
     } catch {
-        Write-Host ((Get-VictoryText 'launcher.preload.window_failed') -f $_.Exception.Message)
+        Write-Host ((Get-RebarText 'launcher.preload.window_failed') -f $_.Exception.Message)
         return $null
     }
 }
 
-# Reads one line of `victory preload` (apps/victory/src/translate.rs `precompile`, warm.rs `run` and
+# Reads one line of `rebar preload` (apps/rebar/src/translate.rs `precompile`, warm.rs `run` and
 # `into_library` print them).
 function Update-PreloadWindow($sync, [string]$Line) {
     if (-not $sync) { return }

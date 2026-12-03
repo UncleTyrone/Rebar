@@ -101,16 +101,16 @@ $runDir = [IO.Path]::Combine($runsDir, "20261128-101500-play [x]")
 [void][IO.Directory]::CreateDirectory([IO.Path]::Combine($runsDir, "20261127-090000-play"))
 $fwdProfile = $profilePath.Replace("\", "/")
 $gameLog = @(
-    "2026-11-28T10:15:00Z INFO victory: data dir $profilePath\AppData\Local\victory"
-    "2026-11-28T10:15:01Z INFO victory: upper $($profilePath.ToUpperInvariant())\DOCS"
-    "2026-11-28T10:15:02Z INFO victory: slash $fwdProfile/Documents"
-    "2026-11-28T10:15:03Z INFO victory: user=$userName"
-    "2026-11-28T10:15:04Z INFO victory: host $($pcName.ToLowerInvariant())"
+    "2026-11-28T10:15:00Z INFO rebar: data dir $profilePath\AppData\Local\rebar"
+    "2026-11-28T10:15:01Z INFO rebar: upper $($profilePath.ToUpperInvariant())\DOCS"
+    "2026-11-28T10:15:02Z INFO rebar: slash $fwdProfile/Documents"
+    "2026-11-28T10:15:03Z INFO rebar: user=$userName"
+    "2026-11-28T10:15:04Z INFO rebar: host $($pcName.ToLowerInvariant())"
 ) -join "`r`n"
 [IO.File]::WriteAllText([IO.Path]::Combine($runDir, "game.log"), $gameLog + "`r`n")
 [IO.File]::WriteAllText([IO.Path]::Combine($runDir, "game.out"), "out`r`n")
-[IO.File]::WriteAllLines([IO.Path]::Combine($runDir, "env.txt"), [string[]]@("VICTORY_GAME_DIR=$profilePath\Desktop\Game Files", "VICTORY_LOG=info"))
-$exePath = [IO.Path]::Combine($profilePath, "Desktop", "b [1]", "victory.exe")
+[IO.File]::WriteAllLines([IO.Path]::Combine($runDir, "env.txt"), [string[]]@("REBAR_GAME_DIR=$profilePath\Desktop\Game Files", "REBAR_LOG=info"))
+$exePath = [IO.Path]::Combine($profilePath, "Desktop", "b [1]", "rebar.exe")
 Write-JsonFile ([ordered]@{ run = "20261128-101500-play [x]"; exe = $exePath; exe_sha256 = "ab" * 32; notes = @("on $pcName as $userName") }) ([IO.Path]::Combine($runDir, "result.json"))
 [IO.File]::WriteAllText([IO.Path]::Combine($runDir, "mem.tsv"), "t`tworking_gb`r`n0`t1.00`r`n")
 [IO.File]::WriteAllText([IO.Path]::Combine($runDir, "evidence-errors.txt"), "3`tcopy failed`r`n")
@@ -125,7 +125,7 @@ $dest = [IO.Path]::Combine($root, "desk [d]")
 $preview = Get-LogBundlePreview -RunDir $runDir -Folders $folders -DestinationDir $dest
 $names = @($preview.Files | ForEach-Object { $_.Name })
 Assert-Equal @("game.log", "game.out", "env.txt", "result.json", "mem.tsv", "evidence-errors.txt", "crashes.log", "system.txt") $names "preview lists the logs, crashes.log and system.txt"
-Assert-Equal ([IO.Path]::Combine($dest, "sandbar-logs-20261128-101500-play [x].zip")) $preview.ZipPath "zip is named after the run"
+Assert-Equal ([IO.Path]::Combine($dest, "rebar-logs-20261128-101500-play [x].zip")) $preview.ZipPath "zip is named after the run"
 $out = @($preview.Excluded | ForEach-Object { "$($_.Name)=$($_.Reason)" })
 Assert-Equal @("capture\=capture or dump output", "shots\=1 screenshots, not ticked", "dump_targets-0001.dds=capture or dump output") $out "preview names what stays out and why"
 Assert-Throws { Get-LogBundlePreview -RunDir ([IO.Path]::Combine($runsDir, "gone")) -Folders $folders -DestinationDir $dest } "a missing run folder throws"
@@ -145,18 +145,18 @@ foreach ($name in $texts.Keys) {
     }
 }
 Assert-Equal 0 $leaks.Count "no profile path, user name or computer name is left in any file ($($leaks -join '; '))"
-Assert-True ($texts["game.log"].Contains("%USERPROFILE%\AppData\Local\victory") -and $texts["game.log"].Contains("%USERPROFILE%/Documents")) "game.log paths become %USERPROFILE%"
+Assert-True ($texts["game.log"].Contains("%USERPROFILE%\AppData\Local\rebar") -and $texts["game.log"].Contains("%USERPROFILE%/Documents")) "game.log paths become %USERPROFILE%"
 $gameCounts = @($result.Files | Where-Object { $_.Name -eq "game.log" })[0].Redacted
 Assert-Equal 3 $gameCounts.profile "game.log: three profile paths redacted"
 Assert-Equal 2 ($gameCounts.user + $gameCounts.pc) "game.log: the user and computer names redacted"
 $parsed = $texts["result.json"] | ConvertFrom-Json
-Assert-Equal "%USERPROFILE%\Desktop\b [1]\victory.exe" $parsed.exe "result.json stays valid JSON with the escaped path redacted"
+Assert-Equal "%USERPROFILE%\Desktop\b [1]\rebar.exe" $parsed.exe "result.json stays valid JSON with the escaped path redacted"
 Assert-True ($parsed.notes[0] -match '^on <(pc|user)>') "names inside JSON strings are redacted"
-Assert-True ($texts["env.txt"].Contains("VICTORY_GAME_DIR=%USERPROFILE%\Desktop\Game Files")) "env.txt is redacted"
+Assert-True ($texts["env.txt"].Contains("REBAR_GAME_DIR=%USERPROFILE%\Desktop\Game Files")) "env.txt is redacted"
 Assert-True ($texts["crashes.log"].Contains("%USERPROFILE%\AppData") -and $texts["crashes.log"].Contains("<pc>")) "crashes.log comes from the data folder, redacted"
 $sys = $texts["system.txt"]
 Assert-True ($sys -match '(?m)^Windows: .+build \d+' -and $sys -match '(?m)^CPU: .+threads' -and $sys -match '(?m)^RAM: [0-9.,]+ GB' -and $sys -match '(?m)^GPU: .+, driver ') "system.txt has Windows build, CPU, RAM and GPU with driver"
-Assert-True ($sys.Contains("Build SHA-256: " + ("ab" * 32)) -and $sys.Contains("Game check: Checked 3 files against 1.0: all OK") -and $sys.Contains("SandBar $(Get-SandBarVersion)")) "system.txt has the build hash, game check and launcher version"
+Assert-True ($sys.Contains("Build SHA-256: " + ("ab" * 32)) -and $sys.Contains("Game check: Checked 3 files against 1.0: all OK") -and $sys.Contains("Rebar $(Get-RebarVersion)")) "system.txt has the build hash, game check and launcher version"
 $manifest = $texts["MANIFEST.txt"]
 Assert-True ($manifest -match '(?m)^game\.log\s+[0-9,]+\s+3\s+\d+\s+\d+') "manifest lists game.log with its profile count"
 Assert-True ($manifest -match '(?m)^system\.txt\s+[0-9,]+' -and $manifest -match '(?m)^total redacted\s+\d+') "manifest lists system.txt and the totals"

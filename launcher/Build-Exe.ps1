@@ -1,4 +1,4 @@
-# Build-Exe.ps1: compiles SandBar-Launcher.exe and Install-SandBar.exe using Windows'
+# Build-Exe.ps1: compiles Rebar-Launcher.exe and Install-Rebar.exe using Windows'
 # built-in .NET Framework 4.x C# compiler (no external tools required, no console flash).
 [CmdletBinding()]
 param([string]$OutDir = "")
@@ -19,9 +19,9 @@ using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("SandBar Launcher")]
-[assembly: AssemblyDescription("Windows launcher for SandBar (victory.exe)")]
-[assembly: AssemblyProduct("SandBar Launcher")]
+[assembly: AssemblyTitle("Rebar Launcher")]
+[assembly: AssemblyDescription("Windows launcher for Rebar (rebar.exe)")]
+[assembly: AssemblyProduct("Rebar Launcher")]
 [assembly: AssemblyVersion("1.1.0.0")]
 [assembly: AssemblyFileVersion("1.1.0.0")]
 
@@ -54,12 +54,12 @@ static class Program
     static int Main(string[] args)
     {
         string dir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
-        string script = Path.Combine(dir, "SandBar.ps1");
+        string script = Path.Combine(dir, "Rebar.ps1");
         if (!File.Exists(script))
         {
             MessageBox.Show(
-                "SandBar.ps1 was not found next to SandBar-Launcher.exe.\n\nKeep SandBar-Launcher.exe inside the extracted SandBar launcher folder.",
-                "SandBar Launcher",
+                "Rebar.ps1 was not found next to Rebar-Launcher.exe.\n\nKeep Rebar-Launcher.exe inside the extracted Rebar launcher folder.",
+                "Rebar Launcher",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
             return 1;
@@ -103,8 +103,8 @@ static class Program
         catch (Exception ex)
         {
             MessageBox.Show(
-                "Could not start SandBar Launcher:\n\n" + ex.Message,
-                "SandBar Launcher",
+                "Could not start Rebar Launcher:\n\n" + ex.Message,
+                "Rebar Launcher",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
             return 1;
@@ -121,9 +121,9 @@ using System.Reflection;
 using System.Text;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("Install SandBar Launcher")]
-[assembly: AssemblyDescription("Creates Start Menu and Desktop shortcuts for SandBar Launcher")]
-[assembly: AssemblyProduct("SandBar Launcher")]
+[assembly: AssemblyTitle("Install Rebar Launcher")]
+[assembly: AssemblyDescription("Creates Start Menu and Desktop shortcuts for Rebar Launcher")]
+[assembly: AssemblyProduct("Rebar Launcher")]
 [assembly: AssemblyVersion("1.1.0.0")]
 [assembly: AssemblyFileVersion("1.1.0.0")]
 
@@ -149,12 +149,12 @@ static class Program
     static int Main()
     {
         string dir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
-        string script = Path.Combine(dir, "Install-SandBar.ps1");
+        string script = Path.Combine(dir, "Install-Rebar.ps1");
         if (!File.Exists(script))
         {
             MessageBox.Show(
-                "Install-SandBar.ps1 was not found next to Install-SandBar.exe.\n\nKeep Install-SandBar.exe inside the extracted SandBar launcher folder.",
-                "Install SandBar Launcher",
+                "Install-Rebar.ps1 was not found next to Install-Rebar.exe.\n\nKeep Install-Rebar.exe inside the extracted Rebar launcher folder.",
+                "Install Rebar Launcher",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
             return 1;
@@ -186,15 +186,15 @@ static class Program
                 if (p.ExitCode != 0)
                 {
                     MessageBox.Show(
-                        "Could not create SandBar Launcher shortcuts:\n\n" + (stderr.Length > 0 ? stderr : stdout),
-                        "Install SandBar Launcher",
+                        "Could not create Rebar Launcher shortcuts:\n\n" + (stderr.Length > 0 ? stderr : stdout),
+                        "Install Rebar Launcher",
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Error);
                     return p.ExitCode;
                 }
                 MessageBox.Show(
-                    "SandBar Launcher shortcuts have been added to:\n\n- Windows Start Menu\n- Desktop\n\nYou can now open SandBar Launcher from the Start Menu or Desktop.\nRe-run Install-SandBar.exe if you move this folder.",
-                    "SandBar Launcher Installed",
+                    "Rebar Launcher shortcuts have been added to:\n\n- Windows Start Menu\n- Desktop\n\nYou can now open Rebar Launcher from the Start Menu or Desktop.\nRe-run Install-Rebar.exe if you move this folder.",
+                    "Rebar Launcher Installed",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
                 return 0;
@@ -203,8 +203,8 @@ static class Program
         catch (Exception ex)
         {
             MessageBox.Show(
-                "Could not run Install-SandBar.ps1:\n\n" + ex.Message,
-                "Install SandBar Launcher",
+                "Could not run Install-Rebar.ps1:\n\n" + ex.Message,
+                "Install Rebar Launcher",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
             return 1;
@@ -213,17 +213,17 @@ static class Program
 }
 '@
 
-$tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("sandbar-exe-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+$tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("rebar-exe-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 [void][IO.Directory]::CreateDirectory($tmpDir)
 try {
     $enc = New-Object System.Text.UTF8Encoding $false
-    $launcherSrc = Join-Path $tmpDir "SandBarLauncher.cs"
-    $installerSrc = Join-Path $tmpDir "InstallSandBar.cs"
+    $launcherSrc = Join-Path $tmpDir "RebarLauncher.cs"
+    $installerSrc = Join-Path $tmpDir "InstallRebar.cs"
     [IO.File]::WriteAllText($launcherSrc, $launcherCs, $enc)
     [IO.File]::WriteAllText($installerSrc, $installerCs, $enc)
 
-    $launcherExe = Join-Path $OutDir "SandBar-Launcher.exe"
-    $installerExe = Join-Path $OutDir "Install-SandBar.exe"
+    $launcherExe = Join-Path $OutDir "Rebar-Launcher.exe"
+    $installerExe = Join-Path $OutDir "Install-Rebar.exe"
 
     $out1 = & $csc /nologo /target:winexe /optimize+ /debug- /platform:anycpu /r:System.Windows.Forms.dll "/out:$launcherExe" $launcherSrc 2>&1
     if ($LASTEXITCODE -ne 0) { throw ("csc.exe (launcher) failed:`n" + ($out1 -join "`n")) }

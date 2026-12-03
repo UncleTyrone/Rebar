@@ -1,10 +1,10 @@
 # tests/Run.Tests.ps1: the run engine, with cmd.exe and ping standing in for the game. Never
-# starts victory.exe; temp folders only.
+# starts rebar.exe; temp folders only.
 
 Assert-Equal "0:00:05" (Format-Elapsed ([TimeSpan]::FromSeconds(5))) "elapsed under a minute"
 Assert-Equal "26:03:04" (Format-Elapsed (New-Object TimeSpan 1, 2, 3, 4)) "elapsed over a day"
-$sample = "2026-11-26T12:00:00Z $([char]27)[32m INFO$([char]27)[0m victory_gpu::host: 18.0 fps, 55.5 ms/frame (x)`n" +
-"2026-11-26T12:00:01Z $([char]27)[32m INFO$([char]27)[0m victory_gpu::host: 19.6 fps, 51.0 ms/frame (draws 3400)`n"
+$sample = "2026-11-26T12:00:00Z $([char]27)[32m INFO$([char]27)[0m rebar_gpu::host: 18.0 fps, 55.5 ms/frame (x)`n" +
+"2026-11-26T12:00:01Z $([char]27)[32m INFO$([char]27)[0m rebar_gpu::host: 19.6 fps, 51.0 ms/frame (draws 3400)`n"
 Assert-Equal "19.6 fps, 51.0 ms/frame" (Get-FpsFromLogText $sample) "fps from a log tail"
 Assert-Equal "" (Get-FpsFromLogText "nothing here") "no fps line gives empty"
 
@@ -24,22 +24,22 @@ function Wait-RunEnd($State, [int]$Seconds = 30) {
 
 $root = New-TempDir "run [r]"
 $folders = New-TestFolders $root
-$env:VICTORY_INHERITED = "x"
+$env:REBAR_INHERITED = "x"
 try {
-    $childEnv = Get-GameEnvironment (New-SandBarSettings) $folders
+    $childEnv = Get-GameEnvironment (New-RebarSettings) $folders
     $err = [IO.Path]::Combine($root, "err.txt"); $outPath = [IO.Path]::Combine($root, "out.txt")
-    $logged = Start-LoggedProcess $env:ComSpec "/u /c set VICTORY_ & echo to-stderr 1>&2" $childEnv $err $outPath
+    $logged = Start-LoggedProcess $env:ComSpec "/u /c set REBAR_ & echo to-stderr 1>&2" $childEnv $err $outPath
     Assert-True ($logged.Process.WaitForExit(15000)) "child process exits"
     Close-LoggedProcess $logged
     $logged.Process.Dispose()
     # cmd /u writes UTF-16, so a folder with letters outside ASCII reads back as written.
     $out = [IO.File]::ReadAllText($outPath, [Text.Encoding]::Unicode)
-    Assert-True ($out -cmatch ("(?m)^VICTORY_GAME_DIR=" + [regex]::Escape($folders.GameDir) + "\r?$") -and $out -cmatch "(?m)^VICTORY_LOG=") "child sees KEPT path and log env"
-    Assert-False ($out -match "VICTORY_INHERITED") "child does not inherit the launcher's VICTORY_* variables"
-    Assert-Equal $childEnv.Count @(($out -split "`n") | Where-Object { $_ -match "^VICTORY_" }).Count "child has exactly the launcher's switch set"
+    Assert-True ($out -cmatch ("(?m)^REBAR_GAME_DIR=" + [regex]::Escape($folders.GameDir) + "\r?$") -and $out -cmatch "(?m)^REBAR_LOG=") "child sees KEPT path and log env"
+    Assert-False ($out -match "REBAR_INHERITED") "child does not inherit the launcher's REBAR_* variables"
+    Assert-Equal $childEnv.Count @(($out -split "`n") | Where-Object { $_ -match "^REBAR_" }).Count "child has exactly the launcher's switch set"
     Assert-True ([IO.File]::ReadAllText($err, [Text.Encoding]::Unicode) -match "to-stderr") "stderr captured to its file"
-    Assert-True ($null -eq [Environment]::GetEnvironmentVariable("VICTORY_LOG", "Process")) "launcher's own environment untouched"
-} finally { Remove-Item Env:\VICTORY_INHERITED }
+    Assert-True ($null -eq [Environment]::GetEnvironmentVariable("REBAR_LOG", "Process")) "launcher's own environment untouched"
+} finally { Remove-Item Env:\REBAR_INHERITED }
 
 # ---------------------------------------------------------------- launch checks come first
 
@@ -49,15 +49,15 @@ $cf = New-TestFolders $checkRoot
 [void][IO.Directory]::CreateDirectory($cf.GameDir)
 [IO.File]::WriteAllText([IO.Path]::Combine($cf.GameDir, "MicrosoftGame.config"), "<Game><TitleId>1234ABCD</TitleId></Game>")
 [IO.File]::WriteAllText([IO.Path]::Combine($cf.GameDir, "game_scarlett_master.exe"), "not a game")
-$paths = Get-SandBarPaths $cf
+$paths = Get-RebarPaths $cf
 [void][IO.Directory]::CreateDirectory([IO.Path]::Combine($paths.ConvertedSaveDir, "SARC_A"))
 $target = Get-ConvertedSaveTarget $cf.DataDir "1234ABCD"
 [void][IO.Directory]::CreateDirectory([IO.Path]::Combine($target, "SARC_A"))
 [IO.File]::WriteAllText([IO.Path]::Combine($target, "SARC_A\data.bin"), "played")
-$fakeExe = [IO.Path]::Combine($checkRoot, "builds\b [1]\victory.exe")
+$fakeExe = [IO.Path]::Combine($checkRoot, "builds\b [1]\rebar.exe")
 [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($fakeExe))
 [IO.File]::WriteAllText($fakeExe, "not a build")
-$cs = New-SandBarSettings
+$cs = New-RebarSettings
 $cs.Exe = $fakeExe; $cs.SaveChoice = "reset"; $cs.KeepLogs = $true
 $prLock = [IO.Path]::Combine($checkRoot, "prtest\lock")   # a stand-in for the PR tester's lock
 $cs.LockFiles = [string[]]@($prLock)
@@ -70,7 +70,7 @@ Assert-Equal "played" ([IO.File]::ReadAllText([IO.Path]::Combine($target, "SARC_
 Assert-False ([IO.Directory]::Exists($paths.SaveAsideDir)) "a refused launch moves nothing aside"
 Assert-False ([IO.Directory]::Exists($paths.RunsDir)) "a refused launch makes no run folder"
 Assert-False ([IO.Directory]::Exists($paths.BackupsDir)) "a refused launch makes no save backup"
-Assert-False ([IO.File]::Exists($paths.OwnLock)) "a refused launch takes no sandbar.lock"
+Assert-False ([IO.File]::Exists($paths.OwnLock)) "a refused launch takes no rebar.lock"
 Assert-False (Test-DpiOverride $fakeExe) "a refused launch adds no DPI override"
 [void](Update-Run $refused); Stop-Run $refused; [void](Complete-Run $refused)
 Assert-False ([IO.Directory]::Exists($paths.RunsDir)) "update, stop and complete do nothing for a run that never started"
@@ -86,21 +86,21 @@ Assert-True (-not [IO.Directory]::Exists($paths.BackupsDir) -and -not [IO.Direct
 [IO.File]::Delete($prLock)
 $otherWindow = Start-Process -FilePath $env:ComSpec -ArgumentList "/c ping -n 60 127.0.0.1 >nul" -WindowStyle Hidden -PassThru
 try {
-    [IO.File]::WriteAllText($paths.OwnLock, (New-OwnLockLine "run" -ProcessId $otherWindow.Id))   # another SandBar window mid-run
-    Assert-True ((@((Get-LaunchCheck $cs $cf).Problems) -join " ") -match "sandbar\.lock is held by 'sandbar $($otherWindow.Id) run") "another window's live sandbar.lock refuses the launch"
+    [IO.File]::WriteAllText($paths.OwnLock, (New-OwnLockLine "run" -ProcessId $otherWindow.Id))   # another Rebar window mid-run
+    Assert-True ((@((Get-LaunchCheck $cs $cf).Problems) -join " ") -match "rebar\.lock is held by 'rebar $($otherWindow.Id) run") "another window's live rebar.lock refuses the launch"
 } finally {
     if (-not $otherWindow.HasExited) { $otherWindow.Kill() }
     $otherWindow.Dispose()
 }
 [IO.File]::WriteAllText($paths.OwnLock, (New-OwnLockLine "preload"))   # this window's own preload
 Assert-True ((@((Get-LaunchCheck $cs $cf).Problems) -join " ") -match "This window is already running a preload") "our own preload refuses the launch without calling it another job"
-[IO.File]::WriteAllText($paths.OwnLock, "sandbar $PID run 1999-01-01T00:00:00")
-Assert-False ((@((Get-LaunchCheck $cs $cf).Problems) -join " ") -match "PC is busy") "a stale sandbar.lock does not"
+[IO.File]::WriteAllText($paths.OwnLock, "rebar $PID run 1999-01-01T00:00:00")
+Assert-False ((@((Get-LaunchCheck $cs $cf).Problems) -join " ") -match "PC is busy") "a stale rebar.lock does not"
 [IO.File]::Delete($paths.OwnLock)
 
 # Past the checks (containment stood in; Dpi on, so no registry write). The start itself is stood in
 # too and fails, so nothing is started. The backup must come first and hold the played save, the
-# reset after it; a failed start lets sandbar.lock go.
+# reset after it; a failed start lets rebar.lock go.
 & {
     function Get-ContainmentState([string]$Exe) { [pscustomobject]@{ BlockIn = $true; BlockOut = $true; FirewallOn = $true; Contained = $true; Dpi = $true; Error = "" } }
     function Start-RunProcess { param($State, [string]$FilePath, [string]$Arguments, $Environment, [string]$RunDir) $script:startedWith = $RunDir; throw "stand-in start" }
@@ -115,7 +115,7 @@ Assert-False ((@((Get-LaunchCheck $cs $cf).Problems) -join " ") -match "PC is bu
     }
     Assert-True ([IO.Directory]::Exists($paths.SaveAsideDir)) "the reset ran after the backup"
     Assert-True ((@($ok.Notes) -join " ") -match "saves backed up to save-backups") "the notes say a backup was made"
-    Assert-False ([IO.File]::Exists($paths.OwnLock)) "a failed start lets sandbar.lock go"
+    Assert-False ([IO.File]::Exists($paths.OwnLock)) "a failed start lets rebar.lock go"
 
     # A failing backup stops the launch before the reset, and says how to go on without one.
     [IO.Directory]::Delete($paths.SaveAsideDir, $true)
@@ -127,7 +127,7 @@ Assert-False ((@((Get-LaunchCheck $cs $cf).Problems) -join " ") -match "PC is bu
     Assert-Equal 1 @(Get-SaveBackups $paths.BackupsDir).Count "no half-written backup is left"
     Assert-False ([IO.Directory]::Exists($paths.SaveAsideDir)) "the save reset did not run"
     Assert-Equal "played again" ([IO.File]::ReadAllText($savedFile)) "the saves are untouched"
-    Assert-False ([IO.File]::Exists($paths.OwnLock)) "and sandbar.lock is let go"
+    Assert-False ([IO.File]::Exists($paths.OwnLock)) "and rebar.lock is let go"
 
     # Save run logs off: the start is given no run folder, and the backup's manifest names none.
     $cs.KeepLogs = $false
@@ -141,21 +141,21 @@ Assert-False ((@((Get-LaunchCheck $cs $cf).Problems) -join " ") -match "PC is bu
     Assert-False ([IO.Directory]::Exists($paths.RunsDir)) "and no runs folder is made"
     $cs.KeepLogs = $true
 
-    # victory.exe: Start-Run passes play "<GameExe>" and VICTORY_* KEPT env only.
-    $vbExe = [IO.Path]::Combine($checkRoot, "builds\vb-1\victory.exe")
+    # rebar.exe: Start-Run passes play "<GameExe>" and REBAR_* KEPT env only.
+    $vbExe = [IO.Path]::Combine($checkRoot, "builds\vb-1\rebar.exe")
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($vbExe))
     [IO.File]::WriteAllText($vbExe, "not a build")
-    $vbSettings = New-SandBarSettings
+    $vbSettings = New-RebarSettings
     $vbSettings.Exe = $vbExe; $vbSettings.SaveChoice = "keep"; $vbSettings.KeepLogs = $false; $vbSettings.BackupOn = $false
     $vbSettings.LockFiles = [string[]]@($prLock)
     $script:vbArgs = ""; $script:vbEnv = $null; $script:vbFile = ""
     function Start-RunProcess { param($State, [string]$FilePath, [string]$Arguments, $Environment, [string]$RunDir) $script:vbFile = $FilePath; $script:vbArgs = $Arguments; $script:vbEnv = $Environment; throw "stand-in vb start" }
     $vbRes = Start-Run $vbSettings $cf
-    Assert-True (-not $vbRes.Started -and $vbRes.Problems[0] -like "Could not start: stand-in vb start*") "Start-Run reaches start for victory.exe"
-    Assert-equal $vbExe $script:vbFile "Start-Run launches victory.exe"
+    Assert-True (-not $vbRes.Started -and $vbRes.Problems[0] -like "Could not start: stand-in vb start*") "Start-Run reaches start for rebar.exe"
+    Assert-equal $vbExe $script:vbFile "Start-Run launches rebar.exe"
     $gameExe = [IO.Path]::Combine($cf.GameDir, (Get-GameExeName))
-    Assert-True ($script:vbArgs.StartsWith('play "' + $gameExe + '"') -and $script:vbArgs -match 'VICTORY_BVH_BUILDER=1') "victory.exe receives play <GameExe> plus --set overrides"
-    Assert-True ($null -ne $script:vbEnv -and $script:vbEnv["VICTORY_GAME_DIR"] -eq $cf.GameDir -and $script:vbEnv["VICTORY_CACHE_DIR"] -eq $cf.CacheDir -and $script:vbEnv["VICTORY_DATA_DIR"] -eq $cf.DataDir -and -not $script:vbEnv.Contains("VICTORY_BVH_BUILDER")) "victory.exe receives VICTORY_* KEPT env only"
+    Assert-True ($script:vbArgs.StartsWith('play "' + $gameExe + '"') -and $script:vbArgs -match 'REBAR_BVH_BUILDER=1') "rebar.exe receives play <GameExe> plus --set overrides"
+    Assert-True ($null -ne $script:vbEnv -and $script:vbEnv["REBAR_GAME_DIR"] -eq $cf.GameDir -and $script:vbEnv["REBAR_CACHE_DIR"] -eq $cf.CacheDir -and $script:vbEnv["REBAR_DATA_DIR"] -eq $cf.DataDir -and -not $script:vbEnv.Contains("REBAR_BVH_BUILDER")) "rebar.exe receives REBAR_* KEPT env only"
 }
 
 
@@ -169,20 +169,20 @@ Assert-True (($noSave -join " ") -match "No converted save") "a reset without a 
 
 # ---------------------------------------------------------------- a relaunch is followed
 
-# cmd starts ping as its child on the same pipes and exits at once, like victory.exe on
+# cmd starts ping as its child on the same pipes and exits at once, like rebar.exe on
 # XLaunchNewGame. Update-Run must follow ping and complete the run after it.
 $runRoot = New-TempDir "runs [x]"
 $runLock = [IO.Path]::Combine($runRoot, "prtest\lock")   # never the real PR tester's lock
-$rs = New-SandBarSettings
+$rs = New-RebarSettings
 $rs.GuardOn = $false; $rs.KeepLogs = $true; $rs.Evidence = $true; $rs.ShotEvery = 600; $rs.LockFiles = [string[]]@($runLock)
 $state = New-RunState $rs (New-TestFolders $runRoot)
-Start-RunProcess -State $state -FilePath $env:ComSpec -Arguments "/c start `"`" /b ping -n 4 127.0.0.1" -Environment ([ordered]@{ VICTORY_TEST = "1" })
+Start-RunProcess -State $state -FilePath $env:ComSpec -Arguments "/c start `"`" /b ping -n 4 127.0.0.1" -Environment ([ordered]@{ REBAR_TEST = "1" })
 $state.ExeName = "ping.exe"
-$state.LockPath = (Get-SandBarPaths $state.Folders).OwnLock
+$state.LockPath = (Get-RebarPaths $state.Folders).OwnLock
 $state.LockLine = Enter-OwnLock $state.LockPath "run"
 $state.Backup = "unchanged"
 Assert-True ($state.Started -and [IO.Directory]::Exists($state.Dir) -and $state.Dir.StartsWith([IO.Path]::Combine($runRoot, "runs"))) "the run folder is made under runs, brackets and all"
-Assert-Equal @("VICTORY_TEST=1") @([IO.File]::ReadAllLines([IO.Path]::Combine($state.Dir, "env.txt"))) "env.txt lists the environment"
+Assert-Equal @("REBAR_TEST=1") @([IO.File]::ReadAllLines([IO.Path]::Combine($state.Dir, "env.txt"))) "env.txt lists the environment"
 Wait-RunEnd $state
 Assert-True $state.Completed "the run completes once the relaunched process ends"
 Assert-Equal 1 $state.Relaunches "the run follows a relaunch"
@@ -190,11 +190,11 @@ $resultPath = [IO.Path]::Combine($state.Dir, "result.json")
 Assert-True ([IO.File]::Exists($resultPath)) "result.json is written"
 if ([IO.File]::Exists($resultPath)) {
     $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
-    Assert-True ($result.relaunches -eq 1 -and $result.stop -eq "exited" -and $result.preset_modified -eq $false -and $result.launcher_version -eq (Get-SandBarVersion)) "result.json: relaunches, stop, preset_modified, version"
+    Assert-True ($result.relaunches -eq 1 -and $result.stop -eq "exited" -and $result.preset_modified -eq $false -and $result.launcher_version -eq (Get-RebarVersion)) "result.json: relaunches, stop, preset_modified, version"
     Assert-Equal 0 @($result.errors).Count "a clean run has no errors ($(@($result.errors) -join ' | '))"
     Assert-Equal "unchanged" $result.backup "result.json records the backup"
 }
-Assert-False ([IO.File]::Exists((Get-SandBarPaths $state.Folders).OwnLock)) "Complete-Run lets sandbar.lock go"
+Assert-False ([IO.File]::Exists((Get-RebarPaths $state.Folders).OwnLock)) "Complete-Run lets rebar.lock go"
 Assert-True ([IO.File]::ReadAllText([IO.Path]::Combine($state.Dir, "game.out")) -match "127\.0\.0\.1") "the relaunched process's output reaches the log"
 Assert-True ([IO.File]::Exists([IO.Path]::Combine($state.Dir, "game.log"))) "run logs on: game.log is written"
 Assert-True (@([IO.File]::ReadAllLines([IO.Path]::Combine($state.Dir, "mem.tsv"))).Count -ge 3) "mem.tsv keeps logging across the relaunch"
@@ -203,9 +203,9 @@ Assert-True ($null -eq $state.Process) "the process is let go"
 
 # ---------------------------------------------------------------- stop ends the whole tree
 
-$ts = New-SandBarSettings
+$ts = New-RebarSettings
 $ts.GuardOn = $false; $ts.KeepLogs = $true; $ts.Evidence = $false; $ts.LockFiles = [string[]]@($runLock)
-$ts.Switches = @($ts.Switches) + (New-SwitchRow "VICTORY_EXTRA" "1")
+$ts.Switches = @($ts.Switches) + (New-SwitchRow "REBAR_EXTRA" "1")
 $tree = New-RunState $ts (New-TestFolders $runRoot)
 Start-RunProcess -State $tree -FilePath $env:ComSpec -Arguments "/c ping -n 60 127.0.0.1 >nul" -Environment ([ordered]@{})
 $parentId = $tree.Process.Id
@@ -227,7 +227,7 @@ Assert-NoThrow { Stop-Run $tree } "stop after the run ended does nothing"
 
 # ---------------------------------------------------------------- memory guard
 
-$gs = New-SandBarSettings
+$gs = New-RebarSettings
 $gs.KeepLogs = $true; $gs.Evidence = $false; $gs.LockFiles = [string[]]@($runLock); $gs.GuardOn = $true; $gs.GuardGB = 1000000   # always under: the guard fires on the first update
 $guard = New-RunState $gs (New-TestFolders $runRoot)
 Start-RunProcess -State $guard -FilePath $env:ComSpec -Arguments "/c ping -n 60 127.0.0.1 >nul" -Environment ([ordered]@{})
@@ -238,7 +238,7 @@ Assert-True ($guard.Completed -and $guard.StopReason -like "memory guard*") "the
 
 # ---------------------------------------------------------------- complete never throws
 
-$cr = New-SandBarSettings
+$cr = New-RebarSettings
 $cr.KeepLogs = $true; $cr.Evidence = $false; $cr.GuardOn = $false; $cr.LockFiles = [string[]]@($runLock)
 $broken = New-RunState $cr (New-TestFolders $runRoot)
 Start-RunProcess -State $broken -FilePath $env:ComSpec -Arguments "/c exit 3" -Environment ([ordered]@{})
@@ -262,13 +262,13 @@ Assert-True ($gone.Completed -and $gone.Errors.Count -ge 1 -and $null -eq $gone.
 # ---------------------------------------------------------------- run logs off: nothing on disk
 
 $offRoot = New-TempDir "off [o]"
-$os = New-SandBarSettings   # KeepLogs off, as by default
+$os = New-RebarSettings   # KeepLogs off, as by default
 $os.GuardOn = $false; $os.Evidence = $true; $os.ShotEvery = 1; $os.LockFiles = [string[]]@([IO.Path]::Combine($offRoot, "prtest\lock"))
 $off = New-RunState $os (New-TestFolders $offRoot)
 # About 300 KB on each of stdout and stderr, far more than a pipe buffer holds: if nothing read
 # the pipes, cmd would block on a full one and never exit.
 $pad = "0123456789abcdefghijklmnopqrstuvwxyz" * 2
-Start-RunProcess -State $off -FilePath $env:ComSpec -Arguments "/c for /L %i in (1,1,3000) do @(echo out %i $pad & echo err %i $pad 1>&2)" -Environment ([ordered]@{ VICTORY_TEST = "1" })
+Start-RunProcess -State $off -FilePath $env:ComSpec -Arguments "/c for /L %i in (1,1,3000) do @(echo out %i $pad & echo err %i $pad 1>&2)" -Environment ([ordered]@{ REBAR_TEST = "1" })
 Assert-True ($off.Started -and $off.Dir -eq "" -and $off.Name -match '^\d{8}-\d{6}-play$') "run logs off: the run starts with a name and no folder"
 Assert-True ($null -eq $off.Evidence) "run logs off: no evidence thread, even with Record evidence on"
 Wait-RunEnd $off 60

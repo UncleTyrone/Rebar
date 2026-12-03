@@ -1,5 +1,5 @@
 <!--
-  ui/Theme.xaml: SandBar's colors, brushes, type and control styles. lib/Ui.ps1 puts this
+  ui/Theme.xaml: Rebar's colors, brushes, type and control styles. lib/Ui.ps1 puts this
   dictionary into every window's Root element before the XAML is parsed, so StaticResource works
   everywhere and the styles survive a headless render of the Root alone.
   The Dur* durations are set to zero by lib/Ui.ps1 when Windows "Show animations" is off
