@@ -769,6 +769,19 @@
     "preload.step.build": "Building pipelines",
     "preload.step.store": "Storing them for loading",
     "preload.step.translate": "Translating shaders",
-    "preload.title": "Preparing shaders"
+    "preload.title": "Preparing shaders",
+    "menu.look.applies_next_start": "APPLIES AT THE NEXT START",
+    "menu.look.applies_now": "APPLIES AT ONCE",
+    "menu.look.now": "NOW:",
+    "menu.look.pages": "PAGES: Q AND E, OR LEFT AND RIGHT",
+    "menu.tab.advanced": "ADVANCED",
+    "menu.tab.controls": "CONTROLS",
+    "menu.tab.display": "DISPLAY",
+    "menu.tab.framegen": "FRAME GEN",
+    "menu.tab.lighting": "LIGHTING",
+    "menu.tab.memory": "MEMORY",
+    "menu.tab.picture": "PICTURE",
+    "menu.tab.stats": "STATS",
+    "menu.tab.tools": "TOOLS"
   }
 }
