@@ -4,7 +4,7 @@
 
 **Rebar (Rebar) is an emulator for Xbox Series X|S games on Windows PCs.** It runs a
 game's own code natively and emulates the console's system and graphics, from files **you**
-supply. It continues the [Rebar](https://github.com/Marvisak/Rebar) line (DLSS, frame
+supply. It continues the [Rebar](https://github.com/UncleTyrone/Rebar) line (DLSS, frame
 generation, the F1 menu), and its own focus is the **memory model**: the title's memory placed
 in the card's memory over resizable BAR ("ReBar"), instead of copied there every frame. It is
 in early development: one game runs so far, and compatibility with others varies.
