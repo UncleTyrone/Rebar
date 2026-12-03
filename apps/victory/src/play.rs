@@ -60,8 +60,9 @@ const FSR_FILES: [&str; 2] = [
 /// `PASSES_HOT` / `HELPER_PRIORITY`) ⊕ this fork's cardpool stack
 /// (`CARD_POOLS`, `HEAP_HOOKS`, `POOL_MIRROR*`, `POOL_COHERENT*`, …).
 /// Not imported from Darner (permanent GPU SKIP / fights cardpool):
-/// `PAGE_BUFFERS`, `HEAP_TWIN`, `TEX_PARK`, `CBV_ALIGN`, `ASK_JOIN_COST`,
+/// `PAGE_BUFFERS`, `HEAP_TWIN`, `CBV_ALIGN`, `ASK_JOIN_COST`,
 /// `DLSS_WINDOW_HOLD`, Darner `LEAVE_OUT` hashes, selective `EXACT64`.
+/// `TEX_PARK=1` is cardpool-safe glue (gates block growth; no PARKED heaps).
 const SETTINGS: &[(&str, &str)] = &[
     // Submission and copy machinery
     ("VICTORY_THIN", "1"),
@@ -104,29 +105,45 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VICTORY_TEXTURE_POOL", "1"),
     ("VICTORY_RIPE_BLOCKS", "0"),
     ("VICTORY_TEXTURE_NO_WAIT", "1"),
-    ("VICTORY_TEXTURE_CATCHUP", "1"),
-    ("VICTORY_TEXTURE_STAGE_MS", "24"),
-    // Off again (2026-11-28) while foliage flickers in play: was "auto".
+    // Catch-up off: on (Darner 1/24) made SandBar hitch hard under cardpool pressure
+    // (log 2026-12-03: multi-second frames). Prefer stable frame time; mips catch via
+    // KEEP_SHOWN / PRELUDE / ahead buffers instead.
+    ("VICTORY_TEXTURE_CATCHUP", "0"),
+    ("VICTORY_TEXTURE_STAGE_MS", "32"),
+    // Pre-made card buffers / residency waits: Darner's play recipe (AHEAD_CARD_PCT=95,
+    // BUFFERS_KEPT=2048, WAIT_RESIDENT=textures). Without these, world entry stalls on
+    // first-touch allocations while the texture pool is already full.
+    ("VICTORY_AHEAD_CARD_PCT", "95"),
+    ("VICTORY_AHEAD_NORMAL", "1"),
+    ("VICTORY_BUFFERS_KEPT", "2048"),
+    ("VICTORY_WAIT_RESIDENT", "textures"),
+    // Do not set CHARACTER_WAIT: skinned draws then use the 10 s screen budget and
+    // world/cutscene frames climbed to 500–1200 ms (log 2026-12-03 070624).
+    // Cardpool-safe park: gate new texture blocks to live DXGI budget target;
+    // compact placements; trim empty blocks; eviction counts as the queue does.
+    ("VICTORY_TEX_PARK", "1"),
+    ("VICTORY_TEX_COMPACT", "1"),
+    ("VICTORY_POOL_TRIM", "1"),
+    ("VICTORY_SLOT_EVICT_KEPT", "1"),
+    // Darner foliage recipe (play.rs): LEVELS_ON_DEMAND=0, PRELUDE/SHOW_NEW_LATER on,
+    // POOL_SMALL=0. Tree flicker itself is the wave64 fold-before-wave-wide path in
+    // victory-shader (v2026.11.29.03 / CS_Tree_BatchCull) — do not set WAVE_FOLDED=0.
+    // NO_NEUTRAL stays unset: Darner tried mode 2 for leaf-alpha blink then left it off
+    // (device loss); mode 1 was our 2 fps spiral, not their fix.
     ("VICTORY_LEVELS_ON_DEMAND", "0"),
-    // Off while foliage flickers in the combined build (#1006 with wave 1, 2026-11-28).
     ("VICTORY_PRELUDE_UPLOADS", "1"),
     ("VICTORY_SHOW_NEW_LATER", "1"),
-    // Small textures at 4 KiB in the pool. One switch, RTX 2060, Series S:
-    // about 10 fps to 13, about 800 MB less on the card (2026-11-28).
-    // The device losses that kept this off are where the switch is read.
-    // Off on 2026-11-28 for trees flashing in and out, which came from the translator changes
-    // reverted in the same second (a1fe8350) and fixed the next morning (1b4b6cd4). On again
-    // (2026-12-02): spin bench, RTX 3080, Series S: 21.3 fps mean either way, 7.54 against
-    // 8.65 GB of video memory, 20.2 against 21.8 GB private.
-    ("VICTORY_POOL_SMALL", "1"),
+    ("VICTORY_POOL_SMALL", "0"),
     ("VICTORY_TABLED_REREAD", "1"),
     ("VICTORY_QUEUE_HOST_TEXTURES", "0"),
-    // Descriptor heaps' records
-    ("VICTORY_HEAP_SYNC_FIRST", "1"),
+    // Heap sync: Darner play has FIRST=1 / AT_SUBMIT=1. Under SandBar cardpool those
+    // waits stuck ~250 ms/frame on SyncedHeaps drop (card idle, ~2 fps) — keep off.
+    ("VICTORY_HEAP_SYNC", "0"),
+    ("VICTORY_HEAP_SYNC_FIRST", "0"),
     ("VICTORY_SYNC_IN_PLACE", "1"),
     ("VICTORY_SPANS_QUICK", "1"),
     ("VICTORY_SYNC_FINE", "1"),
-    ("VICTORY_HEAP_SYNC_AT_SUBMIT", "1"),
+    ("VICTORY_HEAP_SYNC_AT_SUBMIT", "0"),
     // Light without the title's ray tracing
     ("VICTORY_AMBIENT", "0.8"),
     ("VICTORY_AMBIENT_AIR", "1"),
@@ -154,6 +171,19 @@ const SETTINGS: &[(&str, &str)] = &[
     // Quality, frames captured). ULTRA PERFORMANCE still leaves out the haze.
     // Pipelines the title makes are written down, for `victory warm`
     ("VICTORY_PIPELINE_BOOK", "1"),
+    // Darner world recipe: workers not at THREAD_PRIORITY_LOWEST, and the slow
+    // list not capped to 1/4 of them. With the defaults, world entry saturates
+    // cores and recording threads wait 3–10 s for compute PSOs (SandBar log:
+    // waited_ms up to 10342; Darner: zero such stalls).
+    ("VICTORY_PIPELINE_LOWEST", "0"),
+    ("VICTORY_PIPELINE_SLOW", "0"),
+    ("VICTORY_PIPELINE_WORKERS", "12"),
+    // Timed compute waits (wait_compute); 500 was dropping tree/building cull CS
+    // every frame in world (log 2026-12-03: same two keys dropped for minutes).
+    // 3000 matches the code default — still hard-capped per wait, not unbounded make().
+    ("VICTORY_PIPELINE_COMPUTE_WAIT_MS", "3000"),
+    // Drop huge HW-RT resolve CS until made (2–5 s driver compiles); 40000 bytes.
+    ("VICTORY_RT_BIG_ASIDE", "40000"),
     // Memory stack (skornuta): texture slots left unused are given back, old command allocators
     // are taken anew, small buffers share card memory (off since .8; on again 2026-11-28)
     ("VICTORY_SLOT_EVICT", "1"),
@@ -394,7 +424,9 @@ pub(crate) struct Play {
     #[arg(long, default_value = "auto", value_parser = FG_TYPES)]
     fg_type: String,
     /// Frames a second at most (30: the title's own rate; 1000: no cap).
-    #[arg(long, default_value_t = 1000, value_parser = clap::value_parser!(u32).range(1..=1000))]
+    /// Default 60 matches Darner's paced world runs; uncapped (1000) made early
+    /// presents and FG pacing feel broken before the hitch even started.
+    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=1000))]
     fps: u32,
     /// Add or override a switch, as often as needed: `--set VICTORY_X=1`.
     #[arg(long = "set", value_name = "NAME=VALUE")]
@@ -1210,7 +1242,8 @@ fn settings(
             // budget; ready but off, a little less is held back.
             set(
                 "VICTORY_TEXTURE_ROOM_PERCENT",
-                if framegen { "80" } else { "86" },
+                // Darner held ~74% with FG on; 80 left too little headroom on 5080 world entry.
+                if framegen { "74" } else { "86" },
             );
             set("VICTORY_FRAMEGEN_ROOM_RESERVE", "1");
         }
@@ -1234,7 +1267,7 @@ fn settings(
         if !s.contains_key("VICTORY_TEXTURE_ROOM_PERCENT") {
             s.insert(
                 "VICTORY_TEXTURE_ROOM_PERCENT".to_owned(),
-                if framegen { "80" } else { "86" }.to_owned(),
+                if framegen { "74" } else { "86" }.to_owned(),
             );
             s.insert("VICTORY_FRAMEGEN_ROOM_RESERVE".to_owned(), "1".to_owned());
         }
@@ -1254,7 +1287,15 @@ fn settings(
             s.insert(k.clone(), v.clone());
         }
     }
-    // One row for both kinds of ray tracing; `--set` below still sets either.
+    for (k, v) in o.more.iter().filter_map(|m| m.split_once('=')) {
+        if k.trim() == "VICTORY_TEXTURE_ROOM_PERCENT" {
+            s.remove("VICTORY_FRAMEGEN_ROOM_RESERVE");
+        }
+        s.insert(k.trim().to_owned(), v.trim().to_owned());
+    }
+    // F1 RAY TRACING wins over the launcher checkbox / `--set VICTORY_BVH_BUILDER`
+    // (Reset to the default preset was forcing software RT even when the file
+    // said off, and that stack with DLSS FG made world entry crawl).
     if let Some(rt) = saved(RT).filter(|r| ["off", "software", "hardware"].contains(r)) {
         s.remove("VICTORY_BVH_BUILDER");
         s.remove("VICTORY_HW_RT");
@@ -1263,12 +1304,6 @@ fn settings(
             "hardware" => drop(s.insert("VICTORY_HW_RT".to_owned(), "1".to_owned())),
             _ => {}
         }
-    }
-    for (k, v) in o.more.iter().filter_map(|m| m.split_once('=')) {
-        if k.trim() == "VICTORY_TEXTURE_ROOM_PERCENT" {
-            s.remove("VICTORY_FRAMEGEN_ROOM_RESERVE");
-        }
-        s.insert(k.trim().to_owned(), v.trim().to_owned());
     }
     if ultra {
         // Over the rows and `--set`: every pass that costs and can go, goes.
@@ -2880,7 +2915,7 @@ mod tests {
             framegen_ready: false,
             no_framegen_ready: false,
             fg_type: "auto".to_owned(),
-            fps: 1000,
+            fps: 60,
             more: Vec::new(),
             preload: false,
         }
@@ -3059,14 +3094,14 @@ mod tests {
         );
         assert_eq!(get("VICTORY_TEXTURE_ROOM_PERCENT"), Some("86"));
         assert_eq!(get("VICTORY_FRAMEGEN_ROOM_RESERVE"), Some("1"));
-        assert_eq!(get("VICTORY_FRAME_INTERVAL_US"), Some("1000"));
+        assert_eq!(get("VICTORY_FRAME_INTERVAL_US"), Some("16667"));
         assert_eq!(
             (get("VICTORY_MENU_DLSS"), get("VICTORY_MENU_FRAMEGEN")),
             (Some("quality"), Some("0"))
         );
         assert_eq!(
             (get("VICTORY_MENU_CONSOLE"), get("VICTORY_MENU_FPS")),
-            (Some("series-x"), Some("1000"))
+            (Some("series-x"), Some("60"))
         );
     }
 
@@ -3353,7 +3388,7 @@ VICTORY_MENU_ULTRA=1
             (get("VICTORY_DLSS_MODE"), get("VICTORY_FRAMEGEN_X")),
             (Some("performance"), Some("6"))
         );
-        assert_eq!(get("VICTORY_TEXTURE_ROOM_PERCENT"), Some("80"));
+        assert_eq!(get("VICTORY_TEXTURE_ROOM_PERCENT"), Some("74"));
         assert_eq!(get("VICTORY_FRAME_INTERVAL_US"), Some("16667"));
         // a switch with a value is set, an empty one unset; the menu's own choices are not switches
         assert_eq!(

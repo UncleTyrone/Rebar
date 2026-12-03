@@ -1,4 +1,4 @@
-# Starts your own copy of the title on VIctory-SandBar with the settings tested on an RTX 4070 SUPER (Series X profile,
+﻿# Starts your own copy of the title on VIctory-SandBar with the settings tested on an RTX 4070 SUPER (Series X profile,
 # 2560x1440 output, DLSS Quality when NVIDIA Streamline is set up).
 #
 #   .\scripts\play-nvidia.ps1 -Exe 'D:\MyDump\game_scarlett_master.exe'
@@ -143,9 +143,9 @@ $settings = @{
     # Small textures at 4 KiB. RTX 2060, Series S, one switch: about 10 fps to 13, about 800 MB less on the card (2026-11-28)
     VICTORY_PRELUDE_UPLOADS = '1'; VICTORY_SHOW_NEW_LATER = '1'; VICTORY_POOL_SMALL = '1'; VICTORY_TABLED_REREAD = '1'
     VICTORY_QUEUE_HOST_TEXTURES = '0'
-    # Descriptor heaps' records
-    VICTORY_HEAP_SYNC_FIRST = '1'; VICTORY_SYNC_IN_PLACE = '1'; VICTORY_SPANS_QUICK = '1'; VICTORY_SYNC_FINE = '1'
-    VICTORY_HEAP_SYNC_AT_SUBMIT = '1'
+    # Descriptor heaps' records — HEAP_SYNC=0 kills the per-submit wait (~250 ms/frame).
+    VICTORY_HEAP_SYNC = '0'; VICTORY_HEAP_SYNC_FIRST = '0'; VICTORY_SYNC_IN_PLACE = '1'
+    VICTORY_SPANS_QUICK = '1'; VICTORY_SYNC_FINE = '1'; VICTORY_HEAP_SYNC_AT_SUBMIT = '0'
     # A frame's texture passes within 8 ms together; helpers woken at each submission's start (foxhound 0.2.0-pre.4,
     # from its PR #13); the layer's threads a frame waits for above normal priority (foxhound 0.2.0-pre.3). As `victory play`.
     VICTORY_TEXSPK_PASS_MS = '8'; VICTORY_PASSES_HOT = '1'; VICTORY_HELPER_PRIORITY = '1'
@@ -441,3 +441,4 @@ try {
 finally { Pop-Location; $writer.Dispose(); Close-PreloadWindow $preloadWindow }
 # What `victory run` returned: a title that failed is a failed start for whoever called this script.
 exit $LASTEXITCODE
+

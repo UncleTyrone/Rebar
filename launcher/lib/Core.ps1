@@ -195,8 +195,9 @@ function Get-PlayDefaults {
     # Same set as apps/victory/src/play.rs `SETTINGS`: upstream SandBar play defaults
     # + foxhound (TEXSPK_PASS_MS / PASSES_HOT / HELPER_PRIORITY / KEEP_SHOWN /
     # TITLE_PRIORITY_MAX) + this fork's cardpool stack. Not Darner's permanent GPU
-    # SKIP paths (PAGE_BUFFERS, HEAP_TWIN, TEX_PARK, CBV_ALIGN, ASK_JOIN_COST,
+    # SKIP paths (PAGE_BUFFERS, HEAP_TWIN, CBV_ALIGN, ASK_JOIN_COST,
     # DLSS_WINDOW_HOLD, LEAVE_OUT hashes, selective EXACT64).
+    # TEX_PARK=1 is cardpool-safe (block gating only; no PARKED heaps).
     # VICTORY_POOL_MIRROR stays at the Series S size here; `victory play` raises it
     # to 2199 on Series X unless overridden with --set.
     [ordered]@{
@@ -208,13 +209,24 @@ function Get-PlayDefaults {
         VICTORY_TITLE_PRIORITY_MAX = "0"
         VICTORY_WC_NO_BACK = "1"; VICTORY_WC_NO_BACK_MIN_KB = "1024"; VICTORY_SOFT_VIEWS = "copies"
         VICTORY_TEXTURE_POOL = "1"; VICTORY_RIPE_BLOCKS = "0"; VICTORY_TEXTURE_NO_WAIT = "1"
-        VICTORY_TEXTURE_CATCHUP = "1"; VICTORY_TEXTURE_STAGE_MS = "24"; VICTORY_LEVELS_ON_DEMAND = "0"
-        VICTORY_PRELUDE_UPLOADS = "1"; VICTORY_SHOW_NEW_LATER = "1"; VICTORY_POOL_SMALL = "1"
+        # Darner foliage recipe: POOL_SMALL=0, LEVELS_ON_DEMAND=0, SAMPLED_EVICT=0,
+        # NO_NEUTRAL unset (not their tree fix). Fold-before-wave-wide is in victory-shader.
+        VICTORY_TEXTURE_CATCHUP = "0"; VICTORY_TEXTURE_STAGE_MS = "32"
+        VICTORY_AHEAD_CARD_PCT = "95"; VICTORY_AHEAD_NORMAL = "1"; VICTORY_BUFFERS_KEPT = "2048"
+        VICTORY_WAIT_RESIDENT = "textures"; VICTORY_LEVELS_ON_DEMAND = "0"
+        VICTORY_TEX_PARK = "1"; VICTORY_TEX_COMPACT = "1"; VICTORY_POOL_TRIM = "1"
+        VICTORY_SLOT_EVICT_KEPT = "1"
+        VICTORY_PRELUDE_UPLOADS = "1"; VICTORY_SHOW_NEW_LATER = "1"; VICTORY_POOL_SMALL = "0"
         VICTORY_TABLED_REREAD = "1"; VICTORY_QUEUE_HOST_TEXTURES = "0"
-        VICTORY_HEAP_SYNC_FIRST = "1"; VICTORY_SYNC_IN_PLACE = "1"; VICTORY_SPANS_QUICK = "1"
-        VICTORY_SYNC_FINE = "1"; VICTORY_HEAP_SYNC_AT_SUBMIT = "1"
+        # HEAP_SYNC off here (Darner FIRST/AT_SUBMIT=1); SandBar waits were ~250 ms/frame.
+        VICTORY_HEAP_SYNC = "0"; VICTORY_HEAP_SYNC_FIRST = "0"; VICTORY_SYNC_IN_PLACE = "1"
+        VICTORY_SPANS_QUICK = "1"; VICTORY_SYNC_FINE = "1"; VICTORY_HEAP_SYNC_AT_SUBMIT = "0"
         VICTORY_AMBIENT = "0.8"; VICTORY_AMBIENT_AIR = "1"; VICTORY_BVH_MISS = "1"; VICTORY_NAN_SCRUB = "1"
         VICTORY_EARLY_DEPTH = "1"; VICTORY_EXACT64 = "1"; VICTORY_PIPELINE_BOOK = "1"
+        # Darner: workers not LOWEST-starved; slow list not 1/4-throttled at world entry.
+        VICTORY_PIPELINE_LOWEST = "0"; VICTORY_PIPELINE_SLOW = "0"; VICTORY_PIPELINE_WORKERS = "12"
+        VICTORY_PIPELINE_COMPUTE_WAIT_MS = "3000"
+        VICTORY_RT_BIG_ASIDE = "40000"
         VICTORY_SLOT_EVICT = "1"; VICTORY_SAMPLED_MARKS = "0"; VICTORY_SAMPLED_EVICT = "0"
         VICTORY_ALLOCATOR_TRIM = "1"; VICTORY_BUDGET_PACK = "1"; VICTORY_CARD_ALL = "1"
         VICTORY_WAIT_SHARE = "1"; VICTORY_QUIET_WAITS = "1"; VICTORY_TEXTURE_SOFT_MB = "3000"
