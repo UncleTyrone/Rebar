@@ -1,6 +1,6 @@
 // Ported from Rebar-NVIDIA darner-gpu @ 8050243.
 // DARNER_* -> REBAR_*, darner_* -> rebar_* (case-sensitive).
-// Edits: cardpool glue — pool block_of/texture_blocks_sparse/texture_moved are Rebar stubs (no twin/pagebuf).
+// Edits: cardpool glue — pool implements block APIs; parked CUSTOM heaps (twin/pagebuf) are not ported.
 //! Mode 3 (`REBAR_TEX_RESIDENCY=3`, off; with `REBAR_SAMPLED_MARKS=1`):
 //! mode 2's ways of knowing use (sampling, a table's read, a list's ask),
 //! with a policy that keeps the card at its target. Downtown on an RTX 5070
@@ -427,7 +427,7 @@ pub(super) fn announce(s: &Settings) {
 /// evicted textures back after every readback of the marks.
 pub(super) fn start() {
     let looks = std::thread::Builder::new()
-        .name("darner-texres".into())
+        .name("rebar-texres".into())
         .spawn(|| {
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(TICK_MS));
@@ -437,7 +437,7 @@ pub(super) fn start() {
             }
         });
     let backs = std::thread::Builder::new()
-        .name("darner-texres-back".into())
+        .name("rebar-texres-back".into())
         .spawn(|| {
             loop {
                 {

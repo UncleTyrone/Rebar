@@ -411,7 +411,7 @@ fn the_local_shader_cache_lifts_its_ray_queries() {
     assert_eq!(invalid, 0, "every lifted program validates");
 }
 
-/// `cargo test -p darner-shader --features host rayquery_tests -- --ignored`
+/// `cargo test -p rebar-shader --features host rayquery_tests -- --ignored`
 /// with `REBAR_HWRT_SHADER` the path of a local copy of the title's compute
 /// program `f22a76fcb967ee59` (never in the repository). Its two interior
 /// tests (structure 232) commit the nearest back face and keep the nearest

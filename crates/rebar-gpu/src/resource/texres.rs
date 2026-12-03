@@ -1,6 +1,6 @@
 // Ported from Rebar-NVIDIA darner-gpu @ 8050243.
 // DARNER_* -> REBAR_*, darner_* -> rebar_* (case-sensitive).
-// Edits: cardpool glue — pool block_of/texture_blocks_sparse/texture_moved are Rebar stubs (no twin/pagebuf).
+// Edits: cardpool glue — pool implements block APIs; parked CUSTOM heaps (twin/pagebuf) are not ported.
 //! `REBAR_TEX_RESIDENCY=1` (off by default; it needs
 //! `REBAR_SAMPLED_MARKS=1` and does nothing without it): a residency
 //! manager for the host copies of title textures. Without it nothing ever
@@ -594,7 +594,7 @@ pub(crate) fn start() {
             return;
         }
         let spawned = std::thread::Builder::new()
-            .name("darner-texres".into())
+            .name("rebar-texres".into())
             .spawn(|| {
                 loop {
                     {
@@ -1396,7 +1396,7 @@ pub(super) fn choose_two(
 /// behind a look.
 fn start_two() {
     let looks = std::thread::Builder::new()
-        .name("darner-texres".into())
+        .name("rebar-texres".into())
         .spawn(|| {
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(TICK_MS));
@@ -1404,7 +1404,7 @@ fn start_two() {
             }
         });
     let backs = std::thread::Builder::new()
-        .name("darner-texres-back".into())
+        .name("rebar-texres-back".into())
         .spawn(|| {
             loop {
                 {

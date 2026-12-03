@@ -142,8 +142,8 @@ pub(super) fn take(
         // (As before: nothing to send, or no pass yet.)
         return if used_before == 0 { None } else { as_before(3) };
     }
-    // (A copy with nothing to send, `REBAR_PAGE_BUFFERS=3`'s windows with only tiles to map,
-    // does not count.)
+    // (A copy with nothing to send — Darner-only `REBAR_PAGE_BUFFERS` windows with
+    // only tiles to map would not count either; Rebar has no PAGE_BUFFERS reader.)
     if dirty
         .iter()
         .any(|(shadow, ranges)| shadow.mirrorless() && !ranges.is_empty())

@@ -687,9 +687,9 @@ fn budget(most: u64) -> u64 {
 ///   [`Own::changed_since`]) read the one memory as the take left it: cut,
 ///   that is the last piece alone, and the check would see less of the send
 ///   than it sees of a whole one;
-/// - with `REBAR_PAGE_BUFFERS`, whose tiles get (or change) their memory on
-///   the queue right before the send's own list (`Host::card_record`): a
-///   piece sent ahead of that would write tiles before their mapping;
+/// - with Darner-only `REBAR_PAGE_BUFFERS` (not built in Rebar; cardpool
+///   replaces it): tiles would get memory on the queue right before the send;
+///   a piece sent ahead would write tiles before their mapping;
 /// - while the relay's landings may take the queue's order, which the caller
 ///   holds while this waits for the card: `REBAR_RELAY_COPY=1` with no copy
 ///   queue, where fills made beside (`REBAR_TEAM_FAST=1`), which the card
