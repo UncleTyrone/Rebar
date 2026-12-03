@@ -22,7 +22,7 @@ that.
   `r8 = rsi = 0x10000`.
 - **What it is:** the Series S game stops when its scene is DLAA's 1920x1080
   (CONSOLE: SERIES S with DLSS at DLAA, or SERIES S PICTURE: 1920X1080 (DLAA)).
-- **What to do:** edit `%LOCALAPPDATA%\victory\victory-settings.txt`:
+- **What to do:** edit `%LOCALAPPDATA%\victory\sandbar-settings.txt`:
   - change `VICTORY_MENU_S_RES=1080` to `720`. On Series S that line sets the
     DLSS mode, so changing `VICTORY_MENU_DLSS` alone is not enough;
   - or change `VICTORY_MENU_CONSOLE=series-s` to `series-x`. Series X runs DLAA;

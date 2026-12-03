@@ -39,7 +39,7 @@ The title is started as `victory play <exe> --dlss .. --set ..`: the
 launcher's settings (ray tracing, the pipeline book, ...) with the options
 below on top. `play` clears every other VICTORY_* variable, so the run's own
 (keys file, capture folder) go through --set. The F1 menu's saved choices
-(%LOCALAPPDATA%\victory\victory-settings.txt) would override --dlss, the
+(%LOCALAPPDATA%\victory\sandbar-settings.txt) would override --dlss, the
 frame generation options and the resolution: the script stops when they
 differ from what it was asked for (-AllowMenuFile runs anyway); other saved
 switches are listed in the summary's notes. What `play` finally used (its log
@@ -828,7 +828,7 @@ $config = [ordered]@{
 
 # `play` reads the F1 menu's saved choices over its options (settings() in play.rs).
 $menuNotes = New-Object System.Collections.Generic.List[string]
-$menuFile = Join-Path $env:LOCALAPPDATA 'victory\victory-settings.txt'
+$menuFile = Join-Path $env:LOCALAPPDATA 'victory\sandbar-settings.txt'
 if (Test-Path -LiteralPath $menuFile) {
     $saved = @{}
     foreach ($l in Get-Content -LiteralPath $menuFile) {

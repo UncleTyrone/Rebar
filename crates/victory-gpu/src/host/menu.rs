@@ -15,7 +15,7 @@
 //! The settings are read once at start, so a change is saved at once (as well as by the save
 //! lines) to the file
 //! `VICTORY_MENU_FILE` names (`scripts\play-nvidia.ps1` sets it to
-//! `victory-settings.txt` in the repository's folder and applies it at every
+//! `sandbar-settings.txt` in the repository's folder and applies it at every
 //! start) and takes effect at the next start; "SAVE AND RESTART" starts the
 //! launcher again (`VICTORY_MENU_PLAY`, with `VICTORY_MENU_ARGS`) and ends
 //! this run. The `VICTORY_MENU_...` settings are the launcher's own choices
@@ -783,12 +783,12 @@ fn get(var: &str) -> String {
 
 /// Where the menu saves: the file `VICTORY_MENU_FILE` names (`victory play` sets it); else,
 /// however the game was started (a script, another launcher), the one `victory play` reads at
-/// every start, `victory-settings.txt` in `VICTORY_HOME` or `%LOCALAPPDATA%\victory`.
+/// every start, `sandbar-settings.txt` in `VICTORY_HOME` or `%LOCALAPPDATA%\victory`.
 fn settings_file() -> Option<std::path::PathBuf> {
     let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
     set("VICTORY_MENU_FILE")
-        .or_else(|| set("VICTORY_HOME").map(|home| home.join("victory-settings.txt")))
-        .or_else(|| set("LOCALAPPDATA").map(|base| base.join("victory").join("victory-settings.txt")))
+        .or_else(|| set("VICTORY_HOME").map(|home| home.join("sandbar-settings.txt")))
+        .or_else(|| set("LOCALAPPDATA").map(|base| base.join("victory").join("sandbar-settings.txt")))
 }
 
 /// The first start of a new victory.exe: the seconds it plays before it starts
@@ -2962,7 +2962,7 @@ mod tests {
         use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("victory-settings.txt");
+        let file = dir.path().join("sandbar-settings.txt");
         let original = b"VICTORY_EXTRA_SWITCH=keep\r\n";
         std::fs::write(&file, original).unwrap();
         // Allow ordinary writes. Deny deletion or replacement while this handle is open.
@@ -2990,7 +2990,7 @@ mod tests {
     #[test]
     fn failed_settings_read_keeps_the_previous_file() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("victory-settings.txt");
+        let file = dir.path().join("sandbar-settings.txt");
         let original = [0xff];
         std::fs::write(&file, original).unwrap();
 
@@ -3002,7 +3002,7 @@ mod tests {
     #[test]
     fn reset_settings_reports_errors_and_accepts_missing_file() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("victory-settings.txt");
+        let file = dir.path().join("sandbar-settings.txt");
         let mut menu = settings_test_menu();
 
         menu.reset_at(&file);
@@ -3039,7 +3039,7 @@ mod tests {
         let _env = SETTINGS_FILE_ENV.lock().unwrap_or_else(|e| e.into_inner());
         let _restore = Restore(["VICTORY_MENU_FILE", "VICTORY_SHADOW_LIFT"].map(|key| (key, std::env::var_os(key))).into());
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("victory-settings.txt");
+        let file = dir.path().join("sandbar-settings.txt");
         // SAFETY: the focused test runs serially; Windows serializes environment access.
         unsafe {
             std::env::set_var("VICTORY_MENU_FILE", &file);
@@ -3155,7 +3155,7 @@ mod tests {
         menu.started = menu.values.clone();
         let dlss = ITEMS.iter().position(|i| i.var == "VICTORY_MENU_DLSS").expect("in the menu");
         menu.change_and_save(dlss, 1);
-        let text = std::fs::read_to_string(home.join("victory-settings.txt")).expect("saved without a save line");
+        let text = std::fs::read_to_string(home.join("sandbar-settings.txt")).expect("saved without a save line");
         assert!(text.contains("VICTORY_MENU_DLSS=quality"), "{text}");
         assert_eq!(menu.note, "SAVED. APPLIES WHEN VICTORY.EXE STARTS THE GAME");
         // A later start may have no NVIDIA files. An unrelated F1 edit must merge with
@@ -3165,7 +3165,7 @@ mod tests {
         menu.values[fps] = "120".to_owned();
         menu.started = menu.values.clone();
         menu.change_and_save(fps, 1);
-        let text = std::fs::read_to_string(home.join("victory-settings.txt")).unwrap();
+        let text = std::fs::read_to_string(home.join("sandbar-settings.txt")).unwrap();
         assert!(text.lines().any(|line| line == "VICTORY_MENU_DLSS=quality"));
         assert!(text.lines().any(|line| line == "VICTORY_MENU_FPS=60"));
 
@@ -3176,7 +3176,7 @@ mod tests {
         menu.started = menu.values.clone();
         menu.change_and_save(ambient, 1);
         menu.change_and_save(ambient, -1);
-        let text = std::fs::read_to_string(home.join("victory-settings.txt")).unwrap();
+        let text = std::fs::read_to_string(home.join("sandbar-settings.txt")).unwrap();
         assert!(text.lines().any(|line| line == "VICTORY_AMBIENT=constant:0.25"), "{text}");
         // A launcher's choice back to NOT SET leaves no line of its own.
         let console = ITEMS.iter().position(|i| i.var == CONSOLE).expect("in the menu");
@@ -3185,7 +3185,7 @@ mod tests {
         menu.started = menu.values.clone();
         menu.change_and_save(console, 1);
         menu.change_and_save(console, -1);
-        let text = std::fs::read_to_string(home.join("victory-settings.txt")).unwrap();
+        let text = std::fs::read_to_string(home.join("sandbar-settings.txt")).unwrap();
         assert!(!text.contains(CONSOLE), "{text}");
 
         // Every note fits the box and can be drawn.
@@ -3681,7 +3681,7 @@ mod tests {
     fn with_temp_settings_file<F: FnOnce(&std::path::Path)>(f: F) {
         let _guard = test_env_lock();
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("victory-settings.txt");
+        let file = dir.path().join("sandbar-settings.txt");
         let prev_file = std::env::var_os("VICTORY_MENU_FILE");
         let prev_home = std::env::var_os("VICTORY_HOME");
         // SAFETY: serialized via `test_env_lock()`.
@@ -4291,7 +4291,7 @@ mod tests {
         }
         // The page turned to is not saved: every start opens on the first.
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("victory-settings.txt");
+        let file = dir.path().join("sandbar-settings.txt");
         turn_to(&mut menu, "tools");
         menu.write_settings(&file).unwrap();
         assert!(!std::fs::read_to_string(&file).unwrap().contains(PAGE));

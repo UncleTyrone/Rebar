@@ -361,7 +361,7 @@ bounded warm-up/timing measurements, see [the deterministic SR check](upscaler-v
   `RTXMFG-...` logs and settings beside `victory.exe`, and Backspace opens its
   menu. The start's notice says "UNLOCKED BY A MOD" and the log says it was
   loaded. If the game crashes or frame generation fails, turn it off in F1 (or
-  add `VICTORY_MFG_UNLOCKER=` to `%LOCALAPPDATA%\victory\victory-settings.txt`).
+  add `VICTORY_MFG_UNLOCKER=` to `%LOCALAPPDATA%\victory\sandbar-settings.txt`).
   FSR 3 frame generation (2x) is the fully supported way on those cards. A
   `winmm.dll` copy of the mod beside `victory.exe` still works too.
 

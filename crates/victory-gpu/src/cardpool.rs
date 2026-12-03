@@ -279,7 +279,7 @@ fn unsupported_text(gpu: &str) -> String {
          the BIOS, and a current graphics driver. Resizable BAR shown as on in the driver's control panel \
          is not enough on Windows 10.\n\n\
          The game keeps running without card pools (a little slower), and there is nothing to report. To \
-         stop this message, add the line VICTORY_CARD_POOLS=0 to %LOCALAPPDATA%\\victory\\victory-settings.txt."
+         stop this message, add the line VICTORY_CARD_POOLS=0 to %LOCALAPPDATA%\\victory\\sandbar-settings.txt."
     )
 }
 
@@ -1252,7 +1252,7 @@ mod report_tests {
         let text = unsupported_text("NVIDIA GeForce RTX 3060 Ti (8024 MB of its own memory)");
         assert!(text.contains("Graphics card: NVIDIA GeForce RTX 3060 Ti (8024 MB of its own memory)\n"));
         assert!(text.contains("Windows 11") && text.contains("Windows 10") && text.contains("resizable BAR"));
-        assert!(text.contains(r"VICTORY_CARD_POOLS=0 to %LOCALAPPDATA%\victory\victory-settings.txt"));
+        assert!(text.contains(r"VICTORY_CARD_POOLS=0 to %LOCALAPPDATA%\victory\sandbar-settings.txt"));
         assert!(text.contains("nothing to report"));
         assert!(!text.contains("report form") && !text.contains('?'));
         assert!(!text.contains("  "), "double spaces: {text:?}");

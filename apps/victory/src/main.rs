@@ -508,7 +508,7 @@ enum Command {
     GetMfg,
     /// Show the pads the game would read and, live, what each generic HID
     /// pad (a no-name USB pad and the like) sends: its button numbers, for
-    /// `VICTORY_PAD_BUTTONS` in `victory-settings.txt`, its sticks and hat,
+    /// `VICTORY_PAD_BUTTONS` in `sandbar-settings.txt`, its sticks and hat,
     /// and the console pad's buttons they make.
     #[cfg(windows)]
     Pads {
@@ -831,7 +831,7 @@ fn main() -> Result<()> {
             victory_hle::runtime::set_title_args(title_args);
             // MFG Unlocker named by the script launcher (`play-nvidia.ps1 -ForceMfg` sets
             // VICTORY_MFG_UNLOCKER_DLL), loaded as `play` loads it: before the device and Streamline.
-            // MFG Unlocker when the F1 menu (or victory-settings.txt) turned it on: `victory play`
+            // MFG Unlocker when the F1 menu (or sandbar-settings.txt) turned it on: `victory play`
             // names the DLL itself in `VICTORY_MFG_UNLOCKER_DLL`, while this path — what
             // scripts\play-nvidia.ps1 and the Steam program that runs it use — only ever set
             // `VICTORY_MFG_UNLOCKER=1`, so the mod was on in the settings and never loaded in the

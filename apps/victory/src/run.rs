@@ -263,7 +263,7 @@ fn changed_copy(exe: &Path) -> String {
 /// is what the Series X 2560x1440 picture (`1440`, `1080to1440`) needs, with DLSS on or off,
 /// so "DLSS off", as this said before, did not help (#1300).
 const WITHOUT_THE_1440P_PATCH: &str = "The 2560x1440 picture needs that file, with DLSS on or off. Without it, \
-     set SERIES X PICTURE to 3840X2160 (`VICTORY_MENU_RES=4k` in victory-settings.txt) or CONSOLE to SERIES S: \
+     set SERIES X PICTURE to 3840X2160 (`VICTORY_MENU_RES=4k` in sandbar-settings.txt) or CONSOLE to SERIES S: \
      those start with this file, though DLSS may then leave the game's own upscaling in place.";
 
 pub(crate) fn title_executable(given: &Path) -> Result<std::path::PathBuf> {

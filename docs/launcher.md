@@ -125,10 +125,10 @@ title reads). Steam starts `victory.exe` itself:
   `victory.exe`, the title), so Steam counts the game as running and keeps its
   overlay and Steam Input on it until the game window closes.
 - The F1 menu's saved settings stay where the script keeps them
-  (`victory-settings.txt` in this folder), because this runs the same script.
+  (`sandbar-settings.txt` in this folder), because this runs the same script.
 - **`victory.exe` in your dump's folder instead:** add *that* to Steam with no
   launch options — started with no arguments it plays the title beside it. Its switches are the built-in launcher's own, though,
-  and its F1 menu saves to `%LOCALAPPDATA%\victory\victory-settings.txt`.
+  and its F1 menu saves to `%LOCALAPPDATA%\victory\sandbar-settings.txt`.
 
 ## Requirements and the script launcher
 
@@ -184,7 +184,7 @@ shows; `victory.exe play` has it on). Its options:
 | `-Build diag` | the diagnostics build (slower; captures, timelines, recording time in the F3 panel) |
 | `-More @{VICTORY_X='1'}`, `-More VICTORY_X=1` | add or override any switch (the second form where a hashtable cannot be written: PLAY_FRAMEGEN.cmd) |
 
-The script reads F1 settings from `victory-settings.txt` in `VICTORY_HOME`
+The script reads F1 settings from `sandbar-settings.txt` in `VICTORY_HOME`
 when set, or in the repository folder by default. Rename that file to restore
 the script defaults. To switch to full screen, start the game and run
 `.\scripts\fullscreen.ps1` in another window. Alt+Enter toggles borderless

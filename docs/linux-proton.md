@@ -107,6 +107,21 @@ Missing controller values have an empty field and a reason in `errors`. A
 directory descriptor pins the original service instance through removal. UTC
 and monotonic timestamps support comparison with the journal on the same boot.
 
+## Reservations in the title's window under Wine
+
+Since #25 the title's reservations in its window are placed by our own walk
+of it and refused when the system refuses the address the walk found. Under
+Wine that refused the title's 3.9 GB placeholder (`kind=0x42000`) at every
+start, with 79 GB free in the window, and the title stopped two seconds later
+(Proton Experimental 11, NVIDIA 620.73.04, RTX 2000 Ada Laptop; bisected:
+`a4f4ee31` starts, `8de89234` does not). Wine's idea of what is free misses
+what Linux libraries map behind its back. So under Wine the walk is off by
+default and the system's search places them, as before #25.
+`VICTORY_XMEM_OWN_SEARCH=1` turns it on there, `=0` off everywhere.
+
+The switch is read by `main`'s first reservations, before `play` applies
+`--set` and the settings file, so only the process's environment reaches it.
+
 ## Shader compiler crash with proton-cachyos
 
 | Proton | vkd3d-proton | What happened |

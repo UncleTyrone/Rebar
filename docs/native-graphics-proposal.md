@@ -70,7 +70,7 @@ impl Choice for DlssFrameGeneration {
 }
 ```
 
-Register `ListSetting::of::<DlssFrameGeneration>()` in the native Graphics section. For this fork, load the typed field from F1's saved value and route the row's commit through a shared F1 setter in `victory-gpu`. The setter needs to save the numeric value to `victory-settings.txt` and update the value F1 displays. Both menus can then read the same choice.
+Register `ListSetting::of::<DlssFrameGeneration>()` in the native Graphics section. For this fork, load the typed field from F1's saved value and route the row's commit through a shared F1 setter in `victory-gpu`. The setter needs to save the numeric value to `sandbar-settings.txt` and update the value F1 displays. Both menus can then read the same choice.
 
 ```rust
 use std::io;

@@ -57,7 +57,7 @@ In F1, **CONTROLS** selects Auto, Keyboard, Gamepad, or DualSense (Native). Save
   too; if one moves the camera by itself, turn generic pads off (below). If
   yours comes out wrong, run `victory.exe pads` in a command prompt and
   press each button: it shows the number each one sends. Then add a line
-  `VICTORY_PAD_BUTTONS=` to `%LOCALAPPDATA%\victory\victory-settings.txt`,
+  `VICTORY_PAD_BUTTONS=` to `%LOCALAPPDATA%\victory\sandbar-settings.txt`,
   with the numbers for A,B,X,Y,LB,RB,LT,RT,View,Menu,LS,RS (A is the bottom
   button). The default is `VICTORY_PAD_BUTTONS=3,2,4,1,5,6,7,8,9,10,11,12`.
   `VICTORY_GENERIC_PADS=0` turns generic pads off (`VICTORY_DUALSENSE=0`
@@ -112,7 +112,7 @@ PAGE row they turn the page. The three lines at the bottom of the menu say what
 the highlighted row does.
 
 - **Changes are saved as you make them** to
-  `%LOCALAPPDATA%\victory\victory-settings.txt` (or `VICTORY_HOME`).
+  `%LOCALAPPDATA%\victory\sandbar-settings.txt` (or `VICTORY_HOME`).
 - **Most settings apply at the next start.** Use **SAVE AND RESTART NOW** to
   apply them right away. The ones marked *live* below change at once.
 - **A value in amber** is one you changed from the default.

@@ -393,7 +393,7 @@ wins over the default in either of these ways:
 
 - on the command line: `victory.exe play "D:\Games\MyDump\game_scarlett_master.exe" --set VICTORY_POOL_MIRROR=0`
   (Steam launch options take the same `--set`);
-- a line in `%LOCALAPPDATA%\victory\victory-settings.txt` (or under
+- a line in `%LOCALAPPDATA%\victory\sandbar-settings.txt` (or under
   `VICTORY_HOME`): `VICTORY_POOL_MIRROR=0`. A line with an empty value,
   `VICTORY_POOL_MIRROR=`, removes the default instead.
 

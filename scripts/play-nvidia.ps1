@@ -18,7 +18,7 @@
 #       cannot be written (Steam's launch options); several pairs, comma-separated, in one -More
 #
 # In the game, F1 opens a settings menu (arrow keys pick and change, Enter does it). What it saves goes to
-# victory-settings.txt under VICTORY_HOME, or in the repository folder by default. The script reads it at each start.
+# sandbar-settings.txt under VICTORY_HOME, or in the repository folder by default. The script reads it at each start.
 #
 # Build first (README). Run from a normal window, not as administrator. Each run writes a log to
 # the logs folder under VICTORY_HOME (default %LOCALAPPDATA%\victory).
@@ -67,7 +67,7 @@ param(
     [string]$Splash = '',
     [switch]$NoPreloadWindow,
     [switch]$WarmUsed,
-    # What the F1 menu saved (victory-settings.txt) is left out: this call's options stand. For runs
+    # What the F1 menu saved (sandbar-settings.txt) is left out: this call's options stand. For runs
     # that are compared with each other: a saved DLSS mode went over "-Dlss off" otherwise.
     [switch]$NoMenu,
     # Switches to add or override: a hashtable (`-More @{VICTORY_X='1'}`), or, where a hashtable
@@ -89,7 +89,7 @@ $clearShaders = $env:VICTORY_CLEAR_SHADERS -eq '1'
 # switches go over the settings below. An empty value unsets a switch.
 $homeDir = if ($env:VICTORY_HOME) { $env:VICTORY_HOME } else { Join-Path $env:LOCALAPPDATA 'victory' }
 $menuDir = if ($env:VICTORY_HOME) { $homeDir } else { $repo }
-$menuFile = Join-Path $menuDir 'victory-settings.txt'
+$menuFile = Join-Path $menuDir 'sandbar-settings.txt'
 $menu = [ordered]@{}
 if (-not $NoMenu -and (Test-Path -LiteralPath $menuFile)) {
     foreach ($line in Get-Content -LiteralPath $menuFile) {

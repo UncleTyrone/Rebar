@@ -59,10 +59,12 @@ a zip with `victory.exe` and the rig launcher `Play-MyRig.cmd`. No game files.
    builds every shader before the first frame. This takes a while, once per
    version.
 4. Press **F1** in the game for settings, **F3** for the stats panel. Every
-   setting: [docs/settings.md](docs/settings.md).
+   setting: [docs/settings.md](docs/settings.md). SandBar saves them in its own
+   `sandbar-settings.txt`; a `victory-settings.txt` from another build is not
+   read, so its choices (frame rate cap, DLSS mode and the rest) do not carry over.
 5. If the memory model misbehaves, turn its parts off one at a time with a line
    such as `VICTORY_POOL_MIRROR=0` in
-   `%LOCALAPPDATA%\victory\victory-settings.txt`
+   `%LOCALAPPDATA%\victory\sandbar-settings.txt`
    ([how](docs/memory.md#defaults-and-turning-one-off)).
 
 ## Requirements

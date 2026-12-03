@@ -81,7 +81,7 @@ $gpuName = (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue 
 # because play-nvidia.ps1 reads that same file over anything passed to it.
 $fgType = 'auto'
 if ($env:NVIDIA_FG_TYPE -in 'auto', 'dlss', 'fsr') { $fgType = $env:NVIDIA_FG_TYPE }
-$menuFile = Join-Path $repo 'victory-settings.txt'
+$menuFile = Join-Path $repo 'sandbar-settings.txt'
 if (Test-Path -LiteralPath $menuFile) {
     foreach ($line in Get-Content -LiteralPath $menuFile) {
         if ($line -match '^\s*VICTORY_MENU_FG_TYPE\s*=\s*(\w*)' -and $Matches[1] -in 'auto', 'dlss', 'fsr') { $fgType = $Matches[1] }
