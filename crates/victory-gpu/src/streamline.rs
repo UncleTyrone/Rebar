@@ -3176,97 +3176,6 @@ unsafe impl Send for HudlessTextures {}
 
 static HUD_TEXTURES: Mutex<Option<HudlessTextures>> = Mutex::new(None);
 
-/// The interface plane scaled to the back buffer for frame generation's UI
-/// tag (native 1440p keeps a 3840x2160 interface target; tagging that at
-/// 2560x1440 warps the top of the picture). Ping-pong of two render targets.
-struct ScaledUiTextures {
-    size: [u32; 2],
-    format: i32,
-    textures: [ID3D12Resource; 2],
-    /// State each texture was left in after the last present that used it.
-    states: [u32; 2],
-    next: u32,
-}
-
-// SAFETY: as above.
-unsafe impl Send for ScaledUiTextures {}
-
-static SCALED_UI: Mutex<Option<ScaledUiTextures>> = Mutex::new(None);
-
-/// Scaled interface noted by the present list for [`present_begins`].
-static SCALED_UI_READY: Mutex<Option<(ID3D12Resource, u32)>> = Mutex::new(None);
-
-/// A render target of the back buffer's size for a scaled draw of the
-/// interface plane when that plane's size differs (native 1440p). Returns
-/// the texture and the state it is in now (render target after creation,
-/// else whatever [`note_scaled_interface`] left).
-pub(crate) fn scaled_interface_target(
-    device: &ID3D12Device,
-    size: [u32; 2],
-    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
-) -> Option<(ID3D12Resource, u32)> {
-    let mut guard = lock(&SCALED_UI);
-    if guard
-        .as_ref()
-        .is_none_or(|t| t.size != size || t.format != format.0)
-    {
-        let rt = D3D12_RESOURCE_STATE_RENDER_TARGET.0 as u32;
-        let make = || {
-            texture(
-                device,
-                size,
-                format,
-                D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                rt,
-            )
-        };
-        match (make(), make()) {
-            (Ok(a), Ok(b)) => {
-                *guard = Some(ScaledUiTextures {
-                    size,
-                    format: format.0,
-                    textures: [a, b],
-                    states: [rt, rt],
-                    next: 0,
-                });
-            }
-            (Err(e), _) | (_, Err(e)) => {
-                once!(
-                    warn,
-                    error = %e,
-                    size = ?size,
-                    format = format.0,
-                    "DLSS Frame Generation: no texture to scale the interface plane to the back buffer"
-                );
-                return None;
-            }
-        }
-    }
-    let slot = guard.as_mut()?;
-    let i = (slot.next as usize) % 2;
-    slot.next = slot.next.wrapping_add(1);
-    Some((slot.textures[i].clone(), slot.states[i]))
-}
-
-/// The present list finished a scaled draw of the interface into `texture`
-/// (state Streamline should see at Present). [`present_begins`] takes it.
-pub(crate) fn note_scaled_interface(texture: ID3D12Resource, state: u32) {
-    let raw = texture.as_raw() as usize;
-    if let Some(slot) = lock(&SCALED_UI).as_mut() {
-        for (i, t) in slot.textures.iter().enumerate() {
-            if t.as_raw() as usize == raw {
-                slot.states[i] = state;
-                break;
-            }
-        }
-    }
-    *lock(&SCALED_UI_READY) = Some((texture, state));
-}
-
-fn take_scaled_interface() -> Option<(ID3D12Resource, u32)> {
-    lock(&SCALED_UI_READY).take()
-}
-
 // Since the last line about it (every ten seconds): copies recorded, presents
 // tagged with one, presents with frame generation on that had none, composite
 // draws, those after a copy in their list, draws of other pipelines into a
@@ -3495,14 +3404,9 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         return None;
     }
     // Native 1440p may still pass a 3840x2160 interface plane; tagging that
-    // at the back buffer's size warps the top of generated frames. A scaled
-    // copy (when the present list made one) is preferred; else the size
-    // check below skips the UI tag.
-    let scaled_ui = take_scaled_interface();
-    let overlay = scaled_ui
-        .as_ref()
-        .map(|(t, s)| (t, *s))
-        .or(planes.overlay);
+    // at the back buffer's size warps the top of generated frames. The size
+    // check below skips the UI tag when sizes differ (scene stays HUDLESS).
+    let overlay = planes.overlay;
     // Where the interface is no plane of its own (Series X): the copy of
     // this texture taken in front of the title's interface composite.
     let hudless = if overlay.is_none() && hudless_wanted() {
@@ -3591,7 +3495,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         // interface plane its colour and alpha (premultiplied, as `compose`
         // blends it). The interface must be the back buffer's size: a
         // 3840x2160 plane tagged at 2560x1440 (native 1440p) warps the top
-        // of generated frames; the present list scales it first when needed.
+        // of generated frames — skip the UI tag when sizes differ.
         if let Some((over, over_state)) = overlay {
             // SAFETY: a live texture.
             let over_desc = unsafe { over.GetDesc() };
@@ -3665,7 +3569,6 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
             back_buffer = ?planes.size,
             interface_plane = overlay.is_some(),
             interface_free_copy = hudless.is_some(),
-            interface_scaled = scaled_ui.is_some(),
             depth_state = format_args!("{:#x}", resources[0].0.state),
             motion_state = format_args!("{:#x}", resources[1].0.state),
             near = constants.camera_near,
