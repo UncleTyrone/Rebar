@@ -1,7 +1,7 @@
 //! `victory play`, and `victory` started with no command at all (a double
-//! click): the title with the settings this fork plays with, so that the
-//! program alone, put beside the title's `game_scarlett_master.exe`, is all
-//! there is to start. What `scripts\play-nvidia.ps1` does, built in.
+//! click): opens the SandBar launcher to pick `game_scarlett_master.exe`, then
+//! plays with the settings this fork uses. What `scripts\play-nvidia.ps1` does,
+//! built in. The dump need not sit beside `victory.exe`.
 //!
 //! Nothing is written beside the program or into the title's folder: the
 //! settings the F1 menu saves (`sandbar-settings.txt`), the logs and NVIDIA's
@@ -359,8 +359,8 @@ const S_SIZES: [(&str, &str); 4] = [
 
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct Play {
-    /// The title's executable. Without it: `game_scarlett_master.exe` beside
-    /// this program, else in the current folder.
+    /// The title's executable. Without it: beside this program, the launcher's
+    /// saved path (`%LOCALAPPDATA%\victory\game_path.txt`), else the cwd.
     exe: Option<PathBuf>,
     /// The Series S profile (1280x720 inside: faster, softer).
     #[arg(long)]
@@ -2235,13 +2235,18 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     let here = program.parent().map(Path::to_path_buf).unwrap_or_default();
     let exe = match &o.exe {
         Some(exe) => exe.clone(),
-        None => [here.join(GAME), PathBuf::from(GAME)].into_iter().find(|p| p.is_file()).with_context(|| {
-            format!(
-                "no {GAME} beside this program ({}): put the program into your own dump's folder, \
-                 or name the title's executable (`victory play <path to {GAME}>`)",
-                here.display()
-            )
-        })?,
+        None => [here.join(GAME), PathBuf::from(GAME)]
+            .into_iter()
+            .chain(crate::launcher_ui::saved_game())
+            .find(|p| p.is_file())
+            .with_context(|| {
+                format!(
+                    "no {GAME} found beside this program ({}), in the saved path, or cwd: \
+                     open SandBar (double-click victory.exe) and Browse, or run \
+                     `victory play <path to {GAME}>`",
+                    here.display()
+                )
+            })?,
     };
     anyhow::ensure!(exe.is_file(), "no {}", exe.display());
     let exe =
@@ -2618,25 +2623,6 @@ pub(crate) fn minimise_console(ours: bool) {
     if let Some(window) = console_window() {
         // SAFETY: a window handle just asked for.
         unsafe { ShowWindow(window, SW_SHOWMINNOACTIVE) };
-    }
-}
-
-/// The console window back on the screen, for an error to be read.
-pub(crate) fn restore_console() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindow};
-    if let Some(window) = console_window() {
-        // SAFETY: a window handle just asked for.
-        unsafe { ShowWindow(window, SW_RESTORE) };
-    }
-}
-
-/// After a start that went wrong in a window of its own (a double click):
-/// the text stays until a key is pressed.
-pub(crate) fn hold_window() {
-    if std::io::stdin().is_terminal() {
-        print!("Press Enter to close this window.");
-        let _ = std::io::stdout().flush();
-        let _ = std::io::stdin().read_line(&mut String::new());
     }
 }
 

@@ -7,6 +7,8 @@ mod caches;
 mod census;
 mod inspect;
 #[cfg(windows)]
+mod launcher_ui;
+#[cfg(windows)]
 mod play;
 #[cfg(windows)]
 mod preload_ui;
@@ -720,13 +722,15 @@ fn main() -> Result<()> {
             return Ok(());
         }
     }
-    // Started with nothing after its name (a double click): play.
-    let bare = std::env::args_os().len() == 1;
-    let cli = if bare && cfg!(windows) {
-        Cli::parse_from(["victory", "play"])
-    } else {
-        Cli::parse()
-    };
+    // Started with nothing after its name (a double click): open the SandBar
+    // launcher (WPF under launcher/). That window starts
+    // `victory play …` itself when the player hits Launch.
+    #[cfg(windows)]
+    if std::env::args_os().len() == 1 {
+        let _ = launcher_ui::run();
+        return Ok(());
+    }
+    let cli = Cli::parse();
     // Play puts its settings into the environment and names its log file
     // before anything else is set up.
     #[cfg(windows)]
@@ -768,13 +772,6 @@ fn main() -> Result<()> {
                 play::minimise_console(own_console);
                 run::run(&ready.exe, Unimplemented::Trap, false, true, console)
             });
-        if let Err(e) = &done
-            && bare
-        {
-            eprintln!("Error: {e:#}");
-            play::restore_console();
-            play::hold_window();
-        }
         return done;
     }
     // Their shader cache key and pipelines must be the ones a start uses,

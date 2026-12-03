@@ -1,0 +1,894 @@
+# tests/Ui.Tests.ps1: the WPF window, headless. Every XAML file loads; New-SandBarWindow (the
+# construction path of Show-SandBarWindow) runs without ShowDialog against a synthetic work
+# folder in %TEMP%, and the main flows are driven through their handlers: disclaimer, build
+# hashing, presets with custom rows, the game check, a launch that containment refuses, machine
+# locks, the logs bundle and the settings, and a firewall that cannot be read. With -Shots <dir> every page, the disclaimer card and a dialog are
+# rendered to PNG at 1120x740 (and Play at 150%).
+# Never starts victory.exe (the fake builds are text files and are never contained, so every
+# launch is refused before a start), never changes firewall rules or the registry, opens no
+# window, folder or editor.
+
+if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne [Threading.ApartmentState]::STA) {
+    Assert-True $false "WPF needs a single-threaded apartment: run powershell with -STA"
+    return
+}
+Add-SandBarAssemblies
+$appRoot = $SandBarAppRoot
+$theme = [IO.Path]::Combine($appRoot, "ui\Theme.xaml")
+
+# ---------------------------------------------------------------- every XAML file loads
+
+$main = ConvertFrom-SandBarXaml -Path ([IO.Path]::Combine($appRoot, "ui\Main.xaml")) -ThemePath $theme
+Assert-True ($main.Root -is [System.Windows.Window]) "Main.xaml loads as a Window"
+foreach ($name in "Root", "PlayBgLayer", "PlayBgRect", "CreditsStrip", "CreditText", "CreditQuote", "CreditName", "Launch", "Stop", "BuildPicker", "ContainPill", "RayTracing", "ResolutionPicker", "ResolutionNote", "PresetPicker", "CheckRows", "RunsList", "SwitchGrid", "Folder_Root", "DisclaimerHost", "D3d12Status", "D3d12Dot", "D3d12Text", "PlayKeepLogs", "CheckBrowseGame", "PreloadBrowseGame", "AdvancedFoldersExpander", "ShaderStatus", "ShaderDot", "ShaderText", "WarmupHost", "WarmupBuild", "WarmupStep", "WarmupBar", "WarmupDetail", "WarmupElapsed", "WarmupCancel", "LogsDirBox", "LogsDirBrowse", "LogsDirSave", "LogsDirStatus") {
+    Assert-True ($main.Names.ContainsKey($name)) "Main.xaml has $name"
+}
+Assert-True ([IO.File]::Exists([IO.Path]::Combine($appRoot, "ui\play-background.jpg"))) "ui\play-background.jpg exists"
+$disc = ConvertFrom-SandBarXaml -Path ([IO.Path]::Combine($appRoot, "ui\Disclaimer.xaml")) -ThemePath $theme
+Assert-True ($disc.Names.ContainsKey("DisclaimerAccept") -and $disc.Names.ContainsKey("DisclaimerCard")) "Disclaimer.xaml loads with its card and button"
+$text = [IO.File]::ReadAllText([IO.Path]::Combine($appRoot, "ui\Disclaimer.xaml"))
+foreach ($phrase in "This is not a stable release.", "EXPECT", " low FPS.", "no warranty of any kind", "Nothing from the game is included or distributed here.",
+        "No telemetry. Logging is off by default, stays on this PC, and is only shared if you send it yourself.") {
+    Assert-True ($text.Contains($phrase)) "the disclaimer says '$phrase'"
+}
+$dialog = ConvertFrom-SandBarXaml -Text (Get-DialogXaml) -ThemePath $theme
+Assert-True ($dialog.Names.ContainsKey("ButtonRow")) "the dialog XAML loads"
+foreach ($pair in @(
+        @("ui\Theme.xaml", [IO.File]::ReadAllText($theme)),
+        @("ui\Main.xaml", [IO.File]::ReadAllText([IO.Path]::Combine($appRoot, "ui\Main.xaml"))),
+        @("ui\Disclaimer.xaml", [IO.File]::ReadAllText([IO.Path]::Combine($appRoot, "ui\Disclaimer.xaml"))),
+        @("Get-DialogXaml", (Get-DialogXaml))
+    )) {
+    Assert-False ($pair[1] -match 'CornerRadius\s*=\s*"[^"]*[1-9][^"]*"') "$($pair[0]) has no non-zero CornerRadius"
+    Assert-False ($pair[1] -match '<Ellipse\b') "$($pair[0]) has no Ellipse elements"
+}
+$mainRaw = [IO.File]::ReadAllText([IO.Path]::Combine($appRoot, "ui\Main.xaml"))
+Assert-False ($mainRaw.Contains("Offline by design")) "Main.xaml does not contain 'Offline by design'"
+Assert-False ($mainRaw.Contains("no network calls")) "Main.xaml does not contain 'no network calls'"
+Assert-False ($main.Names.ContainsKey("StatusCheck")) "Main.xaml does not have StatusCheck"
+$themeXml = New-Object System.Xml.XmlDocument
+$themeXml.Load($theme)
+$cbStyle = $themeXml.SelectSingleNode("//*[local-name()='Style' and @TargetType='CheckBox' and not(@*[local-name()='Key'])]")
+$bigStyle = $themeXml.SelectSingleNode("//*[local-name()='Style' and @*[local-name()='Key']='BigToggle']")
+Assert-True ($null -ne $cbStyle -and $null -ne $bigStyle) "Theme.xaml defines CheckBox and BigToggle styles"
+if ($null -ne $cbStyle -and $null -ne $bigStyle) {
+    Assert-True ($cbStyle.OuterXml.Contains("{StaticResource Ok}") -and -not $cbStyle.OuterXml.Contains("{StaticResource Teal}") -and -not $cbStyle.OuterXml.Contains("{StaticResource Sunset}")) "CheckBox toggle uses uniform Ok brush for ON (no Teal/Sunset)"
+    Assert-True ($bigStyle.OuterXml.Contains("{StaticResource Ok}") -and -not $bigStyle.OuterXml.Contains("{StaticResource Teal}") -and -not $bigStyle.OuterXml.Contains("{StaticResource Sunset}")) "BigToggle uses uniform Ok brush for ON (no Sunset/Teal)"
+}
+Assert-Equal "Center" ([string]$main.Names.KeepLogs.VerticalAlignment) "KeepLogs toggle is vertically centered"
+Assert-Equal ([TimeSpan]::FromMilliseconds(220)) $main.Names.Root.FindResource("DurMed").TimeSpan "transitions have their length with animations on"
+$still = ConvertFrom-SandBarXaml -Path ([IO.Path]::Combine($appRoot, "ui\Main.xaml")) -ThemePath $theme -Animate $false
+Assert-Equal ([TimeSpan]::Zero) $still.Names.Root.FindResource("DurMed").TimeSpan "with animations off every transition is zero length"
+$source = [IO.File]::ReadAllText([IO.Path]::Combine($appRoot, "lib\Ui.ps1"))
+Assert-False ($source -match 'Invoke-WebRequest|Invoke-RestMethod|Net\.WebClient|HttpClient|DownloadString') "the UI makes no network calls"
+
+# ---------------------------------------------------------------- a synthetic work folder
+
+$work = New-TempDir "ui [w]"
+$root = [IO.Path]::Combine($work, "SandBar")
+$game = [IO.Path]::Combine($work, "Game Files")
+$bundleDir = [IO.Path]::Combine($work, "desktop")
+foreach ($d in $root, $game, $bundleDir) { [void][IO.Directory]::CreateDirectory($d) }
+$exeA = [IO.Path]::Combine($root, "builds\SandBar-1a2b3c4-diag\victory.exe")
+$exeB = [IO.Path]::Combine($root, "builds\SandBar-9f8e7d6-release\victory.exe")
+foreach ($x in $exeA, $exeB) { [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($x)); [IO.File]::WriteAllText($x, "not a program: $x") }
+[IO.File]::SetLastWriteTime($exeA, (Get-Date).AddHours(-2))
+[IO.File]::SetLastWriteTime($exeB, (Get-Date).AddHours(-1))
+[IO.File]::WriteAllText([IO.Path]::Combine($game, "game_scarlett_master.exe"), "a stand-in for the game exe")
+[IO.File]::WriteAllText([IO.Path]::Combine($game, "MicrosoftGame.config"), '<?xml version="1.0"?><Game configVersion="1"><TitleId>0000ABCD</TitleId></Game>')
+[IO.File]::WriteAllText([IO.Path]::Combine($game, "alpha.dll"), "alpha")
+[IO.File]::WriteAllText([IO.Path]::Combine($game, "extra.dll"), "not listed")
+$reference = [ordered]@{
+    title = "Test title"; titleId = "0000ABCD"; version = "9.9.9-test"
+    files = @(
+        [ordered]@{ path = "game_scarlett_master.exe"; size = (New-Object IO.FileInfo ([IO.Path]::Combine($game, "game_scarlett_master.exe"))).Length; sha256 = (Get-FileSha256 ([IO.Path]::Combine($game, "game_scarlett_master.exe"))) }
+        [ordered]@{ path = "MicrosoftGame.config"; size = 1; sha256 = ("0" * 64) }
+        [ordered]@{ path = "alpha.dll"; size = 5; sha256 = (Get-FileSha256 ([IO.Path]::Combine($game, "alpha.dll"))) }
+        [ordered]@{ path = "beta.dll"; size = 9; sha256 = ("1" * 64) }
+    )
+}
+$knownGood = [IO.Path]::Combine($work, "known-good.json")
+Write-JsonFile $reference $knownGood
+$runs = [IO.Path]::Combine($root, "runs")
+$runNew = [IO.Path]::Combine($runs, "20261128-101500-play")
+$runOld = [IO.Path]::Combine($runs, "20261127-220000-play")
+foreach ($r in $runNew, $runOld) { [void][IO.Directory]::CreateDirectory($r) }
+[IO.File]::WriteAllText([IO.Path]::Combine($runNew, "game.log"), "victory_gpu::host: 19.6 fps, 51.0 ms/frame`r`n")
+[IO.File]::WriteAllText([IO.Path]::Combine($runNew, "env.txt"), "VICTORY_LOG=info`r`n")
+Write-JsonFile ([ordered]@{ run = "20261128-101500-play"; stop = "stopped from the launcher"; exit_code = 1; seconds = 271; peak_private_gb = 33.9; console = "series-x"; ray_tracing = $true }) ([IO.Path]::Combine($runNew, "result.json"))
+Write-JsonFile ([ordered]@{ run = "20261127-220000-play"; stop = "memory guard (under 0.6 GB available)"; exit_code = 1; seconds = 1840; peak_private_gb = 44.1; console = "series-x"; ray_tracing = $true }) ([IO.Path]::Combine($runOld, "result.json"))
+$foldersPath = [IO.Path]::Combine($work, "sandbar-folders.json")
+Write-JsonFile ([ordered]@{ Root = $root; GameDir = $game; SourceDir = ""; FidelityFxDir = ""; DataDir = ""; CacheDir = "" }) $foldersPath
+# A stand-in for the PR tester's lock (never the real one); it does not exist yet.
+$prLock = [IO.Path]::Combine($work, "prtest\lock")
+[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($prLock))
+Write-JsonFile ([ordered]@{ LockFiles = @($prLock) }) ([IO.Path]::Combine($root, "sandbar-launcher-settings.json"))
+$appFolders = [IO.Path]::Combine($appRoot, "sandbar-folders.json")
+$hadAppFolders = [IO.File]::Exists($appFolders)
+
+# ---------------------------------------------------------------- construction (no ShowDialog)
+
+$app = $null
+try {
+    $app = New-SandBarWindow -AppRoot $appRoot -FoldersPath $foldersPath -KnownGoodPath $knownGood -BundleDir $bundleDir -Headless
+    Assert-True $true "New-SandBarWindow builds the window headless"
+} catch {
+    Assert-True $false "New-SandBarWindow builds the window headless (threw: $($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line.Trim()))"
+}
+Assert-True ($app -is [hashtable]) "New-SandBarWindow returns the app state and nothing else"
+if ($app -isnot [hashtable]) { return }
+$e = $app.El
+
+function Wait-Ui([scriptblock]$Until, [int]$Seconds = 30) {
+    # Drives the poll timer by hand (no dispatcher loop runs headless) until $Until is true.
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while (-not (& $Until)) {
+        if ($sw.Elapsed.TotalSeconds -gt $Seconds) {
+            Write-Host "Wait-Ui timed out; last status lines:"
+            $app.StatusLog | Select-Object -Last 4 | ForEach-Object { Write-Host "  $_" }
+            return $false
+        }
+        Invoke-UiPollTick $app $null $null
+        Start-Sleep -Milliseconds 100
+    }
+    Invoke-UiPollTick $app $null $null
+    $true
+}
+
+Assert-False $app.Animate "headless windows run without animations"
+Assert-Equal 2 @($app.Builds).Count "both builds are listed"
+Assert-Equal $exeB ([string]$app.Settings.Exe) "the newest build is selected"
+Assert-Equal "SandBar-9f8e7d6-release" ([string]$e.BuildPicker.SelectedItem.Name) "the picker shows it"
+Assert-True ([bool]$e.RayTracing.IsChecked) "ray tracing is on by default"
+Assert-True ([bool]$e.ConsoleX.IsChecked) "Series X is the default console"
+Assert-Equal (Get-DefaultPresetName) ([string]$e.PresetPicker.SelectedItem) "the SandBar default preset is picked"
+Assert-True $app.DisclaimerOpen "the disclaimer shows at first start"
+Assert-False $e.Launch.IsEnabled "Launch is disabled until the disclaimer is accepted"
+Assert-Equal "Visible" ([string]$e.DisclaimerHost.Visibility) "the disclaimer card is up"
+Assert-True ($e.ContainText.Text.StartsWith("Not blocked")) "an unblocked build shows the red containment state"
+Assert-Equal "Visible" ([string]$e.ContainBlock.Visibility) "Block network is offered"
+Assert-True ($e.SavesPath.Text.EndsWith("0000ABCD\saves")) "the saves location comes from the title id"
+Assert-Equal "Play" $app.Page "the window opens on Play"
+Assert-True ($e.StatusDot -is [System.Windows.Shapes.Rectangle]) "StatusDot is a sharp Rectangle"
+Assert-True ($e.D3d12Dot -is [System.Windows.Shapes.Rectangle]) "D3d12Dot is a sharp Rectangle"
+Assert-True ($e.ShaderDot -is [System.Windows.Shapes.Rectangle]) "ShaderDot is a sharp Rectangle"
+Assert-Equal (Get-UiBrush $app "Bad").Color $e.StatusDot.Fill.Color "unchecked game files shows Red StatusDot"
+Assert-Equal "Game files: not checked" $e.StatusText.Text "unchecked game files shows 'Game files: not checked'"
+Assert-Equal "SandBar $(Get-SandBarVersion)" $e.StatusRight.Text "StatusRight shows version only"
+Assert-False ($e.StatusRight.Text.Contains("no network calls")) "StatusRight does not contain 'no network calls'"
+
+Invoke-UiDisclaimerAccept $app $null $null
+Assert-False $app.DisclaimerOpen "I understand closes the disclaimer"
+Assert-True $e.Launch.IsEnabled "Launch is enabled after it"
+Assert-Equal (Get-UiBrush $app "Bad").Color $e.StatusDot.Fill.Color "accepting disclaimer leaves StatusDot on Game files state"
+Assert-Equal "Game files: not checked" $e.StatusText.Text "accepting disclaimer does not overwrite StatusText"
+Assert-False ($e.StatusText.Text.Contains("Notice accepted")) "StatusText does not show 'Notice accepted'"
+Set-Status $app "Transient notice test" "ok"
+Assert-Equal (Get-UiBrush $app "Bad").Color $e.StatusDot.Fill.Color "Set-Status does not overwrite StatusDot"
+Assert-Equal "Game files: not checked" $e.StatusText.Text "Set-Status does not overwrite StatusText"
+$saved = Read-SandBarSettings ([IO.Path]::Combine($root, "sandbar-launcher-settings.json"))
+Assert-Equal (Get-SandBarVersion) ([string]$saved.Settings.DisclaimerAccepted) "the acceptance is saved for this version"
+Assert-Equal "Build not contained" $e.ReadyText.Text "the Launch card says why it is not ready"
+
+Assert-True (Wait-Ui { $null -eq $app.HashJob }) "the builds are hashed in the background"
+Assert-True ($e.BuildSha.Text.StartsWith("SHA-256 ") -and -not $e.BuildSha.Text.Contains("hashing")) "the selected build's hash is shown"
+Assert-Equal (Get-FileSha256 $exeB) (Get-CachedSha256 $exeB $app.HashCache) "the cached hash is the file's"
+
+# ---------------------------------------------------------------- presets and custom rows
+
+[void]$app.SwitchTable.Rows.Add("VICTORY_TEST_EXTRA", "1")
+Assert-True (@($app.Settings.Switches | Where-Object { $_.Name -eq "VICTORY_TEST_EXTRA" }).Count -eq 1) "a grid row reaches the settings"
+Assert-Equal "Visible" ([string]$e.PresetModified.Visibility) "the preset shows as modified"
+$app.DialogAnswers.Enqueue("Keep my switches")
+$e.PresetPicker.SelectedItem = "SandBar safe mode"
+Assert-Equal (Get-DefaultPresetName) ([string]$app.Settings.Preset) "keeping custom rows keeps the preset"
+Assert-Equal (Get-DefaultPresetName) ([string]$e.PresetPicker.SelectedItem) "and puts the picker back"
+Assert-Equal "Drop your custom switches?" $app.DialogLog[$app.DialogLog.Count - 1].Title "it asked first"
+Assert-True ($app.DialogLog[$app.DialogLog.Count - 1].Details.Contains("VICTORY_TEST_EXTRA=1")) "and named the row it would drop"
+$app.DialogAnswers.Enqueue("Drop them and switch")
+$e.PresetPicker.SelectedItem = "SandBar safe mode"
+Assert-equal "SandBar safe mode" ([string]$app.Settings.Preset) "dropping them switches the preset"
+Assert-Equal 0 @($app.Settings.Switches | Where-Object { $_.Name -eq "VICTORY_TEST_EXTRA" }).Count "and drops the row"
+Assert-Equal ((Get-TeamSwitches -Safe).Count) $app.SwitchTable.Rows.Count "the grid holds the safe set"
+Assert-Equal "Collapsed" ([string]$e.PresetModified.Visibility) "no longer modified"
+$before = $app.DialogLog.Count
+$e.PresetPicker.SelectedItem = "Series S (low memory)"
+Assert-Equal $before $app.DialogLog.Count "a preset change without custom rows does not ask"
+Assert-True ([bool]$e.ConsoleS.IsChecked) "Series S picks the series-s console"
+Assert-Equal "Visible" ([string]$e.PresetNote.Visibility) "and says it is not the team's target"
+$e.PresetPicker.SelectedItem = (Get-DefaultPresetName)
+# Save run logs: off for a settings file without it, and the logging controls wait for it.
+Assert-False ([bool]$app.Settings.KeepLogs) "a settings file without KeepLogs starts with run logs off"
+Assert-False $e.AdvancedLogging.IsEnabled "with run logs off, Advanced logging is disabled"
+Assert-False $e.LogLevel.IsEnabled "and so is the log level"
+foreach ($name in "AdvancedLogging", "LogLevel", "Evidence") {
+    Assert-True ([System.Windows.Controls.ToolTipService]::GetShowOnDisabled($e[$name])) "$name shows its tooltip while disabled"
+}
+Assert-Equal "Visible" ([string]$e.LoggingNeedsKeepLogs.Visibility) "Play says the logging controls need Save run logs"
+Assert-True (([string]$e.AdvancedLoggingPanel.ToolTip).StartsWith("Turn on Save run logs") -and ([string]$e.AdvancedLogging.ToolTip) -eq ([string]$e.AdvancedLoggingPanel.ToolTip)) "and the Advanced logging tooltip says so too ($($e.AdvancedLoggingPanel.ToolTip))"
+$e.KeepLogs.IsChecked = $true
+Assert-True ([bool]$app.Settings.KeepLogs) "Save run logs reaches the settings"
+Assert-True ([bool](Read-SandBarSettings ([IO.Path]::Combine($root, "sandbar-launcher-settings.json"))).Settings.KeepLogs) "and is saved"
+Assert-True ($e.AdvancedLogging.IsEnabled -and $e.LogLevel.IsEnabled) "and enables Advanced logging and the log level"
+Assert-Equal "Collapsed" ([string]$e.LoggingNeedsKeepLogs.Visibility) "and hides the needs-Save-run-logs caption"
+Assert-True (([string]$e.AdvancedLoggingPanel.ToolTip).StartsWith("Sets VICTORY_LOG=debug and VICTORY_D3D12_DRED=light.") -and ([string]$e.AdvancedLogging.ToolTip) -eq ([string]$e.AdvancedLoggingPanel.ToolTip)) "and the Advanced logging tooltip says what it sets"
+$e.AdvancedLogging.IsChecked = $true
+Assert-True ([bool]$app.Settings.AdvancedLogging) "Advanced logging reaches the settings"
+Assert-False $e.LogLevel.IsEnabled "and locks the log level"
+$e.AdvancedLogging.IsChecked = $false
+
+# ---------------------------------------------------------------- game files
+
+Show-Page $app "GameFiles"
+Assert-Equal "Not checked yet" $e.CheckSummary.Text "no check has run"
+Invoke-UiCheckRun $app $null $null
+Assert-True (Wait-Ui { $null -eq $app.CheckJob }) "the game check runs in the background"
+$r = $app.CheckResult
+Assert-True ($null -ne $r) "it gives a result"
+if ($null -ne $r) {
+    Assert-Equal "2 1 1 1" ("{0} {1} {2} {3}" -f $r.Counts.OK, $r.Counts.DIFFERENT, $r.Counts.MISSING, $r.Counts.EXTRA) "OK, DIFFERENT, MISSING and EXTRA are told apart"
+    Assert-Equal 5 $e.CheckRows.Items.Count "the table shows every file"
+    Assert-True ($e.CheckSummary.Text.StartsWith("Checked 5 files against 9.9.9-test")) "the summary names the reference version"
+    Assert-True $e.CheckRun.IsEnabled "the button is back"
+    Assert-Equal (Get-UiBrush $app "Bad").Color $e.StatusDot.Fill.Color "missing game files keeps StatusDot Red"
+    Assert-True ($e.StatusText.Text.Contains("1 missing")) "StatusText reports missing files ($($e.StatusText.Text))"
+}
+
+# ---------------------------------------------------------------- a refused launch
+
+Show-Page $app "Play"
+if ($null -ne $app.Containment -and -not $app.Containment.Contained) {
+    $before = $app.DialogLog.Count
+    Invoke-UiLaunch $app $null $null
+    Assert-True $app.PendingLaunch "Launch checks the game files first when they have not passed"
+    Assert-True (Wait-Ui { -not $app.PendingLaunch }) "that check ends"
+    Assert-Equal "Your game files differ" $app.DialogLog[$app.DialogLog.Count - 1].Title "a failing check warns before Launch"
+    Assert-True ($null -eq $app.Run) "Cancel launches nothing"
+    $app.DialogAnswers.Enqueue("Launch anyway")
+    Invoke-UiLaunch $app $null $null
+    Assert-True (Wait-Ui { -not $app.PendingLaunch }) "the check ends again"
+    Assert-True ($null -eq $app.Run) "an uncontained build is not started even with Launch anyway"
+    Assert-Equal "Visible" ([string]$e.LaunchProblemsBox.Visibility) "the Launch card shows why"
+    Assert-True ($e.LaunchProblems.Text.Contains("not cut off from the network")) "the reason is containment"
+    Assert-True $e.Launch.IsEnabled "Launch is usable again"
+} else {
+    Assert-True $false "the fake build must not be contained (it was), so the launch test did not run"
+}
+
+# ---------------------------------------------------------------- machine locks
+
+Assert-Equal 0 @($app.HeldLocks).Count "no lock is held at first"
+Assert-Equal "Collapsed" ([string]$e.LockBox.Visibility) "so the lock note is hidden"
+[IO.File]::WriteAllText($prLock, "amd-pr-test PR 57 game run$([char]27)[0m`r`nsecond line")
+Invoke-UiRunTick $app $null $null   # the run timer, by hand
+Assert-Equal 1 @($app.HeldLocks).Count "the timer notices a held lock"
+Assert-Equal "PC busy: amd-pr-test PR 57 game run[0m" $e.ReadyText.Text "the launch card says the PC is busy, with the holder"
+Assert-Equal "Visible" ([string]$e.LockBox.Visibility) "the lock note shows"
+Assert-True ($e.LockText.Text.Contains($prLock)) "and names the lock file"
+Assert-False $e.Launch.IsEnabled "Launch waits while the PC is busy"
+Show-Page $app "Tools"
+Assert-False $e.PreloadStart.IsEnabled "so does Preload"
+Assert-True ($e.PreloadStatus.Text.StartsWith("The PC is busy")) "and says why"
+$app.DialogAnswers.Enqueue("Cancel")
+Invoke-UiCompileStart $app $null $null
+Assert-Equal "The PC is busy" $app.DialogLog[$app.DialogLog.Count - 1].Title "Compile warns while a lock is held"
+Assert-False ($app.Opened -contains "compile: diag") "Cancel starts no compile"
+$app.DialogAnswers.Enqueue("Compile anyway")
+Invoke-UiCompileStart $app $null $null
+Assert-True ($app.Opened -contains "compile: diag") "Compile anyway goes on (Compile never refuses on a lock)"
+Show-Page $app "Play"
+[IO.File]::Delete($prLock)
+Invoke-UiLockCheck $app $null $null
+Assert-Equal 0 @($app.HeldLocks).Count "Check again sees the lock gone"
+Assert-Equal "Collapsed" ([string]$e.LockBox.Visibility) "the note goes"
+Assert-Equal "Build not contained" $e.ReadyText.Text "and the card shows the next reason again"
+$ownLock = (Get-SandBarPaths $app.Folders).OwnLock
+# This window's own preload: not another job, but Launch and Preload still wait.
+[IO.File]::WriteAllText($ownLock, (New-OwnLockLine "preload"))
+Invoke-UiRunTick $app $null $null
+Assert-Equal "Preload running from this window" $e.ReadyText.Text "our own preload's sandbar.lock is not shown as PC busy"
+Assert-True ($e.LockText.Text.StartsWith("Preload running from this window") -and -not $e.LockText.Text.Contains("Another job")) "the lock note says it is this window's preload ($($e.LockText.Text))"
+Assert-Equal "Collapsed" ([string]$e.LockCheck.Visibility) "with no Check again"
+Assert-False $e.Launch.IsEnabled "Launch still waits during our own preload"
+Show-Page $app "Tools"
+Assert-False $e.PreloadStart.IsEnabled "so does Preload"
+Assert-False ($e.PreloadStatus.Text.StartsWith("The PC is busy")) "and the Tools page does not call it busy"
+Show-Page $app "Play"
+[IO.File]::WriteAllText($ownLock, (New-OwnLockLine "run"))
+Invoke-UiRunTick $app $null $null
+Assert-True ($e.LockText.Text.StartsWith("Game running from this window")) "our own run's sandbar.lock says the game runs from this window"
+Assert-False $e.Launch.IsEnabled "Launch waits during our own run"
+# Another SandBar window (a different live process) holding sandbar.lock is still another job.
+$otherWindow = Start-Process -FilePath $env:ComSpec -ArgumentList "/c ping -n 60 127.0.0.1 >nul" -WindowStyle Hidden -PassThru
+try {
+    [IO.File]::WriteAllText($ownLock, (New-OwnLockLine "preload" -ProcessId $otherWindow.Id))
+    Invoke-UiRunTick $app $null $null
+    Assert-True ($e.ReadyText.Text.StartsWith("PC busy: sandbar $($otherWindow.Id) preload")) "another window's sandbar.lock shows as busy"
+    Assert-True ($e.LockText.Text.Contains("Another job")) "and the note calls it another job"
+    Assert-Equal "Visible" ([string]$e.LockCheck.Visibility) "with Check again"
+    Assert-False $e.Launch.IsEnabled "Launch waits for it"
+} finally {
+    if (-not $otherWindow.HasExited) { $otherWindow.Kill() }
+    $otherWindow.Dispose()
+}
+[IO.File]::WriteAllText($ownLock, "sandbar $PID preload 1999-01-01T00:00:00")
+Invoke-UiRunTick $app $null $null
+Assert-Equal 0 @($app.HeldLocks).Count "a stale one does not"
+[IO.File]::Delete($ownLock)
+Invoke-UiRunTick $app $null $null
+
+# ---------------------------------------------------------------- logs and the bundle
+
+Show-Page $app "Logs"
+Assert-True ([bool]$e.KeepLogs.IsChecked) "the Logs page shows Save run logs as set"
+$e.KeepLogs.IsChecked = $false
+Assert-False ([bool]$app.Settings.KeepLogs) "turning Save run logs off reaches the settings"
+Assert-False ([bool](Read-SandBarSettings ([IO.Path]::Combine($root, "sandbar-launcher-settings.json"))).Settings.KeepLogs) "and is saved"
+Assert-False $e.AdvancedLogging.IsEnabled "and disables Advanced logging on Play"
+Assert-Equal "Visible" ([string]$e.LoggingNeedsKeepLogs.Visibility) "and Play shows the needs-Save-run-logs caption again"
+$last = $app.StatusLog[$app.StatusLog.Count - 1]
+Assert-True ($last.Contains("saves no logs") -and $last.Contains("Save backups (Settings) still copy your saves")) "the status line does not claim nothing is written ($last)"
+Assert-True ($e.KeepLogsNote.Text.Contains("Save backups (Settings) still copy your saves before each launch; they never leave this PC.") -and -not $e.KeepLogsNote.Text.Contains("nothing about a run")) "the Logs page note mentions save backups"
+Assert-Equal "warn" (Get-GameEnvironment $app.Settings $app.Folders)["VICTORY_LOG"] "and VICTORY_LOG is not raised"
+Assert-Equal 2 $e.RunsList.Items.Count "both runs are listed"
+Assert-Equal "20261128-101500-play" ([string]$e.RunsList.Items[0].Name) "newest first"
+Assert-False ([bool]$e.RunsList.Items[1].Good) "a memory guard stop is flagged"
+Assert-True (([string]$e.RunsList.Items[0].Summary).Contains("Series X, RT on")) "the summary carries console and ray tracing"
+Invoke-UiRunsOpenLog $app $null $null
+Assert-Equal ([IO.Path]::Combine($runNew, "game.log")) $app.Opened[$app.Opened.Count - 1] "Open log opens the selected run's game.log"
+$app.DialogAnswers.Enqueue("Cancel")
+Invoke-UiDumpLogs $app $null $null
+Assert-True ($app.DialogLog[$app.DialogLog.Count - 1].Details.Contains("game.log")) "Dump logs previews what goes in"
+Assert-Equal 0 $app.Jobs.Count "Cancel writes nothing"
+$app.DialogAnswers.Enqueue("Write zip")
+Invoke-UiDumpLogs $app $null $null
+Assert-True (Wait-Ui { $app.Jobs.Count -eq 0 }) "the zip is written in the background"
+$zip = [IO.Path]::Combine($bundleDir, "sandbar-logs-20261128-101500-play.zip")
+Assert-True ([IO.File]::Exists($zip)) "the zip is where the preview said"
+Assert-True ($e.DumpStatus.Text.StartsWith("Wrote ")) "the page says so"
+# No run folders at all: the page and Dump logs say so plainly instead of failing.
+$runsAside = "$runs-aside"
+[IO.Directory]::Move($runs, $runsAside)
+try {
+    Update-LogsView $app
+    Assert-Equal "Visible" ([string]$e.RunsEmpty.Visibility) "with no runs the empty note shows"
+    Assert-Equal "No logs saved. Turn on Save run logs, play, then Dump logs." $e.RunsEmptyText.Text "and says how to get a log"
+    Assert-True $e.DumpLogs.IsEnabled "Dump logs can still be pressed"
+    Invoke-UiDumpLogs $app $null $null
+    $last = $app.DialogLog[$app.DialogLog.Count - 1]
+    Assert-True ($last.Title -eq "No logs saved" -and $last.Message -eq "No logs saved. Turn on Save run logs, play, then Dump logs.") "Dump logs with nothing saved says so ($($last.Title): $($last.Message))"
+    Assert-Equal 0 $app.Jobs.Count "and writes nothing"
+    $e.KeepLogs.IsChecked = $true
+    Assert-Equal "No logs saved yet. Play a game, then Dump logs." $e.RunsEmptyText.Text "with run logs on it says to play first"
+    $e.KeepLogs.IsChecked = $false
+} finally {
+    [IO.Directory]::Move($runsAside, $runs)
+    Update-LogsView $app
+}
+Invoke-UiBackupsOpen $app $null $null
+Assert-Equal ([IO.Path]::Combine($root, "save-backups")) $app.Opened[$app.Opened.Count - 1] "Backups folder opens <work>\save-backups"
+
+# ---------------------------------------------------------------- settings
+
+Show-Page $app "Settings"
+Assert-Equal $root $e.Folder_Root.Text "the work folder is shown"
+Assert-False ([bool]$e.Evidence.IsChecked) "Record evidence is off by default"
+Assert-False ($e.Evidence.IsEnabled -or $e.ShotEvery.IsEnabled) "and disabled while run logs are off"
+Assert-Equal "Visible" ([string]$e.EvidenceNeedsKeepLogs.Visibility) "Settings says Record evidence needs Save run logs"
+$e.KeepLogs.IsChecked = $true
+Assert-True $e.Evidence.IsEnabled "with run logs on Record evidence is enabled"
+Assert-Equal "Collapsed" ([string]$e.EvidenceNeedsKeepLogs.Visibility) "and the caption is hidden"
+$e.KeepLogs.IsChecked = $false
+Assert-Equal "Visible" ([string]$e.EvidenceNeedsKeepLogs.Visibility) "and back with run logs off"
+$e.GuardGB.Text = "abc"
+Invoke-UiSafetyChanged $app $null $null
+Assert-Equal 0.6 ([double]$app.Settings.GuardGB) "a bad guard value keeps the old one"
+$e.GuardGB.Text = "1.5"
+Invoke-UiSafetyChanged $app $null $null
+Assert-Equal 1.5 ([double]$app.Settings.GuardGB) "a good one is taken"
+$e.RecordPipelines.IsChecked = $true
+Assert-True ([bool]$app.Settings.RecordPipelines) "Record pipelines reaches the settings"
+Assert-equal "1" (Get-LaunchSetOverrides $app.Settings)["VICTORY_PIPELINE_BOOK"] "RecordPipelines on reinforces PIPELINE_BOOK=1"
+$e.RecordPipelines.IsChecked = $false
+[void]$app.SwitchTable.Rows.Add("bad_name", "1")
+Assert-Equal "Visible" ([string]$e.SwitchProblems.Visibility) "a bad switch name is pointed out"
+$app.SwitchTable.Rows[$app.SwitchTable.Rows.Count - 1].Delete()
+Assert-Equal "Collapsed" ([string]$e.SwitchProblems.Visibility) "and the note goes with the row"
+# machine locks and save backups
+Assert-Equal @($prLock) @($e.LockList.Items) "the lock list shows the watched lock files"
+$e.LockNew.Text = "relative\busy.lock"
+Invoke-UiLockAdd $app $null $null
+Assert-True ($e.LockProblems.Text.Contains("not a full path")) "a relative lock path is refused with a reason"
+$second = [IO.Path]::Combine($work, "other\busy.lock")
+[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($second))
+$e.LockNew.Text = " `"$second`" "
+Invoke-UiLockAdd $app $null $null
+Assert-Equal @($prLock, $second) @($app.Settings.LockFiles) "a full path is added (quotes and spaces trimmed)"
+Assert-Equal 2 $e.LockList.Items.Count "and listed"
+$e.LockNew.Text = $second.ToUpperInvariant()
+Invoke-UiLockAdd $app $null $null
+Assert-True ($e.LockProblems.Text.Contains("already")) "the same path twice is refused"
+$e.LockList.SelectedItem = $prLock
+Invoke-UiLockRemove $app $null $null
+Assert-Equal @($second) @($app.Settings.LockFiles) "Remove drops the selected one"
+Assert-Equal @($second) @((Read-SandBarSettings ([IO.Path]::Combine($root, "sandbar-launcher-settings.json"))).Settings.LockFiles) "and the list is saved"
+Assert-True ([bool]$e.BackupOn.IsChecked -and $e.BackupKeep.Text -eq "10") "Save backups shows on, keep 10"
+$e.BackupKeep.Text = "0"
+Invoke-UiSafetyChanged $app $null $null
+Assert-Equal 10 ([int]$app.Settings.BackupKeep) "keep 0 is refused and 10 kept"
+$e.BackupKeep.Text = "5"
+Invoke-UiSafetyChanged $app $null $null
+Assert-Equal 5 ([int]$app.Settings.BackupKeep) "keep 5 is taken"
+$e.BackupOn.IsChecked = $false
+Assert-False ([bool]$app.Settings.BackupOn) "turning backups off reaches the settings"
+Assert-False $e.BackupKeep.IsEnabled "and disables the keep count"
+$saved = (Read-SandBarSettings ([IO.Path]::Combine($root, "sandbar-launcher-settings.json"))).Settings
+Assert-True ($saved.BackupOn -eq $false -and $saved.BackupKeep -eq 5) "both are saved"
+$e.BackupOn.IsChecked = $true
+
+$e.Folder_GameDir.Text = "not a path"
+Invoke-UiFoldersSave $app $null $null
+Assert-True ($e.FoldersProblems.Text.Contains("not a full path")) "a bad folder is refused with a reason"
+Assert-Equal $game ([string]$app.Folders.GameDir) "and the folders stay as they were"
+$e.Folder_GameDir.Text = "$game`tx"
+Assert-NoThrow { Invoke-UiFoldersSave $app $null $null } "Save with a tab in a folder does not throw"
+Assert-True ($e.FoldersProblems.Text.Contains("not a full path")) "a folder with a tab is refused with a reason"
+Assert-False ([IO.File]::ReadAllText($foldersPath).Contains("\t")) "and it is never written to the folders file"
+$e.Folder_GameDir.Text = $game
+
+# ---------------------------------------------------------------- tools
+
+Show-Page $app "Tools"
+Assert-True ($e.CompilePrereqs.Items.Count -ge 3) "the compile prerequisites are listed"
+Assert-False $e.CompileStart.IsEnabled "Compile cannot start without a source folder"
+Assert-Equal 2 $e.PreloadBuilds.Items.Count "Preload lists every build"
+Assert-Equal "not yet" ([string]$e.PreloadBuilds.Items[0].State) "with its state"
+
+# ---------------------------------------------------------------- errors
+
+$errors = $app.Errors.Count
+Show-SandBarError ([Exception]::new("a test failure"))
+Assert-Equal ($errors + 1) $app.Errors.Count "an error is recorded"
+Assert-Equal "error" $app.DialogLog[$app.DialogLog.Count - 1].Kind "and shown in the styled dialog"
+Invoke-UiAction -Handler "Get-NoSuchHandlerForTheTest" -Control $null -Info $null
+Assert-Equal ($errors + 2) $app.Errors.Count "a failing handler ends in the dialog instead of crashing"
+
+# ---------------------------------------------------------------- renders
+
+$shotsDir = [string](Get-Variable -Name SandBarShotsDir -ValueOnly -ErrorAction SilentlyContinue)
+if ($shotsDir -ne "") {
+    Show-Page $app "Play"
+    $files = @(Save-SandBarShots $app $shotsDir)
+    Assert-Equal 9 $files.Count "every page (Settings twice), Play at 150%, the disclaimer and a dialog are rendered"
+    # Play as it looks once the build is contained, and while a game runs (state set by hand).
+    $app.Containment = [pscustomobject]@{ BlockIn = $true; BlockOut = $true; FirewallOn = $true; Contained = $true; Dpi = $true }
+    Set-ContainmentView $app
+    Set-LaunchProblems $app @()
+    Set-Status $app "Ready. Series X with ray tracing is the team's target." "ok"
+    Assert-Equal "Ready to launch" $e.ReadyText.Text "a contained, hashed build is ready"
+    Show-Page $app "Play"
+    $files += Save-UiShot $app.Root ([IO.Path]::Combine($shotsDir, "page-play-ready.png"))
+    $app.Run = @{ Started = $true; Completed = $false; Clock = $null; PrivateGB = 31.4; PeakPrivate = 33.9; AvailableGB = 6.2; Fps = "19.6 fps, 51.0 ms/frame"; Settings = @{ KeepLogs = $true; LogLevel = "info"; AdvancedLogging = $false }; Name = "20261128-101500-play" }
+    Update-ReadyState $app
+    Update-RunView $app
+    $e.RunTimer.Text = "0:04:31"
+    $e.RunName.Text = $app.Run.Name
+    Set-Status $app "Running 20261128-101500-play." "run"
+    $files += Save-UiShot $app.Root ([IO.Path]::Combine($shotsDir, "page-play-running.png"))
+    $app.Run = $null
+    Update-ReadyState $app
+    # Play while another job holds the PC.
+    [IO.File]::WriteAllText($second, "amd-pr-test PR 57 game run")
+    Update-LockState $app -Force
+    $files += Save-UiShot $app.Root ([IO.Path]::Combine($shotsDir, "page-play-busy.png"))
+    [IO.File]::Delete($second)
+    Update-LockState $app -Force
+    foreach ($f in $files) {
+        $img = New-Object System.Windows.Media.Imaging.BitmapImage
+        $img.BeginInit(); $img.CacheOption = "OnLoad"; $img.UriSource = New-Object Uri $f; $img.EndInit()
+        $wanted = 1120
+        if ($f.EndsWith("-150.png")) { $wanted = 1680 } elseif ($f.EndsWith("dialog.png")) { $wanted = 580 }
+        Assert-Equal $wanted $img.PixelWidth "$([IO.Path]::GetFileName($f)) is $wanted pixels wide"
+    }
+    Write-Host "shots: $shotsDir ($($files.Count) files)"
+}
+
+Stop-UiJobs $app
+
+# ---------------------------------------------------------------- bottom-left Game files status states
+
+$statusWork = New-TempDir "ui-status"
+$statusRoot = [IO.Path]::Combine($statusWork, "SandBar")
+$statusGame = [IO.Path]::Combine($statusWork, "Game")
+$statusEmpty = [IO.Path]::Combine($statusWork, "NoGame")
+foreach ($d in $statusRoot, $statusGame, $statusEmpty) { [void][IO.Directory]::CreateDirectory($d) }
+[IO.File]::WriteAllText([IO.Path]::Combine($statusGame, "game_scarlett_master.exe"), "exe content")
+[IO.File]::WriteAllText([IO.Path]::Combine($statusGame, "MicrosoftGame.config"), "mismatch content")
+[IO.File]::WriteAllText([IO.Path]::Combine($statusGame, "alpha.dll"), "alpha")
+[IO.File]::WriteAllText([IO.Path]::Combine($statusGame, "beta.dll"), "beta")
+$cfgGood = '<?xml version="1.0"?><Game configVersion="1"><TitleId>0000ABCD</TitleId></Game>'
+$cfgTmp = [IO.Path]::Combine($statusWork, "good.config")
+[IO.File]::WriteAllText($cfgTmp, $cfgGood)
+$statusRef = [ordered]@{
+    title = "Status test"; titleId = "0000ABCD"; version = "9.9.9-status"
+    files = @(
+        [ordered]@{ path = "game_scarlett_master.exe"; size = (New-Object IO.FileInfo ([IO.Path]::Combine($statusGame, "game_scarlett_master.exe"))).Length; sha256 = (Get-FileSha256 ([IO.Path]::Combine($statusGame, "game_scarlett_master.exe"))) }
+        [ordered]@{ path = "MicrosoftGame.config"; size = (New-Object IO.FileInfo $cfgTmp).Length; sha256 = (Get-FileSha256 $cfgTmp) }
+        [ordered]@{ path = "alpha.dll"; size = (New-Object IO.FileInfo ([IO.Path]::Combine($statusGame, "alpha.dll"))).Length; sha256 = (Get-FileSha256 ([IO.Path]::Combine($statusGame, "alpha.dll"))) }
+        [ordered]@{ path = "beta.dll"; size = (New-Object IO.FileInfo ([IO.Path]::Combine($statusGame, "beta.dll"))).Length; sha256 = (Get-FileSha256 ([IO.Path]::Combine($statusGame, "beta.dll"))) }
+    )
+}
+$statusKnownGood = [IO.Path]::Combine($statusWork, "known-good.json")
+Write-JsonFile $statusRef $statusKnownGood
+$statusFoldersPath = [IO.Path]::Combine($statusWork, "sandbar-folders.json")
+Write-JsonFile ([ordered]@{ Root = $statusRoot; GameDir = $statusEmpty; SourceDir = ""; FidelityFxDir = ""; DataDir = ""; CacheDir = "" }) $statusFoldersPath
+Write-JsonFile ([ordered]@{ LockFiles = @($prLock); DisclaimerAccepted = (Get-SandBarVersion) }) ([IO.Path]::Combine($statusRoot, "sandbar-launcher-settings.json"))
+
+$sApp = New-SandBarWindow -AppRoot $appRoot -FoldersPath $statusFoldersPath -KnownGoodPath $statusKnownGood -BundleDir $bundleDir -Headless
+try {
+    # 1. Missing game exe -> Red
+    Assert-Equal (Get-UiBrush $sApp "Bad").Color $sApp.El.StatusDot.Fill.Color "missing game folder/exe shows Red StatusDot"
+    Assert-Equal "Game files: not found" $sApp.El.StatusText.Text "missing game folder/exe shows 'Game files: not found'"
+
+    # 2. Point to game folder (unchecked) -> Red
+    $nextFolders = [ordered]@{}
+    foreach ($k in Get-FolderKeys) { $nextFolders[$k] = $sApp.Folders[$k] }
+    $nextFolders.GameDir = $statusGame
+    Set-AppFolders $sApp $nextFolders
+    Assert-Equal (Get-UiBrush $sApp "Bad").Color $sApp.El.StatusDot.Fill.Color "unchecked game folder shows Red StatusDot"
+    Assert-Equal "Game files: not checked" $sApp.El.StatusText.Text "unchecked game folder shows 'Game files: not checked'"
+
+    # 3. Check with 0 missing and 1 hash mismatch -> Orange
+    Invoke-UiCheckRun $sApp $null $null
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($null -ne $sApp.CheckJob -and $sw.Elapsed.TotalSeconds -lt 30) { Invoke-UiPollTick $sApp $null $null; Start-Sleep -Milliseconds 100 }
+    Invoke-UiPollTick $sApp $null $null
+    Assert-True ($null -ne $sApp.CheckResult -and $sApp.CheckResult.Counts.MISSING -eq 0 -and $sApp.CheckResult.Counts.DIFFERENT -eq 1) "hash mismatch check completed with 0 missing, 1 different"
+    Assert-Equal (Get-UiBrush $sApp "Orange").Color $sApp.El.StatusDot.Fill.Color "hash mismatch shows Orange StatusDot"
+    Assert-True ($sApp.El.StatusText.Text.Contains("1 hash mismatch")) "hash mismatch text names mismatch count ($($sApp.El.StatusText.Text))"
+
+    # 4. Fix mismatch so all hashes match -> Green
+    [IO.File]::WriteAllText([IO.Path]::Combine($statusGame, "MicrosoftGame.config"), $cfgGood)
+    Invoke-UiCheckRun $sApp $null $null
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($null -ne $sApp.CheckJob -and $sw.Elapsed.TotalSeconds -lt 30) { Invoke-UiPollTick $sApp $null $null; Start-Sleep -Milliseconds 100 }
+    Invoke-UiPollTick $sApp $null $null
+    Assert-True ($null -ne $sApp.CheckResult -and $sApp.CheckResult.Passed) "all-matching check passed"
+    Assert-Equal (Get-UiBrush $sApp "Ok").Color $sApp.El.StatusDot.Fill.Color "verified game files shows Green StatusDot"
+    Assert-True ($sApp.El.StatusText.Text.StartsWith("Game files: verified")) "verified game files text starts with 'Game files: verified' ($($sApp.El.StatusText.Text))"
+
+    # 5. Check failure clears stale green -> Red
+    $sApp.CheckResult = $null
+    $sApp.CheckError = "simulated read failure"
+    Set-CheckView $sApp
+    Assert-Equal (Get-UiBrush $sApp "Bad").Color $sApp.El.StatusDot.Fill.Color "failed check clears stale Green to Red"
+    Assert-Equal "Game files: check failed" $sApp.El.StatusText.Text "failed check shows 'Game files: check failed'"
+} finally {
+    Stop-UiJobs $sApp
+}
+
+# 6. Valid cached pass across restart -> Green without re-checking
+$cachedApp = New-SandBarWindow -AppRoot $appRoot -FoldersPath $statusFoldersPath -KnownGoodPath $statusKnownGood -BundleDir $bundleDir -Headless
+try {
+    Assert-True ($null -eq $cachedApp.CheckResult) "fresh restart has no in-session CheckResult yet"
+    Assert-Equal (Get-UiBrush $cachedApp "Ok").Color $cachedApp.El.StatusDot.Fill.Color "valid cached pass shows Green StatusDot on restart"
+    Assert-Equal "Game files: verified" $cachedApp.El.StatusText.Text "valid cached pass shows 'Game files: verified'"
+    Set-Status $cachedApp "Notice accepted for SandBar $(Get-SandBarVersion)." "ok"
+    Assert-Equal "Game files: verified" $cachedApp.El.StatusText.Text "Set-Status does not replace cached verified StatusText"
+} finally {
+    Stop-UiJobs $cachedApp
+}
+
+# ---------------------------------------------------------------- Direct3D 12 status bar and first-launch notice
+
+$d3dOkProbe = { [pscustomobject]@{ IsWindows = $true; HasDll = $true; Enabled = $true; HResult = 1; Detail = "Direct3D 12 (feature level 12_0)" } }
+$d3dOffProbe = { [pscustomobject]@{ IsWindows = $true; HasDll = $true; Enabled = $false; HResult = -2005270524; Detail = "Direct3D 12 feature level 12_0 not available (HRESULT 0x887A0004)." } }
+
+# Enabled probe: Green indicator, no first-launch notice, click does not open dialog.
+Write-JsonFile ([ordered]@{ LockFiles = @($prLock); DisclaimerAccepted = (Get-SandBarVersion) }) ([IO.Path]::Combine($statusRoot, "sandbar-launcher-settings.json"))
+$d3dOnApp = New-SandBarWindow -AppRoot $appRoot -FoldersPath $statusFoldersPath -KnownGoodPath $statusKnownGood -BundleDir $bundleDir -D3d12Probe $d3dOkProbe -Headless
+try {
+    Assert-True ($d3dOnApp.El.D3d12Dot -is [System.Windows.Shapes.Rectangle]) "D3d12Dot is a Rectangle when enabled"
+    Assert-Equal (Get-UiBrush $d3dOnApp "Ok").Color $d3dOnApp.El.D3d12Dot.Fill.Color "enabled D3D12 shows Green D3d12Dot"
+    Assert-Equal "Direct3D 12: enabled" $d3dOnApp.El.D3d12Text.Text "enabled D3D12 shows 'Direct3D 12: enabled'"
+    Assert-False (Test-ShouldShowD3d12Notice $d3dOnApp) "first-launch D3D12 notice does not trigger when enabled"
+    $beforeDlg = $d3dOnApp.DialogLog.Count
+    Invoke-UiD3d12Click $d3dOnApp $null $null
+    Assert-Equal $beforeDlg $d3dOnApp.DialogLog.Count "clicking D3d12Status when enabled opens no notice dialog"
+} finally {
+    Stop-UiJobs $d3dOnApp
+}
+
+# Disabled probe with unaccepted disclaimer: Orange indicator, waits for disclaimer, triggers once, re-check flips Orange -> Green.
+Write-JsonFile ([ordered]@{ LockFiles = @($prLock) }) ([IO.Path]::Combine($statusRoot, "sandbar-launcher-settings.json"))
+$d3dOffApp = New-SandBarWindow -AppRoot $appRoot -FoldersPath $statusFoldersPath -KnownGoodPath $statusKnownGood -BundleDir $bundleDir -D3d12Probe $d3dOffProbe -Headless
+try {
+    Assert-Equal (Get-UiBrush $d3dOffApp "Orange").Color $d3dOffApp.El.D3d12Dot.Fill.Color "disabled D3D12 shows Orange D3d12Dot"
+    Assert-Equal "Direct3D 12: not enabled" $d3dOffApp.El.D3d12Text.Text "disabled D3D12 shows 'Direct3D 12: not enabled'"
+    Assert-True $d3dOffApp.DisclaimerOpen "disclaimer is open before acceptance"
+    Assert-False (Test-ShouldShowD3d12Notice $d3dOffApp) "first-launch D3D12 notice waits while disclaimer is visible"
+
+    Invoke-UiDisclaimerAccept $d3dOffApp $null $null
+    Assert-True (Test-ShouldShowD3d12Notice $d3dOffApp) "first-launch D3D12 notice is ready once disclaimer is accepted"
+
+    $noticeText = Get-D3d12NoticeText $d3dOffApp.D3d12
+    Assert-True ($noticeText.Contains("Windows Update") -and $noticeText.Contains("amd.com/en/support") -and $noticeText.Contains("nvidia.com/drivers") -and $noticeText.Contains("intel.com/download") -and $noticeText.Contains("dxdiag")) "D3D12 notice text includes Windows Update, GPU driver links, and dxdiag"
+    Assert-True ($noticeText.Contains("0x887A0004")) "D3D12 notice text includes detected detail"
+
+    $d3dOffApp.DialogAnswers.Enqueue("Dismiss")
+    Show-D3d12InstallNotice $d3dOffApp
+    Assert-Equal "Direct3D 12 not enabled" $d3dOffApp.DialogLog[$d3dOffApp.DialogLog.Count - 1].Title "D3D12 install notice dialog is shown"
+    Assert-True $d3dOffApp.D3d12Notified "D3D12 notice marks itself shown"
+    Assert-False (Test-ShouldShowD3d12Notice $d3dOffApp) "first-launch D3D12 notice does not nag a second time"
+    Assert-Equal (Get-UiBrush $d3dOffApp "Orange").Color $d3dOffApp.El.D3d12Dot.Fill.Color "Dismiss keeps D3d12Dot Orange"
+
+    # Clicking Check again after D3D12 becomes available flips Orange -> Green.
+    $d3dOffApp.D3d12Probe = $d3dOkProbe
+    $d3dOffApp.DialogAnswers.Enqueue("Check again")
+    Show-D3d12InstallNotice $d3dOffApp
+    Assert-Equal (Get-UiBrush $d3dOffApp "Ok").Color $d3dOffApp.El.D3d12Dot.Fill.Color "Check again flips D3d12Dot from Orange to Green"
+    Assert-Equal "Direct3D 12: enabled" $d3dOffApp.El.D3d12Text.Text "Check again updates D3d12Text to 'Direct3D 12: enabled'"
+
+    # Window Activated silently refreshes disabled -> enabled.
+    $d3dOffApp.D3d12Probe = $d3dOffProbe
+    Update-D3d12Status $d3dOffApp
+    Assert-Equal (Get-UiBrush $d3dOffApp "Orange").Color $d3dOffApp.El.D3d12Dot.Fill.Color "probe back to disabled returns Orange"
+    $d3dOffApp.D3d12Probe = $d3dOkProbe
+    $beforeAct = $d3dOffApp.DialogLog.Count
+    Invoke-UiWindowActivated $d3dOffApp $null $null
+    Assert-Equal $beforeAct $d3dOffApp.DialogLog.Count "window Activated re-check does not open a dialog"
+    Assert-Equal (Get-UiBrush $d3dOffApp "Ok").Color $d3dOffApp.El.D3d12Dot.Fill.Color "window Activated flips D3d12Dot to Green"
+    Assert-Equal "Direct3D 12: enabled" $d3dOffApp.El.D3d12Text.Text "window Activated updates D3d12Text to enabled"
+} finally {
+    Stop-UiJobs $d3dOffApp
+}
+
+# ---------------------------------------------------------------- PlayKeepLogs, Metrics prompt, Branch discovery, Shader status & Warmup overlay
+
+$v2Work = New-TempDir "ui-v2"
+$v2Root = [IO.Path]::Combine($v2Work, "SandBar")
+$v2Game = [IO.Path]::Combine($v2Work, "Game")
+$v2Src = [IO.Path]::Combine($v2Work, "wt-102-branch")
+foreach ($d in $v2Root, $v2Game, ([IO.Path]::Combine($v2Src, "target\diag"))) { [void][IO.Directory]::CreateDirectory($d) }
+[IO.File]::WriteAllText([IO.Path]::Combine($v2Src, "Cargo.toml"), "[workspace]`n")
+$v2Exe = [IO.Path]::Combine($v2Src, "target\diag\victory.exe")
+[IO.File]::WriteAllText($v2Exe, "branch diag exe")
+[IO.File]::WriteAllText([IO.Path]::Combine($v2Game, "game_scarlett_master.exe"), "game exe")
+[IO.File]::WriteAllText([IO.Path]::Combine($v2Game, "MicrosoftGame.config"), '<?xml version="1.0"?><Game configVersion="1"><TitleId>0000ABCD</TitleId></Game>')
+$v2FoldersPath = [IO.Path]::Combine($v2Work, "sandbar-folders.json")
+Write-JsonFile ([ordered]@{ Root = $v2Root; GameDir = $v2Game; SourceDir = ""; FidelityFxDir = ""; DataDir = ""; CacheDir = "" }) $v2FoldersPath
+Write-JsonFile ([ordered]@{ LockFiles = @($prLock) }) ([IO.Path]::Combine($v2Root, "sandbar-launcher-settings.json"))
+
+$v2App = New-SandBarWindow -AppRoot $appRoot -FoldersPath $v2FoldersPath -KnownGoodPath $statusKnownGood -BundleDir $bundleDir -D3d12Probe $d3dOkProbe -Headless
+try {
+    # 1. PlayKeepLogs 2-way sync with KeepLogs unlocks AdvancedLogging & LogLevel directly on Play
+    Assert-False ([bool]$v2App.El.PlayKeepLogs.IsChecked) "PlayKeepLogs starts off"
+    Assert-False $v2App.El.AdvancedLogging.IsEnabled "AdvancedLogging starts disabled on Play"
+    $v2App.El.PlayKeepLogs.IsChecked = $true
+    Assert-True ([bool]$v2App.Settings.KeepLogs) "PlayKeepLogs turns on Settings.KeepLogs"
+    Assert-True ([bool]$v2App.El.KeepLogs.IsChecked) "PlayKeepLogs syncs KeepLogs on Logs page"
+    Assert-True ($v2App.El.AdvancedLogging.IsEnabled -and $v2App.El.LogLevel.IsEnabled) "PlayKeepLogs unlocks AdvancedLogging and LogLevel directly on Play"
+    $v2App.El.PlayKeepLogs.IsChecked = $false
+    Assert-False ([bool]$v2App.El.KeepLogs.IsChecked) "unchecking PlayKeepLogs syncs KeepLogs off"
+    Assert-False $v2App.El.AdvancedLogging.IsEnabled "and re-disables AdvancedLogging"
+
+    # 2. No metrics/diagnostics opt-in prompt — ever
+    Assert-False (Test-ShouldShowMetricsPrompt $v2App) "metrics prompt never shows (disclaimer open)"
+    Invoke-UiDisclaimerAccept $v2App $null $null
+    Assert-False (Test-ShouldShowMetricsPrompt $v2App) "metrics prompt never shows after disclaimer"
+    Assert-False ($v2App.El.ContainsKey("MetricsPromptHost")) "MetricsPromptHost is removed from Main.xaml"
+    Assert-False ([bool]$v2App.Settings.KeepLogs -or [bool]$v2App.Settings.Evidence -or [bool]$v2App.Settings.IncludeScreenshots) "logs, evidence, and screenshots stay OFF by default"
+
+    # 3. Picking target\diag\victory.exe infers SourceDir and populates build list
+    Set-SelectedBuildExe $v2App $v2Exe
+    Assert-Equal $v2Src ([string]$v2App.Folders.SourceDir) "Set-SelectedBuildExe auto-infers SourceDir from target\diag\victory.exe"
+    Assert-Equal $v2Src $v2App.El.Folder_SourceDir.Text "Folder_SourceDir reflects inferred branch folder"
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($null -ne $v2App.HashJob -and $sw.Elapsed.TotalSeconds -lt 30) { Invoke-UiPollTick $v2App $null $null; Start-Sleep -Milliseconds 100 }
+    Invoke-UiPollTick $v2App $null $null
+
+    # 4. Shader status Orange (cold) -> Green (warm), click opens Tools, launch prompt gating, WarmupHost cancel
+    Assert-Equal (Get-UiBrush $v2App "Orange").Color $v2App.El.ShaderDot.Fill.Color "unwarmed build shows Orange ShaderDot"
+    Assert-Equal "Shaders: cold" $v2App.El.ShaderText.Text "unwarmed build shows 'Shaders: cold'"
+    $v2App.Containment = [pscustomobject]@{ BlockIn = $true; BlockOut = $true; FirewallOn = $true; Contained = $true; Dpi = $true }
+    Assert-True (Test-ShouldPromptShaderWarmup $v2App) "cold contained build prompts for shader warm-up on Launch"
+
+    Show-WarmupOverlay $v2App "wt-102-branch (diag)"
+    Assert-Equal "Visible" ([string]$v2App.El.WarmupHost.Visibility) "WarmupHost becomes visible"
+    Invoke-UiWarmupCancel $v2App $null $null
+    Assert-Equal "Collapsed" ([string]$v2App.El.WarmupHost.Visibility) "Cancel hides WarmupHost"
+    Assert-Equal "Shaders: cold" $v2App.El.ShaderText.Text "Cancel leaves Shaders: cold"
+
+    $sha = Get-CachedSha256 $v2Exe $v2App.HashCache
+    $markerPath = Get-PreloadMarkerPath $v2App.Folders
+    Write-PreloadStep $markerPath "shaders" $sha
+    Write-PreloadStep $markerPath "warm" $sha
+    Update-ShaderStatus $v2App
+    Assert-Equal (Get-UiBrush $v2App "Ok").Color $v2App.El.ShaderDot.Fill.Color "warmed build flips ShaderDot to Green"
+    Assert-Equal "Shaders: warm" $v2App.El.ShaderText.Text "warmed build shows 'Shaders: warm'"
+    Assert-False (Test-ShouldPromptShaderWarmup $v2App) "warm build does not prompt on Launch"
+
+    Invoke-UiShaderStatusClick $v2App $null $null
+    Assert-Equal "Tools" $v2App.Page "clicking ShaderStatus navigates to Build & tools"
+
+    # 5. Set-AppGameDir updates GameDir immediately
+    $v2Game2 = [IO.Path]::Combine($v2Work, "Game2")
+    [void][IO.Directory]::CreateDirectory($v2Game2)
+    Assert-True (Set-AppGameDir $v2App $v2Game2) "Set-AppGameDir accepts a valid folder"
+    Assert-Equal $v2Game2 ([string]$v2App.Folders.GameDir) "Set-AppGameDir updates Folders.GameDir"
+    Assert-Equal "Game files: not found" $v2App.El.StatusText.Text "empty Game2 folder immediately shows 'Game files: not found'"
+
+    # 6. LogsDirBox suggestion, Save button states (idle gray -> ok green / error red -> idle gray on edit)
+    $idleBg = (Get-UiBrush $v2App "SaveIdleBg").Color
+    $okBg = (Get-UiBrush $v2App "SaveOkBg").Color
+    $errBg = (Get-UiBrush $v2App "SaveErrBg").Color
+    Assert-Equal ([IO.Path]::Combine($v2Game2, "logs")) $v2App.El.LogsDirBox.Text "LogsDirBox updates suggestion to <GameDir>\logs when LogsDir is unset"
+    Assert-Equal $idleBg $v2App.El.LogsDirSave.Background.Color "LogsDirSave starts neutral gray (SaveIdleBg)"
+    $v2App.El.LogsDirBox.Text = "relative\bad-logs"
+    Assert-False (Invoke-UiSaveLogsDir $v2App) "invalid LogsDir path fails save"
+    Assert-Equal $errBg $v2App.El.LogsDirSave.Background.Color "invalid LogsDir turns LogsDirSave red (SaveErrBg)"
+    Assert-Equal "Visible" ([string]$v2App.El.LogsDirStatus.Visibility) "invalid LogsDir shows error status"
+    $goodLogsDir = [IO.Path]::Combine($v2Game2, "logs")
+    $v2App.El.LogsDirBox.Text = $goodLogsDir
+    Assert-Equal $idleBg $v2App.El.LogsDirSave.Background.Color "editing LogsDirBox resets LogsDirSave to gray (SaveIdleBg)"
+    Assert-True (Invoke-UiSaveLogsDir $v2App) "valid LogsDir path saves"
+    Assert-True ([IO.Directory]::Exists($goodLogsDir)) "saving LogsDir creates the folder"
+    Assert-Equal $goodLogsDir ([string]$v2App.Settings.LogsDir) "saving LogsDir persists Settings.LogsDir"
+    Assert-Equal $okBg $v2App.El.LogsDirSave.Background.Color "valid LogsDir turns LogsDirSave green (SaveOkBg)"
+    $v2App.El.LogsDirBox.Text = "$goodLogsDir-2"
+    Assert-Equal $idleBg $v2App.El.LogsDirSave.Background.Color "editing LogsDirBox after ok resets LogsDirSave to gray"
+
+    # FoldersSave button states
+    $foldersSaveBtn = Get-FoldersSaveButton $v2App
+    Assert-True ($null -ne $foldersSaveBtn) "Settings save folders button exists"
+    Set-SaveButtonState $v2App $foldersSaveBtn "idle"
+    Assert-Equal $idleBg $foldersSaveBtn.Background.Color "FoldersSave starts neutral gray (SaveIdleBg)"
+    $v2App.El.Folder_GameDir.Text = "relative\bad-game"
+    Invoke-UiFoldersSave $v2App $null $null
+    Assert-Equal $errBg $foldersSaveBtn.Background.Color "invalid folder turns FoldersSave red (SaveErrBg)"
+    $v2App.El.Folder_GameDir.Text = $v2Game2
+    Assert-Equal $idleBg $foldersSaveBtn.Background.Color "editing a Folder_* box resets FoldersSave to gray (SaveIdleBg)"
+    Invoke-UiFoldersSave $v2App $null $null
+    Assert-Equal $okBg $foldersSaveBtn.Background.Color "valid folder save turns FoldersSave green (SaveOkBg)"
+    $v2App.El.Folder_GameDir.Text = $v2Game
+    Assert-Equal $idleBg $foldersSaveBtn.Background.Color "editing a Folder_* box after ok resets FoldersSave to gray"
+
+    # 7. ResolutionPicker loads all 7 modes as clean display strings, defaults to 'default', updates Settings + ResolutionNote
+    Assert-Equal 9 $v2App.El.ResolutionPicker.Items.Count "ResolutionPicker loads all 9 resolution modes"
+    Assert-equal "1440p native (play default)" ([string]$v2App.El.ResolutionPicker.SelectedItem) "ResolutionPicker displays clean default label string"
+    Assert-Equal 0 $v2App.El.ResolutionPicker.SelectedIndex "ResolutionPicker selects index 0 ('default') initially"
+    Assert-True ($v2App.El.ResolutionNote.Text.Contains("VICTORY_NATIVE_1440P") -or $v2App.El.ResolutionNote.Text.Contains("1440")) "ResolutionNote shows default mode description"
+    $idx1440 = [array]::IndexOf($v2App.ResolutionKeys, "1440p-native")
+    $v2App.El.ResolutionPicker.SelectedIndex = $idx1440
+    Assert-Equal "1440p-native" ([string]$v2App.Settings.Resolution) "changing ResolutionPicker updates Settings.Resolution"
+    Assert-Equal "1440p native" ([string]$v2App.El.ResolutionPicker.SelectedItem) "ResolutionPicker displays clean '1440p native' label"
+    Assert-True ($v2App.El.ResolutionNote.Text.Contains("2560x1440") -and $v2App.El.ResolutionNote.Text.Contains("1.0")) "ResolutionNote updates with selected mode env vars"
+
+    # 8. Set-CheckView hides CheckEmpty whenever CheckRows has items (prevents overlap on cached pass)
+    $v2App.CheckResult = $null
+    $v2App.El.CheckRows.ItemsSource = @([pscustomobject]@{ Result = "OK"; Path = "game_scarlett_master.exe"; SizeText = "10 B"; Short = "abc123"; Sha256 = ("a" * 64); HashTip = "tip"; Detail = "" })
+    Set-CheckView $v2App
+    Assert-Equal "Collapsed" ([string]$v2App.El.CheckEmpty.Visibility) "Set-CheckView hides CheckEmpty when CheckRows has items"
+    $v2App.El.CheckRows.ItemsSource = @()
+    Set-CheckView $v2App
+    Assert-Equal "Visible" ([string]$v2App.El.CheckEmpty.Visibility) "Set-CheckView shows CheckEmpty when CheckRows is empty"
+
+    # 9. Play-only hero background image brush and page visibility toggle
+    Assert-True ($v2App.El.PlayBgRect.Fill -is [System.Windows.Media.ImageBrush]) "PlayBgRect.Fill is loaded as an ImageBrush"
+    if ($v2App.El.PlayBgRect.Fill -is [System.Windows.Media.ImageBrush]) {
+        Assert-Equal ([System.Windows.Media.Stretch]::UniformToFill) $v2App.El.PlayBgRect.Fill.Stretch "PlayBgRect ImageBrush uses UniformToFill"
+        Assert-Equal ([System.Windows.Media.AlignmentY]::Top) $v2App.El.PlayBgRect.Fill.AlignmentY "PlayBgRect ImageBrush aligns to Top"
+    }
+    Show-Page $v2App "Play"
+    Assert-Equal "Visible" ([string]$v2App.El.PlayBgLayer.Visibility) "PlayBgLayer is Visible on Play page"
+    foreach ($other in "GameFiles", "Tools", "Logs", "Settings") {
+        Show-Page $v2App $other
+        Assert-Equal "Collapsed" ([string]$v2App.El.PlayBgLayer.Visibility) "PlayBgLayer is Collapsed on $other page"
+    }
+    Show-Page $v2App "Play"
+    Assert-Equal "Visible" ([string]$v2App.El.PlayBgLayer.Visibility) "PlayBgLayer returns to Visible on Play page"
+
+    # 10. Rolling credits strip on Play
+    Assert-Equal 12 @($v2App.Credits).Count "shipped credits.md loads all 12 team entries"
+    $autoGameDir = [IO.Path]::Combine($v2Work, "AutoCheckGame")
+    [void][IO.Directory]::CreateDirectory($autoGameDir)
+    [IO.File]::WriteAllText([IO.Path]::Combine($autoGameDir, "game_scarlett_master.exe"), "demo")
+    $v2App.Folders.GameDir = $autoGameDir
+    $v2App.CheckResult = $null
+    $v2App.CheckError = ""
+    Assert-True (Test-ShouldAutoCheckGameFiles $v2App) "Test-ShouldAutoCheckGameFiles triggers when game_scarlett_master.exe exists and is unchecked"
+    [void](Set-AppGameDir $v2App $autoGameDir -AutoCheck)
+    $swAuto = [Diagnostics.Stopwatch]::StartNew()
+    while (($null -ne $v2App.CheckJob -or $null -eq $v2App.CheckResult) -and $swAuto.Elapsed.TotalSeconds -lt 15) {
+        Invoke-UiPollTick $v2App $null $null
+        Start-Sleep -Milliseconds 50
+    }
+    Assert-True ($null -eq $v2App.CheckJob -and $null -ne $v2App.CheckResult) "Set-AppGameDir -AutoCheck runs hash check immediately"
+    Assert-False (Test-ShouldAutoCheckGameFiles $v2App) "Test-ShouldAutoCheckGameFiles is false once hash check has run"
+    Assert-Equal "Visible" ([string]$v2App.El.CreditsStrip.Visibility) "credits strip is visible with shipped credits"
+    Assert-Equal '"Not quite my tempo..."' $v2App.El.CreditQuote.Text "first shipped quote is shown"
+    Assert-Equal " - hash" $v2App.El.CreditName.Text "first shipped credit name is shown"
+    $creditsFile = [IO.Path]::Combine($v2Work, "credits-test.md")
+    [IO.File]::WriteAllText($creditsFile, "# Credits`r`n`r`n- **Test Person A**: First test quote.`r`n- **Test Person B**: Second test quote.`r`n* **Test Person C**: Third test quote.`r`n", (New-Object System.Text.UTF8Encoding $false))
+    $v2App.Credits = @(Read-SandBarCredits $creditsFile)
+    Set-CreditsView $v2App
+    Assert-Equal "Visible" ([string]$v2App.El.CreditsStrip.Visibility) "with test credits the strip shows"
+    Assert-Equal '"First test quote."' $v2App.El.CreditQuote.Text "with the first quote"
+    Assert-Equal " - Test Person A" $v2App.El.CreditName.Text "and its name"
+    Assert-Equal '"First test quote." - Test Person A' ([string]$v2App.El.CreditsStrip.ToolTip) "the tooltip holds the whole line"
+    Invoke-UiCreditTick $v2App $null $null
+    Assert-Equal " - Test Person B" $v2App.El.CreditName.Text "a tick shows the next credit"
+    Step-Credit $v2App
+    Assert-Equal " - Test Person C" $v2App.El.CreditName.Text "then the third"
+    Step-Credit $v2App
+    Assert-Equal " - Test Person A" $v2App.El.CreditName.Text "after the last it wraps to the first"
+    $v2App.Animate = $true
+    Step-Credit $v2App
+    Assert-Equal " - Test Person A" $v2App.El.CreditName.Text "with animations on the line first fades out and stays until the fade ends"
+    Invoke-UiCreditFadedOut $v2App $null $null
+    Assert-Equal " - Test Person B" $v2App.El.CreditName.Text "the fade-out's end swaps in the next credit"
+    $v2App.El.CreditText.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
+    $v2App.Animate = $false
+    Start-CreditRotation $v2App
+    Assert-True $v2App.CreditTimer.IsEnabled "with two or more credits they rotate"
+    Assert-Equal ([TimeSpan]::FromSeconds(6)) $v2App.CreditTimer.Interval "every 6 seconds"
+    Invoke-UiWindowClosed $v2App $null $null
+    Assert-False $v2App.CreditTimer.IsEnabled "closing the window stops the rotation"
+    $v2App.Credits = @(Read-SandBarCredits ([IO.Path]::Combine($v2Work, "no such credits.md")))
+    Set-CreditsView $v2App
+    Assert-Equal "Collapsed" ([string]$v2App.El.CreditsStrip.Visibility) "a missing credits file hides the strip"
+    [IO.File]::WriteAllText($creditsFile, "- **Solo Person**: The only quote.", (New-Object System.Text.UTF8Encoding $false))
+    $v2App.Credits = @(Read-SandBarCredits $creditsFile)
+    Set-CreditsView $v2App
+    Start-CreditRotation $v2App
+    Assert-False $v2App.CreditTimer.IsEnabled "a single credit stays without rotating"
+    Step-Credit $v2App
+    Assert-Equal " - Solo Person" $v2App.El.CreditName.Text "and a tick leaves it as it is"
+} finally {
+    Stop-UiJobs $v2App
+}
+
+# -CreditsPath reaches the strip when the window is built.
+$builtCredits = [IO.Path]::Combine($v2Work, "built-credits.md")
+[IO.File]::WriteAllText($builtCredits, "- **Built Person**: Read while building.`n- **Other Person**: Second.", (New-Object System.Text.UTF8Encoding $false))
+$credited = $null
+try { $credited = New-SandBarWindow -AppRoot $appRoot -FoldersPath $v2FoldersPath -KnownGoodPath $statusKnownGood -BundleDir $bundleDir -CreditsPath $builtCredits -D3d12Probe $d3dOkProbe -Headless }
+catch { Assert-True $false "a window with a credits file builds (threw: $($_.Exception.Message))" }
+if ($null -ne $credited) {
+    Assert-Equal 2 @($credited.Credits).Count "the window reads the credits file it is given"
+    Assert-True ($credited.El.CreditsStrip.Visibility -eq "Visible" -and $credited.El.CreditName.Text -eq " - Built Person") "and shows its first entry"
+    Assert-False $credited.CreditTimer.IsEnabled "a headless window starts no rotation"
+    Stop-UiJobs $credited
+}
+
+# ---------------------------------------------------------------- a firewall that cannot be read
+
+# The COM firewall object fails (its service stopped): the window must still be built, show why,
+# and refuse to launch. Last, because a second window replaces the first as the current app.
+& {
+    function New-FirewallPolicy { throw "the firewall service is not running (test)" }
+    $broken = $null
+    try { $broken = New-SandBarWindow -AppRoot $appRoot -FoldersPath $foldersPath -KnownGoodPath $knownGood -BundleDir $bundleDir -Headless }
+    catch { Assert-True $false "a failing firewall check does not stop startup (threw: $($_.Exception.Message))" }
+    if ($null -ne $broken) {
+        Assert-True $true "a failing firewall check does not stop startup"
+        Assert-Equal "Containment check failed: the firewall service is not running (test)" $broken.El.ContainText.Text "the pill shows the check failed and why"
+        Assert-Equal "Containment check failed" $broken.El.ReadyText.Text "the launch card says so"
+        $refusal = @((Get-LaunchCheck $broken.Settings $broken.Folders).Problems)
+        Assert-True (($refusal -join " ") -match "check failed: the firewall service is not running") "and Launch is refused with the reason ($($refusal -join ' | '))"
+        Stop-UiJobs $broken
+    }
+}
+# The notice shows again for a settings file accepted under an older launcher version, and not
+# for one accepted under this version.
+foreach ($case in @(@("1.0.0", $true), @((Get-SandBarVersion), $false))) {
+    Write-JsonFile ([ordered]@{ LockFiles = @($prLock); DisclaimerAccepted = $case[0] }) ([IO.Path]::Combine($root, "sandbar-launcher-settings.json"))
+    $again = $null
+    try { $again = New-SandBarWindow -AppRoot $appRoot -FoldersPath $foldersPath -KnownGoodPath $knownGood -BundleDir $bundleDir -Headless }
+    catch { Assert-True $false "a window with the notice accepted for $($case[0]) builds (threw: $($_.Exception.Message))" }
+    if ($null -ne $again) {
+        Assert-Equal $case[1] ([bool]$again.DisclaimerOpen) "accepted for $($case[0]) (this is $(Get-SandBarVersion)): the notice shows = $($case[1])"
+        Stop-UiJobs $again
+    }
+}
+Assert-Equal $hadAppFolders ([IO.File]::Exists($appFolders)) "the test never wrote the launcher's own folders file"

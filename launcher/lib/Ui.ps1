@@ -1,0 +1,2655 @@
+# lib/Ui.ps1: the SandBar window (WPF). Loads ui\*.xaml, binds the view to the settings, wires
+# every handler and runs the long work (hashing, the game check, the logs bundle, Use this build)
+# in background runspaces that a DispatcherTimer polls, so the window never freezes.
+# Functions only; SandBar.ps1 calls Show-SandBarWindow. New-SandBarWindow builds everything
+# without showing it, which is what the tests and the headless renders (-Shots) use.
+#
+# Loose XAML has no code behind, and WPF runs a handler later, outside the function that wired it,
+# so handlers are built from a function name (Add-UiHandler) and reach the launcher's state through
+# $script:SandBarApp (Get-SandBarApp), as the old WinForms launcher reached $script:App.
+#
+# This file stays ASCII: Windows PowerShell 5.1 reads a .ps1 without a BOM as ANSI.
+
+# ---------------------------------------------------------------- XAML
+
+function Get-SandBarApp { $script:SandBarApp }
+
+function Test-UiAnimations {
+    # Windows "Show animations in Windows" (Settings, Accessibility, Visual effects).
+    [bool][System.Windows.SystemParameters]::ClientAreaAnimation
+}
+
+function Add-SandBarAssemblies {
+    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Windows.Forms, System.Data, Microsoft.VisualBasic
+}
+
+function ConvertFrom-SandBarXaml {
+    # Parses a XAML file (or -Text) with ui\Theme.xaml put first into the resources of the element
+    # named Root (else the document root), so every StaticResource resolves while parsing and the
+    # styles stay with Root when Root is rendered on its own. -Animate:$false sets every Dur*
+    # duration in the theme to zero, which skips each transition. Returns Root (the parsed object)
+    # and Names (every x:Name element in the file's own namescope).
+    param([string]$Path = "", [string]$Text = "", [Parameter(Mandatory = $true)][string]$ThemePath, [bool]$Animate = $true)
+    $xns = "http://schemas.microsoft.com/winfx/2006/xaml"
+    $doc = New-Object System.Xml.XmlDocument
+    $doc.PreserveWhitespace = $true   # the space between two <Run>s is text
+    if ($Path -ne "") { $doc.Load($Path) } else { $doc.LoadXml($Text) }
+    $names = @($doc.SelectNodes("//*[@*[local-name()='Name' and namespace-uri()='$xns']]") | ForEach-Object { $_.GetAttribute("Name", $xns) })
+
+    $theme = New-Object System.Xml.XmlDocument
+    $theme.PreserveWhitespace = $true
+    $theme.Load($ThemePath)
+    if (-not $Animate) {
+        foreach ($node in @($theme.DocumentElement.ChildNodes)) {
+            if ($node.LocalName -eq "Duration") { $node.InnerText = "0:0:0" }
+        }
+    }
+    $target = $doc.SelectSingleNode("//*[@*[local-name()='Name' and namespace-uri()='$xns']='Root']")
+    if ($null -eq $target) { $target = $doc.DocumentElement }
+    $holder = $doc.CreateElement($target.LocalName + ".Resources", $target.NamespaceURI)
+    [void]$holder.AppendChild($doc.ImportNode($theme.DocumentElement, $true))
+    [void]$target.PrependChild($holder)
+
+    $reader = New-Object System.Xml.XmlNodeReader $doc
+    try { $root = [System.Windows.Markup.XamlReader]::Load($reader) } finally { $reader.Dispose() }
+    $found = @{}
+    foreach ($n in $names) {
+        $el = $root.FindName($n)
+        if ($null -ne $el) { $found[$n] = $el }
+    }
+    [pscustomobject]@{ Root = $root; Names = $found }
+}
+
+# ---------------------------------------------------------------- handlers and errors
+
+function Add-UiHandler($Element, [string]$EventName, [string]$Handler) {
+    # $Handler names a function taking ($App, $Control, $Info). Built from text so that it runs
+    # wherever WPF calls it; every failure ends in the styled error dialog.
+    $block = [scriptblock]::Create("param(`$c, `$i) Invoke-UiAction -Handler '$Handler' -Control `$c -Info `$i")
+    $Element."add_$EventName"($block)
+}
+
+function Add-UiRoutedHandler($Element, $RoutedEvent, [string]$Handler) {
+    # As Add-UiHandler, for a routed event that bubbles up from template items (row buttons).
+    $block = [scriptblock]::Create("param(`$c, `$i) Invoke-UiAction -Handler '$Handler' -Control `$c -Info `$i")
+    $Element.AddHandler($RoutedEvent, [System.Windows.RoutedEventHandler]$block)
+}
+
+function Invoke-UiAction([string]$Handler, $Control, $Info) {
+    # The window has no console (the shortcut hides it), so a failure is shown, never lost.
+    $app = Get-SandBarApp
+    try { & $Handler $app $Control $Info }
+    catch { Show-SandBarError $_ }
+}
+
+function Show-SandBarError($Problem, [string]$Title = "Error") {
+    $app = Get-SandBarApp
+    $message = [string]$Problem
+    $details = ""
+    if ($Problem -is [System.Management.Automation.ErrorRecord]) {
+        $message = $Problem.Exception.Message
+        if ($null -ne $Problem.InvocationInfo) { $details = "line $($Problem.InvocationInfo.ScriptLineNumber): $($Problem.InvocationInfo.Line.Trim())`r`n" }
+        $details += [string]$Problem.ScriptStackTrace
+    } elseif ($Problem -is [Exception]) {
+        $inner = $Problem
+        while ($inner -is [System.Management.Automation.MethodInvocationException] -and $null -ne $inner.InnerException) { $inner = $inner.InnerException }
+        $message = $inner.Message
+        $details = $Problem.ToString()
+    }
+    if ($details.Length -gt 4000) { $details = $details.Substring(0, 4000) + " ..." }
+    if ($null -ne $app) {
+        $app.Errors.Add("$Title`: $message")
+        if ($app.ShowingError) { return }
+        $app.ShowingError = $true
+    }
+    try { [void](Show-SandBarDialog -Title $Title -Message $message -Details $details -Kind "error" -Buttons @("Close")) }
+    catch { [void][System.Windows.MessageBox]::Show("$message`r`n`r`n$details", "SandBar") }
+    finally { if ($null -ne $app) { $app.ShowingError = $false } }
+}
+
+function Invoke-UiDispatcherError($App, $Control, $Info) {
+    # Anything a handler did not catch: show it and keep the window alive.
+    $Info.Handled = $true
+    Show-SandBarError $Info.Exception
+}
+
+# ---------------------------------------------------------------- dialogs
+
+function Get-DialogXaml {
+    @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent" ShowInTaskbar="False" ResizeMode="NoResize"
+        SizeToContent="Height" Width="580" WindowStartupLocation="CenterOwner" UseLayoutRounding="True">
+  <Grid x:Name="Root" Margin="24">
+    <Border CornerRadius="0" Background="{StaticResource CardFill}" BorderBrush="{StaticResource LineHot}" BorderThickness="1" TextElement.Foreground="{StaticResource Text}" TextElement.FontFamily="{StaticResource UiFont}" TextElement.FontSize="13" ClipToBounds="True">
+      <StackPanel>
+        <Border x:Name="Accent" Height="4" Background="{StaticResource Sunset}" CornerRadius="0" Margin="0"/>
+        <StackPanel Margin="26,20,26,22">
+          <StackPanel Orientation="Horizontal">
+            <Border x:Name="GlyphBack" Width="34" Height="34" CornerRadius="0" Background="{StaticResource Surface3}">
+              <TextBlock x:Name="Glyph" Style="{StaticResource Icon}" FontSize="16" HorizontalAlignment="Center" Text="&#xE946;" Foreground="{StaticResource Sky}"/>
+            </Border>
+            <TextBlock x:Name="TitleText" FontFamily="{StaticResource DisplayFont}" FontSize="18" FontWeight="SemiBold" Margin="14,0,0,0" TextWrapping="Wrap" MaxWidth="440"/>
+          </StackPanel>
+          <TextBlock x:Name="MessageText" Style="{StaticResource Body}" Margin="0,14,0,0" LineHeight="20"/>
+          <Border x:Name="DetailsBox" Style="{StaticResource Well}" Margin="0,14,0,0" Visibility="Collapsed">
+            <ScrollViewer MaxHeight="260" VerticalScrollBarVisibility="Auto">
+              <TextBlock x:Name="DetailsText" Style="{StaticResource Mono}" TextWrapping="Wrap" LineHeight="18"/>
+            </ScrollViewer>
+          </Border>
+          <StackPanel x:Name="ButtonRow" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0"/>
+        </StackPanel>
+      </StackPanel>
+    </Border>
+  </Grid>
+</Window>
+'@
+}
+
+function New-SandBarDialogWindow {
+    # The dialog window, not shown. The first button is the primary one; the last is the answer
+    # when the dialog is closed with Esc. Returns Window, Root and Names.
+    param([string]$Title, [string]$Message, [string]$Details = "", [string]$Kind = "info", [string[]]$Buttons = @("OK"))
+    $app = Get-SandBarApp
+    $animate = $true
+    $theme = ""
+    if ($null -ne $app) { $animate = $app.Animate; $theme = $app.ThemePath }
+    $dlg = ConvertFrom-SandBarXaml -Text (Get-DialogXaml) -ThemePath $theme -Animate $animate
+    $n = $dlg.Names
+    $n.TitleText.Text = $Title
+    $n.MessageText.Text = $Message
+    if ($Details -ne "") { $n.DetailsText.Text = $Details; $n.DetailsBox.Visibility = "Visible" }
+    $looks = @{
+        info     = @([char]0xE946, "Sky")
+        warn     = @([char]0xE7BA, "Gold")
+        error    = @([char]0xEA39, "Bad")
+        question = @([char]0xE9CE, "Teal")
+    }
+    $look = $looks[$Kind]
+    if ($null -eq $look) { $look = $looks.info }
+    $n.Glyph.Text = [string]$look[0]
+    $n.Glyph.Foreground = $n.Root.FindResource($look[1])
+    if ($Kind -eq "error") { $n.Accent.Background = $n.Root.FindResource("Bad") }
+    $first = $true
+    foreach ($label in $Buttons) {
+        $b = New-Object System.Windows.Controls.Button
+        $b.Content = $label
+        $b.Tag = $label
+        $b.Margin = New-Object System.Windows.Thickness 10, 0, 0, 0
+        $b.Padding = New-Object System.Windows.Thickness 18, 8, 18, 8
+        $b.MinWidth = 96
+        if ($first) { $b.Style = $n.Root.FindResource("Primary"); $b.IsDefault = $true; $first = $false }
+        $b.add_Click({ $w = [System.Windows.Window]::GetWindow($this); $w.Tag = [string]$this.Tag; $w.Close() })
+        [void]$n.ButtonRow.Children.Add($b)
+    }
+    $dlg.Root.Tag = $Buttons[$Buttons.Count - 1]
+    $dlg.Root.add_KeyDown({ param($s, $e) if ($e.Key -eq [System.Windows.Input.Key]::Escape) { $s.Close() } })
+    $n.Root.add_MouseLeftButtonDown({
+            try { [System.Windows.Window]::GetWindow($this).DragMove() } catch [System.InvalidOperationException] { }   # the button was already up
+        })
+    [pscustomobject]@{ Window = $dlg.Root; Root = $dlg.Names.Root; Names = $n }
+}
+
+function Show-SandBarDialog {
+    # A styled modal dialog. Returns the label of the button pressed (the last one on Esc). When the
+    # launcher runs headless (tests, -Shots) nothing is shown: the answer is the next one queued in
+    # App.DialogAnswers, else the last button, and the dialog is recorded in App.DialogLog.
+    param([string]$Title, [string]$Message, [string]$Details = "", [string]$Kind = "info", [string[]]$Buttons = @("OK"))
+    $app = Get-SandBarApp
+    if ($null -ne $app -and $app.Headless) {
+        $answer = $Buttons[$Buttons.Count - 1]
+        if ($app.DialogAnswers.Count -gt 0) { $answer = $app.DialogAnswers.Dequeue() }
+        $app.DialogLog.Add([pscustomobject]@{ Title = $Title; Message = $Message; Details = $Details; Kind = $Kind; Answer = $answer })
+        return $answer
+    }
+    $dlg = New-SandBarDialogWindow -Title $Title -Message $Message -Details $Details -Kind $Kind -Buttons $Buttons
+    if ($null -ne $app -and $null -ne $app.Window -and $app.Window.IsVisible) { $dlg.Window.Owner = $app.Window }
+    else { $dlg.Window.WindowStartupLocation = "CenterScreen" }
+    [void]$dlg.Window.ShowDialog()
+    [string]$dlg.Window.Tag
+}
+
+# ---------------------------------------------------------------- motion
+
+function Set-UiAnimation {
+    # Animates one property, or sets it at once when animations are off. -Forever repeats it.
+    param($Target, $Property, [double]$From = [double]::NaN, [double]$To, [int]$Ms = 220, [switch]$Forever, [switch]$AutoReverse, [switch]$Ease)
+    $app = Get-SandBarApp
+    if ($null -eq $app -or -not $app.Animate) {
+        $Target.BeginAnimation($Property, $null)
+        $Target.SetValue($Property, $To)
+        return
+    }
+    $anim = New-Object System.Windows.Media.Animation.DoubleAnimation
+    if (-not [double]::IsNaN($From)) { $anim.From = $From }
+    $anim.To = $To
+    $anim.Duration = New-Object System.Windows.Duration ([TimeSpan]::FromMilliseconds($Ms))
+    if ($Ease) { $e = New-Object System.Windows.Media.Animation.CubicEase; $e.EasingMode = "EaseOut"; $anim.EasingFunction = $e }
+    if ($Forever) { $anim.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever }
+    $anim.AutoReverse = [bool]$AutoReverse
+    $Target.BeginAnimation($Property, $anim)
+}
+
+function Stop-UiAnimation($Target, $Property, [double]$Value) {
+    $Target.BeginAnimation($Property, $null)
+    $Target.SetValue($Property, $Value)
+}
+
+function Get-TemplatePart($Control, [string]$Name) {
+    [void]$Control.ApplyTemplate()
+    if ($null -eq $Control.Template) { return $null }
+    $Control.Template.FindName($Name, $Control)
+}
+
+function Set-Shimmer($Control, [bool]$On, [double]$Travel = 420) {
+    # The sweep of light across the Launch button (while ready) or a progress bar (while busy):
+    # a repeating animation, so it only runs when animations are on.
+    $app = Get-SandBarApp
+    $shine = Get-TemplatePart $Control "Shine"
+    if ($null -eq $shine) { return }
+    $x = [System.Windows.Media.TranslateTransform]::XProperty
+    # A template's transform is shared and frozen; the shine gets its own before it moves.
+    if ($shine.RenderTransform.IsFrozen) { $shine.RenderTransform = New-Object System.Windows.Media.TranslateTransform (-$shine.Width - 20), 0 }
+    if (-not $On -or -not $app.Animate) {
+        $shine.Opacity = 0
+        $shine.RenderTransform.BeginAnimation($x, $null)
+        return
+    }
+    $shine.Opacity = 1
+    $frames = New-Object System.Windows.Media.Animation.DoubleAnimationUsingKeyFrames
+    [void]$frames.KeyFrames.Add((New-Object System.Windows.Media.Animation.LinearDoubleKeyFrame (-$shine.Width - 20), ([System.Windows.Media.Animation.KeyTime]::FromTimeSpan([TimeSpan]::Zero))))
+    [void]$frames.KeyFrames.Add((New-Object System.Windows.Media.Animation.EasingDoubleKeyFrame $Travel, ([System.Windows.Media.Animation.KeyTime]::FromTimeSpan([TimeSpan]::FromMilliseconds(1300)))))
+    [void]$frames.KeyFrames.Add((New-Object System.Windows.Media.Animation.DiscreteDoubleKeyFrame $Travel, ([System.Windows.Media.Animation.KeyTime]::FromTimeSpan([TimeSpan]::FromMilliseconds(3600)))))
+    $frames.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+    $shine.RenderTransform.BeginAnimation($x, $frames)
+}
+
+function Set-Pulse($Element, [bool]$On) {
+    # The slow breathing of a status dot while the game runs (a steady dot without animations).
+    $op = [System.Windows.UIElement]::OpacityProperty
+    $app = Get-SandBarApp
+    if ($On -and $app.Animate) { Set-UiAnimation -Target $Element -Property $op -From 1 -To 0.3 -Ms 900 -Forever -AutoReverse }
+    else { Stop-UiAnimation $Element $op 1 }
+}
+
+# ---------------------------------------------------------------- small helpers
+
+function Get-UiBrush($App, [string]$Key) { $App.Root.FindResource($Key) }
+
+function Format-Bytes([double]$Bytes) {
+    if ($Bytes -ge 1GB) { return "{0:N2} GB" -f ($Bytes / 1GB) }
+    if ($Bytes -ge 1MB) { return "{0:N1} MB" -f ($Bytes / 1MB) }
+    if ($Bytes -ge 1KB) { return "{0:N0} KB" -f ($Bytes / 1KB) }
+    "{0:N0} B" -f $Bytes
+}
+
+function Get-Dot { [string][char]0x00B7 }
+
+function Get-CachedSha256([string]$Path, $Cache) {
+    # The SHA-256 Get-FileSha256 has cached for this file as it is now (its key: full path, size,
+    # last write time), or "" when it is not hashed yet. Never hashes, so it is safe on the UI thread.
+    if ($Path -eq "" -or $null -eq $Cache) { return "" }
+    $info = New-Object System.IO.FileInfo $Path
+    if (-not $info.Exists) { return "" }
+    $key = "{0}|{1}|{2}" -f $info.FullName.ToLowerInvariant(), $info.Length, $info.LastWriteTimeUtc.Ticks
+    if ($Cache.ContainsKey($key)) { return [string]$Cache[$key] }
+    ""
+}
+
+function Copy-SandBarSettings($Settings) {
+    # A run gets its own copy, so changing the form while the game runs does not change its guard.
+    $copy = [ordered]@{}
+    foreach ($k in $Settings.Keys) { $copy[$k] = $Settings[$k] }
+    $copy.Switches = @(@($Settings.Switches) | ForEach-Object { New-SwitchRow ([string]$_.Name) ([string]$_.Value) })
+    $copy
+}
+
+function ConvertTo-UiNumber([string]$Text) {
+    # A number typed with a dot or this PC's decimal mark, or $null.
+    $value = 0.0
+    $styles = [Globalization.NumberStyles]::Float
+    if ([double]::TryParse($Text.Trim(), $styles, [Globalization.CultureInfo]::InvariantCulture, [ref]$value)) { return $value }
+    if ([double]::TryParse($Text.Trim(), $styles, [Globalization.CultureInfo]::CurrentCulture, [ref]$value)) { return $value }
+    $null
+}
+
+function Set-Status($App, [string]$Text, [string]$Kind = "info") {
+    # Records status events for logs and tests. Bottom-left StatusDot/StatusText belong
+    # exclusively to Game files status (Update-GameFilesStatus).
+    $App.StatusLog.Add("[$Kind] $Text")
+}
+
+function Update-GameFilesStatus($App) {
+    # Drives the bottom-left status indicator from the Game files check state.
+    # Red (Bad): reference missing, game folder/exe missing, check running, check failed,
+    #            unchecked/stale, or any MISSING files.
+    # Orange (Orange): checked, no missing files, 1+ hash/size mismatches (DIFFERENT).
+    # Green (Ok): in-session check passed (0 missing, 0 different) or valid cached pass.
+    $e = $App.El
+    $ref = $App.Reference
+    $gameDir = [string]$App.Folders.GameDir
+    $gameExe = (Get-SandBarPaths $App.Folders).GameExe
+    $hasGame = ($gameDir -ne "" -and [IO.File]::Exists($gameExe))
+    $r = $App.CheckResult
+    $brush = "Bad"
+    $text = "Game files: not checked"
+
+    if ($null -eq $ref) {
+        $brush = "Bad"
+        $text = "Game files: reference list missing"
+    } elseif (-not $hasGame) {
+        $brush = "Bad"
+        $text = "Game files: not found"
+    } elseif ($null -ne $App.CheckJob) {
+        $brush = "Bad"
+        $text = "Game files: checking..."
+    } elseif ([string]$App.CheckError -ne "") {
+        $brush = "Bad"
+        $text = "Game files: check failed"
+    } elseif ($null -ne $r) {
+        if ($r.Counts.MISSING -gt 0) {
+            $brush = "Bad"
+            $text = "Game files: $($r.Counts.MISSING) missing"
+            if ($r.Counts.DIFFERENT -gt 0) { $text += ", $($r.Counts.DIFFERENT) different" }
+        } elseif ($r.Counts.DIFFERENT -gt 0) {
+            $brush = "Orange"
+            $n = $r.Counts.DIFFERENT
+            if ($n -eq 1) { $text = "Game files: 1 hash mismatch" }
+            else { $text = "Game files: $n hash mismatches" }
+        } else {
+            $brush = "Ok"
+            $n = $r.Counts.OK
+            $text = "Game files: verified ($n files)"
+            if ($r.Counts.EXTRA -gt 0) { $text = "Game files: verified ($n files, $($r.Counts.EXTRA) extra)" }
+        }
+    } elseif (-not (Test-GameCheckNeeded $App.CheckCache $ref $gameDir)) {
+        $brush = "Ok"
+        $text = "Game files: verified"
+    } else {
+        $brush = "Bad"
+        $text = "Game files: not checked"
+    }
+
+    $e.StatusDot.Fill = Get-UiBrush $App $brush
+    $e.StatusText.Text = $text
+}
+
+function Update-D3d12Status($App) {
+    # Probes local Direct3D 12 availability and updates the bottom-bar D3D12 indicator.
+    $res = $null
+    try {
+        if ($null -ne $App.D3d12Probe) { $res = & $App.D3d12Probe }
+        else { $res = Test-Direct3D12 }
+    } catch {
+        $res = [pscustomobject]@{ IsWindows = $true; HasDll = $false; Enabled = $false; HResult = -1; Detail = "Direct3D 12 check failed: $($_.Exception.Message)" }
+    }
+    $App.D3d12 = $res
+    $e = $App.El
+    if (-not $e.ContainsKey("D3d12Dot") -or -not $e.ContainsKey("D3d12Text")) { return }
+    if ($null -ne $res -and $res.Enabled) {
+        $e.D3d12Dot.Fill = Get-UiBrush $App "Ok"
+        $e.D3d12Text.Text = "Direct3D 12: enabled"
+        if ($e.ContainsKey("D3d12Status")) { $e.D3d12Status.ToolTip = "$($res.Detail). Click to re-check." }
+    } else {
+        $e.D3d12Dot.Fill = Get-UiBrush $App "Orange"
+        $e.D3d12Text.Text = "Direct3D 12: not enabled"
+        $detail = if ($null -ne $res -and [string]$res.Detail -ne "") { "$($res.Detail) " } else { "" }
+        if ($e.ContainsKey("D3d12Status")) { $e.D3d12Status.ToolTip = "${detail}Click for setup instructions and to re-check." }
+    }
+}
+
+function Get-D3d12NoticeText($D3d12Result) {
+    $detail = ""
+    if ($null -ne $D3d12Result -and $null -ne $D3d12Result.PSObject.Properties["Detail"]) {
+        $detail = [string]$D3d12Result.Detail
+    }
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add("Direct3D 12 is not currently enabled on this PC. SandBar requires Direct3D 12 (feature level 12_0) to run the game.")
+    if ($detail -ne "") { $lines.Add("Detected: $detail") }
+    $lines.Add("")
+    $lines.Add("To enable Direct3D 12:")
+    $lines.Add("1. Update Windows 10 or Windows 11 via Windows Update (Direct3D 12 is built into Windows).")
+    $lines.Add("2. Install the latest GPU driver from amd.com/en/support, nvidia.com/drivers, or intel.com/download.")
+    $lines.Add("3. Run dxdiag (Display tab) to verify Feature Levels include 12_0 or higher.")
+    $lines -join "`r`n"
+}
+
+function Test-ShouldShowD3d12Notice($App) {
+    # True on first launch only when Direct3D 12 is not enabled, not already shown, and the
+    # startup disclaimer is no longer visible.
+    if ($null -eq $App -or $null -eq $App.D3d12) { return $false }
+    if ($App.D3d12.Enabled -or $App.D3d12Notified) { return $false }
+    if ($App.DisclaimerOpen) { return $false }
+    if ($App.El.ContainsKey("DisclaimerHost") -and [string]$App.El.DisclaimerHost.Visibility -eq "Visible") { return $false }
+    $true
+}
+
+function Show-D3d12InstallNotice($App) {
+    $App.D3d12Notified = $true
+    $answer = Show-SandBarDialog -Title "Direct3D 12 not enabled" -Kind "warn" -Buttons @("Check again", "Dismiss") `
+        -Message (Get-D3d12NoticeText $App.D3d12)
+    if ($answer -eq "Check again") {
+        Update-D3d12Status $App
+        if ($null -ne $App.D3d12 -and $App.D3d12.Enabled) {
+            Set-Status $App "Direct3D 12 is now enabled." "ok"
+        } else {
+            Set-Status $App "Direct3D 12 is still not enabled." "warn"
+        }
+    }
+}
+
+function Invoke-UiD3d12Click($App, $Control, $Info) {
+    Update-D3d12Status $App
+    if ($null -ne $App.D3d12 -and -not $App.D3d12.Enabled) {
+        Show-D3d12InstallNotice $App
+    } else {
+        Set-Status $App "Direct3D 12 is enabled." "ok"
+    }
+}
+
+function Test-SelectedBuildShadersWarm($App) {
+    if ($null -eq $App) { return $false }
+    $exe = [string]$App.Settings.Exe
+    if ($exe -eq "" -or -not [IO.File]::Exists($exe)) { return $false }
+    $sha = Get-CachedSha256 $exe $App.HashCache
+    if ($sha -eq "") { return $false }
+    $marker = Read-PreloadMarker (Get-PreloadMarkerPath $App.Folders)
+    [bool](Get-PreloadDone $marker $sha).Done
+}
+
+function Update-ShaderStatus($App) {
+    $e = $App.El
+    if (-not $e.ContainsKey("ShaderDot") -or -not $e.ContainsKey("ShaderText")) { return }
+    if (Test-SelectedBuildShadersWarm $App) {
+        $e.ShaderDot.Fill = Get-UiBrush $App "Ok"
+        $e.ShaderText.Text = "Shaders: warm"
+        if ($e.ContainsKey("ShaderStatus")) { $e.ShaderStatus.ToolTip = "Shaders and pipelines are warmed for this build. Click to open Build & tools." }
+    } else {
+        $e.ShaderDot.Fill = Get-UiBrush $App "Orange"
+        $e.ShaderText.Text = "Shaders: cold"
+        if ($e.ContainsKey("ShaderStatus")) { $e.ShaderStatus.ToolTip = "Shaders have not been warmed for this build yet. Click to open Build & tools." }
+    }
+}
+
+function Invoke-UiShaderStatusClick($App, $Control, $Info) {
+    Show-Page $App "Tools"
+}
+
+function Test-ShouldShowMetricsPrompt($App) {
+    # Never: SandBar does not ask for metrics, diagnostics, or reporting opt-in.
+    $false
+}
+
+function Get-FoldersSaveButton($App) {
+    if ($App.El.ContainsKey("FoldersSave")) { return $App.El.FoldersSave }
+    if ($App.El.ContainsKey("SaveFolders")) { return $App.El.SaveFolders }
+    $null
+}
+
+function Set-SaveButtonState($App, $Button, [string]$State) {
+    # Sets a SaveButton to idle (gray), ok (green), or error (red) using Theme.xaml brushes.
+    if ($null -eq $Button -or $null -eq $App -or $null -eq $App.Root) { return }
+    $keys = switch ($State) {
+        "ok"    { @("SaveOkBg", "SaveOkBorder", "SaveOkFg") }
+        "error" { @("SaveErrBg", "SaveErrBorder", "SaveErrFg") }
+        default { @("SaveIdleBg", "SaveIdleBorder", "SaveIdleFg") }
+    }
+    $bg = $App.Root.TryFindResource($keys[0])
+    $bd = $App.Root.TryFindResource($keys[1])
+    $fg = $App.Root.TryFindResource($keys[2])
+    if ($null -ne $bg) { $Button.Background = $bg }
+    if ($null -ne $bd) { $Button.BorderBrush = $bd }
+    if ($null -ne $fg) { $Button.Foreground = $fg }
+    $Button.Tag = $State
+}
+
+function Show-MetricsPrompt($App) {
+    # No-op: metrics/diagnostics opt-in overlay is removed.
+    if ($null -ne $App -and $null -ne $App.El -and $App.El.ContainsKey("MetricsPromptHost")) {
+        $App.El.MetricsPromptHost.Visibility = "Collapsed"
+    }
+}
+
+function Complete-MetricsPrompt($App, [bool]$OptLogs, [bool]$OptShots) {
+    # Kept for tests / old handlers: never turns logging on from a prompt; just marks prompted.
+    if ($null -eq $App -or $null -eq $App.Settings) { return }
+    $App.Settings.MetricsPrompted = $true
+    if ($App.El.ContainsKey("MetricsPromptHost")) { $App.El.MetricsPromptHost.Visibility = "Collapsed" }
+    Save-AppSettings $App
+    Update-ReadyState $App
+    if (-not $App.Headless -and (Test-ShouldShowD3d12Notice $App)) { Show-D3d12InstallNotice $App }
+}
+
+function Invoke-UiMetricsPromptSave($App, $Control, $Info) { Complete-MetricsPrompt $App $false $false }
+function Invoke-UiMetricsPromptSkip($App, $Control, $Info) { Complete-MetricsPrompt $App $false $false }
+
+function Save-AppSettings($App) {
+    try {
+        [void][IO.Directory]::CreateDirectory([string]$App.Folders.Root)
+        Save-SandBarSettings $App.Settings (Get-SandBarPaths $App.Folders).SettingsPath
+    } catch {
+        Set-Status $App "Could not save the settings: $($_.Exception.Message)" "bad"
+    }
+}
+
+function Open-UiFolder($App, [string]$Path, [switch]$Create, [string]$What = "folder") {
+    if ($Path -eq "") { [void](Show-SandBarDialog -Title "No $What set" -Message "Set the $What in Settings, Folders first." -Kind "info"); return }
+    if ($App.Headless) { $App.Opened.Add($Path); return }
+    try { Open-Folder -Path $Path -Create:$Create }
+    catch [System.Management.Automation.RuntimeException] {
+        [void](Show-SandBarDialog -Title "Cannot open the $What" -Message $_.Exception.Message -Kind "warn")
+    }
+}
+
+function Open-UiTextFile($App, [string]$Path) {
+    if (-not [IO.File]::Exists($Path)) { [void](Show-SandBarDialog -Title "No log" -Message "There is no $Path." -Kind "info"); return }
+    if ($App.Headless) { $App.Opened.Add($Path); return }
+    Start-Process -FilePath "notepad.exe" -ArgumentList ('"' + $Path + '"')
+}
+
+# ---------------------------------------------------------------- background jobs
+
+function Get-SandBarLibFunctions([string]$AppRoot) {
+    # Every function the lib files define (except this UI file), for background runspaces.
+    $lib = [IO.Path]::Combine($AppRoot, "lib") + "\"
+    @(Get-ChildItem -Path function: | Where-Object {
+            $file = $_.ScriptBlock.File
+            $null -ne $file -and $file.StartsWith($lib, [StringComparison]::OrdinalIgnoreCase) -and [IO.Path]::GetFileName($file) -ne "Ui.ps1"
+        })
+}
+
+function Start-UiJob($App, [string]$Name, [string]$Script, [object[]]$Arguments, [string]$OnDone) {
+    # Runs $Script (text with a param block) in its own runspace with the lib functions loaded.
+    # Update-UiJobs calls $OnDone ($App, $Output, $ErrorText) on the UI thread when it ends.
+    $iss = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()
+    foreach ($fn in Get-SandBarLibFunctions $App.AppRoot) {
+        $iss.Commands.Add((New-Object System.Management.Automation.Runspaces.SessionStateFunctionEntry $fn.Name, $fn.ScriptBlock.ToString()))
+    }
+    $runspace = [runspacefactory]::CreateRunspace($iss)
+    $runspace.Open()
+    $ps = [powershell]::Create()
+    $ps.Runspace = $runspace
+    [void]$ps.AddScript('$ErrorActionPreference = "Stop"; Set-StrictMode -Version Latest').AddStatement()
+    [void]$ps.AddScript($Script)
+    foreach ($a in @($Arguments)) { [void]$ps.AddArgument($a) }
+    $job = @{ Name = $Name; Shell = $ps; Runspace = $runspace; Handle = $ps.BeginInvoke(); OnDone = $OnDone }
+    $App.Jobs.Add($job)
+    $job
+}
+
+function Update-UiJobs($App) {
+    foreach ($job in $App.Jobs.ToArray()) {
+        if (-not $job.Handle.IsCompleted) { continue }
+        [void]$App.Jobs.Remove($job)
+        $output = $null; $errorText = ""
+        try {
+            $output = @($job.Shell.EndInvoke($job.Handle))
+            if ($job.Shell.Streams.Error.Count -gt 0) { $errorText = $job.Shell.Streams.Error[0].Exception.Message }
+        } catch {
+            $inner = $_.Exception
+            while ($null -ne $inner.InnerException) { $inner = $inner.InnerException }
+            $errorText = $inner.Message
+        } finally {
+            $job.Shell.Dispose(); $job.Runspace.Dispose()
+        }
+        $last = $null
+        if ($null -ne $output -and $output.Count -gt 0) { $last = $output[$output.Count - 1] }
+        & $job.OnDone $App $last $errorText
+    }
+}
+
+function Stop-UiJobs($App) {
+    # On close: stop and free whatever still runs.
+    foreach ($job in $App.Jobs.ToArray()) {
+        try { $job.Shell.Stop() } finally { $job.Shell.Dispose(); $job.Runspace.Dispose() }
+    }
+    $App.Jobs.Clear()
+    if ($null -ne $App.HashJob) { Stop-FileHashJob $App.HashJob 0; $App.HashJob = $null }
+    if ($null -ne $App.CheckJob) { [void](Stop-GameCheckJob $App.CheckJob 0); $App.CheckJob = $null }
+    if ($null -ne $App.Warmup) { Stop-WarmupSession $App.Warmup; $App.Warmup = $null; $App.LaunchAfterWarmup = $false; $App.PreloadRunning = $false }
+}
+
+# ---------------------------------------------------------------- the window
+
+function New-SandBarWindow {
+    # Builds the window and its state without showing it. -Headless: no dialog is shown, no folder
+    # or editor opened, no timer started, and every animation is off (tests and -Shots).
+    # -FoldersPath, -KnownGoodPath and -BundleDir point the launcher elsewhere for tests.
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$AppRoot,
+        [string]$FoldersPath = "",
+        [string]$LegacyFoldersPath = "",
+        [string]$KnownGoodPath = "",
+        [string]$BundleDir = "",
+        [string]$CreditsPath = "",
+        [scriptblock]$D3d12Probe = $null,
+        [switch]$Headless
+    )
+    Add-SandBarAssemblies
+    if ($FoldersPath -eq "") {
+        $FoldersPath = [IO.Path]::Combine($AppRoot, "sandbar-folders.json")
+        if ($LegacyFoldersPath -eq "") { $LegacyFoldersPath = [IO.Path]::Combine($AppRoot, "launcher-folders.json") }
+    }
+    if ($KnownGoodPath -eq "") { $KnownGoodPath = Get-KnownGoodPath $AppRoot }
+    if ($BundleDir -eq "") { $BundleDir = [Environment]::GetFolderPath("Desktop") }
+    if ($CreditsPath -eq "") { $CreditsPath = [IO.Path]::Combine($AppRoot, "credits.md") }
+    $uiDir = [IO.Path]::Combine($AppRoot, "ui")
+    $themePath = [IO.Path]::Combine($uiDir, "Theme.xaml")
+    $animate = (Test-UiAnimations) -and -not $Headless
+
+    $app = @{
+        AppRoot = $AppRoot; ThemePath = $themePath; Headless = [bool]$Headless; Animate = $animate
+        FoldersPath = $FoldersPath; KnownGoodPath = $KnownGoodPath; BundleDir = $BundleDir
+        Window = $null; Root = $null; El = @{}; Disclaimer = $null
+        Folders = $null; Settings = $null; Notes = (New-Object System.Collections.Generic.List[string])
+        Builds = @(); Containment = $null; HeldLocks = @(); LockKey = $null; HashCache = [hashtable]::Synchronized(@{}); HashJob = $null; HashPending = $false
+        Reference = $null; ReferenceError = ""; CheckCache = $null; CheckJob = $null; CheckResult = $null; CheckError = ""; PendingLaunch = $false
+        D3d12 = $null; D3d12Notified = $false; D3d12Probe = $(if ($null -ne $D3d12Probe) { $D3d12Probe } else { { Test-Direct3D12 } })
+        Run = $null; Memory = $null; Preload = $null; PreloadRunning = $false; PreloadTick = 0; Warmup = $null; LaunchAfterWarmup = $false; Compile = $null; Prereqs = $null
+        Elevated = $null; Jobs = (New-Object System.Collections.Generic.List[object])
+        Loading = $false; Page = ""; DisclaimerOpen = $false; ShowingError = $false; SwitchTable = $null
+        SaveKeys = @((Get-SaveChoices).Keys); ResolutionKeys = @((Get-SandBarResolutions).Keys); OfferLegacyRoot = ""
+        DialogAnswers = (New-Object System.Collections.Generic.Queue[string]); DialogLog = (New-Object System.Collections.Generic.List[object])
+        Opened = (New-Object System.Collections.Generic.List[string]); Errors = (New-Object System.Collections.Generic.List[string])
+        StatusLog = (New-Object System.Collections.Generic.List[string])
+        Credits = @(Read-SandBarCredits $CreditsPath); CreditIndex = 0; CreditNext = 0
+        RunTimer = $null; PollTimer = $null; CreditTimer = $null; Ready = $false
+    }
+    $script:SandBarApp = $app
+
+    $main = ConvertFrom-SandBarXaml -Path ([IO.Path]::Combine($uiDir, "Main.xaml")) -ThemePath $themePath -Animate $animate
+    $app.Window = $main.Root
+    $app.El = $main.Names
+    $app.Root = $main.Names.Root
+    $disc = ConvertFrom-SandBarXaml -Path ([IO.Path]::Combine($uiDir, "Disclaimer.xaml")) -ThemePath $themePath -Animate $animate
+    $app.Disclaimer = $disc
+    [void]$app.El.DisclaimerHost.Children.Add($disc.Root)
+
+    # folders, then the settings that live in the work folder
+    $read = Read-SandBarFolders $FoldersPath $LegacyFoldersPath
+    $app.Folders = $read.Folders
+    foreach ($n in $read.Notes) { $app.Notes.Add($n) }
+    if ($read.Source -eq "defaults") { $app.OfferLegacyRoot = Find-LegacyRoot }
+    Import-AppSettings $app
+    # victory.exe that opened us (or a packager) can name the build ahead of Browse.
+    if ([string]$app.Settings.Exe -eq "" -and -not [string]::IsNullOrWhiteSpace($env:SANDBAR_BUILD_EXE) -and [IO.File]::Exists($env:SANDBAR_BUILD_EXE)) {
+        $app.Settings.Exe = $env:SANDBAR_BUILD_EXE
+    }
+
+    # the game check reference and cache
+    try { $app.Reference = Read-KnownGood $KnownGoodPath } catch { $app.ReferenceError = $_.Exception.Message }
+    $app.CheckCache = Read-GameCheckCache (Get-GameCheckCachePath $app.Folders)
+
+    # fixed lists
+    $app.El.PresetPicker.ItemsSource = @((Get-SandBarPresets).Keys)
+    if ($app.El.ContainsKey("ResolutionPicker")) {
+        $app.El.ResolutionPicker.ItemsSource = @((Get-SandBarResolutions).Values | ForEach-Object { [string]$_.Label })
+    }
+    $app.El.LogLevel.ItemsSource = @(Get-LogLevels)
+    $app.El.SaveChoice.ItemsSource = @((Get-SaveChoices).Values)
+    $table = New-Object System.Data.DataTable "Switches"
+    [void]$table.Columns.Add("Name", [string])
+    [void]$table.Columns.Add("Value", [string])
+    $app.SwitchTable = $table
+    $app.El.SwitchGrid.ItemsSource = $table.DefaultView
+    if ($app.El.ContainsKey("VersionText")) { $app.El.VersionText.Text = "version $(Get-SandBarVersion)" }
+    $app.El.StatusRight.Text = "SandBar $(Get-SandBarVersion)"
+    $disc.Names.DisclaimerVersion.Text = "SandBar $(Get-SandBarVersion)"
+
+    $playBgPath = [IO.Path]::Combine($AppRoot, "ui\play-background.jpg")
+    if ([IO.File]::Exists($playBgPath) -and $app.El.ContainsKey("PlayBgRect")) {
+        try {
+            $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
+            $bmp.BeginInit()
+            $bmp.UriSource = New-Object System.Uri $playBgPath, ([System.UriKind]::Absolute)
+            $bmp.CacheOption = [System.Windows.Media.Imaging.BitmapCacheOption]::OnLoad
+            $bmp.EndInit()
+            $bmp.Freeze()
+            $bgBrush = New-Object System.Windows.Media.ImageBrush $bmp
+            $bgBrush.Stretch = [System.Windows.Media.Stretch]::UniformToFill
+            $bgBrush.AlignmentX = [System.Windows.Media.AlignmentX]::Center
+            $bgBrush.AlignmentY = [System.Windows.Media.AlignmentY]::Top
+            $bgBrush.Freeze()
+            $app.El.PlayBgRect.Fill = $bgBrush
+        } catch { }
+    }
+
+    Connect-SandBarHandlers $app
+    Set-PlayView $app
+    Set-CreditsView $app
+    Set-SettingsView $app
+    Set-SwitchGrid $app
+    Update-BuildList $app
+    Set-CheckView $app
+    Update-GameFilesStatus $app
+    Update-D3d12Status $app
+    Update-ShaderStatus $app
+    Update-ToolsView $app
+    if ($app.El.ContainsKey("DumpShots")) { $app.El.DumpShots.IsChecked = [bool]$app.Settings.IncludeScreenshots }
+    Update-LogsDirBox $app
+    Update-LogsView $app
+    Set-SaveButtonState $app (Get-FoldersSaveButton $app) "idle"
+    if ($app.El.ContainsKey("LogsDirSave")) { Set-SaveButtonState $app $app.El.LogsDirSave "idle" }
+    Update-Memory $app
+    Update-LockState $app
+    Show-Page $app "Play"
+    Update-ReadyState $app
+
+    if ([string]$app.Settings.DisclaimerAccepted -ne (Get-SandBarVersion)) { Show-Disclaimer $app }
+    if ($app.Notes.Count -gt 0) { Set-Status $app "Some saved settings were invalid; defaults used." "warn" }
+    else { Set-Status $app "Ready." "ok" }
+
+    $app.RunTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $app.RunTimer.Interval = [TimeSpan]::FromSeconds(1)
+    Add-UiHandler $app.RunTimer "Tick" "Invoke-UiRunTick"
+    $app.PollTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $app.PollTimer.Interval = [TimeSpan]::FromMilliseconds(200)
+    Add-UiHandler $app.PollTimer "Tick" "Invoke-UiPollTick"
+    $app.CreditTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $app.CreditTimer.Interval = [TimeSpan]::FromSeconds(6)
+    Add-UiHandler $app.CreditTimer "Tick" "Invoke-UiCreditTick"
+    $app.Ready = $true
+    $app
+}
+
+function Import-AppSettings($App) {
+    # Reads sandbar-launcher-settings.json from the work folder (or the old launcher-settings.json once).
+    $paths = Get-SandBarPaths $App.Folders
+    $s = Read-SandBarSettings $paths.SettingsPath $paths.LegacySettingsPath
+    $App.Settings = $s.Settings
+    foreach ($n in $s.FellBack) { $App.Notes.Add($n) }
+}
+
+function Show-SandBarWindow {
+    # The entry SandBar.ps1 calls. With -Shots <dir> it renders every page to PNG files headless
+    # (with this PC's own folders and settings, read only) instead of showing the window.
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$AppRoot, [string]$Shots = "")
+    if ($Shots -ne "") {
+        $app = New-SandBarWindow -AppRoot $AppRoot -Headless
+        try { Save-SandBarShots $app $Shots } finally { Stop-UiJobs $app }
+        return
+    }
+    $app = New-SandBarWindow -AppRoot $AppRoot
+    try { [void]$app.Window.ShowDialog() }
+    finally {
+        $app.RunTimer.Stop(); $app.PollTimer.Stop(); $app.CreditTimer.Stop()
+        Stop-UiJobs $app
+        # A preload still open in its console: sandbar.lock goes with this window (a run's goes
+        # in Complete-Run, which closing the window always reaches).
+        if ($null -ne $app.Preload -and $app.Preload.LockLine -ne "") { [void](Exit-OwnLock $app.Preload.LockPath $app.Preload.LockLine) }
+    }
+}
+
+function Connect-SandBarHandlers($App) {
+    $e = $App.El
+    Add-UiHandler $App.Window.Dispatcher "UnhandledException" "Invoke-UiDispatcherError"
+    Add-UiHandler $App.Window "Loaded" "Invoke-UiWindowLoaded"
+    Add-UiHandler $App.Window "ContentRendered" "Invoke-UiWindowContentRendered"
+    Add-UiHandler $App.Window "Activated" "Invoke-UiWindowActivated"
+    Add-UiHandler $App.Window "Closing" "Invoke-UiWindowClosing"
+    Add-UiHandler $App.Window "Closed" "Invoke-UiWindowClosed"
+    Add-UiHandler $App.Window "StateChanged" "Invoke-UiWindowStateChanged"
+    Add-UiHandler $e.BtnMin "Click" "Invoke-UiCaptionMin"
+    Add-UiHandler $e.BtnMax "Click" "Invoke-UiCaptionMax"
+    Add-UiHandler $e.BtnClose "Click" "Invoke-UiCaptionClose"
+    if ($e.ContainsKey("D3d12Status")) { Add-UiHandler $e.D3d12Status "Click" "Invoke-UiD3d12Click" }
+    if ($e.ContainsKey("ShaderStatus")) { Add-UiHandler $e.ShaderStatus "Click" "Invoke-UiShaderStatusClick" }
+    if ($e.ContainsKey("WarmupCancel")) { Add-UiHandler $e.WarmupCancel "Click" "Invoke-UiWarmupCancel" }
+    foreach ($nav in "NavPlay", "NavGameFiles", "NavTools", "NavLogs", "NavSettings") { Add-UiHandler $e[$nav] "Checked" "Invoke-UiNavChecked" }
+    Add-UiHandler $App.Disclaimer.Names.DisclaimerAccept "Click" "Invoke-UiDisclaimerAccept"
+
+    # Play
+    Add-UiHandler $e.BuildPicker "SelectionChanged" "Invoke-UiBuildPicked"
+    Add-UiHandler $e.BuildBrowse "Click" "Invoke-UiBuildBrowse"
+    Add-UiHandler $e.BuildRefresh "Click" "Invoke-UiBuildRefresh"
+    Add-UiHandler $e.ContainBlock "Click" "Invoke-UiContainBlock"
+    Add-UiHandler $e.ContainCheck "Click" "Invoke-UiContainCheck"
+    foreach ($ev in "Checked", "Unchecked") {
+        Add-UiHandler $e.RayTracing $ev "Invoke-UiPlayOptionChanged"
+        Add-UiHandler $e.AdvancedLogging $ev "Invoke-UiPlayOptionChanged"
+        if ($e.ContainsKey("PlayKeepLogs")) { Add-UiHandler $e.PlayKeepLogs $ev "Invoke-UiPlayKeepLogsChanged" }
+    }
+    Add-UiHandler $e.ConsoleX "Checked" "Invoke-UiPlayOptionChanged"
+    Add-UiHandler $e.ConsoleS "Checked" "Invoke-UiPlayOptionChanged"
+    if ($e.ContainsKey("ResolutionPicker")) { Add-UiHandler $e.ResolutionPicker "SelectionChanged" "Invoke-UiPlayOptionChanged" }
+    Add-UiHandler $e.LogLevel "SelectionChanged" "Invoke-UiPlayOptionChanged"
+    Add-UiHandler $e.SaveChoice "SelectionChanged" "Invoke-UiPlayOptionChanged"
+    Add-UiHandler $e.PresetPicker "SelectionChanged" "Invoke-UiPresetPicked"
+    Add-UiHandler $e.Launch "Click" "Invoke-UiLaunch"
+    Add-UiHandler $e.Stop "Click" "Invoke-UiStop"
+    Add-UiHandler $e.LockCheck "Click" "Invoke-UiLockCheck"
+
+    # Game files (Hash Check)
+    Add-UiHandler $e.CheckRun "Click" "Invoke-UiCheckRun"
+    if ($e.ContainsKey("CheckBrowseGame")) { Add-UiHandler $e.CheckBrowseGame "Click" "Invoke-UiCheckBrowseGame" }
+    Add-UiRoutedHandler $e.CheckRows ([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent) "Invoke-UiCopyHash"
+
+    # Build & tools
+    Add-UiHandler $e.CompileSourceEdit "Click" "Invoke-UiGoSettings"
+    Add-UiHandler $e.CompileRecheck "Click" "Invoke-UiCompileRecheck"
+    Add-UiHandler $e.ProfileDiag "Checked" "Invoke-UiProfileChanged"
+    Add-UiHandler $e.ProfileRelease "Checked" "Invoke-UiProfileChanged"
+    Add-UiHandler $e.CompileStart "Click" "Invoke-UiCompileStart"
+    Add-UiHandler $e.CompileUse "Click" "Invoke-UiCompileUse"
+    Add-UiHandler $e.PreloadStart "Click" "Invoke-UiPreloadStart"
+    if ($e.ContainsKey("PreloadBrowseGame")) { Add-UiHandler $e.PreloadBrowseGame "Click" "Invoke-UiPreloadBrowseGame" }
+
+    # Logs
+    Add-UiHandler $e.KeepLogs "Checked" "Invoke-UiKeepLogsChanged"
+    Add-UiHandler $e.KeepLogs "Unchecked" "Invoke-UiKeepLogsChanged"
+    if ($e.ContainsKey("LogsDirBrowse")) { Add-UiHandler $e.LogsDirBrowse "Click" "Invoke-UiLogsDirBrowse" }
+    if ($e.ContainsKey("LogsDirSave")) { Add-UiHandler $e.LogsDirSave "Click" "Invoke-UiSaveLogsDir" }
+    if ($e.ContainsKey("LogsDirBox")) { Add-UiHandler $e.LogsDirBox "TextChanged" "Invoke-UiLogsDirTextChanged" }
+    Add-UiHandler $e.RunsOpen "Click" "Invoke-UiRunsOpen"
+    Add-UiHandler $e.RunsOpenLog "Click" "Invoke-UiRunsOpenLog"
+    Add-UiHandler $e.RunsOpenLast "Click" "Invoke-UiRunsOpenLast"
+    Add-UiHandler $e.RunsOpenFolder "Click" "Invoke-UiRunsOpenFolder"
+    Add-UiHandler $e.RunsRefresh "Click" "Invoke-UiRunsRefresh"
+    Add-UiHandler $e.BackupsOpen "Click" "Invoke-UiBackupsOpen"
+    Add-UiHandler $e.DumpLogs "Click" "Invoke-UiDumpLogs"
+
+    # Settings
+    foreach ($key in Get-FolderKeys) {
+        Add-UiHandler $e["Browse_$key"] "Click" "Invoke-UiFolderBrowse"
+        Add-UiHandler $e["Open_$key"] "Click" "Invoke-UiFolderOpen"
+        Add-UiHandler $e["Folder_$key"] "TextChanged" "Invoke-UiFolderTextChanged"
+    }
+    Add-UiHandler $e.SavesOpen "Click" "Invoke-UiSavesOpen"
+    Add-UiHandler $e.OpenBuilds "Click" "Invoke-UiOpenBuilds"
+    Add-UiHandler $e.OpenRuns "Click" "Invoke-UiRunsOpenFolder"
+    $saveFoldersBtn = Get-FoldersSaveButton $App
+    if ($null -ne $saveFoldersBtn) { Add-UiHandler $saveFoldersBtn "Click" "Invoke-UiFoldersSave" }
+    foreach ($ev in "Checked", "Unchecked") {
+        Add-UiHandler $e.Evidence $ev "Invoke-UiSafetyChanged"
+        Add-UiHandler $e.GuardOn $ev "Invoke-UiSafetyChanged"
+        Add-UiHandler $e.RecordPipelines $ev "Invoke-UiSafetyChanged"
+        Add-UiHandler $e.BackupOn $ev "Invoke-UiSafetyChanged"
+    }
+    Add-UiHandler $e.ShotEvery "LostFocus" "Invoke-UiSafetyChanged"
+    Add-UiHandler $e.GuardGB "LostFocus" "Invoke-UiSafetyChanged"
+    Add-UiHandler $e.BackupKeep "LostFocus" "Invoke-UiSafetyChanged"
+    Add-UiHandler $e.LockAdd "Click" "Invoke-UiLockAdd"
+    Add-UiHandler $e.LockRemove "Click" "Invoke-UiLockRemove"
+    Add-UiHandler $e.SwitchAdd "Click" "Invoke-UiSwitchAdd"
+    Add-UiHandler $e.SwitchRemove "Click" "Invoke-UiSwitchRemove"
+    Add-UiHandler $e.SwitchReset "Click" "Invoke-UiSwitchReset"
+    Add-UiHandler $App.SwitchTable "RowChanged" "Invoke-UiSwitchRowsChanged"
+    Add-UiHandler $App.SwitchTable "RowDeleted" "Invoke-UiSwitchRowsChanged"
+}
+
+# ---------------------------------------------------------------- window events
+
+function Invoke-UiWindowLoaded($App, $Control, $Info) {
+    if ($App.Animate) {
+        Set-UiAnimation -Target $App.Root -Property ([System.Windows.UIElement]::OpacityProperty) -From 0 -To 1 -Ms 420
+        Set-UiAnimation -Target $App.Root.RenderTransform -Property ([System.Windows.Media.TranslateTransform]::YProperty) -From 18 -To 0 -Ms 520 -Ease
+    }
+    $App.RunTimer.Start()
+    $App.PollTimer.Start()
+    Start-CreditRotation $App
+    if ($App.OfferLegacyRoot -ne "") { Request-LegacyRoot $App }
+    if ($App.Notes.Count -gt 0) {
+        [void](Show-SandBarDialog -Title "Saved settings reset" -Kind "warn" -Message "Some saved values were invalid and reset to defaults. Review them in Settings." -Details ($App.Notes -join "`r`n"))
+    }
+}
+
+function Test-ShouldAutoCheckGameFiles($App) {
+    if ($null -eq $App -or $null -eq $App.Reference -or $null -ne $App.CheckJob) { return $false }
+    $gameDir = [string]$App.Folders.GameDir
+    if ($gameDir -eq "" -or -not [IO.File]::Exists((Get-SandBarPaths $App.Folders).GameExe)) { return $false }
+    if ($null -ne $App.CheckResult) { return $false }
+    Test-GameCheckNeeded $App.CheckCache $App.Reference $gameDir
+}
+
+function Invoke-UiWindowContentRendered($App, $Control, $Info) {
+    if (-not $App.Headless) {
+        if (Test-ShouldAutoCheckGameFiles $App) { [void](Start-UiGameCheck $App) }
+        if (Test-ShouldShowD3d12Notice $App) { Show-D3d12InstallNotice $App }
+    }
+}
+
+function Invoke-UiWindowActivated($App, $Control, $Info) {
+    if ($null -ne $App.D3d12 -and -not $App.D3d12.Enabled) { Update-D3d12Status $App }
+}
+
+function Request-LegacyRoot($App) {
+    # First start only: offer the old launcher's work folder, which holds its builds.
+    $legacy = $App.OfferLegacyRoot
+    $App.OfferLegacyRoot = ""
+    $answer = Show-SandBarDialog -Title "Use the old work folder?" -Kind "question" -Buttons @("Use $legacy", "Keep $($App.Folders.Root)") `
+        -Message "$legacy holds builds from the old launcher. SandBar can use it as its work folder (builds, runs, cache and data), or start fresh in $($App.Folders.Root)."
+    $folders = $App.Folders
+    if ($answer -eq "Use $legacy") {
+        $folders = [ordered]@{}
+        foreach ($k in Get-FolderKeys) { $folders[$k] = $App.Folders[$k] }
+        $folders.Root = $legacy; $folders.DataDir = ""; $folders.CacheDir = ""
+        $folders = Resolve-FolderDefaults $folders
+    }
+    Set-AppFolders $App $folders -ReloadSettings
+}
+
+function Invoke-UiWindowClosing($App, $Control, $Info) {
+    if ($null -ne $App.Run -and $App.Run.Started -and -not $App.Run.Completed) {
+        $answer = Show-SandBarDialog -Title "The game is still running" -Kind "warn" -Buttons @("End it and close", "Keep it running") `
+            -Message ("Closing SandBar ends the game and every process it started" + $(if ($App.Run.Dir -ne "") { ", then writes the run's result.json." } else { "." }))
+        if ($answer -ne "End it and close") { $Info.Cancel = $true; return }
+        # The timer keeps ticking under the dialog: the game may have ended meanwhile.
+        if (-not $App.Run.Completed) {
+            Stop-Run $App.Run "launcher closed"
+            [void](Complete-Run $App.Run)
+        }
+    }
+    Read-PlayView $App
+    Read-SwitchGrid $App
+    Save-AppSettings $App
+}
+
+function Invoke-UiWindowClosed($App, $Control, $Info) {
+    # Closing was not cancelled: the credits stop rotating with the window.
+    if ($null -ne $App.CreditTimer) { $App.CreditTimer.Stop() }
+    if ($App.El.ContainsKey("CreditText")) { $App.El.CreditText.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null) }
+}
+
+function Invoke-UiWindowStateChanged($App, $Control, $Info) {
+    # A maximised chrome-less window hangs over the screen edge by the resize border.
+    if ($App.Window.WindowState -eq "Maximized") { $App.Root.Margin = New-Object System.Windows.Thickness 7; $App.El.BtnMax.Content = [string][char]0xE923 }
+    else { $App.Root.Margin = New-Object System.Windows.Thickness 0; $App.El.BtnMax.Content = [string][char]0xE922 }
+}
+
+function Invoke-UiCaptionMin($App, $Control, $Info) { $App.Window.WindowState = "Minimized" }
+function Invoke-UiCaptionMax($App, $Control, $Info) {
+    if ($App.Window.WindowState -eq "Maximized") { $App.Window.WindowState = "Normal" } else { $App.Window.WindowState = "Maximized" }
+}
+function Invoke-UiCaptionClose($App, $Control, $Info) { $App.Window.Close() }
+
+# ---------------------------------------------------------------- pages
+
+function Get-PageNames { [ordered]@{ Play = "NavPlay"; GameFiles = "NavGameFiles"; Tools = "NavTools"; Logs = "NavLogs"; Settings = "NavSettings" } }
+
+function Show-Page($App, [string]$Name) {
+    # Cross-fades to one page and slides it in.
+    if ($App.Page -eq $Name) { return }
+    $pages = Get-PageNames
+    foreach ($p in $pages.Keys) { $App.El["Page$p"].Visibility = "Collapsed" }
+    $page = $App.El["Page$Name"]
+    $page.Visibility = "Visible"
+    if ($App.El.ContainsKey("PlayBgLayer")) {
+        if ($Name -eq "Play") { $App.El.PlayBgLayer.Visibility = "Visible" }
+        else { $App.El.PlayBgLayer.Visibility = "Collapsed" }
+    }
+    $App.Page = $Name
+    $nav = $App.El[$pages[$Name]]
+    if (-not $nav.IsChecked) { $nav.IsChecked = $true }
+    Set-UiAnimation -Target $page -Property ([System.Windows.UIElement]::OpacityProperty) -From 0 -To 1 -Ms 240
+    Set-UiAnimation -Target $page.RenderTransform -Property ([System.Windows.Media.TranslateTransform]::XProperty) -From 22 -To 0 -Ms 320 -Ease
+    switch ($Name) {
+        "GameFiles" { Set-CheckView $App }
+        "Tools" { Update-ToolsView $App }
+        "Logs" { Update-LogsView $App }
+        "Settings" { Set-SettingsView $App }
+    }
+}
+
+function Invoke-UiNavChecked($App, $Control, $Info) {
+    $pages = Get-PageNames
+    foreach ($p in $pages.Keys) { if ($pages[$p] -eq $Control.Name) { Show-Page $App $p } }
+}
+
+function Invoke-UiGoSettings($App, $Control, $Info) { Show-Page $App "Settings" }
+
+# ---------------------------------------------------------------- credits
+
+function Set-CreditsView($App) {
+    # The first credit from credits.md, or the strip collapsed when the file has none.
+    $App.CreditIndex = 0
+    if (-not $App.El.ContainsKey("CreditsStrip")) { return }
+    if (@($App.Credits).Count -eq 0) { $App.El.CreditsStrip.Visibility = "Collapsed"; return }
+    Show-Credit $App 0
+    $App.El.CreditsStrip.Visibility = "Visible"
+}
+
+function Show-Credit($App, [int]$Index) {
+    $credit = @($App.Credits)[$Index]
+    $App.CreditIndex = $Index
+    $App.El.CreditQuote.Text = '"' + $credit.Quote + '"'
+    $App.El.CreditName.Text = " - " + $credit.Name
+    $App.El.CreditsStrip.ToolTip = Format-CreditLine $credit
+}
+
+function Start-CreditRotation($App) {
+    # One credit stays put; two or more take turns.
+    if ($null -ne $App.CreditTimer -and @($App.Credits).Count -gt 1) { $App.CreditTimer.Start() }
+}
+
+function Invoke-UiCreditTick($App, $Control, $Info) { Step-Credit $App }
+
+function Step-Credit($App) {
+    # The next credit, after the last the first again: the line fades out, and the fade-out's end
+    # (Invoke-UiCreditFadedOut) swaps it and fades it back in. Without animations it swaps at once.
+    $count = @($App.Credits).Count
+    if ($count -lt 2) { return }
+    $App.CreditNext = ($App.CreditIndex + 1) % $count
+    if (-not $App.Animate) { Show-Credit $App $App.CreditNext; return }
+    $fade = New-Object System.Windows.Media.Animation.DoubleAnimation
+    $fade.To = 0
+    $fade.Duration = New-Object System.Windows.Duration ([TimeSpan]::FromMilliseconds(300))
+    Add-UiHandler $fade "Completed" "Invoke-UiCreditFadedOut"
+    $App.El.CreditText.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $fade)
+}
+
+function Invoke-UiCreditFadedOut($App, $Control, $Info) {
+    Show-Credit $App $App.CreditNext
+    Set-UiAnimation -Target $App.El.CreditText -Property ([System.Windows.UIElement]::OpacityProperty) -From 0 -To 1 -Ms 300
+}
+
+# ---------------------------------------------------------------- disclaimer
+
+function Show-Disclaimer($App) {
+    $App.DisclaimerOpen = $true
+    $App.El.DisclaimerHost.Visibility = "Visible"
+    $n = $App.Disclaimer.Names
+    $op = [System.Windows.UIElement]::OpacityProperty
+    Set-UiAnimation -Target $n.DisclaimerBackdrop -Property $op -From 0 -To 1 -Ms 320
+    Set-UiAnimation -Target $n.DisclaimerCard -Property $op -From 0 -To 1 -Ms 380
+    foreach ($axis in [System.Windows.Media.ScaleTransform]::ScaleXProperty, [System.Windows.Media.ScaleTransform]::ScaleYProperty) {
+        Set-UiAnimation -Target $n.DisclaimerCard.RenderTransform -Property $axis -From 0.92 -To 1 -Ms 460 -Ease
+    }
+    Update-ReadyState $App
+}
+
+function Invoke-UiDisclaimerAccept($App, $Control, $Info) {
+    $App.Settings.DisclaimerAccepted = Get-SandBarVersion
+    Save-AppSettings $App
+    $App.DisclaimerOpen = $false
+    $App.El.DisclaimerHost.Visibility = "Collapsed"
+    Update-ReadyState $App
+    Set-Status $App "Notice accepted ($(Get-SandBarVersion))." "ok"
+    if (-not $App.Headless -and (Test-ShouldShowD3d12Notice $App)) { Show-D3d12InstallNotice $App }
+}
+
+# ---------------------------------------------------------------- Play: builds and containment
+
+function Update-BuildList($App, [string]$Select = "") {
+    # Lists builds\<name>\victory.exe, <SourceDir>\target\{diag,release}\victory.exe, and the free
+    # Exe path, selects one and starts hashing whatever is not hashed yet (off the UI thread).
+    $paths = Get-SandBarPaths $App.Folders
+    $dot = Get-Dot
+    $builds = @(Get-VictoryBuilds $paths.BuildsDir ([string]$App.Settings.Exe) ([string]$App.Folders.SourceDir))
+    $items = @($builds | ForEach-Object {
+            $where = "builds\"
+            if (-not $_.Listed) { $where = [IO.Path]::GetDirectoryName($_.Exe) }
+            [pscustomobject]@{ Name = $_.Name; Exe = $_.Exe; Listed = $_.Listed; Detail = ("{0:yyyy-MM-dd HH:mm}  {1}  {2}  {1}  {3}" -f $_.Date, $dot, (Format-Bytes $_.Size), $where) }
+        })
+    $App.Builds = $items
+    if ($Select -eq "") { $Select = [string]$App.Settings.Exe }
+    $pick = $null
+    foreach ($i in $items) { if ([string]::Equals($i.Exe, $Select, [StringComparison]::OrdinalIgnoreCase)) { $pick = $i } }
+    if ($null -eq $pick -and $items.Count -gt 0) {
+        $default = Get-DefaultBuild $builds
+        foreach ($i in $items) { if ($i.Exe -eq $default.Exe) { $pick = $i } }
+    }
+    $App.Loading = $true
+    try {
+        $App.El.BuildPicker.ItemsSource = $items
+        $App.El.BuildPicker.SelectedItem = $pick
+    } finally { $App.Loading = $false }
+    if ($items.Count -eq 0) { $App.El.BuildEmpty.Visibility = "Visible" } else { $App.El.BuildEmpty.Visibility = "Collapsed" }
+    if ($null -ne $pick) { $App.Settings.Exe = $pick.Exe } else { $App.Settings.Exe = "" }
+    Start-BuildHashing $App
+    Update-Containment $App
+}
+
+function Start-BuildHashing($App) {
+    $todo = @($App.Builds | Where-Object { (Get-CachedSha256 $_.Exe $App.HashCache) -eq "" } | ForEach-Object { $_.Exe })
+    if ($todo.Count -eq 0) { return }
+    if ($null -ne $App.HashJob) { $App.HashPending = $true; return }
+    $App.HashJob = Start-FileHashJob $todo $App.HashCache
+}
+
+function Update-BuildDetails($App) {
+    $exe = [string]$App.Settings.Exe
+    $t = $App.El.BuildSha
+    if ($exe -eq "") {
+        $msg = "Needs both: victory.exe (Build & tools) + game_scarlett_master.exe (Game folder)."
+        $t.Text = $msg
+        $t.ToolTip = "Source zips do not include victory.exe. Compile one in Build & tools (or Browse for a prebuilt exe) AND set Settings -> Game folder to the folder holding game_scarlett_master.exe."
+        return
+    }
+    $sha = Get-CachedSha256 $exe $App.HashCache
+    $dot = Get-Dot
+    $dpi = "high-DPI fix added at launch"
+    if ($null -ne $App.Containment -and $App.Containment.Dpi) { $dpi = "high-DPI fix on" }
+    if ($sha -eq "") { $t.Text = "SHA-256 hashing...  $dot  $dpi" }
+    else { $t.Text = "SHA-256 $($sha.Substring(0, 16))  $dot  $dpi" }
+    $t.ToolTip = "$exe`nSHA-256 $sha"
+}
+
+function Update-Containment($App) {
+    $exe = [string]$App.Settings.Exe
+    $App.Containment = $null
+    if ($exe -ne "" -and [IO.File]::Exists($exe)) { $App.Containment = Get-ContainmentState $exe }
+    Set-ContainmentView $App
+}
+
+function Set-ContainmentView($App) {
+    $e = $App.El
+    $c = $App.Containment
+    if ($null -eq $c) {
+        $e.ContainDot.Fill = Get-UiBrush $App "Dim"
+        $e.ContainText.Text = "No build selected"
+        $e.ContainPill.Background = Get-UiBrush $App "Surface2"
+        $e.ContainPill.BorderBrush = Get-UiBrush $App "Line"
+        $e.ContainBlock.IsEnabled = $false
+        $e.ContainBlock.Visibility = "Visible"
+    } elseif ((Get-ContainmentError $c) -ne "") {
+        $e.ContainDot.Fill = Get-UiBrush $App "Bad"
+        $e.ContainText.Text = "Containment check failed: $(Get-ContainmentError $c)"
+        $e.ContainPill.Background = Get-UiBrush $App "BadSoft"
+        $e.ContainPill.BorderBrush = Get-UiBrush $App "Bad"
+        $e.ContainBlock.IsEnabled = $true
+        $e.ContainBlock.Visibility = "Visible"
+    } elseif ($c.Contained) {
+        $e.ContainDot.Fill = Get-UiBrush $App "Ok"
+        $e.ContainText.Text = "Contained: blocked in and out, firewall on"
+        $e.ContainPill.Background = Get-UiBrush $App "OkSoft"
+        $e.ContainPill.BorderBrush = Get-UiBrush $App "Ok"
+        $e.ContainBlock.Visibility = "Collapsed"
+    } else {
+        $e.ContainDot.Fill = Get-UiBrush $App "Bad"
+        $missing = @(Get-ContainmentProblems $c)
+        if (-not $c.BlockIn -and -not $c.BlockOut) { $e.ContainText.Text = "Not blocked: no firewall rules" }
+        elseif (-not $c.BlockIn -or -not $c.BlockOut) { $e.ContainText.Text = "Not blocked: one rule missing" }
+        else { $e.ContainText.Text = "Firewall is off" }
+        $e.ContainPill.Background = Get-UiBrush $App "BadSoft"
+        $e.ContainPill.BorderBrush = Get-UiBrush $App "Bad"
+        $e.ContainBlock.IsEnabled = $true
+        $e.ContainBlock.Visibility = "Visible"
+    }
+    $e.ContainPill.ToolTip = $e.ContainText.Text
+    if ($null -ne $c -and -not $c.Contained) { $e.ContainPill.ToolTip = "Missing: " + ((Get-ContainmentProblems $c) -join ", ") }
+    Update-BuildDetails $App
+    Update-ReadyState $App
+    Update-PreloadView $App
+}
+
+function Invoke-UiBuildPicked($App, $Control, $Info) {
+    if ($App.Loading) { return }
+    $item = $App.El.BuildPicker.SelectedItem
+    if ($null -eq $item) { return }
+    $App.Settings.Exe = $item.Exe
+    Save-AppSettings $App
+    Set-LaunchProblems $App @()
+    Update-Containment $App
+    Set-Status $App "Build: $($item.Name)" "info"
+}
+
+function Set-SelectedBuildExe($App, [string]$ExePath) {
+    $App.Settings.Exe = $ExePath
+    $inferred = Find-SourceDirFromExe $ExePath
+    if ($inferred -ne "" -and -not [string]::Equals([string]$App.Folders.SourceDir, $inferred, [StringComparison]::OrdinalIgnoreCase)) {
+        $folders = [ordered]@{}
+        foreach ($k in Get-FolderKeys) { $folders[$k] = $App.Folders[$k] }
+        $folders.SourceDir = $inferred
+        Set-AppFolders $App $folders
+        Update-BuildList $App $ExePath
+        Save-AppSettings $App
+        return
+    }
+    Update-BuildList $App $ExePath
+    Save-AppSettings $App
+}
+
+function Invoke-UiBuildBrowse($App, $Control, $Info) {
+    if ($App.Headless) { return }
+    $pick = New-Object Microsoft.Win32.OpenFileDialog
+    $pick.Title = "Pick a runtime build exe"
+    $pick.Filter = "Runtime exe (victory.exe)|victory.exe|Executables (*.exe)|*.exe"
+    $pick.CheckFileExists = $true
+    $current = [string]$App.Settings.Exe
+    if ($current -ne "" -and [IO.File]::Exists($current)) { $pick.InitialDirectory = [IO.Path]::GetDirectoryName($current) }
+    if ($pick.ShowDialog($App.Window) -ne $true) { return }
+    if (-not (Test-FullFolderPath $pick.FileName)) {
+        [void](Show-SandBarDialog -Title "Not a drive path" -Kind "warn" -Message "Pick an exe on a drive letter (like C:\...). Network paths are not used for builds.")
+        return
+    }
+    if ([string]::Equals([IO.Path]::GetFileName($pick.FileName), (Get-GameExeName), [StringComparison]::OrdinalIgnoreCase)) {
+        [void](Show-SandBarDialog -Title "That is the Xbox game exe" -Kind "warn" -Message "game_scarlett_master.exe belongs in Settings -> Game folder, not as the Build exe.`r`n`r`nPick your locally built victory.exe instead.")
+        return
+    }
+    Set-SelectedBuildExe $App $pick.FileName
+}
+
+function Invoke-UiBuildRefresh($App, $Control, $Info) {
+    Update-BuildList $App
+    Set-Status $App "Found $(@($App.Builds).Count) build(s)." "info"
+}
+
+function Invoke-UiContainCheck($App, $Control, $Info) {
+    Update-Containment $App
+    if ($null -ne $App.Containment -and $App.Containment.Contained) { Set-Status $App "This build is cut off from the network." "ok" }
+    else { Set-Status $App "This build is not cut off from the network yet." "warn" }
+}
+
+function Invoke-UiContainBlock($App, $Control, $Info) {
+    # Set-SandBarContainment.ps1 needs admin, so it runs elevated in its own window; when that
+    # window closes, SandBar checks again by itself.
+    $exe = [string]$App.Settings.Exe
+    if ($exe -eq "") { return }
+    $script = [IO.Path]::Combine($App.AppRoot, "Set-SandBarContainment.ps1")
+    if (-not [IO.File]::Exists($script)) { [void](Show-SandBarDialog -Title "Missing script" -Kind "error" -Message "Set-SandBarContainment.ps1 is not next to SandBar.ps1 ($script)."); return }
+    if ($App.Headless) { $App.Opened.Add("elevated: $exe"); return }
+    try {
+        $App.Elevated = Start-Process -FilePath "powershell.exe" -Verb RunAs -PassThru -ArgumentList ("-NoProfile -ExecutionPolicy Bypass -NoExit -File `"$script`" -Exe `"$exe`"")
+        Set-Status $App "Set-SandBarContainment.ps1 runs elevated in its own window. Close it when it has printed the rules; SandBar checks again then." "info"
+    } catch [System.InvalidOperationException] {
+        Set-Status $App "The elevated start did not happen (cancelled?): $($_.Exception.Message)" "warn"
+    }
+}
+
+# ---------------------------------------------------------------- Play: game settings
+
+function Set-PlayView($App) {
+    $s = $App.Settings
+    $e = $App.El
+    $App.Loading = $true
+    try {
+        $e.RayTracing.IsChecked = [bool]$s.RayTracing
+        if ($s.Console -eq "series-s") { $e.ConsoleS.IsChecked = $true } else { $e.ConsoleX.IsChecked = $true }
+        if ($e.ContainsKey("ResolutionPicker")) {
+            $resKey = if ($s.Contains("Resolution")) { [string]$s.Resolution } else { "default" }
+            $resIdx = [array]::IndexOf($App.ResolutionKeys, $resKey)
+            if ($resIdx -lt 0) { $resIdx = 0 }
+            $e.ResolutionPicker.SelectedIndex = $resIdx
+        }
+        $e.PresetPicker.SelectedItem = [string]$s.Preset
+        if ($e.ContainsKey("PlayKeepLogs")) { $e.PlayKeepLogs.IsChecked = [bool]$s.KeepLogs }
+        $e.AdvancedLogging.IsChecked = [bool]$s.AdvancedLogging
+        $e.LogLevel.SelectedItem = [string]$s.LogLevel
+        $e.SaveChoice.SelectedIndex = [array]::IndexOf($App.SaveKeys, [string]$s.SaveChoice)
+    } finally { $App.Loading = $false }
+    Update-PlayDerived $App
+}
+
+function Read-PlayView($App) {
+    $s = $App.Settings
+    $e = $App.El
+    $s.RayTracing = [bool]$e.RayTracing.IsChecked
+    if ($e.ConsoleS.IsChecked) { $s.Console = "series-s" } else { $s.Console = "series-x" }
+    if ($e.ContainsKey("ResolutionPicker") -and $e.ResolutionPicker.SelectedIndex -ge 0) { $s.Resolution = $App.ResolutionKeys[$e.ResolutionPicker.SelectedIndex] }
+    $s.AdvancedLogging = [bool]$e.AdvancedLogging.IsChecked
+    if ($null -ne $e.LogLevel.SelectedItem) { $s.LogLevel = [string]$e.LogLevel.SelectedItem }
+    if ($e.SaveChoice.SelectedIndex -ge 0) { $s.SaveChoice = $App.SaveKeys[$e.SaveChoice.SelectedIndex] }
+}
+
+function Update-PlayDerived($App) {
+    # What follows from the form: the preset note and "modified" chip, the log level lock, fps note.
+    $s = $App.Settings
+    $e = $App.El
+    $preset = (Get-SandBarPresets)[[string]$s.Preset]
+    $note = ""
+    if ($null -ne $preset) { $note = [string]$preset.Note }
+    $e.PresetNote.Text = $note
+    if ($note -eq "") { $e.PresetNote.Visibility = "Collapsed" } else { $e.PresetNote.Visibility = "Visible" }
+    if (Test-PresetModified $s) { $e.PresetModified.Visibility = "Visible" } else { $e.PresetModified.Visibility = "Collapsed" }
+    $e.PresetModified.ToolTip = "The switch grid differs from this preset; result.json records preset_modified."
+    if ($e.ContainsKey("ResolutionNote")) {
+        $resModes = Get-SandBarResolutions
+        $resKey = if ($s.Contains("Resolution")) { [string]$s.Resolution } else { "default" }
+        if ($resModes.Contains($resKey)) { $e.ResolutionNote.Text = [string]$resModes[$resKey].Note }
+        else { $e.ResolutionNote.Text = [string]$resModes["default"].Note }
+        $e.ResolutionNote.ToolTip = $e.ResolutionNote.Text
+    }
+    # Logging settings only take effect with Save run logs on (Logs page); they keep their values.
+    $keep = [bool]$s.KeepLogs
+    $e.AdvancedLogging.IsEnabled = $keep
+    $e.LogLevel.IsEnabled = $keep -and -not [bool]$s.AdvancedLogging
+    if (-not $keep) { $e.LogLevel.ToolTip = "Turn on Save run logs on the Logs page first. Until then VICTORY_LOG stays at warn." }
+    elseif ($s.AdvancedLogging) { $e.LogLevel.ToolTip = "Advanced logging sets VICTORY_LOG=debug." }
+    else { $e.LogLevel.ToolTip = "VICTORY_LOG for the run. info shows fps." }
+    if ($keep) {
+        $tip = "Sets VICTORY_LOG=debug and VICTORY_D3D12_DRED=light. The extra detail needs a diag build (--features diagnostics); a release build caps its log at info."
+        $e.LoggingNeedsKeepLogs.Visibility = "Collapsed"
+    } else {
+        $tip = "Turn on Save run logs on the Logs page first. Until then Advanced logging does nothing: VICTORY_LOG stays at warn and DRED is not set."
+        $e.LoggingNeedsKeepLogs.Visibility = "Visible"
+    }
+    $e.AdvancedLoggingPanel.ToolTip = $tip
+    $e.AdvancedLogging.ToolTip = $tip
+}
+
+function Invoke-UiPlayOptionChanged($App, $Control, $Info) {
+    if ($App.Loading) { return }
+    Read-PlayView $App
+    Update-PlayDerived $App
+    Save-AppSettings $App
+}
+
+function Invoke-UiPresetPicked($App, $Control, $Info) {
+    # Picking a preset replaces console, ray tracing and the whole grid; it asks before it drops
+    # rows the user added or changed.
+    if ($App.Loading) { return }
+    $new = [string]$App.El.PresetPicker.SelectedItem
+    $old = [string]$App.Settings.Preset
+    if ($new -eq "" -or $new -eq $old) { return }
+    Read-SwitchGrid $App
+    $custom = @(Get-CustomSwitchRows $App.Settings)
+    if ($custom.Count -gt 0) {
+        $answer = Show-SandBarDialog -Title "Drop your custom switches?" -Kind "question" -Buttons @("Drop them and switch", "Keep my switches") `
+            -Message "'$new' replaces the whole switch grid. These $($custom.Count) row(s) are not part of '$old' as it is, and would be dropped:" `
+            -Details (($custom | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join "`r`n")
+        if ($answer -ne "Drop them and switch") {
+            $App.Loading = $true
+            try { $App.El.PresetPicker.SelectedItem = $old } finally { $App.Loading = $false }
+            return
+        }
+    }
+    Set-SettingsPreset -Settings $App.Settings -Preset $new
+    Set-PlayView $App
+    Set-SwitchGrid $App
+    Save-AppSettings $App
+    Set-Status $App "Preset: $new" "info"
+}
+
+# ---------------------------------------------------------------- Play: launch, run, stop
+
+function Update-ReadyState($App) {
+    # The Launch card's headline, the Launch/Stop swap, the shimmer and the status pulse.
+    $e = $App.El
+    $running = $null -ne $App.Run -and $App.Run.Started -and -not $App.Run.Completed
+    if ($running) {
+        $e.Launch.Visibility = "Collapsed"; $e.Stop.Visibility = "Visible"
+        if ($e.ContainsKey("ResolutionPicker")) { $e.ResolutionPicker.IsEnabled = $false }
+        $e.ReadyText.Text = "Running"
+        $e.ReadyDot.Fill = Get-UiBrush $App "Teal"
+        Set-Pulse $e.ReadyDot $true
+        Set-Shimmer $e.Launch $false
+        return
+    }
+    Set-Pulse $e.ReadyDot $false
+    if ($e.ContainsKey("ResolutionPicker")) { $e.ResolutionPicker.IsEnabled = $true }
+    $e.Launch.Visibility = "Visible"; $e.Stop.Visibility = "Collapsed"
+    $exe = [string]$App.Settings.Exe
+    $game = (Get-SandBarPaths $App.Folders).GameExe
+    $text = "Ready to launch"; $brush = "Ok"
+    $busy = @($App.HeldLocks).Count -gt 0
+    $foreign = @($App.HeldLocks | Where-Object { -not $_.Mine })
+    if ($App.DisclaimerOpen) { $text = "Read the notice first"; $brush = "Gold" }
+    elseif ($App.PendingLaunch) { $text = "Checking game files..."; $brush = "Sky" }
+    elseif ($foreign.Count -gt 0) { $text = "PC busy: $($foreign[0].Holder)"; $brush = "Gold" }
+    elseif ($busy) { $text = Get-OwnLockText @($App.HeldLocks)[0]; $brush = "Sky" }   # this window's own preload
+    elseif ($exe -eq "" -or -not [IO.File]::Exists($exe)) { $text = "Pick a build"; $brush = "Dim" }
+    elseif ((Get-ContainmentError $App.Containment) -ne "") { $text = "Containment check failed"; $brush = "Bad" }
+    elseif ($null -eq $App.Containment -or -not $App.Containment.Contained) { $text = "Build not contained"; $brush = "Bad" }
+    elseif (-not [IO.File]::Exists($game)) { $text = "Game folder not found"; $brush = "Bad" }
+    elseif ((Get-CachedSha256 $exe $App.HashCache) -eq "") { $text = "Hashing the build..."; $brush = "Sky" }
+    $e.ReadyText.Text = $text
+    $e.ReadyText.ToolTip = $text
+    $e.ReadyDot.Fill = Get-UiBrush $App $brush
+    # Start-Run records the build's SHA-256; Launch waits for the background hash so that never
+    # happens on this thread.
+    $e.Launch.IsEnabled = -not $App.DisclaimerOpen -and -not $App.PendingLaunch -and -not $busy -and $text -notin "Hashing the build...", "Pick a build"
+    Set-Shimmer $e.Launch ($brush -eq "Ok")
+}
+
+function Set-LaunchProblems($App, [string[]]$Lines) {
+    $e = $App.El
+    if (@($Lines).Count -eq 0) { $e.LaunchProblemsBox.Visibility = "Collapsed"; $e.LaunchProblems.Text = ""; return }
+    $e.LaunchProblems.Text = (@($Lines) | ForEach-Object { "- $_" }) -join "`n"
+    $e.LaunchProblemsBox.Visibility = "Visible"
+}
+
+function Test-ShouldPromptShaderWarmup($App) {
+    # True when selected build is valid, all pre-launch checks pass, and shaders are cold.
+    if ($null -eq $App -or $App.DisclaimerOpen -or $null -ne $App.Warmup) { return $false }
+    $exe = [string]$App.Settings.Exe
+    if ($exe -eq "" -or -not [IO.File]::Exists($exe)) { return $false }
+    if ($null -eq $App.Containment -or -not $App.Containment.Contained) { return $false }
+    $game = (Get-SandBarPaths $App.Folders).GameExe
+    if (-not [IO.File]::Exists($game)) { return $false }
+    if (@($App.HeldLocks).Count -gt 0) { return $false }
+    if (@(Get-SettingsProblems $App.Settings).Count -gt 0) { return $false }
+    if ((Get-CachedSha256 $exe $App.HashCache) -eq "") { return $false }
+    -not (Test-SelectedBuildShadersWarm $App)
+}
+
+function Invoke-LaunchWithWarmupCheck($App) {
+    if (-not $App.Headless -and (Test-ShouldPromptShaderWarmup $App)) {
+        $answer = Show-SandBarDialog -Title "Shaders are cold" -Kind "question" -Buttons @("Warm up & Launch", "Launch anyway", "Cancel") `
+            -Message "Shaders have not been warmed for this build yet. Warming shaders before launching reduces stutter and gives smoother performance right away."
+        if ($answer -eq "Warm up & Launch") {
+            [void](Start-UiWarmup $App -LaunchAfter)
+            return
+        }
+        if ($answer -ne "Launch anyway") {
+            Set-Status $App "Launch cancelled." "info"
+            return
+        }
+    }
+    Invoke-StartRun $App
+}
+
+function Invoke-UiLaunch($App, $Control, $Info) {
+    if ($null -ne $App.Run -and $App.Run.Started -and -not $App.Run.Completed) { return }
+    if ($App.DisclaimerOpen -or $App.PendingLaunch -or $null -ne $App.Warmup) { return }
+    Read-PlayView $App
+    Read-SwitchGrid $App
+    Save-AppSettings $App
+    Set-LaunchProblems $App @()
+    # Before the first launch, and whenever a key game file changed since the last passing check.
+    $game = (Get-SandBarPaths $App.Folders).GameExe
+    if ($null -ne $App.Reference -and [IO.File]::Exists($game) -and (Test-GameCheckNeeded $App.CheckCache $App.Reference $App.Folders.GameDir)) {
+        if (Start-UiGameCheck $App) {
+            $App.PendingLaunch = $true
+            Set-Status $App "Checking the game files before this launch..." "info"
+            Update-ReadyState $App
+            return
+        }
+    }
+    Invoke-LaunchWithWarmupCheck $App
+}
+
+function Complete-PendingLaunch($App, $Result, [string]$ErrorText) {
+    $App.PendingLaunch = $false
+    Update-ReadyState $App
+    if ($null -eq $Result -or -not $Result.Passed) {
+        $summary = "The game file check could not run: $ErrorText"
+        $details = ""
+        if ($null -ne $Result) {
+            $summary = Get-GameCheckSummary $Result
+            $details = (@($Result.Rows | Where-Object { $_.Result -ne "OK" }) | ForEach-Object { "{0,-10} {1}  {2}" -f $_.Result, $_.Path, $_.Detail }) -join "`r`n"
+        }
+        $answer = Show-SandBarDialog -Title "Your game files differ" -Kind "warn" -Buttons @("Launch anyway", "Cancel") `
+            -Message "$summary. Launch is not blocked, but results may differ from the reference build." -Details $details
+        if ($answer -ne "Launch anyway") { Set-Status $App "Launch cancelled after the game file check." "warn"; return }
+    }
+    Invoke-LaunchWithWarmupCheck $App
+}
+
+function Invoke-StartRun($App) {
+    $state = Start-Run (Copy-SandBarSettings $App.Settings) $App.Folders $App.HashCache
+    if (-not $state.Started) {
+        Set-LaunchProblems $App $state.Problems
+        Set-Status $App "Not launched: $(@($state.Problems)[0])" "bad"
+        Update-Containment $App
+        return
+    }
+    $App.Run = $state
+    $App.El.RunName.Text = $state.Name
+    $App.El.PeakMem.Text = "-"
+    $notes = ""
+    if (@($state.Notes).Count -gt 0) { $notes = " (" + (@($state.Notes) -join "; ") + ")" }
+    Set-Status $App "Running $($state.Name)$notes." "run"
+    Update-ReadyState $App
+    Update-RunView $App
+}
+
+function Invoke-UiStop($App, $Control, $Info) {
+    if ($null -eq $App.Run -or $App.Run.Completed) { return }
+    $kept = ""
+    if ($App.Run.Dir -ne "") { $kept = " The run's logs and result.json are kept." }
+    $answer = Show-SandBarDialog -Title "End the game now?" -Kind "question" -Buttons @("End the game", "Keep playing") `
+        -Message "Stop ends victory.exe and every process it started.$kept"
+    if ($answer -eq "End the game" -and -not $App.Run.Completed) {
+        Stop-Run $App.Run "stopped from the launcher"
+        Set-Status $App "Stopping the game..." "warn"
+    }
+}
+
+function Update-Memory($App) {
+    if ($null -eq $App.Memory) { $App.Memory = New-Object Microsoft.VisualBasic.Devices.ComputerInfo }
+    $free = $App.Memory.AvailablePhysicalMemory / 1GB
+    $App.El.MemFree.Text = "{0:N1} GB" -f $free
+    if ($App.Settings.GuardOn) { $App.El.GuardNote.Text = "guard at $($App.Settings.GuardGB) GB" } else { $App.El.GuardNote.Text = "guard off" }
+}
+
+function Update-RunView($App) {
+    $r = $App.Run
+    $e = $App.El
+    if ($null -eq $r) { return }
+    if ($null -ne $r.Clock) { $e.RunTimer.Text = Format-Elapsed $r.Clock.Elapsed }
+    if ($r.PrivateGB -gt 0) { $e.MemPrivate.Text = "{0:N1} GB" -f $r.PrivateGB }
+    if ($r.PeakPrivate -gt 0) { $e.PeakMem.Text = "{0:N1} GB" -f $r.PeakPrivate }
+    if ($r.AvailableGB -gt 0) { $e.MemFree.Text = "{0:N1} GB" -f $r.AvailableGB }
+    if (-not [bool]$r.Settings.KeepLogs) { $e.Fps.Text = "-"; $e.FpsNote.Text = "needs Save run logs" }
+    elseif (-not (Test-FpsLogged $r.Settings)) { $e.Fps.Text = "-"; $e.FpsNote.Text = "needs Log level info" }
+    elseif ([string]$r.Fps -match '^([0-9.]+) fps, ([0-9.]+) ms/frame$') { $e.Fps.Text = $Matches[1]; $e.FpsNote.Text = "$($Matches[2]) ms per frame" }
+    else { $e.Fps.Text = "-"; $e.FpsNote.Text = "waiting for the log" }
+}
+
+function Invoke-UiRunTick($App, $Control, $Info) {
+    # Once a second. A failure is shown on the status line, not as a dialog every second.
+    try {
+        $r = $App.Run
+        if ($null -ne $r -and $r.Started -and -not $r.Completed) {
+            [void](Update-Run $r)
+            Update-RunView $App
+            if ($r.Completed) { Complete-RunView $App }
+        } else {
+            Update-Memory $App
+        }
+        Update-LockState $App
+    } catch {
+        Set-Status $App "Status update failed: $($_.Exception.Message)" "bad"
+        if ($null -ne $App.Run -and $App.Run.Completed) { Complete-RunView $App }
+    }
+}
+
+function Complete-RunView($App) {
+    # The run is over: say how it ended, and always give Launch back.
+    $r = $App.Run
+    try {
+        $dot = Get-Dot
+        $elapsed = ""
+        if ($null -ne $r.Clock) { $elapsed = Format-Elapsed $r.Clock.Elapsed }
+        $kind = "ok"
+        if ($r.StopReason -like "memory guard*" -or ($r.StopReason -eq "exited" -and $null -ne $r.ExitCode -and $r.ExitCode -ne 0)) { $kind = "warn" }
+        Set-Status $App "Run $($r.Name) ended: $($r.StopReason), exit code $($r.ExitCode)  $dot  $elapsed" $kind
+        if ($r.Errors.Count -gt 0) { Set-LaunchProblems $App $r.Errors.ToArray() }
+    } finally {
+        try { Update-LockState $App -Force } catch { Set-Status $App "Could not read the machine locks: $($_.Exception.Message)" "warn" }   # sandbar.lock is gone now
+        Update-ReadyState $App
+        Update-LogsView $App
+        Update-PreloadView $App
+    }
+}
+
+# ---------------------------------------------------------------- Play: machine locks
+
+function Update-LockState($App, [switch]$Force) {
+    # Reads the machine locks (each file's existence and first line; cheap, so the run timer calls
+    # it every second) and redraws what depends on them when they changed.
+    $held = @(Get-HeldLocks (Get-SandBarPaths $App.Folders).OwnLock @($App.Settings.LockFiles))
+    $key = (@($held) | ForEach-Object { "$($_.Path)|$($_.Holder)" }) -join "`n"
+    if (-not $Force -and $key -ceq $App.LockKey) { return }
+    $App.LockKey = $key
+    $App.HeldLocks = $held
+    $e = $App.El
+    $foreign = @($held | Where-Object { -not $_.Mine })
+    if ($held.Count -eq 0) { $e.LockBox.Visibility = "Collapsed"; $e.LockText.Text = "" }
+    elseif ($foreign.Count -gt 0) {
+        $lines = @($foreign | ForEach-Object { "$($_.Path) is held by '$($_.Holder)'." })
+        $e.LockText.Text = ($lines -join "`n") + "`nAnother job is using this PC. Launch and Preload wait until it is gone; SandBar checks every second."
+        $e.LockCheck.Visibility = "Visible"
+        $e.LockBox.Visibility = "Visible"
+    } else {
+        # Only our own sandbar.lock: this window's run or preload, not another job.
+        $e.LockText.Text = "$(Get-OwnLockText $held[0]). Launch and Preload wait until it ends."
+        $e.LockCheck.Visibility = "Collapsed"
+        $e.LockBox.Visibility = "Visible"
+    }
+    Update-ReadyState $App
+    Update-PreloadView $App
+}
+
+function Get-OwnLockText($Lock) {
+    # What this window's own sandbar.lock means, for the Play page.
+    if ($Lock.Kind -eq "preload") { "Preload running from this window" } else { "Game running from this window" }
+}
+
+function Invoke-UiLockCheck($App, $Control, $Info) {
+    Update-LockState $App -Force
+    if (@($App.HeldLocks).Count -gt 0) { Set-Status $App "The PC is still busy: $(@($App.HeldLocks)[0].Path) is held." "warn" }
+    else { Set-Status $App "No machine lock is held." "ok" }
+}
+
+# ---------------------------------------------------------------- polling (jobs, preload, compile)
+
+function Invoke-UiPollTick($App, $Control, $Info) {
+    try {
+        Update-UiJobs $App
+        Update-HashJob $App
+        Update-CheckJob $App
+        Update-WarmupUi $App
+        $App.PreloadTick++
+        if ($App.PreloadTick % 5 -eq 0) {
+            Update-PreloadJob $App
+            Update-CompileUse $App
+            if ($null -ne $App.Elevated -and $App.Elevated.HasExited) { $App.Elevated = $null; Invoke-UiContainCheck $App $null $null }
+        }
+    } catch {
+        Set-Status $App "Background update failed: $($_.Exception.Message)" "bad"
+    }
+}
+
+function Update-HashJob($App) {
+    $job = $App.HashJob
+    if ($null -eq $job) { return }
+    if (-not $job.Handle.IsCompleted) { Update-BuildDetails $App; return }
+    Stop-FileHashJob $job 1000
+    $App.HashJob = $null
+    $errors = @($job.Results.Keys | Where-Object { ([string]$job.Results[$_]).StartsWith("error:") })
+    if ($errors.Count -gt 0) { Set-Status $App "Could not hash $($errors.Count) build(s): $($job.Results[$errors[0]])" "warn" }
+    Update-BuildDetails $App
+    Update-ReadyState $App
+    Update-PreloadView $App
+    if ($App.HashPending) { $App.HashPending = $false; Start-BuildHashing $App }
+}
+
+# ---------------------------------------------------------------- Game files
+
+function Start-UiGameCheck($App) {
+    # Starts the background check; $false when it cannot (already running, or no reference).
+    if ($null -ne $App.CheckJob) { return $false }
+    if ($null -eq $App.Reference) {
+        Update-GameFilesStatus $App
+        [void](Show-SandBarDialog -Title "No reference list" -Kind "error" -Message "data\known-good.json could not be read, so there is nothing to check against: $($App.ReferenceError)")
+        return $false
+    }
+    $App.CheckError = ""
+    $App.CheckJob = Start-GameCheckJob $App.Reference ([string]$App.Folders.GameDir) $App.CheckCache.Hashes
+    $App.CheckShown = -1
+    $App.El.CheckRun.IsEnabled = $false
+    $App.El.CheckRows.ItemsSource = @()
+    $App.El.CheckEmpty.Visibility = "Collapsed"
+    $App.El.CheckSummary.Text = "Checking..."
+    Set-Shimmer $App.El.CheckProgress $true 900
+    Update-GameFilesStatus $App
+    $true
+}
+
+function Invoke-UiCheckRun($App, $Control, $Info) {
+    if (Start-UiGameCheck $App) { Set-Status $App "Checking the game files..." "info" }
+}
+
+function ConvertTo-CheckRow($Row) {
+    $size = "-"
+    if ($null -ne $Row.Size) { $size = Format-Bytes $Row.Size }
+    $short = "-"
+    if ([string]$Row.Short -ne "") { $short = $Row.Short }
+    $tip = "SHA-256 $($Row.Sha256)"
+    if ([string]$Row.Sha256 -eq "") { $tip = "not hashed" }
+    if ([string]$Row.ExpectedSha256 -ne "" -and $Row.ExpectedSha256 -ne $Row.Sha256) { $tip += "`nexpected $($Row.ExpectedSha256)" }
+    $tip += "`nClick to copy."
+    [pscustomobject]@{ Result = $Row.Result; Path = $Row.Path; SizeText = $size; Short = $short; Sha256 = [string]$Row.Sha256; HashTip = $tip; Detail = [string]$Row.Detail }
+}
+
+function Update-CheckJob($App) {
+    $job = $App.CheckJob
+    if ($null -eq $job) { return }
+    $p = $job.Progress
+    $total = [Math]::Max(1, [int]$p.Total)
+    $App.El.CheckProgress.Maximum = $total
+    $App.El.CheckProgress.Value = [int]$p.Done
+    $rows = @($p.Rows)
+    if ($rows.Count -ne $App.CheckShown) {
+        $App.CheckShown = $rows.Count
+        $App.El.CheckRows.ItemsSource = @($rows | ForEach-Object { ConvertTo-CheckRow $_ })
+    }
+    if ([string]$p.Current -ne "") { $App.El.CheckCurrent.Text = "Hashing $($p.Current)  ($([Math]::Min([int]$p.Done + 1, $total)) of $total)" }
+    if (-not $job.Handle.IsCompleted) { return }
+
+    $result = Stop-GameCheckJob $job 2000
+    $App.CheckJob = $null
+    $App.El.CheckRun.IsEnabled = $true
+    Set-Shimmer $App.El.CheckProgress $false
+    $errorText = [string]$job.Progress.Error
+    if ($null -ne $result) {
+        $App.CheckError = ""
+        $App.CheckResult = $result
+        try {
+            [void][IO.Directory]::CreateDirectory([string]$App.Folders.Root)
+            Save-GameCheckCache $App.CheckCache $result (Get-GameCheckCachePath $App.Folders)
+        } catch { Set-Status $App "The check ran, but its cache could not be saved: $($_.Exception.Message)" "warn" }
+        $kind = "ok"
+        if (-not $result.Passed) { $kind = "warn" }
+        Set-Status $App (Get-GameCheckSummary $result) $kind
+    } else {
+        $App.CheckResult = $null
+        if ($errorText -ne "") { $App.CheckError = $errorText } else { $App.CheckError = "check failed" }
+        $App.El.CheckSummary.Text = "The check failed: $($App.CheckError)"
+        Set-Status $App "The game file check failed: $($App.CheckError)" "bad"
+    }
+    Set-CheckView $App
+    if ($App.PendingLaunch) { Complete-PendingLaunch $App $result $errorText }
+}
+
+function Set-CheckView($App) {
+    # The Game files page and the bottom-left status indicator, from the last result (or cache).
+    $e = $App.El
+    $ref = $App.Reference
+    $dot = Get-Dot
+    if ($null -eq $ref) {
+        $e.CheckReference.Text = "data\known-good.json could not be read: $($App.ReferenceError)"
+        $e.CheckRun.IsEnabled = $false
+        Update-GameFilesStatus $App
+        return
+    }
+    $title = $ref.Title
+    if ($title -eq "") { $title = "Reference" }
+    $e.CheckReference.Text = "$title $($ref.Version)  $dot  title id $($ref.TitleId)  $dot  $(@($ref.Files).Count) files listed  $dot  $($App.Folders.GameDir)"
+    if ($null -ne $App.CheckJob) { Update-GameFilesStatus $App; return }
+    $r = $App.CheckResult
+    if ($null -ne $r) {
+        $e.CheckSummary.Text = Get-GameCheckSummary $r
+        $e.CheckRows.ItemsSource = @($r.Rows | ForEach-Object { ConvertTo-CheckRow $_ })
+        $e.CheckEmpty.Visibility = "Collapsed"
+        $e.CheckProgress.Maximum = [Math]::Max(1, @($r.Rows).Count)
+        $e.CheckProgress.Value = @($r.Rows).Count
+        $e.CheckCurrent.Text = "Checked at {0:HH:mm:ss}" -f $r.Checked
+        Update-GameFilesStatus $App
+        return
+    }
+    if ($e.CheckRows.Items.Count -gt 0) {
+        $e.CheckEmpty.Visibility = "Collapsed"
+    } else {
+        $e.CheckEmpty.Visibility = "Visible"
+    }
+    if ([string]$App.CheckError -ne "") {
+        $e.CheckSummary.Text = "The check failed: $($App.CheckError)"
+        $e.CheckEmptyText.Text = "Click Check game files to try again."
+    } elseif (-not (Test-GameCheckNeeded $App.CheckCache $ref ([string]$App.Folders.GameDir))) {
+        $e.CheckSummary.Text = "Last check passed against $($ref.Version)"
+        $e.CheckEmptyText.Text = "Key files unchanged since last pass. Click Check game files to verify again."
+    } else {
+        $e.CheckSummary.Text = "Not checked yet"
+        $e.CheckEmptyText.Text = "Click Check game files to hash key files (also runs automatically before first launch)."
+    }
+    Update-GameFilesStatus $App
+}
+
+function Invoke-UiCopyHash($App, $Control, $Info) {
+    $button = $Info.OriginalSource
+    if ($button -isnot [System.Windows.Controls.Button]) { return }
+    $hash = [string]$button.Tag
+    if ($hash -eq "") { return }
+    if (-not $App.Headless) { [System.Windows.Clipboard]::SetText($hash) }
+    Set-Status $App "Copied SHA-256 $hash" "ok"
+}
+
+# ---------------------------------------------------------------- Build & tools
+
+function Get-PrereqRows([string[]]$Missing, [string]$SourceDir) {
+    # The prerequisites as rows (Ok, Text): each missing sentence, or one line saying it is there.
+    $groups = [ordered]@{
+        source = @{ Ok = "Cargo.toml and rust-toolchain.toml in the source folder"; Match = '^(Source folder|Cargo\.toml|rust-toolchain\.toml)' }
+        cargo  = @{ Ok = "cargo (rustup)"; Match = '^cargo' }
+        msvc   = @{ Ok = "Visual Studio Build Tools with MSVC x64"; Match = '^(vswhere|MSVC)' }
+    }
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($g in $groups.Values) {
+        $hits = @($Missing | Where-Object { $_ -match $g.Match })
+        if ($hits.Count -eq 0) { $rows.Add([pscustomobject]@{ Ok = $true; Text = $g.Ok }) }
+        else { foreach ($h in $hits) { $rows.Add([pscustomobject]@{ Ok = $false; Text = $h }) } }
+    }
+    $rows.ToArray()
+}
+
+function Get-CompileProfile($App) { if ($App.El.ProfileRelease.IsChecked) { "release" } else { "diag" } }
+
+function Update-ToolsView($App, [switch]$Recheck) {
+    $e = $App.El
+    $src = [string]$App.Folders.SourceDir
+    if ($src -eq "") { $e.CompileSource.Text = "not set: pick a clone of SandBar or SandBar" } else { $e.CompileSource.Text = $src }
+    if ($Recheck -or $null -eq $App.Prereqs -or $App.Prereqs.Source -ne $src) {
+        # Reads files and asks vswhere (a quick, read-only lookup).
+        $App.Prereqs = @{ Source = $src; Missing = @(Get-CompileMissing $src) }
+    }
+    $e.CompilePrereqs.ItemsSource = @(Get-PrereqRows $App.Prereqs.Missing $src)
+    $e.CompileStart.IsEnabled = $App.Prereqs.Missing.Count -eq 0
+    $profile = Get-CompileProfile $App
+    if ($profile -eq "diag") { $e.ProfileNote.Text = "target\diag\victory.exe, with the diagnostics Advanced logging needs." }
+    else { $e.ProfileNote.Text = "target\release\victory.exe; its logs stop at info." }
+    Update-CompileUse $App
+    Update-PreloadView $App
+}
+
+function Update-CompileUse($App) {
+    $src = [string]$App.Folders.SourceDir
+    $out = ""
+    if ($src -ne "") { $out = Get-CompileOutput $src (Get-CompileProfile $App) }
+    $App.El.CompileUse.IsEnabled = $out -ne "" -and [IO.File]::Exists($out)
+    if ($App.El.CompileUse.IsEnabled) { $App.El.CompileUse.ToolTip = "Copy $out into builds\ and select it" }
+    else { $App.El.CompileUse.ToolTip = "Enabled once cargo has written victory.exe" }
+}
+
+function Invoke-UiCompileRecheck($App, $Control, $Info) { Update-ToolsView $App -Recheck; Set-Status $App "Checked the compile prerequisites." "info" }
+
+function Invoke-UiProfileChanged($App, $Control, $Info) { if ($App.Ready) { Update-ToolsView $App } }
+
+function Invoke-UiCompileStart($App, $Control, $Info) {
+    $profile = Get-CompileProfile $App
+    # Compile starts no victory.exe, so a held lock only warns: it still competes for the PC.
+    Update-LockState $App -Force
+    if (@($App.HeldLocks).Count -gt 0) {
+        $answer = Show-SandBarDialog -Title "The PC is busy" -Kind "warn" -Buttons @("Compile anyway", "Cancel") `
+            -Message "Another job holds a machine lock. Compiling now slows that job down and may change its results." `
+            -Details ((@($App.HeldLocks) | ForEach-Object { "$($_.Path)  held by '$($_.Holder)'" }) -join "`r`n")
+        if ($answer -ne "Compile anyway") { Set-Status $App "Compile not started: the PC is busy." "warn"; return }
+    }
+    if ($App.Headless) { $App.Opened.Add("compile: $profile"); return }
+    $r = Start-Compile $App.Folders $profile
+    if (@($r.Problems).Count -gt 0) {
+        [void](Show-SandBarDialog -Title "Compile cannot start" -Kind "warn" -Message "SandBar needs these first:" -Details (@($r.Problems) -join "`r`n"))
+        Update-ToolsView $App -Recheck
+        return
+    }
+    $App.Compile = @{ Process = $r.Process; Output = $r.Output; Profile = $profile }
+    $App.El.CompileStatus.Text = "cargo builds in its own window. When it says Finished, press Use this build."
+    Set-Status $App "Compiling ($profile) in its own console." "run"
+}
+
+function Invoke-UiCompileUse($App, $Control, $Info) {
+    $src = [string]$App.Folders.SourceDir
+    $profile = Get-CompileProfile $App
+    $App.El.CompileUse.IsEnabled = $false
+    $App.El.CompileStatus.Text = "Copying the build into builds\ ..."
+    [void](Start-UiJob $App "import" 'param($Src, $Profile, $Builds) Import-CompiledBuild $Src $Profile $Builds' @($src, $profile, (Get-SandBarPaths $App.Folders).BuildsDir) "Complete-ImportBuild")
+}
+
+function Complete-ImportBuild($App, $Result, [string]$ErrorText) {
+    Update-CompileUse $App
+    if ($ErrorText -ne "" -or $null -eq $Result) {
+        $App.El.CompileStatus.Text = "Use this build failed: $ErrorText"
+        [void](Show-SandBarDialog -Title "Use this build failed" -Kind "error" -Message $ErrorText)
+        return
+    }
+    $App.Settings.Exe = $Result.Exe
+    Save-AppSettings $App
+    Update-BuildList $App $Result.Exe
+    $what = "Copied to"
+    if ($Result.Reused) { $what = "Already in" }
+    $App.El.CompileStatus.Text = "$what builds\$($Result.Name). It is selected on Play."
+    Show-Page $App "Play"
+    Set-Status $App "$what builds\$($Result.Name). It is not blocked yet: press Block network (admin)." "warn"
+}
+
+function Update-PreloadView($App) {
+    $e = $App.El
+    $exe = [string]$App.Settings.Exe
+    $marker = Read-PreloadMarker (Get-PreloadMarkerPath $App.Folders)
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($b in @($App.Builds)) {
+        $sha = Get-CachedSha256 $b.Exe $App.HashCache
+        $state = "hashing..."; $done = $false
+        if ($sha -ne "") {
+            $d = Get-PreloadDone $marker $sha
+            if ($d.Done) { $state = "Done for this build"; $done = $true } elseif ($d.Shaders) { $state = "shaders done, warm not yet" } else { $state = "not yet" }
+        }
+        $rows.Add([pscustomobject]@{ Name = $b.Name; Exe = $b.Exe; State = $state; Done = $done })
+    }
+    $e.PreloadBuilds.ItemsSource = $rows.ToArray()
+    $mine = @($rows | Where-Object { $_.Exe -eq $exe })
+    if ($mine.Count -eq 0) {
+        $e.PreloadBuild.Text = "no build selected"
+        $e.PreloadStateText.Text = "-"
+        $e.PreloadStart.IsEnabled = $false
+    } else {
+        $e.PreloadBuild.Text = $mine[0].Name
+        $e.PreloadStateText.Text = $mine[0].State
+        if ($mine[0].Done) {
+            $e.PreloadState.Background = Get-UiBrush $App "OkSoft"; $e.PreloadState.BorderBrush = Get-UiBrush $App "Ok"; $e.PreloadStateText.Foreground = Get-UiBrush $App "Ok"
+            $e.PreloadStartText.Text = "Run again"
+        } else {
+            $e.PreloadState.Background = Get-UiBrush $App "Surface2"; $e.PreloadState.BorderBrush = Get-UiBrush $App "Line"; $e.PreloadStateText.Foreground = Get-UiBrush $App "Muted"
+            $e.PreloadStartText.Text = "Preload shaders"
+        }
+        $running = $null -ne $App.Run -and $App.Run.Started -and -not $App.Run.Completed
+        $contained = $null -ne $App.Containment -and $App.Containment.Contained
+        $e.PreloadStart.IsEnabled = -not $App.PreloadRunning -and -not $running -and $contained -and @($App.HeldLocks).Count -eq 0 -and $mine[0].State -ne "hashing..."
+    }
+    $foreign = @($App.HeldLocks | Where-Object { -not $_.Mine })
+    if ($foreign.Count -gt 0 -and -not $App.PreloadRunning) {
+        $e.PreloadStatus.Text = "The PC is busy: $($foreign[0].Path) is held by '$($foreign[0].Holder)'. Preload waits until it is gone."
+    } elseif ($null -ne $App.Containment -and -not $App.Containment.Contained -and $mine.Count -gt 0) {
+        $e.PreloadStatus.Text = "This build is not contained yet: preload runs only a build cut off from the network (Block network on Play)."
+    } elseif (-not $App.PreloadRunning) {
+        $e.PreloadStatus.Text = ""
+    }
+    Update-ShaderStatus $App
+}
+
+function Show-WarmupOverlay($App, [string]$BuildName) {
+    $e = $App.El
+    if (-not $e.ContainsKey("WarmupHost")) { return }
+    if ($e.ContainsKey("WarmupBuild")) { $e.WarmupBuild.Text = $BuildName }
+    if ($e.ContainsKey("WarmupStep")) { $e.WarmupStep.Text = "Step 1 of 2: Translating shaders..." }
+    if ($e.ContainsKey("WarmupBar")) { $e.WarmupBar.IsIndeterminate = $true; $e.WarmupBar.Minimum = 0; $e.WarmupBar.Maximum = 100; $e.WarmupBar.Value = 0 }
+    if ($e.ContainsKey("WarmupDetail")) { $e.WarmupDetail.Text = "Starting victory.exe shaders..." }
+    if ($e.ContainsKey("WarmupElapsed")) { $e.WarmupElapsed.Text = "0:00:00" }
+    $e.WarmupHost.Visibility = "Visible"
+}
+
+function Hide-WarmupOverlay($App) {
+    if ($App.El.ContainsKey("WarmupHost")) { $App.El.WarmupHost.Visibility = "Collapsed" }
+}
+
+function Start-UiWarmup($App, [switch]$LaunchAfter) {
+    Read-PlayView $App
+    Read-SwitchGrid $App
+    $exe = [string]$App.Settings.Exe
+    if ((Get-CachedSha256 $exe $App.HashCache) -eq "") { Set-Status $App "Wait until the build is hashed." "warn"; return $false }
+    if ($App.Headless) { $App.Opened.Add("preload: $exe"); return $true }
+    $session = Start-WarmupSession (Copy-SandBarSettings $App.Settings) $App.Folders $App.HashCache
+    if (@($session.Problems).Count -gt 0) {
+        [void](Show-SandBarDialog -Title "Preload cannot start" -Kind "warn" -Message "Not started:" -Details (@($session.Problems) -join "`r`n"))
+        Update-Containment $App
+        return $false
+    }
+    $App.Warmup = $session
+    $App.LaunchAfterWarmup = [bool]$LaunchAfter
+    $App.PreloadRunning = $true
+    $App.LockKey = $null   # sandbar.lock is ours now
+    $buildName = [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($exe))
+    $picked = @($App.Builds | Where-Object { [string]::Equals($_.Exe, $exe, [StringComparison]::OrdinalIgnoreCase) })
+    if ($picked.Count -gt 0) { $buildName = [string]$picked[0].Name }
+    Show-WarmupOverlay $App $buildName
+    $App.El.PreloadProgress.Value = 1
+    Set-Shimmer $App.El.PreloadProgress $true 900
+    $App.El.PreloadStatus.Text = "Warming shaders..."
+    Set-Status $App "Warming shaders for $buildName." "run"
+    Update-PreloadView $App
+    Update-ReadyState $App
+    $true
+}
+
+function Update-WarmupUi($App) {
+    $w = $App.Warmup
+    if ($null -eq $w) { return }
+    Update-WarmupSession $w
+    $e = $App.El
+    if ($e.ContainsKey("WarmupElapsed") -and $null -ne $w.Clock) { $e.WarmupElapsed.Text = Format-Elapsed $w.Clock.Elapsed }
+    if ($e.ContainsKey("WarmupStep")) {
+        if ($w.StepIndex -eq 0) { $e.WarmupStep.Text = "Step 1 of 2: Translating shaders..." }
+        else { $e.WarmupStep.Text = "Step 2 of 2: Warming pipelines..." }
+    }
+    if ($null -ne $w.LastProgress) {
+        if ($e.ContainsKey("WarmupDetail")) { $e.WarmupDetail.Text = $w.LastProgress.Text }
+        if ($e.ContainsKey("WarmupBar")) {
+            if ($w.LastProgress.Total -gt 0) {
+                $e.WarmupBar.IsIndeterminate = $false
+                $e.WarmupBar.Maximum = $w.LastProgress.Total
+                $e.WarmupBar.Value = [Math]::Min($w.LastProgress.Done, $w.LastProgress.Total)
+            } else {
+                $e.WarmupBar.IsIndeterminate = $true
+            }
+        }
+    }
+    if (-not $w.Completed) { return }
+
+    $launchAfter = $App.LaunchAfterWarmup
+    $App.Warmup = $null
+    $App.LaunchAfterWarmup = $false
+    $App.PreloadRunning = $false
+    Hide-WarmupOverlay $App
+    Set-Shimmer $App.El.PreloadProgress $false
+    Update-LockState $App -Force
+    Update-PreloadView $App
+    Update-ShaderStatus $App
+    Update-ReadyState $App
+
+    if ($w.Succeeded) {
+        $App.El.PreloadProgress.Value = 1
+        $App.El.PreloadStatus.Text = "Done for this build."
+        Set-Status $App "Shaders warmed for this build." "ok"
+        if ($launchAfter) { Invoke-StartRun $App }
+    } elseif (-not $w.Cancelled) {
+        $errMsg = [string]$w.Error
+        if ($errMsg -match '-1073741515') {
+            $errMsg += "`r`n`r`nExit code -1073741515 (0xC0000135) means Windows could not find a required DLL.`r`n- Make sure your selected Build is victory.exe, NOT game_scarlett_master.exe.`r`n- Check that all DLLs shipped alongside the build exe are still in the same folder.`r`n- Install the latest Microsoft Visual C++ Redistributable (x64) if missing."
+        }
+        $App.El.PreloadProgress.Value = 0
+        $App.El.PreloadStatus.Text = "Warm-up failed: $($w.Error)"
+        Set-Status $App "Shader warm-up failed: $($w.Error)" "warn"
+        [void](Show-SandBarDialog -Title "Shader warm-up failed" -Kind "warn" -Message $errMsg)
+    }
+}
+
+function Invoke-UiWarmupCancel($App, $Control, $Info) {
+    if ($null -ne $App.Warmup) {
+        Stop-WarmupSession $App.Warmup
+        $App.Warmup = $null
+    }
+    $App.LaunchAfterWarmup = $false
+    $App.PreloadRunning = $false
+    Hide-WarmupOverlay $App
+    Set-Shimmer $App.El.PreloadProgress $false
+    $App.El.PreloadProgress.Value = 0
+    $App.El.PreloadStatus.Text = "Warm-up cancelled."
+    Update-LockState $App -Force
+    Update-PreloadView $App
+    Update-ShaderStatus $App
+    Update-ReadyState $App
+    Set-Status $App "Shader warm-up cancelled." "warn"
+}
+
+function Invoke-UiPreloadStart($App, $Control, $Info) {
+    [void](Start-UiWarmup $App)
+}
+
+function Update-PreloadJob($App) {
+    if (-not $App.PreloadRunning -or $null -eq $App.Preload) { return }
+    $u = Update-Preload $App.Preload
+    if ($u.Running) { return }
+    $u = Update-Preload $App.Preload
+    $App.PreloadRunning = $false
+    Update-LockState $App -Force   # sandbar.lock is let go
+    Set-Shimmer $App.El.PreloadProgress $false
+    if ($u.Done.Done) { $App.El.PreloadStatus.Text = "Done for this build."; Set-Status $App "Preload done for this build." "ok" }
+    elseif ($u.Done.Shaders) { $App.El.PreloadStatus.Text = "shaders finished; warm --used did not. See its window."; Set-Status $App "Preload: warm did not finish." "warn"; $App.El.PreloadProgress.Value = 0.5 }
+    else { $App.El.PreloadStatus.Text = "The preload window closed before shaders finished."; Set-Status $App "Preload did not finish." "warn"; $App.El.PreloadProgress.Value = 0 }
+    Update-PreloadView $App
+}
+
+# ---------------------------------------------------------------- Logs
+
+function Get-RunRows([string]$RunsDir) {
+    # Every run folder, newest first, with what its result.json says.
+    if (-not [IO.Directory]::Exists($RunsDir)) { return @() }
+    $dot = Get-Dot
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($dir in @([IO.Directory]::GetDirectories($RunsDir) | Sort-Object -Descending | Select-Object -First 300)) {
+        $name = [IO.Path]::GetFileName($dir)
+        $when = $name
+        if ($name -match '^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})') { $when = "$($Matches[1])-$($Matches[2])-$($Matches[3]) $($Matches[4]):$($Matches[5])" }
+        $stop = "no result"; $summary = "$when  $dot  running, or ended without result.json"; $good = $true
+        $resultPath = [IO.Path]::Combine($dir, "result.json")
+        if ([IO.File]::Exists($resultPath)) {
+            try {
+                $j = Read-JsonFile $resultPath
+                $p = $j.PSObject.Properties
+                $get = { param($k) if ($null -ne $p[$k]) { $p[$k].Value } else { $null } }
+                $stop = [string](& $get "stop")
+                $parts = @($when)
+                $secs = & $get "seconds"
+                if ($null -ne $secs) { $parts += Format-Elapsed ([TimeSpan]::FromSeconds([double]$secs)) }
+                $peak = & $get "peak_private_gb"
+                if ($null -ne $peak) { $parts += "peak {0:N1} GB" -f [double]$peak }
+                $console = [string](& $get "console")
+                if ($console -ne "") {
+                    $rt = "RT off"; if (& $get "ray_tracing") { $rt = "RT on" }
+                    if ($console -like "series-?") { $console = "Series " + $console.Substring(7).ToUpperInvariant() }
+                    $parts += "$console, $rt"
+                }
+                $code = & $get "exit_code"
+                if ($stop -like "memory guard*" -or ($stop -eq "exited" -and $null -ne $code -and [int]$code -ne 0)) { $good = $false }
+                if ($null -ne $code) { $parts += "exit $code" }
+                $summary = $parts -join "  $dot  "
+            } catch {
+                $stop = "unreadable"; $summary = "$when  $dot  result.json could not be read"; $good = $false
+            }
+        }
+        if ($stop -eq "") { $stop = "?" }
+        $rows.Add([pscustomobject]@{ Name = $name; Dir = $dir; Stop = $stop; Summary = $summary; Good = $good })
+    }
+    $rows.ToArray()
+}
+
+function Update-LogsDirBox($App) {
+    $e = $App.El
+    if (-not $e.ContainsKey("LogsDirBox")) { return }
+    $suggested = Get-SuggestedLogsDir $App.Folders $App.Settings
+    $wasLoading = $App.Loading
+    $App.Loading = $true
+    try { $e.LogsDirBox.Text = $suggested } finally { $App.Loading = $wasLoading }
+    if ($e.ContainsKey("LogsDirSave") -and [string]$App.Settings.LogsDir -eq "") {
+        Set-SaveButtonState $App $e.LogsDirSave "idle"
+    }
+}
+
+function Invoke-UiLogsDirTextChanged($App, $Control, $Info) {
+    if ($App.Loading) { return }
+    if ($App.El.ContainsKey("LogsDirSave")) { Set-SaveButtonState $App $App.El.LogsDirSave "idle" }
+    if ($App.El.ContainsKey("LogsDirStatus")) {
+        $App.El.LogsDirStatus.Text = ""
+        $App.El.LogsDirStatus.Visibility = "Collapsed"
+    }
+}
+
+function Invoke-UiLogsDirBrowse($App, $Control, $Info) {
+    if ($App.Headless) { return }
+    $e = $App.El
+    $pick = New-Object System.Windows.Forms.FolderBrowserDialog
+    try {
+        $pick.Description = "Select folder for saved run logs"
+        $pick.ShowNewFolderButton = $true
+        $cur = if ($e.ContainsKey("LogsDirBox")) { Format-FolderPath $e.LogsDirBox.Text } else { "" }
+        if ($cur -ne "" -and [IO.Directory]::Exists($cur)) { $pick.SelectedPath = $cur }
+        elseif ([IO.Directory]::Exists([string]$App.Folders.GameDir)) { $pick.SelectedPath = [string]$App.Folders.GameDir }
+        if ($pick.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK -and $e.ContainsKey("LogsDirBox")) {
+            $e.LogsDirBox.Text = $pick.SelectedPath
+            if ($e.ContainsKey("LogsDirSave")) { Set-SaveButtonState $App $e.LogsDirSave "idle" }
+        }
+    } finally { $pick.Dispose() }
+}
+
+function Invoke-UiSaveLogsDir($App, $Control = $null, $Info = $null) {
+    $e = $App.El
+    $raw = if ($e.ContainsKey("LogsDirBox")) { [string]$e.LogsDirBox.Text } else { "" }
+    $dir = Format-FolderPath $raw
+    if ($dir -eq "" -or -not (Test-FullFolderPath $dir)) {
+        if ($e.ContainsKey("LogsDirSave")) { Set-SaveButtonState $App $e.LogsDirSave "error" }
+        if ($e.ContainsKey("LogsDirStatus")) {
+            $e.LogsDirStatus.Text = "Enter a full path on a drive (like D:\Game Files\logs)."
+            $e.LogsDirStatus.Foreground = Get-UiBrush $App "Bad"
+            $e.LogsDirStatus.Visibility = "Visible"
+        }
+        return $false
+    }
+    $prev = [string]$App.Settings.LogsDir
+    try {
+        [void][IO.Directory]::CreateDirectory($dir)
+        [void][IO.Directory]::CreateDirectory([string]$App.Folders.Root)
+        $App.Settings.LogsDir = $dir
+        Save-SandBarSettings $App.Settings (Get-SandBarPaths $App.Folders).SettingsPath
+    } catch {
+        $App.Settings.LogsDir = $prev
+        if ($e.ContainsKey("LogsDirSave")) { Set-SaveButtonState $App $e.LogsDirSave "error" }
+        if ($e.ContainsKey("LogsDirStatus")) {
+            $e.LogsDirStatus.Text = "Could not save logs folder: $($_.Exception.Message)"
+            $e.LogsDirStatus.Foreground = Get-UiBrush $App "Bad"
+            $e.LogsDirStatus.Visibility = "Visible"
+        }
+        return $false
+    }
+    if ($e.ContainsKey("LogsDirBox")) {
+        $wasLoading = $App.Loading
+        $App.Loading = $true
+        try { $e.LogsDirBox.Text = $dir } finally { $App.Loading = $wasLoading }
+    }
+    if ($e.ContainsKey("LogsDirSave")) { Set-SaveButtonState $App $e.LogsDirSave "ok" }
+    if ($e.ContainsKey("LogsDirStatus")) {
+        $e.LogsDirStatus.Text = "Saved: $dir"
+        $e.LogsDirStatus.Foreground = Get-UiBrush $App "Ok"
+        $e.LogsDirStatus.Visibility = "Visible"
+    }
+    Update-LogsView $App
+    Set-Status $App "Logs folder saved: $dir" "ok"
+    $true
+}
+
+function Update-LogsView($App) {
+    $e = $App.El
+    $wasLoading = $App.Loading
+    $App.Loading = $true
+    try {
+        $e.KeepLogs.IsChecked = [bool]$App.Settings.KeepLogs
+        if ($e.ContainsKey("PlayKeepLogs")) { $e.PlayKeepLogs.IsChecked = [bool]$App.Settings.KeepLogs }
+    } finally { $App.Loading = $wasLoading }
+    $e.RunsEmptyText.Text = Get-NoRunLogsText ([bool]$App.Settings.KeepLogs)
+    $keep = $null
+    if ($null -ne $e.RunsList.SelectedItem) { $keep = $e.RunsList.SelectedItem.Dir }
+    $rows = @(Get-RunRows (Get-RunsDir $App.Folders $App.Settings))
+    $e.RunsList.ItemsSource = $rows
+    if ($rows.Count -eq 0) { $e.RunsEmpty.Visibility = "Visible" } else { $e.RunsEmpty.Visibility = "Collapsed" }
+    $pick = $null
+    foreach ($r in $rows) { if ($r.Dir -eq $keep) { $pick = $r } }
+    if ($null -eq $pick -and $rows.Count -gt 0) { $pick = $rows[0] }
+    $e.RunsList.SelectedItem = $pick
+    $any = $rows.Count -gt 0
+    $dumping = @($App.Jobs.ToArray() | Where-Object { $_.Name -eq "bundle" }).Count -gt 0
+    foreach ($b in "RunsOpen", "RunsOpenLog", "RunsOpenLast") { $e[$b].IsEnabled = $any }
+    # Usable without runs too, so pressing it says plainly why there is nothing to pack.
+    $e.DumpLogs.IsEnabled = -not $dumping
+}
+
+function Set-KeepLogs($App, [bool]$On) {
+    # Save run logs: off by default. Syncs PlayKeepLogs and KeepLogs without recursion and
+    # updates Advanced logging, Log level and Evidence enablement across Play, Logs, Settings.
+    $App.Settings.KeepLogs = $On
+    $wasLoading = $App.Loading
+    $App.Loading = $true
+    try {
+        $App.El.KeepLogs.IsChecked = $On
+        if ($App.El.ContainsKey("PlayKeepLogs")) { $App.El.PlayKeepLogs.IsChecked = $On }
+    } finally { $App.Loading = $wasLoading }
+    Save-AppSettings $App
+    Update-PlayDerived $App
+    Set-SettingsView $App
+    Update-LogsView $App
+    if ($App.Settings.KeepLogs) { Set-Status $App "Run logs enabled for future launches (saved locally)." "info" }
+    else { Set-Status $App "Run logs are off: the next launch saves no logs. Save backups (Settings) still copy your saves; they never leave this PC." "info" }
+}
+
+function Invoke-UiKeepLogsChanged($App, $Control, $Info) {
+    if ($App.Loading) { return }
+    Set-KeepLogs $App ([bool]$App.El.KeepLogs.IsChecked)
+}
+
+function Invoke-UiPlayKeepLogsChanged($App, $Control, $Info) {
+    if ($App.Loading) { return }
+    Set-KeepLogs $App ([bool]$App.El.PlayKeepLogs.IsChecked)
+}
+
+function Show-NoRunLogs($App) {
+    [void](Show-SandBarDialog -Title "No logs saved" -Message (Get-NoRunLogsText ([bool]$App.Settings.KeepLogs)) -Kind "info")
+}
+
+function Get-SelectedRunDir($App) {
+    $item = $App.El.RunsList.SelectedItem
+    if ($null -ne $item) { return [string]$item.Dir }
+    Get-LastRunDir (Get-RunsDir $App.Folders $App.Settings)
+}
+
+function Invoke-UiRunsOpen($App, $Control, $Info) { Open-UiFolder $App (Get-SelectedRunDir $App) -What "run folder" }
+function Invoke-UiRunsOpenLog($App, $Control, $Info) {
+    $dir = Get-SelectedRunDir $App
+    if ($dir -eq "") { return }
+    Open-UiTextFile $App ([IO.Path]::Combine($dir, "game.log"))
+}
+function Invoke-UiRunsOpenLast($App, $Control, $Info) {
+    $dir = Get-LastRunDir (Get-RunsDir $App.Folders $App.Settings)
+    if ($dir -eq "") { Show-NoRunLogs $App; return }
+    Open-UiTextFile $App ([IO.Path]::Combine($dir, "game.log"))
+}
+function Invoke-UiRunsOpenFolder($App, $Control, $Info) { Open-UiFolder $App (Get-RunsDir $App.Folders $App.Settings) -Create -What "runs folder" }
+function Invoke-UiOpenBuilds($App, $Control, $Info) { Open-UiFolder $App (Get-SandBarPaths $App.Folders).BuildsDir -Create -What "builds folder" }
+function Invoke-UiRunsRefresh($App, $Control, $Info) { Update-LogsView $App }
+function Invoke-UiBackupsOpen($App, $Control, $Info) { Open-UiFolder $App (Get-SandBarPaths $App.Folders).BackupsDir -Create -What "backups folder" }
+
+function Get-BundlePreviewText($Preview) {
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add("Goes in:")
+    foreach ($f in $Preview.Files) {
+        $size = "generated"
+        if ($f.Kind -ne "generated") { $size = Format-Bytes $f.Bytes }
+        $note = ""
+        if ([string]$f.Note -ne "") { $note = "  ($($f.Note))" }
+        $lines.Add(("  {0,-22} {1,10}{2}" -f $f.Name, $size, $note))
+    }
+    $lines.Add("  MANIFEST.txt             what went in and what was redacted")
+    if (@($Preview.Excluded).Count -gt 0) {
+        $lines.Add("")
+        $lines.Add("Left out:")
+        foreach ($x in $Preview.Excluded) { $lines.Add("  $($x.Name): $($x.Reason)") }
+    }
+    $lines.Add("")
+    foreach ($n in $Preview.Notes) { $lines.Add($n) }
+    $lines -join "`r`n"
+}
+
+function Invoke-UiDumpLogs($App, $Control, $Info) {
+    # Preview first (sizes only), confirm, then write the zip off the UI thread.
+    $dir = Get-SelectedRunDir $App
+    if ($dir -eq "") { Show-NoRunLogs $App; return }
+    $shots = [bool]$App.El.DumpShots.IsChecked
+    $preview = Get-LogBundlePreview -RunDir $dir -Folders $App.Folders -IncludeScreenshots:$shots -DestinationDir $App.BundleDir
+    $answer = Show-SandBarDialog -Title "Dump the logs of $($preview.RunName)?" -Kind "question" -Buttons @("Write zip", "Cancel") `
+        -Message ("Writes {0} (about {1} uncompressed) locally." -f $preview.ZipPath, (Format-Bytes $preview.TotalBytes)) `
+        -Details (Get-BundlePreviewText $preview)
+    if ($answer -ne "Write zip") { return }
+    $summary = ""
+    if ($null -ne $App.CheckResult) { $summary = Get-GameCheckSummary $App.CheckResult }
+    $App.El.DumpProgress.Visibility = "Visible"
+    $App.El.DumpProgress.Value = 1
+    Set-Shimmer $App.El.DumpProgress $true 900
+    $App.El.DumpStatus.Text = "Writing $($preview.ZipPath) ..."
+    $App.El.DumpLogs.IsEnabled = $false
+    $script = 'param($RunDir, $Folders, $Shots, $Dest, $Summary) Write-LogBundle -RunDir $RunDir -Folders $Folders -IncludeScreenshots:$Shots -DestinationDir $Dest -GameCheckSummary $Summary'
+    [void](Start-UiJob $App "bundle" $script @($dir, $App.Folders, $shots, $App.BundleDir, $summary) "Complete-DumpLogs")
+}
+
+function Complete-DumpLogs($App, $Result, [string]$ErrorText) {
+    Set-Shimmer $App.El.DumpProgress $false
+    $App.El.DumpProgress.Visibility = "Collapsed"
+    $App.El.DumpLogs.IsEnabled = $true
+    if ($ErrorText -ne "" -or $null -eq $Result) {
+        $App.El.DumpStatus.Text = "Dump logs failed: $ErrorText"
+        [void](Show-SandBarDialog -Title "Dump logs failed" -Kind "error" -Message $ErrorText)
+        return
+    }
+    $App.LastBundle = $Result.Path
+    $t = $Result.Redacted
+    $App.El.DumpStatus.Text = "Wrote $($Result.Path): $(@($Result.Files).Count) files, redacted profile path $($t.profile)x, user name $($t.user)x, PC name $($t.pc)x."
+    Set-Status $App "Logs written to $($Result.Path)" "ok"
+    if (-not $App.Headless) { Show-LogBundle -ZipPath $Result.Path }
+}
+
+# ---------------------------------------------------------------- Settings
+
+function Set-SettingsView($App) {
+    $e = $App.El
+    $s = $App.Settings
+    $App.Loading = $true
+    try {
+        foreach ($key in Get-FolderKeys) { $e["Folder_$key"].Text = [string]$App.Folders[$key] }
+        $e.Evidence.IsChecked = [bool]$s.Evidence
+        $e.ShotEvery.Text = [string]$s.ShotEvery
+        $e.GuardOn.IsChecked = [bool]$s.GuardOn
+        $e.GuardGB.Text = ([double]$s.GuardGB).ToString([Globalization.CultureInfo]::InvariantCulture)
+        $e.RecordPipelines.IsChecked = [bool]$s.RecordPipelines
+        $e.BackupOn.IsChecked = [bool]$s.BackupOn
+        $e.BackupKeep.Text = [string]$s.BackupKeep
+        $e.LockList.ItemsSource = [string[]]@(@($s.LockFiles) | ForEach-Object { [string]$_ })
+    } finally { $App.Loading = $false }
+    # Evidence is written to the run folder, so it needs Save run logs (Logs page).
+    $e.Evidence.IsEnabled = [bool]$s.KeepLogs
+    if ($s.KeepLogs) { $e.EvidenceNeedsKeepLogs.Visibility = "Collapsed" } else { $e.EvidenceNeedsKeepLogs.Visibility = "Visible" }
+    $e.ShotEvery.IsEnabled = [bool]$s.KeepLogs -and [bool]$s.Evidence
+    $e.GuardGB.IsEnabled = [bool]$s.GuardOn
+    $e.BackupKeep.IsEnabled = [bool]$s.BackupOn
+    $saves = Get-SavesDir ([string]$App.Folders.DataDir) (Get-TitleId ([string]$App.Folders.GameDir))
+    if ($saves -eq "") { $e.SavesPath.Text = "unknown: no title id in the game folder's MicrosoftGame.config"; $e.SavesOpen.IsEnabled = $false }
+    else { $e.SavesPath.Text = $saves; $e.SavesOpen.IsEnabled = $true }
+    $e.SavesPath.ToolTip = $e.SavesPath.Text
+    $e.LockProblems.Text = "Also holds sandbar.lock in the work folder during runs and preloads."
+    $e.LockProblems.Foreground = Get-UiBrush $App "Dim"
+    $e.FoldersProblems.Text = "Saved in $($App.FoldersPath)"
+    $e.FoldersProblems.Foreground = Get-UiBrush $App "Dim"
+}
+
+function Invoke-UiSafetyChanged($App, $Control, $Info) {
+    if ($App.Loading) { return }
+    $e = $App.El
+    $s = $App.Settings
+    $s.Evidence = [bool]$e.Evidence.IsChecked
+    $s.GuardOn = [bool]$e.GuardOn.IsChecked
+    $s.RecordPipelines = [bool]$e.RecordPipelines.IsChecked
+    $s.BackupOn = [bool]$e.BackupOn.IsChecked
+    $keep = ConvertTo-UiNumber $e.BackupKeep.Text
+    if ($null -ne $keep -and $keep -eq [Math]::Floor($keep) -and $keep -ge 1 -and $keep -le 50) { $s.BackupKeep = [int]$keep }
+    else { Set-Status $App "Keep '$($e.BackupKeep.Text)' backups: pick 1 to 50. Kept $($s.BackupKeep)." "warn" }
+    $shot = ConvertTo-UiNumber $e.ShotEvery.Text
+    if ($null -ne $shot -and $shot -eq [Math]::Floor($shot) -and $shot -ge 1 -and $shot -le 600) { $s.ShotEvery = [int]$shot }
+    else { Set-Status $App "Screenshots every '$($e.ShotEvery.Text)' s: pick 1 to 600 seconds. Kept $($s.ShotEvery)." "warn" }
+    $gb = ConvertTo-UiNumber $e.GuardGB.Text
+    if ($null -ne $gb -and $gb -ge 0.1 -and $gb -le 16) { $s.GuardGB = [Math]::Round($gb, 2) }
+    else { Set-Status $App "Memory guard '$($e.GuardGB.Text)' GB: pick 0.1 to 16 GB. Kept $($s.GuardGB)." "warn" }
+    Set-SettingsView $App
+    Update-Memory $App
+    Save-AppSettings $App
+}
+
+function Set-LockProblem($App, [string]$Text) {
+    $App.El.LockProblems.Text = $Text
+    $App.El.LockProblems.Foreground = Get-UiBrush $App "Bad"
+}
+
+function Invoke-UiLockAdd($App, $Control, $Info) {
+    $path = Format-FolderPath $App.El.LockNew.Text
+    $list = [string[]]@(@($App.Settings.LockFiles) | ForEach-Object { [string]$_ })
+    if (-not (Test-FullFolderPath $path)) { Set-LockProblem $App "'$path' is not a full path on a drive (like C:\jobs\busy.lock)."; return }
+    if (@($list | Where-Object { [string]::Equals($_, $path, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0) { Set-LockProblem $App "$path is already in the list."; return }
+    if ($list.Count -ge (Get-MaxLockFiles)) { Set-LockProblem $App "At most $(Get-MaxLockFiles) lock files."; return }
+    $App.Settings.LockFiles = [string[]]@($list + $path)
+    $App.El.LockNew.Text = ""
+    Save-AppSettings $App
+    Set-SettingsView $App
+    Update-LockState $App -Force
+    Set-Status $App "Watching $path." "info"
+}
+
+function Invoke-UiLockRemove($App, $Control, $Info) {
+    $pick = [string]$App.El.LockList.SelectedItem
+    if ($pick -eq "") { Set-LockProblem $App "Pick a lock file in the list first."; return }
+    $App.Settings.LockFiles = [string[]]@(@($App.Settings.LockFiles) | Where-Object { [string]$_ -cne $pick } | ForEach-Object { [string]$_ })
+    Save-AppSettings $App
+    Set-SettingsView $App
+    Update-LockState $App -Force
+    Set-Status $App "No longer watching $pick." "info"
+}
+
+function Invoke-UiFolderBrowse($App, $Control, $Info) {
+    $key = [string]$Control.Tag
+    $box = $App.El["Folder_$key"]
+    if ($App.Headless) { return }
+    $pick = New-Object System.Windows.Forms.FolderBrowserDialog
+    try {
+        $pick.ShowNewFolderButton = $true
+        if ([IO.Directory]::Exists($box.Text)) { $pick.SelectedPath = $box.Text }
+        if ($pick.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            $box.Text = $pick.SelectedPath
+            if ($key -eq "GameDir") {
+                if (Set-AppGameDir $App $pick.SelectedPath -AutoCheck) {
+                    Set-SaveButtonState $App (Get-FoldersSaveButton $App) "ok"
+                }
+            }
+        }
+    } finally { $pick.Dispose() }
+}
+
+function Invoke-UiFolderOpen($App, $Control, $Info) {
+    $key = [string]$Control.Tag
+    $path = Format-FolderPath $App.El["Folder_$key"].Text
+    Open-UiFolder $App $path -Create:($key -in "Root", "DataDir", "CacheDir") -What "folder"
+}
+
+function Invoke-UiSavesOpen($App, $Control, $Info) {
+    $saves = Get-SavesDir ([string]$App.Folders.DataDir) (Get-TitleId ([string]$App.Folders.GameDir))
+    Open-UiFolder $App $saves -Create -What "saves folder"
+}
+
+function Read-FolderBoxes($App) {
+    $folders = [ordered]@{}
+    foreach ($key in Get-FolderKeys) { $folders[$key] = Format-FolderPath $App.El["Folder_$key"].Text }
+    Resolve-FolderDefaults $folders
+}
+
+function Invoke-UiFolderTextChanged($App, $Control, $Info) {
+    if ($App.Loading) { return }
+    Set-SaveButtonState $App (Get-FoldersSaveButton $App) "idle"
+}
+
+function Invoke-UiFoldersSave($App, $Control, $Info) {
+    $saveBtn = Get-FoldersSaveButton $App
+    $folders = Read-FolderBoxes $App
+    $problems = @(Get-FolderProblems $folders)
+    if ($problems.Count -gt 0) {
+        $App.El.FoldersProblems.Text = $problems -join " "
+        $App.El.FoldersProblems.Foreground = Get-UiBrush $App "Bad"
+        Set-SaveButtonState $App $saveBtn "error"
+        return
+    }
+    try {
+        Set-AppFolders $App $folders
+    } catch {
+        $App.El.FoldersProblems.Text = "Could not save folders: $($_.Exception.Message)"
+        $App.El.FoldersProblems.Foreground = Get-UiBrush $App "Bad"
+        Set-SaveButtonState $App $saveBtn "error"
+        return
+    }
+    Set-SaveButtonState $App $saveBtn "ok"
+    Set-Status $App "Folders saved." "ok"
+    if (-not $App.Headless -and (Test-ShouldAutoCheckGameFiles $App)) {
+        [void](Start-UiGameCheck $App)
+    }
+}
+
+function Set-AppGameDir($App, [string]$NewGameDir, [switch]$AutoCheck) {
+    $clean = Format-FolderPath $NewGameDir
+    if (-not (Test-FullFolderPath $clean)) {
+        [void](Show-SandBarDialog -Title "Not a drive path" -Kind "warn" -Message "Pick a game folder on a drive letter (like D:\Game Files).")
+        return $false
+    }
+    $folders = [ordered]@{}
+    foreach ($k in Get-FolderKeys) { $folders[$k] = $App.Folders[$k] }
+    $folders.GameDir = $clean
+    Set-AppFolders $App $folders
+    Set-Status $App "Game folder set to $clean." "ok"
+    if ($AutoCheck -and [IO.File]::Exists((Get-SandBarPaths $App.Folders).GameExe)) {
+        [void](Start-UiGameCheck $App)
+    }
+    $true
+}
+
+function Invoke-UiPickGameDir($App, [switch]$AutoCheck) {
+    if ($App.Headless) { return }
+    $pick = New-Object System.Windows.Forms.FolderBrowserDialog
+    try {
+        $pick.Description = "Select the game folder (containing game_scarlett_master.exe)"
+        $pick.ShowNewFolderButton = $false
+        if ([IO.Directory]::Exists([string]$App.Folders.GameDir)) { $pick.SelectedPath = [string]$App.Folders.GameDir }
+        if ($pick.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            [void](Set-AppGameDir $App $pick.SelectedPath -AutoCheck:$AutoCheck)
+        }
+    } finally { $pick.Dispose() }
+}
+
+function Invoke-UiCheckBrowseGame($App, $Control, $Info) { Invoke-UiPickGameDir $App -AutoCheck }
+function Invoke-UiPreloadBrowseGame($App, $Control, $Info) { Invoke-UiPickGameDir $App -AutoCheck }
+
+function Set-AppFolders($App, $Folders, [switch]$ReloadSettings) {
+    # Saves the folders and refreshes everything that follows from them. The settings move to a
+    # new work folder as they are, unless -ReloadSettings reads the ones already there.
+    $oldSource = [string]$App.Folders.SourceDir
+    $newSource = [string]$Folders.SourceDir
+    $rootChanged = -not [string]::Equals([string]$App.Folders.Root, [string]$Folders.Root, [StringComparison]::OrdinalIgnoreCase)
+    $sourceChanged = -not [string]::Equals($oldSource, $newSource, [StringComparison]::OrdinalIgnoreCase)
+    if (-not $ReloadSettings) { Read-PlayView $App; Read-SwitchGrid $App }
+    Save-SandBarFolders $Folders $App.FoldersPath
+    $App.Folders = $Folders
+    if ($ReloadSettings -and $rootChanged) {
+        Import-AppSettings $App
+        Set-PlayView $App
+        Set-SwitchGrid $App
+    } else {
+        Save-AppSettings $App
+    }
+    $autoSelect = ""
+    if ($sourceChanged -and $newSource -ne "") {
+        $curExe = [string]$App.Settings.Exe
+        $fromOldSource = ($oldSource -ne "" -and $curExe.StartsWith($oldSource.TrimEnd("\") + "\", [StringComparison]::OrdinalIgnoreCase))
+        if ($curExe -eq "" -or -not [IO.File]::Exists($curExe) -or $fromOldSource) {
+            foreach ($prof in "diag", "release") {
+                foreach ($exeName in (Get-BuildExeNames)) {
+                    $cand = [IO.Path]::Combine($newSource, "target", $prof, $exeName)
+                    if ([IO.File]::Exists($cand)) { $autoSelect = $cand; $App.Settings.Exe = $cand; Save-AppSettings $App; break }
+                }
+                if ($autoSelect -ne "") { break }
+            }
+        }
+    }
+    $App.CheckCache = Read-GameCheckCache (Get-GameCheckCachePath $App.Folders)
+    $App.CheckResult = $null
+    $App.CheckError = ""
+    Set-SettingsView $App
+    Update-BuildList $App $autoSelect
+    Set-CheckView $App
+    Update-GameFilesStatus $App
+    Update-ShaderStatus $App
+    Update-ToolsView $App
+    Update-LogsDirBox $App
+    Update-LogsView $App
+}
+
+# ---------------------------------------------------------------- Settings: the switch grid
+
+function Set-SwitchGrid($App) {
+    $App.Loading = $true
+    try {
+        $t = $App.SwitchTable
+        $t.Rows.Clear()
+        foreach ($row in @($App.Settings.Switches)) { [void]$t.Rows.Add([string]$row.Name, [string]$row.Value) }
+        $t.AcceptChanges()
+    } finally { $App.Loading = $false }
+    Update-SwitchProblems $App
+}
+
+function Read-SwitchGrid($App) {
+    # The grid's rows into Settings.Switches (pending cell edits committed first).
+    $grid = $App.El.SwitchGrid
+    try { [void]$grid.CommitEdit(); [void]$grid.CommitEdit() } catch [System.InvalidOperationException] { }   # nothing was being edited
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($r in $App.SwitchTable.Rows) {
+        if ($r.RowState -eq [System.Data.DataRowState]::Deleted -or $r.RowState -eq [System.Data.DataRowState]::Detached) { continue }
+        $rows.Add((New-SwitchRow ([string]$r["Name"]) ([string]$r["Value"])))
+    }
+    $App.Settings.Switches = $rows.ToArray()
+}
+
+function Update-SwitchProblems($App) {
+    $problems = @(Get-SettingsProblems $App.Settings | Where-Object { $_ -like "Switch row*" })
+    $e = $App.El
+    if ($problems.Count -eq 0) { $e.SwitchProblems.Visibility = "Collapsed" }
+    else { $e.SwitchProblems.Text = $problems -join "`n"; $e.SwitchProblems.Visibility = "Visible" }
+    Update-PlayDerived $App
+}
+
+function Invoke-UiSwitchRowsChanged($App, $Control, $Info) {
+    if ($App.Loading -or -not $App.Ready) { return }
+    Read-SwitchGrid $App
+    Update-SwitchProblems $App
+    Save-AppSettings $App
+}
+
+function Invoke-UiSwitchAdd($App, $Control, $Info) {
+    [void]$App.SwitchTable.Rows.Add("VICTORY_", "")
+    $grid = $App.El.SwitchGrid
+    $last = $grid.Items[$grid.Items.Count - 1]
+    $grid.SelectedItem = $last
+    $grid.ScrollIntoView($last)
+}
+
+function Invoke-UiSwitchRemove($App, $Control, $Info) {
+    $picked = @($App.El.SwitchGrid.SelectedItems)
+    foreach ($item in $picked) { if ($item -is [System.Data.DataRowView]) { $item.Row.Delete() } }
+    Read-SwitchGrid $App
+    Update-SwitchProblems $App
+    Save-AppSettings $App
+}
+
+function Invoke-UiSwitchReset($App, $Control, $Info) {
+    Read-SwitchGrid $App
+    $preset = [string]$App.Settings.Preset
+    $custom = @(Get-CustomSwitchRows $App.Settings)
+    if ($custom.Count -gt 0) {
+        $answer = Show-SandBarDialog -Title "Reset to '$preset'?" -Kind "question" -Buttons @("Reset", "Cancel") `
+            -Message "This puts back the preset's switches, console and ray tracing, and drops these row(s):" `
+            -Details (($custom | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join "`r`n")
+        if ($answer -ne "Reset") { return }
+    }
+    Set-SettingsPreset -Settings $App.Settings -Preset $preset
+    Set-PlayView $App
+    Set-SwitchGrid $App
+    Save-AppSettings $App
+    Set-Status $App "Switches reset to '$preset'." "info"
+}
+
+# ---------------------------------------------------------------- headless renders
+
+function Invoke-UiPump($Element) {
+    # Lets WPF finish layout, bindings and zero-length animations before a render.
+    $Element.Dispatcher.Invoke([action] { }, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle)
+}
+
+function Save-UiShot($Element, [string]$Path, [double]$Width = 1120, [double]$Height = 740, [double]$Scale = 1.0) {
+    # Renders $Element (not inside a shown window) at Width x Height device-independent pixels to
+    # a PNG; Scale 1.5 is a 150% display.
+    $Element.Measure((New-Object System.Windows.Size $Width, $Height))
+    $Element.Arrange((New-Object System.Windows.Rect 0, 0, $Width, $Height))
+    $Element.UpdateLayout()
+    Invoke-UiPump $Element
+    $Element.UpdateLayout()
+    $bmp = New-Object System.Windows.Media.Imaging.RenderTargetBitmap ([int][Math]::Round($Width * $Scale)), ([int][Math]::Round($Height * $Scale)), (96 * $Scale), (96 * $Scale), ([System.Windows.Media.PixelFormats]::Pbgra32)
+    $bmp.Render($Element)
+    $png = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
+    $png.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($bmp))
+    $stream = [IO.File]::Create($Path)
+    try { $png.Save($stream) } finally { $stream.Dispose() }
+    $Path
+}
+
+function Save-SandBarShots($App, [string]$Dir) {
+    # Every page, the disclaimer card and a dialog as PNG files in $Dir, from a headless window.
+    # The window is never shown: Root is taken out of it and rendered on its own.
+    [void][IO.Directory]::CreateDirectory($Dir)
+    if ($null -ne $App.Window.Content) { $App.Window.Content = $null }
+    $files = New-Object System.Collections.Generic.List[string]
+    $wasOpen = $App.DisclaimerOpen
+    Show-Disclaimer $App
+    $files.Add((Save-UiShot $App.Root ([IO.Path]::Combine($Dir, "disclaimer.png"))))
+    $App.DisclaimerOpen = $false
+    $App.El.DisclaimerHost.Visibility = "Collapsed"
+    Update-ReadyState $App
+    foreach ($page in (Get-PageNames).Keys) {
+        Show-Page $App $page
+        $files.Add((Save-UiShot $App.Root ([IO.Path]::Combine($Dir, "page-$($page.ToLowerInvariant()).png"))))
+    }
+    # Settings is taller than the window: its lower half too.
+    Show-Page $App "Settings"
+    $settingsScroll = if ($App.El.ContainsKey("PageSettingsScroll")) { $App.El.PageSettingsScroll } else { $App.El.PageSettings }
+    $settingsScroll.ScrollToEnd()
+    $files.Add((Save-UiShot $App.Root ([IO.Path]::Combine($Dir, "page-settings-end.png"))))
+    $settingsScroll.ScrollToHome()
+    Show-Page $App "Play"
+    $files.Add((Save-UiShot $App.Root ([IO.Path]::Combine($Dir, "page-play-150.png")) -Scale 1.5))
+    $dlg = New-SandBarDialogWindow -Title "Your game files differ" -Kind "warn" -Buttons @("Launch anyway", "Cancel") `
+        -Message "Checked 18 files against 1.0.2.1: 1 different. Launch is not blocked, but results may differ from the reference build." `
+        -Details "DIFFERENT  example.dll  hash differs"
+    $dlg.Window.Content = $null
+    $dlg.Root.Measure((New-Object System.Windows.Size 580, ([double]::PositiveInfinity)))
+    $files.Add((Save-UiShot $dlg.Root ([IO.Path]::Combine($Dir, "dialog.png")) 580 ([Math]::Ceiling($dlg.Root.DesiredSize.Height))))
+    if ($wasOpen) { Show-Disclaimer $App }
+    $files.ToArray()
+}

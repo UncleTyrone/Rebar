@@ -1,0 +1,44 @@
+<!--
+  ui/Disclaimer.xaml: the first-run card, shown over the window at first start and after the
+  launcher version changes. lib/Ui.ps1 puts it into the window's DisclaimerHost, fades and scales
+  it in, and keeps Launch disabled until "I understand" (DisclaimerAccept) is pressed.
+  The wording is fixed by docs/design.md, section Disclaimer.
+-->
+<Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      x:Name="Root" TextElement.Foreground="#F6EEFF" TextElement.FontFamily="Segoe UI Variable Text, Segoe UI">
+  <Rectangle x:Name="DisclaimerBackdrop" Fill="#E00A0616"/>
+  <Grid x:Name="DisclaimerCard" Width="600" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+    <Grid.RenderTransform><ScaleTransform/></Grid.RenderTransform>
+    <Border CornerRadius="0" Background="{StaticResource CardFill}" BorderBrush="{StaticResource LineHot}" BorderThickness="1" ClipToBounds="True">
+      <StackPanel>
+        <Border Height="4" Background="{StaticResource Sunset}" CornerRadius="0" Margin="0"/>
+        <StackPanel Margin="34,28,34,30">
+          <StackPanel Orientation="Horizontal">
+            <Border Style="{StaticResource Pill}" Background="{StaticResource GoldSoft}" BorderBrush="#88FFC857" Padding="8,3">
+              <TextBlock Text="TEST BUILD" FontSize="11" FontWeight="Bold" Foreground="{StaticResource Gold}"/>
+            </Border>
+          </StackPanel>
+          <TextBlock Margin="0,18,0,0" FontFamily="{StaticResource DisplayFont}" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap">
+            <Run Text="TEST BUILD." Foreground="{StaticResource Gold}"/>
+            <Run Text="This is not a stable release."/>
+          </TextBlock>
+          <StackPanel Margin="0,16,0,0">
+            <TextBlock FontSize="15" FontWeight="SemiBold" Margin="0,0,0,4"><Run Text="EXPECT" Foreground="{StaticResource Orange}"/><Run Text=" performance problems."/></TextBlock>
+            <TextBlock FontSize="15" FontWeight="SemiBold" Margin="0,0,0,4"><Run Text="EXPECT" Foreground="{StaticResource Orange}"/><Run Text=" low FPS."/></TextBlock>
+            <TextBlock FontSize="15" FontWeight="SemiBold"><Run Text="EXPECT" Foreground="{StaticResource Pink}"/><Run Text=" us to make it better."/></TextBlock>
+          </StackPanel>
+          <Border Height="1" Background="{StaticResource Line}" Margin="0,22,0,18"/>
+          <TextBlock Style="{StaticResource Body}" Foreground="{StaticResource Muted}" FontSize="13" LineHeight="20"
+                     Text="This is a community project. At the end of the day we are random people on the internet. What you run and what you do with it is on you. This software comes with no warranty of any kind, express or implied, and the authors are not liable for any damage or loss from using it. You need your own legally obtained copy of the game. Nothing from the game is included or distributed here."/>
+          <TextBlock Style="{StaticResource Body}" Foreground="{StaticResource Muted}" FontSize="13" LineHeight="20" Margin="0,12,0,0"
+                     Text="No telemetry. Logging is off by default, stays on this PC, and is only shared if you send it yourself."/>
+          <DockPanel Margin="0,26,0,0">
+            <Button x:Name="DisclaimerAccept" DockPanel.Dock="Right" Style="{StaticResource Primary}" Padding="26,11" FontSize="14" Content="I understand"/>
+            <TextBlock x:Name="DisclaimerVersion" Style="{StaticResource Caption}" FontSize="11" Foreground="{StaticResource Dim}" VerticalAlignment="Center"/>
+          </DockPanel>
+        </StackPanel>
+      </StackPanel>
+    </Border>
+  </Grid>
+</Grid>

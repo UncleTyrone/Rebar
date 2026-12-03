@@ -78,12 +78,16 @@ in early development: one game runs so far, and compatibility with others varies
 
 **The easy way: one file, nothing to build**
 
-1. Download `victory.exe` from the
-   [latest release](https://github.com/SandBar-developer/VIctory-SandBar/releases/latest).
-2. Put it into the folder of **your own dump** of the title's Xbox Series
-   folder, next to `game_scarlett_master.exe`.
-3. Double-click it. Windows may say the publisher is unknown (the file is not
-   signed): "More info", then "Run anyway".
+1. Download a package from the
+   [latest release](https://github.com/SandBar-developer/VIctory-SandBar/releases/latest),
+   **or** build one with `.\scripts\build.ps1` (lands in
+   `builds\sandbar-<version>-release\`, e.g. `sandbar-0.3.2-release`).
+2. Double-click `victory.exe` (or `launcher\SandBar-Launcher.exe`). The
+   **SandBar launcher** opens (Play / Hash Check / Build & tools / Logs /
+   Settings): set the **Game folder**, pick the build, **Block (admin)** once,
+   then **LAUNCH**.
+   Windows may say the publisher is unknown (the file is not signed):
+   "More info", then "Run anyway".
 
 **In the game:** **F1** settings (full guide below), **F3** stats, **F2** advisor.
 Pads, mouse/keyboard, DualSense: [docs/settings.md](docs/settings.md).
@@ -302,8 +306,9 @@ one off: [docs/memory.md](docs/memory.md). DLSS / frame gen:
 
 ## What SandBar brings
 
-- **One file to play** — `victory.exe` beside `game_scarlett_master.exe`; double-click.
-  Settings / saves / caches under `%LOCALAPPDATA%\victory` (`sandbar-settings.txt`).
+- **Launcher** — SandBar WPF app (`launcher/`): game folder, firewall
+  containment, launch settings. Double-click `victory.exe` opens it.
+  In-game settings / saves / caches under `%LOCALAPPDATA%\victory`.
 - **Cardpool / ReBar** — title memory on the card over resizable BAR (Win11 24H2+,
   RTX 30+, ReBar). Without that, the game still runs without the pools.
 - **DLSS and frame generation** — including FSR 3 and optional MFG Unlocker on older RTX.

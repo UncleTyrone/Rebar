@@ -1,0 +1,97 @@
+{
+  "title": "",
+  "titleId": "7952987A",
+  "version": "1.0.2.1",
+  "files": [
+    {
+      "path": "game_scarlett_master.exe",
+      "size": 120181760,
+      "sha256": "E95020B2FA4A721DB3DF59FDECF75621730AC559D8835252F6C3B658D5A08993"
+    },
+    {
+      "path": "MicrosoftGame.Config",
+      "size": 2542,
+      "sha256": "D0D5E4777460045916046619CD0FD433AA251D4A74F4D91E83987588F907F80C"
+    },
+    {
+      "path": "amd_fidelityfx_loader_xbox.dll",
+      "size": 13312,
+      "sha256": "431BDD2E26C0C8214FD7601140EB9FE6D8A249F5000539453A9A9B6A0B7C0EE8"
+    },
+    {
+      "path": "amd_fidelityfx_upscaler_xbox.dll",
+      "size": 786432,
+      "sha256": "FAFF02F294A7E9149CE079DFFE3DEDBCABE99B1F180AB14222AA8689E00A75FA"
+    },
+    {
+      "path": "Bink2Scarlett.dll",
+      "size": 255488,
+      "sha256": "9EAF045D004CD7D6A8382AAFF0C6EA23A29FEC4EF8BFACD726B54F5BC26FAFD0"
+    },
+    {
+      "path": "concrt140.dll",
+      "size": 298992,
+      "sha256": "554168B99726CBE982B542EC97C493F48483B20A4EA4E54E102BA3A0D098E75F"
+    },
+    {
+      "path": "libHttpClient.GDK.dll",
+      "size": 975856,
+      "sha256": "14D97B3D071E0CE461E758DBCF1511941AE5C0BDD6E32ED33CB87AAAE0414D3A"
+    },
+    {
+      "path": "msvcp140.dll",
+      "size": 565232,
+      "sha256": "6036FDB3EE3A5813EF0B17462219EBCEE5F06B46EF738BACDE07AA797E6D2B75"
+    },
+    {
+      "path": "msvcp140_1.dll",
+      "size": 26104,
+      "sha256": "C56B530E0894D9C4D11B12D389786FEF40463DBD81D4438B8414F909D6226211"
+    },
+    {
+      "path": "msvcp140_2.dll",
+      "size": 187888,
+      "sha256": "276813083C55C079120E0DB49898088BB0C8D1C912ED59EC0D00FEDF56A694A8"
+    },
+    {
+      "path": "msvcp140_atomic_wait.dll",
+      "size": 57312,
+      "sha256": "B7F879662095F71DC08EFCBC0D24AC3C0FF2DDE8D475F92F5C5646A39BF8F2C3"
+    },
+    {
+      "path": "msvcp140_codecvt_ids.dll",
+      "size": 22008,
+      "sha256": "89CF5B07B98709277E8511D9A402CE72279E8DF3AE24A8DD641AB0265C799A0C"
+    },
+    {
+      "path": "vccorlib140.dll",
+      "size": 336888,
+      "sha256": "79EE6FA49AA2C6F0DFBC1279273FD619E1A9285995FF53A8BC183000C8895B91"
+    },
+    {
+      "path": "vcomp140.dll",
+      "size": 72176,
+      "sha256": "91E249C0F66F827BCACD0BE4931B1CEC3E4907CC05EA0A5BCD83696C70908963"
+    },
+    {
+      "path": "vcruntime140.dll",
+      "size": 97776,
+      "sha256": "9385104CC3E031DBBCB63F156134A0F6AFFF455E0FF6887F5A9E1C5F7E2706B0"
+    },
+    {
+      "path": "vcruntime140_1.dll",
+      "size": 37848,
+      "sha256": "0DBD6859F825AB8ACAB1FA25B6BD1A091D35CA2DBE3185C1187192F2D2AC8154"
+    },
+    {
+      "path": "XboxBvhBuilder.dll",
+      "size": 884224,
+      "sha256": "99F803AC22C01EF329DDDB1D40BE67238D2A812D01E8D040B3CB5135BC23707E"
+    },
+    {
+      "path": "XCurl.dll",
+      "size": 199152,
+      "sha256": "D11BA4E4A07F42F8D80C48553C5C2588AB4114ECDBE023305F5F8FA8262131F8"
+    }
+  ]
+}
