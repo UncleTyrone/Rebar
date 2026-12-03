@@ -1080,7 +1080,7 @@ fn census_for_line() -> Option<Census> {
 
 /// Logs where the memory is: the process and the PC, then what this crate
 /// holds by kind (alive now), then the host buffers made since the start.
-fn log_memory() {
+pub(crate) fn log_memory() {
     use std::sync::atomic::Ordering::Relaxed;
     crate::memprobe::start();
     let mb = |v: u64| v as f64 / (1 << 20) as f64;
