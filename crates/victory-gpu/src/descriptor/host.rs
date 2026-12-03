@@ -6670,12 +6670,15 @@ impl HostHeap {
 
     /// Whether dynamic-slot CBVs are created directly in the shader-visible heap
     /// (`VICTORY_DIRECT_DYNAMIC_CBV=1`; off by default, #311).
+    /// Kept for F5.7 opt-in wiring; call sites land with the remaining Darner hunks.
+    #[allow(dead_code)]
     fn direct_dynamic_cbv() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| crate::switch::on("VICTORY_DIRECT_DYNAMIC_CBV"))
     }
 
     /// Whether `ListViews` v2 optimizations are enabled (`VICTORY_FAST_LIST_VIEWS=1`; off by default).
+    #[allow(dead_code)]
     pub(crate) fn fast_list_views() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| crate::switch::on("VICTORY_FAST_LIST_VIEWS"))
