@@ -192,6 +192,7 @@ fn page_of(var: &str) -> &'static str {
         | ADAPTER
         | "VICTORY_DLSS_PRESET"
         | SHARPEN
+        | SHARPENER
         | MIP_BIAS
         | "VICTORY_MENU_FPS" => "picture",
         "VICTORY_AMBIENT"
@@ -540,6 +541,7 @@ fn adapters() -> &'static [(&'static str, &'static str)] {
 
 /// NIS sharpening after DLSS (`crate::sharpen`), live.
 const SHARPEN: &str = crate::sharpen::SWITCH;
+const SHARPENER: &str = crate::sharpen::SHARPENER;
 /// A texture LOD bias added to the samplers the title makes (`crate::mip_bias`), live.
 const MIP_BIAS: &str = crate::mip_bias::SWITCH;
 const ON_UNSET: &[(&str, &str)] = &[("1", "ON"), ("", "OFF")];
@@ -692,8 +694,9 @@ const ITEMS: &[Item] = &[
     // is actually upscaled at (M for performance, L for ultra performance,
     // K for the rest); DEFAULT is the model the game ships with.
     Item { var: "VICTORY_DLSS_PRESET", label: "DLSS MODEL", values: &[("", "DEFAULT"), ("auto", "AUTO (BY MODE)"), ("k", "K"), ("j", "J"), ("m", "M"), ("l", "L")], live: false },
-    // NIS sharpening of the DLSS output (crate::sharpen); nothing without DLSS.
-    Item { var: SHARPEN, label: "SHARPEN (NIS)", values: &[("0", "OFF"), ("0.2", "0.2"), ("0.35", "0.35"), ("0.5", "0.5"), ("0.7", "0.7"), ("1", "1.0 (MAX)")], live: true },
+    // Sharpening of the DLSS / present plane (crate::sharpen); nothing without DLSS.
+    Item { var: SHARPEN, label: "SHARPEN AMOUNT", values: &[("0", "OFF"), ("0.2", "0.2"), ("0.35", "0.35"), ("0.5", "0.5"), ("0.7", "0.7"), ("1", "1.0"), ("1.5", "1.5"), ("2", "2.0 (MAX)")], live: true },
+    Item { var: SHARPENER, label: "SHARPENER", values: &[("", "NIS"), ("cas", "CAS")], live: true },
     // Texture LOD bias for the samplers the title makes (crate::mip_bias): OFF is the title's own.
     Item { var: MIP_BIAS, label: "TEXTURE LOD BIAS", values: &[("", "OFF"), ("auto", "AUTO (DLSS)"), ("auto-soft", "AUTO SOFT"), ("-3", "-3.00"), ("-2.75", "-2.75"), ("-2.5", "-2.50"), ("-2.25", "-2.25"), ("-2", "-2.00"), ("-1.75", "-1.75"), ("-1.5", "-1.50"), ("-1.25", "-1.25"), ("-1", "-1.00"), ("-0.75", "-0.75"), ("-0.5", "-0.50"), ("-0.25", "-0.25"), ("0", "0.00"), ("0.25", "+0.25"), ("0.5", "+0.50"), ("0.75", "+0.75"), ("1", "+1.00")], live: true },
     Item { var: "VICTORY_AMBIENT", label: "LIGHT ESTIMATE", values: &[("0.8", "0.8"), ("1", "1"), ("0.5", "0.5"), ("", "OFF")], live: false },
@@ -1051,9 +1054,14 @@ fn about_item(var: &str) -> [&'static str; 3] {
         FORCE_MFG => ABOUT_FORCE_MFG,
         "VICTORY_SHADOW_LIFT" => ABOUT_SHADOW_LIFT,
         SHARPEN => [
-            "SHARPENS THE PICTURE DLSS MAKES (NVIDIA IMAGE SCALING),",
-            "BEFORE THE INTERFACE IS DRAWN. HIGHER IS SHARPER. ONLY",
-            "WITH DLSS ON. APPLIES LIVE AND SAVES WITHOUT RESTARTING.",
+            "SHARPENS THE PICTURE DLSS MAKES. 1 IS EACH FILTER'S OWN MOST;",
+            "ABOVE 1 GOES PAST IT. ONLY WITH DLSS ON. APPLIES LIVE.",
+            "",
+        ],
+        SHARPENER => [
+            "NIS (NVIDIA IMAGE SCALING) OR AMD CAS. CAS ONLY ON THE",
+            "8-BIT SCENE PLANE AT PRESENT; ELSE NIS. APPLIES LIVE.",
+            "",
         ],
         MIP_BIAS => [
             "ADDS TO THE GAME TEXTURE LOD BIAS. MINUS = SHARPER, MAY",
@@ -2654,6 +2662,7 @@ impl Menu {
                 super::panel::advisor_shown().store(value == "1", Ordering::Relaxed)
             }
             SHARPEN => crate::sharpen::set(value),
+            SHARPENER => crate::sharpen::set_sharpener(value),
             MIP_BIAS => crate::mip_bias::set(value),
             _ => {}
         }

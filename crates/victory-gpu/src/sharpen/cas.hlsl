@@ -40,7 +40,7 @@ float3 load(int2 at) {
     return c * c;
 }
 
-[RootSignature(DARNER_CAS_RS)]
+[RootSignature(VICTORY_CAS_RS)]
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= size)) return;
