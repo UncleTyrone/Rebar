@@ -519,7 +519,7 @@ mod tests {
         const LEN: usize = 5 * 65536 + 100;
         let mut seed = 0xfeed_f00d_1234_5678u64;
         let mut compared_all = 0;
-        for round in 0..120 {
+        'round: for round in 0..120 {
             let cap = 2 << 20;
             let mut window = vec![0u8; cap];
             let mut cpu = vec![0u8; LEN];
@@ -574,6 +574,23 @@ mod tests {
             }
             let out = one::plan_copy(&ranges, slot.drain(closed.number));
             // Laid out as `take` does, into the window (the mirror here).
+            // Same room check as `take`: if the rest would not fit, that path
+            // falls back; skip the round here instead of writing past `cap`.
+            let mut need = (closed.top as u64).next_multiple_of(16);
+            for &(_, src, len) in &out.runs {
+                if src.is_none() {
+                    need += (len as u64).next_multiple_of(16);
+                }
+            }
+            let pair_words: u64 = out
+                .fresh_pairs
+                .iter()
+                .map(|&(a, b)| ((b - a) / 4) as u64)
+                .sum();
+            need += (pair_words * 8).next_multiple_of(16);
+            if need > cap as u64 {
+                continue 'round;
+            }
             let mut plan = PlanBuffers::take();
             let mut tail = (closed.top as u64).next_multiple_of(16);
             for &(off, src, len) in &out.runs {
