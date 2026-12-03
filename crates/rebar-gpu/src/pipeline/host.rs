@@ -2184,6 +2184,7 @@ mod tests {
             masked: false,
             masked_twin: std::sync::OnceLock::new(),
             mirror: None,
+            walks: std::sync::OnceLock::new(),
         })
     }
 

@@ -1994,7 +1994,7 @@ static COLD: OnceLock<bool> = OnceLock::new();
 pub(crate) fn cold_start() -> bool {
     // Reading the list is what decides it; a question before that is not a
     // first start yet (nothing has asked to be made early).
-    let _ = used();
+    drop(used());
     COLD.get().copied().unwrap_or(false)
 }
 

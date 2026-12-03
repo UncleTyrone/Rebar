@@ -229,6 +229,10 @@ enum StubKind {
 /// The exports skipped with [`stub`]: those that make or change a structure.
 /// Prebuild information is not here; the title sizes its memory from it.
 fn stub_kind(name: &str) -> Option<StubKind> {
+    // Prebuild information stays with the real DLL: the title sizes memory from it.
+    if name == STUB_PREBUILD {
+        return None;
+    }
     match name {
         STUB_BUILD => Some(StubKind::Build),
         STUB_BATCHED => Some(StubKind::Batched),
