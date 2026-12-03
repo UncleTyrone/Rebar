@@ -6,8 +6,8 @@
 -->
 <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-      x:Name="Root" TextElement.Foreground="#F6EEFF" TextElement.FontFamily="Segoe UI Variable Text, Segoe UI">
-  <Rectangle x:Name="DisclaimerBackdrop" Fill="#E00A0616"/>
+      x:Name="Root" TextElement.Foreground="#E8E2F4" TextElement.FontFamily="Bahnschrift, Segoe UI">
+  <Rectangle x:Name="DisclaimerBackdrop" Fill="#E00A0812"/>
   <Grid x:Name="DisclaimerCard" Width="600" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
     <Grid.RenderTransform><ScaleTransform/></Grid.RenderTransform>
     <Border CornerRadius="0" Background="{StaticResource CardFill}" BorderBrush="{StaticResource LineHot}" BorderThickness="1" ClipToBounds="True">
@@ -15,7 +15,7 @@
         <Border Height="4" Background="{StaticResource Sunset}" CornerRadius="0" Margin="0"/>
         <StackPanel Margin="34,28,34,30">
           <StackPanel Orientation="Horizontal">
-            <Border Style="{StaticResource Pill}" Background="{StaticResource GoldSoft}" BorderBrush="#88FFC857" Padding="8,3">
+            <Border Style="{StaticResource Pill}" Background="{StaticResource GoldSoft}" BorderBrush="#88FFB85C" Padding="8,3">
               <TextBlock Text="TEST BUILD" FontSize="11" FontWeight="Bold" Foreground="{StaticResource Gold}"/>
             </Border>
           </StackPanel>

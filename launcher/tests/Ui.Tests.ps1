@@ -56,6 +56,13 @@ if ($null -ne $cbStyle -and $null -ne $bigStyle) {
     Assert-True ($cbStyle.OuterXml.Contains("{StaticResource Ok}") -and -not $cbStyle.OuterXml.Contains("{StaticResource Teal}") -and -not $cbStyle.OuterXml.Contains("{StaticResource Sunset}")) "CheckBox toggle uses uniform Ok brush for ON (no Teal/Sunset)"
     Assert-True ($bigStyle.OuterXml.Contains("{StaticResource Ok}") -and -not $bigStyle.OuterXml.Contains("{StaticResource Teal}") -and -not $bigStyle.OuterXml.Contains("{StaticResource Sunset}")) "BigToggle uses uniform Ok brush for ON (no Sunset/Teal)"
 }
+$themeRaw = [IO.File]::ReadAllText($theme)
+Assert-True ($themeRaw.Contains("Bahnschrift")) "Theme.xaml uses Bahnschrift like F1/F2"
+Assert-True ($themeRaw.Contains("#FF4FA3") -and $themeRaw.Contains("#5CEBFF")) "Theme.xaml uses F1 pink→cyan accents"
+Assert-True ($themeRaw.Contains("RowPick")) "Theme.xaml defines the F1 selected-row wash"
+$mainBrand = [IO.File]::ReadAllText([IO.Path]::Combine($appRoot, "ui\Main.xaml"))
+Assert-True ($mainBrand.Contains("R&#x2009;E&#x2009;B&#x2009;A&#x2009;R")) "Main.xaml brands as REBAR"
+Assert-False ($mainBrand.Contains("SANDBAR")) "Main.xaml no longer brands as SANDBAR"
 Assert-Equal "Center" ([string]$main.Names.KeepLogs.VerticalAlignment) "KeepLogs toggle is vertically centered"
 Assert-Equal ([TimeSpan]::FromMilliseconds(220)) $main.Names.Root.FindResource("DurMed").TimeSpan "transitions have their length with animations on"
 $still = ConvertFrom-RebarXaml -Path ([IO.Path]::Combine($appRoot, "ui\Main.xaml")) -ThemePath $theme -Animate $false

@@ -12,25 +12,26 @@
                     xmlns:sys="clr-namespace:System;assembly=mscorlib">
 
   <!-- ============================================================ tokens -->
-  <Color x:Key="NightColor">#120A24</Color>
-  <Color x:Key="SurfaceColor">#1C1238</Color>
-  <Color x:Key="Surface2Color">#26184A</Color>
-  <Color x:Key="Surface3Color">#31205C</Color>
-  <Color x:Key="LineColor">#3A2A66</Color>
-  <Color x:Key="LineHotColor">#6B4BA8</Color>
-  <Color x:Key="TextColor">#F6EEFF</Color>
-  <Color x:Key="MutedColor">#B9A8D9</Color>
-  <Color x:Key="DimColor">#8A79B0</Color>
-  <Color x:Key="PinkColor">#FF3D9A</Color>
-  <Color x:Key="OrangeColor">#FF8A3D</Color>
-  <Color x:Key="GoldColor">#FFC857</Color>
-  <Color x:Key="TealColor">#2EE6D6</Color>
-  <Color x:Key="SkyColor">#5B8CFF</Color>
-  <Color x:Key="OkColor">#3DDC97</Color>
-  <Color x:Key="BadColor">#FF4D5E</Color>
+  <!-- Matched to the in-game F1/F2 settings box (crates/rebar-gpu host/font.rs theme). -->
+  <Color x:Key="NightColor">#110D1C</Color>
+  <Color x:Key="SurfaceColor">#181228</Color>
+  <Color x:Key="Surface2Color">#231A38</Color>
+  <Color x:Key="Surface3Color">#2C2145</Color>
+  <Color x:Key="LineColor">#3A2B52</Color>
+  <Color x:Key="LineHotColor">#5A4578</Color>
+  <Color x:Key="TextColor">#E8E2F4</Color>
+  <Color x:Key="MutedColor">#C6BEDA</Color>
+  <Color x:Key="DimColor">#9288AC</Color>
+  <Color x:Key="PinkColor">#FF4FA3</Color>
+  <Color x:Key="OrangeColor">#FFB85C</Color>
+  <Color x:Key="GoldColor">#FFB85C</Color>
+  <Color x:Key="TealColor">#5CEBFF</Color>
+  <Color x:Key="SkyColor">#5CEBFF</Color>
+  <Color x:Key="OkColor">#5CFFB8</Color>
+  <Color x:Key="BadColor">#FF6E8C</Color>
 
   <SolidColorBrush x:Key="Night" Color="{StaticResource NightColor}"/>
-  <SolidColorBrush x:Key="Field" Color="#140C2A"/>
+  <SolidColorBrush x:Key="Field" Color="#0F0B18"/>
   <SolidColorBrush x:Key="Surface" Color="{StaticResource SurfaceColor}"/>
   <SolidColorBrush x:Key="Surface2" Color="{StaticResource Surface2Color}"/>
   <SolidColorBrush x:Key="Surface3" Color="{StaticResource Surface3Color}"/>
@@ -46,41 +47,44 @@
   <SolidColorBrush x:Key="Sky" Color="{StaticResource SkyColor}"/>
   <SolidColorBrush x:Key="Ok" Color="{StaticResource OkColor}"/>
   <SolidColorBrush x:Key="Bad" Color="{StaticResource BadColor}"/>
-  <SolidColorBrush x:Key="OkSoft" Color="#1F3DDC97"/>
-  <SolidColorBrush x:Key="BadSoft" Color="#24FF4D5E"/>
-  <SolidColorBrush x:Key="GoldSoft" Color="#22FFC857"/>
-  <SolidColorBrush x:Key="TealSoft" Color="#1F2EE6D6"/>
-  <SolidColorBrush x:Key="PinkSoft" Color="#22FF3D9A"/>
-  <SolidColorBrush x:Key="OnSunset" Color="#24081E"/>
-  <SolidColorBrush x:Key="SaveIdleBg" Color="#3A3D46"/>
-  <SolidColorBrush x:Key="SaveIdleHover" Color="#484C57"/>
-  <SolidColorBrush x:Key="SaveIdleBorder" Color="#555A66"/>
-  <SolidColorBrush x:Key="SaveIdleFg" Color="#F2F4F8"/>
-  <SolidColorBrush x:Key="SaveOkBg" Color="#1F6E4A"/>
-  <SolidColorBrush x:Key="SaveOkBorder" Color="#3DDC97"/>
+  <SolidColorBrush x:Key="OkSoft" Color="#1F5CFFB8"/>
+  <SolidColorBrush x:Key="BadSoft" Color="#24FF6E8C"/>
+  <SolidColorBrush x:Key="GoldSoft" Color="#22FFB85C"/>
+  <SolidColorBrush x:Key="TealSoft" Color="#1F5CEBFF"/>
+  <SolidColorBrush x:Key="PinkSoft" Color="#22FF4FA3"/>
+  <SolidColorBrush x:Key="OnSunset" Color="#110D1C"/>
+  <SolidColorBrush x:Key="SaveIdleBg" Color="#2A2438"/>
+  <SolidColorBrush x:Key="SaveIdleHover" Color="#352E46"/>
+  <SolidColorBrush x:Key="SaveIdleBorder" Color="#4A4060"/>
+  <SolidColorBrush x:Key="SaveIdleFg" Color="#E8E2F4"/>
+  <SolidColorBrush x:Key="SaveOkBg" Color="#1A5A42"/>
+  <SolidColorBrush x:Key="SaveOkBorder" Color="#5CFFB8"/>
   <SolidColorBrush x:Key="SaveOkFg" Color="#FFFFFF"/>
-  <SolidColorBrush x:Key="SaveErrBg" Color="#7A202D"/>
-  <SolidColorBrush x:Key="SaveErrBorder" Color="#FF4D5E"/>
+  <SolidColorBrush x:Key="SaveErrBg" Color="#6A2438"/>
+  <SolidColorBrush x:Key="SaveErrBorder" Color="#FF6E8C"/>
   <SolidColorBrush x:Key="SaveErrFg" Color="#FFFFFF"/>
 
-  <!-- the sunset: Pink to Orange to Gold -->
+  <!-- F1 accents: pink running into cyan (resource keys keep Sunset* names for existing styles) -->
   <LinearGradientBrush x:Key="Sunset" StartPoint="0,0" EndPoint="1,0">
     <GradientStop Color="{StaticResource PinkColor}" Offset="0"/>
-    <GradientStop Color="{StaticResource OrangeColor}" Offset="0.55"/>
-    <GradientStop Color="{StaticResource GoldColor}" Offset="1"/>
+    <GradientStop Color="{StaticResource TealColor}" Offset="1"/>
   </LinearGradientBrush>
   <LinearGradientBrush x:Key="SunsetDiagonal" StartPoint="0,0" EndPoint="1,1">
     <GradientStop Color="{StaticResource PinkColor}" Offset="0"/>
-    <GradientStop Color="{StaticResource OrangeColor}" Offset="0.6"/>
-    <GradientStop Color="{StaticResource GoldColor}" Offset="1"/>
+    <GradientStop Color="{StaticResource TealColor}" Offset="1"/>
   </LinearGradientBrush>
   <LinearGradientBrush x:Key="NightSky" StartPoint="0,0" EndPoint="0,1">
-    <GradientStop Color="#1A0E36" Offset="0"/>
+    <GradientStop Color="#1A1428" Offset="0"/>
     <GradientStop Color="{StaticResource NightColor}" Offset="1"/>
   </LinearGradientBrush>
   <LinearGradientBrush x:Key="CardFill" StartPoint="0,0" EndPoint="0,1">
-    <GradientStop Color="#22163F" Offset="0"/>
+    <GradientStop Color="#1E1730" Offset="0"/>
     <GradientStop Color="{StaticResource SurfaceColor}" Offset="1"/>
+  </LinearGradientBrush>
+  <!-- Selected-row wash: pink into cyan, fading out (as F1's picked setting row) -->
+  <LinearGradientBrush x:Key="RowPick" StartPoint="0,0" EndPoint="1,0">
+    <GradientStop Color="#80FF4FA3" Offset="0"/>
+    <GradientStop Color="#105CEBFF" Offset="1"/>
   </LinearGradientBrush>
 
   <!-- ============================================================ motion -->
@@ -89,10 +93,11 @@
   <Duration x:Key="DurSlow">0:0:0.38</Duration>
 
   <!-- ============================================================ type -->
-  <FontFamily x:Key="UiFont">Segoe UI Variable Text, Segoe UI</FontFamily>
-  <FontFamily x:Key="DisplayFont">Segoe UI Variable Display, Segoe UI</FontFamily>
+  <!-- Bahnschrift matches the F1/F2 settings face; Consolas for lined-up values. -->
+  <FontFamily x:Key="UiFont">Bahnschrift, Segoe UI</FontFamily>
+  <FontFamily x:Key="DisplayFont">Bahnschrift, Segoe UI</FontFamily>
   <FontFamily x:Key="IconFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
-  <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas</FontFamily>
+  <FontFamily x:Key="MonoFont">Consolas, Cascadia Mono</FontFamily>
 
   <Style TargetType="TextBlock">
     <Setter Property="TextWrapping" Value="NoWrap"/>
@@ -100,8 +105,8 @@
   </Style>
   <Style x:Key="PageTitle" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
     <Setter Property="FontFamily" Value="{StaticResource DisplayFont}"/>
-    <Setter Property="FontSize" Value="26"/>
-    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="FontSize" Value="28"/>
+    <Setter Property="FontWeight" Value="Bold"/>
     <Setter Property="Foreground" Value="{StaticResource Text}"/>
   </Style>
   <Style x:Key="PageLede" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
@@ -111,8 +116,9 @@
     <Setter Property="Margin" Value="0,4,0,0"/>
   </Style>
   <Style x:Key="Label" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+    <Setter Property="FontFamily" Value="{StaticResource DisplayFont}"/>
     <Setter Property="FontSize" Value="11"/>
-    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="FontWeight" Value="Bold"/>
     <Setter Property="Foreground" Value="{StaticResource Dim}"/>
     <Setter Property="Margin" Value="0,0,0,6"/>
   </Style>
@@ -175,8 +181,7 @@
   </Style>
 
   <!-- ============================================================ cards -->
-  <!-- A card: flat layered surface with a crisp 1px border. Header is the title;
-       Tag is an optional caption under it. -->
+  <!-- A card: F1-style box — top pink→cyan hairline, dark fill, crisp border. -->
   <Style x:Key="Card" TargetType="HeaderedContentControl">
     <Setter Property="Foreground" Value="{StaticResource Text}"/>
     <Setter Property="Padding" Value="20,16,20,18"/>
@@ -188,14 +193,17 @@
             <Border.BorderBrush>
               <SolidColorBrush Color="{StaticResource LineColor}"/>
             </Border.BorderBrush>
-            <DockPanel Margin="{TemplateBinding Padding}">
-              <StackPanel DockPanel.Dock="Top" Margin="0,0,0,14" x:Name="HeaderPanel">
-                <TextBlock Text="{TemplateBinding Header}" FontFamily="{StaticResource DisplayFont}" FontSize="15"
-                           FontWeight="SemiBold" Foreground="{StaticResource Text}"/>
-                <TextBlock x:Name="Sub" Text="{TemplateBinding Tag}" FontSize="12" Foreground="{StaticResource Muted}"
-                           TextWrapping="Wrap" Margin="0,3,0,0"/>
-              </StackPanel>
-              <ContentPresenter/>
+            <DockPanel>
+              <Border DockPanel.Dock="Top" Height="3" Background="{StaticResource Sunset}"/>
+              <DockPanel Margin="{TemplateBinding Padding}">
+                <StackPanel DockPanel.Dock="Top" Margin="0,0,0,14" x:Name="HeaderPanel">
+                  <TextBlock Text="{TemplateBinding Header}" FontFamily="{StaticResource DisplayFont}" FontSize="16"
+                             FontWeight="Bold" Foreground="{StaticResource Text}"/>
+                  <TextBlock x:Name="Sub" Text="{TemplateBinding Tag}" FontSize="12" Foreground="{StaticResource Dim}"
+                             TextWrapping="Wrap" Margin="0,3,0,0"/>
+                </StackPanel>
+                <ContentPresenter/>
+              </DockPanel>
             </DockPanel>
           </Border>
           <ControlTemplate.Triggers>
@@ -229,8 +237,8 @@
 
   <!-- A quiet inner panel inside a card. -->
   <Style x:Key="Well" TargetType="Border">
-    <Setter Property="Background" Value="#140C2A"/>
-    <Setter Property="BorderBrush" Value="#2C1F52"/>
+    <Setter Property="Background" Value="#0F0B18"/>
+    <Setter Property="BorderBrush" Value="#2A203D"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="CornerRadius" Value="0"/>
     <Setter Property="Padding" Value="14,10"/>
@@ -244,18 +252,21 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="HeaderedContentControl">
-          <Border x:Name="Bd" CornerRadius="0" Background="#A6140B29" BorderThickness="1">
+          <Border x:Name="Bd" CornerRadius="0" Background="#B2110D1C" BorderThickness="1">
             <Border.BorderBrush>
-              <SolidColorBrush Color="#7A6D4FA8"/>
+              <SolidColorBrush Color="#993A2B52"/>
             </Border.BorderBrush>
-            <DockPanel Margin="{TemplateBinding Padding}">
-              <StackPanel DockPanel.Dock="Top" Margin="0,0,0,9" x:Name="HeaderPanel">
-                <TextBlock Text="{TemplateBinding Header}" FontFamily="{StaticResource DisplayFont}" FontSize="14"
-                           FontWeight="SemiBold" Foreground="{StaticResource Text}"/>
-                <TextBlock x:Name="Sub" Text="{TemplateBinding Tag}" FontSize="11" Foreground="{StaticResource Muted}"
-                           TextWrapping="Wrap" Margin="0,2,0,0"/>
-              </StackPanel>
-              <ContentPresenter/>
+            <DockPanel>
+              <Border DockPanel.Dock="Top" Height="3" Background="{StaticResource Sunset}"/>
+              <DockPanel Margin="{TemplateBinding Padding}">
+                <StackPanel DockPanel.Dock="Top" Margin="0,0,0,9" x:Name="HeaderPanel">
+                  <TextBlock Text="{TemplateBinding Header}" FontFamily="{StaticResource DisplayFont}" FontSize="15"
+                             FontWeight="Bold" Foreground="{StaticResource Text}"/>
+                  <TextBlock x:Name="Sub" Text="{TemplateBinding Tag}" FontSize="11" Foreground="{StaticResource Dim}"
+                             TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+                <ContentPresenter/>
+              </DockPanel>
             </DockPanel>
           </Border>
           <ControlTemplate.Triggers>
@@ -275,8 +286,8 @@
   </Style>
 
   <Style x:Key="PlayWell" TargetType="Border">
-    <Setter Property="Background" Value="#7A100822"/>
-    <Setter Property="BorderBrush" Value="#5A4E3780"/>
+    <Setter Property="Background" Value="#99100C18"/>
+    <Setter Property="BorderBrush" Value="#663A2B52"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="CornerRadius" Value="0"/>
     <Setter Property="Padding" Value="9,6"/>
@@ -595,7 +606,7 @@
               <Setter TargetName="Bg" Property="Opacity" Value="1"/>
               <Setter TargetName="Bar" Property="Opacity" Value="1"/>
               <Setter Property="Foreground" Value="{StaticResource Text}"/>
-              <Setter TargetName="Glyph" Property="Foreground" Value="{StaticResource Orange}"/>
+              <Setter TargetName="Glyph" Property="Foreground" Value="{StaticResource Pink}"/>
               <Trigger.EnterActions>
                 <BeginStoryboard><Storyboard>
                   <DoubleAnimation Storyboard.TargetName="Bar" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" From="0.3" To="1" Duration="{StaticResource DurMed}"/>
@@ -627,8 +638,8 @@
               <Setter Property="Foreground" Value="{StaticResource Text}"/>
             </Trigger>
             <Trigger Property="IsChecked" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{StaticResource Surface3}"/>
-              <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource LineHot}"/>
+              <Setter TargetName="Bd" Property="Background" Value="{StaticResource RowPick}"/>
+              <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Pink}"/>
               <Setter Property="Foreground" Value="{StaticResource Text}"/>
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
@@ -640,7 +651,7 @@
     </Setter>
   </Style>
   <Style x:Key="SegmentTrack" TargetType="Border">
-    <Setter Property="Background" Value="#140C2A"/>
+    <Setter Property="Background" Value="#0F0B18"/>
     <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="CornerRadius" Value="0"/>
@@ -811,9 +822,9 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ToggleButton">
-          <Border x:Name="Bd" CornerRadius="0" Background="#140C2A" BorderBrush="{StaticResource Line}" BorderThickness="1">
+          <Border x:Name="Bd" CornerRadius="0" Background="#0F0B18" BorderBrush="{StaticResource Line}" BorderThickness="1">
             <TextBlock x:Name="Chevron" Text="&#xE70D;" FontFamily="{StaticResource IconFont}" FontSize="11"
-                       Foreground="{StaticResource Muted}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                       Foreground="{StaticResource Dim}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"/>
           </Border>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
@@ -879,7 +890,7 @@
               <Setter TargetName="Bd" Property="Background" Value="{StaticResource Surface3}"/>
             </Trigger>
             <Trigger Property="IsSelected" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{StaticResource PinkSoft}"/>
+              <Setter TargetName="Bd" Property="Background" Value="{StaticResource RowPick}"/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -942,7 +953,7 @@
       <Setter.Value>
         <ControlTemplate TargetType="ProgressBar">
           <Grid ClipToBounds="True">
-            <Border x:Name="PART_Track" CornerRadius="0" Background="#140C2A" BorderBrush="{StaticResource Line}" BorderThickness="1"/>
+            <Border x:Name="PART_Track" CornerRadius="0" Background="#0F0B18" BorderBrush="{StaticResource Line}" BorderThickness="1"/>
             <Border x:Name="PART_Indicator" CornerRadius="0" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}" ClipToBounds="True">
               <Rectangle x:Name="Shine" Width="90" HorizontalAlignment="Left" Opacity="0">
                 <Rectangle.RenderTransform><TranslateTransform X="-90"/></Rectangle.RenderTransform>
@@ -985,7 +996,7 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ListBoxItem">
-          <Border x:Name="Bd" CornerRadius="0" Padding="{TemplateBinding Padding}" Background="#140C2A" BorderBrush="#2C1F52" BorderThickness="1">
+          <Border x:Name="Bd" CornerRadius="0" Padding="{TemplateBinding Padding}" Background="#0F0B18" BorderBrush="#2A203D" BorderThickness="1">
             <ContentPresenter/>
           </Border>
           <ControlTemplate.Triggers>
@@ -993,8 +1004,8 @@
               <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource LineHot}"/>
             </Trigger>
             <Trigger Property="IsSelected" Value="True">
-              <Setter TargetName="Bd" Property="Background" Value="{StaticResource Surface3}"/>
-              <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Orange}"/>
+              <Setter TargetName="Bd" Property="Background" Value="{StaticResource RowPick}"/>
+              <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Pink}"/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -1038,7 +1049,7 @@
   </Style>
   <Style x:Key="GridEdit" TargetType="TextBox">
     <Setter Property="Foreground" Value="{StaticResource Text}"/>
-    <Setter Property="Background" Value="#0E0820"/>
+    <Setter Property="Background" Value="#0A0812"/>
     <Setter Property="CaretBrush" Value="{StaticResource Teal}"/>
     <Setter Property="BorderThickness" Value="0"/>
     <Setter Property="Padding" Value="0"/>
@@ -1065,8 +1076,8 @@
 
   <!-- ============================================================ expander -->
   <Style TargetType="Expander">
-    <Setter Property="Foreground" Value="{StaticResource Muted}"/>
-    <Setter Property="Background" Value="#140C2A"/>
+    <Setter Property="Foreground" Value="{StaticResource Dim}"/>
+    <Setter Property="Background" Value="#0F0B18"/>
     <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="FontSize" Value="12.5"/>
