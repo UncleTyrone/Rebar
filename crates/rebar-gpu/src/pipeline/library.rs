@@ -1070,6 +1070,9 @@ pub(crate) fn pipeline(
             return Err(crate::memguard::refusal());
         };
         MADE.fetch_add(1, Ordering::Relaxed);
+        // Named for a crash report too: a driver's compiler that faults here (AMD's amdxc64,
+        // the same offsets on several PCs) was otherwise named by its offset alone.
+        let _call = call("make", name);
         return create();
     };
     let began = std::time::Instant::now();
@@ -1192,9 +1195,7 @@ pub(crate) fn calls_running() -> bool {
 /// moment no load runs. Off by default.
 fn save_after_loads() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var_os("REBAR_LIBRARY_SAVE_AFTER_LOADS").is_some_and(|v| v == "1")
-    })
+    *ON.get_or_init(|| std::env::var_os("REBAR_LIBRARY_SAVE_AFTER_LOADS").is_some_and(|v| v == "1"))
 }
 
 /// As [`save`], from a worker while more pipelines are still queued.
@@ -2074,8 +2075,14 @@ mod tests {
         let short = 100_000;
         assert!(compacts(5 * gb, 2700, gb, long, 600_000));
         assert!(!compacts(gb / 2, 2700, gb, long, 600_000), "small enough");
-        assert!(!compacts(5 * gb, 200, gb, long, 600_000), "a run that ended at the menu");
-        assert!(!compacts(5 * gb, 2700, gb, short, 600_000), "too short a run");
+        assert!(
+            !compacts(5 * gb, 200, gb, long, 600_000),
+            "a run that ended at the menu"
+        );
+        assert!(
+            !compacts(5 * gb, 2700, gb, short, 600_000),
+            "too short a run"
+        );
         assert!(!compacts(5 * gb, 2700, 0, long, 600_000), "switched off");
     }
 

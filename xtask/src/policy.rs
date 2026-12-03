@@ -51,23 +51,23 @@ const EXCEPTIONS: &[(&str, &str)] = &[
     ),
     (
         "launcher/docs/build-tools.png",
-        "SandBar launcher README screenshot of the Build & tools page: our own UI capture, no title bytes; .png off the allowlist",
+        "Rebar launcher README screenshot of the Build & tools page: our own UI capture, no title bytes; .png off the allowlist",
     ),
     (
         "launcher/docs/game-files.png",
-        "SandBar launcher README screenshot of the Hash Check / game files page: our own UI capture, no title bytes; .png off the allowlist",
+        "Rebar launcher README screenshot of the Hash Check / game files page: our own UI capture, no title bytes; .png off the allowlist",
     ),
     (
         "launcher/docs/logs.png",
-        "SandBar launcher README screenshot of the Logs page: our own UI capture, no title bytes; .png off the allowlist",
+        "Rebar launcher README screenshot of the Logs page: our own UI capture, no title bytes; .png off the allowlist",
     ),
     (
         "launcher/docs/settings.png",
-        "SandBar launcher README screenshot of the Settings page: our own UI capture, no title bytes; .png off the allowlist",
+        "Rebar launcher README screenshot of the Settings page: our own UI capture, no title bytes; .png off the allowlist",
     ),
     (
         "launcher/ui/play-background.jpg",
-        "SandBar WPF play-page background (small JPEG we ship with the launcher UI): our own asset, no title bytes; .jpg off the allowlist",
+        "Rebar WPF play-page background (small JPEG we ship with the launcher UI): our own asset, no title bytes; .jpg off the allowlist",
     ),
 ];
 
@@ -298,10 +298,18 @@ mod tests {
             !check("data.bin", b"hello").is_empty(),
             "extension not allowed"
         );
-        assert!(
-            !check("a.rs", &vec![b'a'; 600 * 1024]).is_empty(),
-            "too big"
-        );
+    }
+
+    /// Short lines, so that no other rule refuses the file.
+    #[test]
+    fn rejects_only_files_over_the_size_limit() {
+        let mut text = b"a\n".repeat(super::MAX_FILE_SIZE / 2);
+        assert_eq!(text.len(), super::MAX_FILE_SIZE);
+        assert!(check("a.rs", &text).is_empty());
+        text.push(b'\n');
+        let problems = check("a.rs", &text);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("byte limit"), "{problems:?}");
     }
 
     #[test]
