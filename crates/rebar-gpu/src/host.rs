@@ -22190,36 +22190,41 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::replay::record::present(texture, state);
             let showing = crate::timeline::span("the host's Present");
-            // Diagnostics: where this thread is inside the Present (frame
-            // generation's pacing, the swap chain) is sampled too.
-            #[cfg(all(windows, feature = "diagnostics"))]
-            crate::timeline::title_thread();
-            // Frame generation: the frame's markers, constants and tags.
-            let presenting = crate::streamline::present_begins(
-                frame,
-                crate::streamline::Planes {
-                    base: (texture, state_u32),
-                    overlay: overlay.filter(|_| composed),
-                    size: [width, height],
-                },
-                video,
-            );
-            // Ready early, and nothing reads the frame's textures at the
-            // call (no frame generation, no swap chain of Streamline's or
-            // FidelityFX's, no presenting thread of `present_aside`): held
-            // back for an even pace ([`pace`]).
-            let now = Instant::now();
-            let due = p.pace.ready(now).filter(|_| {
-                pace::on()
-                    && presenting.is_none()
-                    && p.own.is_none()
-                    && !present_aside::on()
-                    && !crate::streamline::swap_chain_proxied()
-                    && !crate::streamline::fsr::live_swap_chain()
-            });
-            match due {
-                Some(due) if pace::wake_at(due) => p.pace.hold(frame, due, now),
-                _ => p.show(frame, presenting, Some((&self.queue, &back))),
+            // A first start's frames that lack the pipelines being made: the
+            // last whole picture stays (`crate::pipeline::hold_present`).
+            // The copy into the back buffer already ran; it is not shown.
+            if !crate::pipeline::hold_present() {
+                // Diagnostics: where this thread is inside the Present (frame
+                // generation's pacing, the swap chain) is sampled too.
+                #[cfg(all(windows, feature = "diagnostics"))]
+                crate::timeline::title_thread();
+                // Frame generation: the frame's markers, constants and tags.
+                let presenting = crate::streamline::present_begins(
+                    frame,
+                    crate::streamline::Planes {
+                        base: (texture, state_u32),
+                        overlay: overlay.filter(|_| composed),
+                        size: [width, height],
+                    },
+                    video,
+                );
+                // Ready early, and nothing reads the frame's textures at the
+                // call (no frame generation, no swap chain of Streamline's or
+                // FidelityFX's, no presenting thread of `present_aside`): held
+                // back for an even pace ([`pace`]).
+                let now = Instant::now();
+                let due = p.pace.ready(now).filter(|_| {
+                    pace::on()
+                        && presenting.is_none()
+                        && p.own.is_none()
+                        && !present_aside::on()
+                        && !crate::streamline::swap_chain_proxied()
+                        && !crate::streamline::fsr::live_swap_chain()
+                });
+                match due {
+                    Some(due) if pace::wake_at(due) => p.pace.hold(frame, due, now),
+                    _ => p.show(frame, presenting, Some((&self.queue, &back))),
+                }
             }
             showing.end();
             #[cfg(feature = "diagnostics")]
