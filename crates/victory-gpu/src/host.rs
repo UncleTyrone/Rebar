@@ -5187,6 +5187,13 @@ enum Step {
 #[derive(Default)]
 struct Deferred {
     framegen_camera: crate::streamline::fsr::camera::Recording,
+    /// The list skipped the frame's heap buffer pass, done by another list
+    /// (`VICTORY_THIN_HEAP_ORDER`): its submission waits for that pass.
+    skipped_heap_pass: bool,
+    /// Texture passes opened when the list closed (`crate::texture::hoist`):
+    /// its submission waits for those. `None`: not closed through
+    /// [`HostList::close`], all are waited for.
+    upload_mark: Option<u64>,
     /// Destination, source, bytes.
     copies: Vec<Step>,
     uploads: Vec<ID3D12Resource>,
@@ -5199,6 +5206,9 @@ struct Deferred {
     /// Title textures whose upload the list's prelude records if the check at
     /// submission finds it due (`crate::texture::prelude_uploads`).
     prelude_uploads: Vec<crate::texture::PreludeUpload>,
+    /// Uploads other lists' texture passes recorded, claimed by this list's
+    /// prelude ahead of its own (`crate::texture::hoist`): held as long.
+    hoisted_uploads: Vec<crate::texture::PreludeUpload>,
     /// Title textures whose staging buffer the list's prelude detiles on the
     /// card before the list copies from it (`crate::gpudetile`).
     detiles: Vec<std::sync::Arc<crate::texture::Staging>>,
@@ -5363,6 +5373,7 @@ impl Deferred {
         self.copies.trim();
         self.uploads.trim();
         self.prelude_uploads.clear();
+        self.hoisted_uploads.clear();
         self.upload_bytes = 0;
         self.kept.trim();
         self.bound.trim();
@@ -5380,6 +5391,8 @@ impl Deferred {
         self.texture_backs.clear();
         self.budget_zeroed = false;
         self.indirect_readable = 0;
+        self.skipped_heap_pass = false;
+        self.upload_mark = None;
         self.framegen_camera = Default::default();
         // The list's submissions finished: its frame generation snapshots
         // go back to their pool (`crate::streamline::fg_snapshot` reuses
@@ -8507,6 +8520,7 @@ fn late_line(frames: f64) {
 mod arena_uploads;
 pub(crate) mod aside;
 pub(crate) mod awake;
+pub(crate) mod heap_order;
 #[cfg(test)]
 mod bus;
 pub(crate) mod card_copy;
@@ -12000,6 +12014,15 @@ impl Host {
         if !publish {
             wait_sent();
         }
+        // With thin lists and `VICTORY_THIN_HEAP_ORDER`: the refreshes heap
+        // buffer passes found, once the passes this submission's lists may
+        // have skipped have ended, go in front of its first list's steps,
+        // before anything plans or asks about them (`heap_order`).
+        if let Some(first) = runs.first()
+            && heap_order::on()
+        {
+            heap_order::take_into(first, runs.iter().any(|r| r.deferred().skipped_heap_pass));
+        }
         // The constant fills the card makes (`VICTORY_CARD_FILLS=1`), before
         // anything below looks at the lists' steps by their index: a fill
         // made as before after all is a step put among them here.
@@ -12329,7 +12352,29 @@ impl Host {
         batch.forwards = place::forwards(&air, runs);
         let mut pending_preludes: Vec<(usize, PreludeJob)> = Vec::new();
         let mut card_wait = false;
+        // With thin lists and `VICTORY_THIN_UPLOAD_ORDER`: the uploads that
+        // texture passes recorded, once the passes this submission's lists
+        // may have read slots of have ended, go on the prelude of its first
+        // title list, ahead of that list's own (`crate::texture::hoist`).
+        // (Our list of steps done on the card, if any, samples no title
+        // texture.)
+        let first_title_run = usize::from(own.is_some());
+        let mut hoisted = if crate::texture::hoist::on() {
+            let before = runs[first_title_run.min(runs.len())..]
+                .iter()
+                .map(|r| r.deferred().upload_mark.unwrap_or(u64::MAX))
+                .max()
+                .unwrap_or(0);
+            crate::texture::hoist::take(before)
+        } else {
+            Vec::new()
+        };
         for (run_idx, list) in runs.iter().enumerate() {
+            let mut claimed = Vec::new();
+            if run_idx == first_title_run && !hoisted.is_empty() {
+                batch.flush_copy();
+                claimed = list.claim_hoisted(&mut batch, std::mem::take(&mut hoisted));
+            }
             let prelude_uploads = list.has_prelude_uploads.load(Ordering::Relaxed);
             if prelude_uploads {
                 batch.flush_copy();
@@ -12342,7 +12387,11 @@ impl Host {
                 batch.flush_copy();
             }
             // (None unless `VICTORY_PRELUDE_UPLOADS=1`.)
-            let uploads = list.prelude_uploads(&mut batch);
+            let mut uploads = list.prelude_uploads(&mut batch);
+            if !claimed.is_empty() {
+                claimed.append(&mut uploads);
+                uploads = claimed;
+            }
             let fill_copies = if run_idx == 0 {
                 std::mem::take(&mut card_copies)
             } else {
@@ -13480,6 +13529,10 @@ impl HostList {
         self.card_budget_out();
         if !coming_at_submit() {
             self.take_coming();
+        }
+        // (Its reads of slots by index are all recorded by now.)
+        if crate::texture::hoist::on() {
+            self.deferred().upload_mark = Some(crate::texture::hoist::opened());
         }
         crate::cardmeter::end(
             &self.list,
@@ -15702,6 +15755,12 @@ impl HostList {
         self.deferred().textures.insert(key)
     }
 
+    /// The list read the heap's buffers by index without doing the frame's
+    /// heap buffer pass itself (`heap_order`).
+    pub(crate) fn skipped_heap_pass(&self) {
+        self.deferred().skipped_heap_pass = true;
+    }
+
     /// Whether `key` was asked about ([`HostList::first_use`]) since the
     /// reset.
     pub(crate) fn used(&self, key: usize) -> bool {
@@ -15814,8 +15873,45 @@ impl HostList {
         batch.refresh_textures();
         waiting
             .into_iter()
-            .filter_map(|upload| upload.finish_refresh().map(|first| (upload, first)))
+            .filter_map(|upload| {
+                let first = upload.finish_refresh();
+                if upload.was_hoisted() {
+                    crate::texture::hoist::own_list(first.is_some());
+                }
+                first.map(|first| (upload, first))
+            })
             .collect()
+    }
+
+    /// At submission, before the list's steps: the uploads texture passes of
+    /// other lists recorded (`crate::texture::hoist::take`), claimed for this
+    /// list's prelude ahead of its own uploads, each with whether it is the
+    /// first upload into its host copy. Their staging buffers are refreshed
+    /// first, and those claimed are held until the list is reset.
+    fn claim_hoisted(
+        &self,
+        batch: &mut Batch,
+        hoisted: Vec<crate::texture::PreludeUpload>,
+    ) -> Vec<(crate::texture::PreludeUpload, bool)> {
+        for upload in &hoisted {
+            let staging = upload.staging();
+            if batch.texture_due(&staging) {
+                batch.due.push(staging);
+            }
+        }
+        batch.refresh_textures();
+        let total = hoisted.len();
+        let claimed: Vec<_> = hoisted
+            .into_iter()
+            .filter_map(|upload| upload.finish_refresh().map(|first| (upload, first)))
+            .collect();
+        crate::texture::hoist::claimed(claimed.len(), total - claimed.len());
+        let mut deferred = self.deferred();
+        for (upload, _) in &claimed {
+            upload.note_hoisted();
+            deferred.hoisted_uploads.push(upload.clone());
+        }
+        claimed
     }
 
     /// A copy source owned exclusively by this list until reset after its
@@ -19799,6 +19895,8 @@ impl Meter {
                 "placed texture views: {} writes of another view of the texture a slot showed (it kept the old view until the new was made)",
                 crate::descriptor::host::KEPT_VIEWS.load(Ordering::Relaxed)
             );
+            crate::texture::hoist::line();
+            heap_order::line();
             crate::tiles::status();
             {
                 let [queued, due, away, partly, oldest, again] = [0, 1, 2, 3, 4, 5]
