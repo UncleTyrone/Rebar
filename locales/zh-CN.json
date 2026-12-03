@@ -86,7 +86,7 @@
     "cli.translate.pipelines": "同时为每个生成的着色器创建宿主 D3D12 管线。",
     "cli.translate.validate": "使用 dxil.dll 验证生成的 DXIL，优先使用 REBAR_DXIL 指定的 DLL。",
     "cli.warm.again": "同时处理已有管线和先前导致进程退出的管线。",
-    "cli.warm.jobs": "同时运行的进程数。默认使用约三分之二的逻辑处理器。",
+    "cli.warm.jobs": "同时编译的管线数。默认约三分之二逻辑处理器，最多 8 个进程（REBAR_WARM_PROCESSES 可改），其余并行放在每个进程的线程里，这样 AMD 驱动缓存仍能读到编译结果。",
     "cli.warm.limit": "最多处理指定数量的管线。",
     "cli.warm.used": "只构建先前运行时用到的管线。",
     "hud.fps": "帧率：",

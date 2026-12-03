@@ -1,5 +1,14 @@
 //! `rebar warm`: host pipelines made ahead of a run (`known_pipelines`), in
 //! processes of their own: a compiler that crashes or hangs costs one pipeline.
+//!
+//! AMD's driver keeps what a process compiles where later runs read it only
+//! for the first [`known::DRIVER_CACHE_PARTS`] processes of one executable at
+//! a time. The warm used to start two thirds of the logical cores' worth of
+//! processes (21 on a 32-thread processor), and what the eleventh and later
+//! ones made went into caches no run reads. Now it starts at most
+//! [`PROCESSES`] (fewer while other processes of this executable run), each
+//! making pipelines on several threads, so as many are made at once as
+//! before. `REBAR_WARM_PROCESSES=<n>` sets the number of processes.
 
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
@@ -20,6 +29,26 @@ const LONGEST: Duration = Duration::from_secs(180);
 
 /// As the runs count one that takes long.
 const SLOW_MS: f64 = 1000.0;
+
+/// Processes at most by default: of the driver's cache parts, one is left for
+/// a run (or another tool) started meanwhile and one is the warm's own.
+const PROCESSES: usize = 8;
+
+/// The processes, and the threads in each, for `jobs` pipelines at once while
+/// `others` other processes of this executable run: `asked`
+/// (`REBAR_WARM_PROCESSES`), else at most [`PROCESSES`] and no more than
+/// the driver's cache parts left (at least one).
+fn processes_and_threads(jobs: usize, others: usize, asked: Option<usize>) -> (usize, usize) {
+    let jobs = jobs.max(1);
+    let processes = asked
+        .unwrap_or_else(|| {
+            known::DRIVER_CACHE_PARTS
+                .saturating_sub(1 + others)
+                .min(PROCESSES)
+        })
+        .clamp(1, jobs);
+    (processes, jobs.div_ceil(processes))
+}
 
 fn folder() -> Result<PathBuf> {
     let cfg = rebar_core::Config::load()?;
@@ -162,10 +191,11 @@ pub fn run(
     again: bool,
     used: bool,
     these: Option<String>,
+    threads: Option<usize>,
 ) -> Result<()> {
     let dir = folder()?;
     if let Some(these) = these {
-        return make(&dir, &these);
+        return make(&dir, &these, threads.unwrap_or(1));
     }
     // The same title profile as the run (see `title_profile`).
     crate::title_profile::load_configured(&[]);
@@ -233,6 +263,8 @@ pub fn run(
     candidates.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
+    // Naming does not compile: the driver's cache parts are spent by the
+    // processes below, not by these threads.
     let naming = Instant::now();
     let names = known::names(&dir, &candidates, jobs);
     let unnamed = names.iter().filter(|n| n.is_none()).count();
@@ -244,9 +276,20 @@ pub fn run(
         .zip(names)
         .filter_map(|(n, name)| Some((n, name?)))
         .collect();
+    let others = known::others_of_this_executable();
+    let asked = std::env::var("REBAR_WARM_PROCESSES")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok());
+    let (processes, threads) = processes_and_threads(jobs, others, asked);
+    if processes + 1 + others > known::DRIVER_CACHE_PARTS {
+        println!(
+            "warning: {processes} processes with this one and {others} others of this program: past {} at once, AMD's driver keeps what a process compiles where no run reads it",
+            known::DRIVER_CACHE_PARTS
+        );
+    }
     println!(
         "{} pipelines known, {} to warm, named in {:.1} s ({unnamed} have no host pipeline here); \
-         {reused} made before by what is in them ({marks}, on {card}), {twins} the same as another, {} bad; {} to make, {jobs} processes",
+         {reused} made before by what is in them ({marks}, on {card}), {twins} the same as another, {} bad; {} to make, {processes} processes of {threads} threads ({jobs} at once; {others} other processes of this program)",
         keys.len(),
         candidates.len(),
         naming.elapsed().as_secs_f64(),
@@ -281,60 +324,90 @@ pub fn run(
     // times"). Those go round again here, until every one is answered (made,
     // refused by the driver, or named in warm-bad.txt) or a round answers none.
     let mut todo = all;
+    // A process that ends before it begins any pipeline (it cannot start: a
+    // DLL, memory) says nothing of the pipelines: tried once more, then the
+    // warm stops rather than blame pipeline after pipeline.
+    let cannot_start = AtomicBool::new(false);
     for round in 1..=ROUNDS {
-        let chunks: Vec<&[usize]> = todo.chunks(AT_ONCE).collect();
+        if cannot_start.load(Ordering::Relaxed) {
+            break;
+        }
+        // Replaced after AT_ONCE pipelines on each of its threads.
+        let chunks: Vec<&[usize]> = todo.chunks(AT_ONCE * threads).collect();
         let next = AtomicUsize::new(0);
         let answered = Mutex::new(HashSet::<usize>::new());
         std::thread::scope(|s| {
-            for _ in 0..jobs.min(chunks.len()) {
+            for _ in 0..processes.min(chunks.len()) {
                 s.spawn(|| {
+                    let note = |n: usize, ms: f64, there: bool| {
+                        if ms >= SLOW_MS {
+                            let _ = writeln!(lock(&slow_out), "\n{} {ms:.0}", keys[n]);
+                        }
+                        lock(&answered).insert(n);
+                        let mut state = lock(&state);
+                        state.0.push(ms);
+                        state.1 += usize::from(!there);
+                        let count = state.0.len();
+                        if count.is_multiple_of(1000) {
+                            println!(
+                                "{count} of {}, {:.0} s",
+                                total,
+                                began.elapsed().as_secs_f64()
+                            );
+                        }
+                        drop(state);
+                        // One with no host pipeline was left out (a
+                        // pipeline the run's switches leave out, such as
+                        // `CS_RaytracingResolve` without the structure
+                        // builder) or refused: not done, so that a warm
+                        // with other switches still makes it.
+                        // Shared: marked once the library has it (`fill_library`).
+                        if there && shared {
+                            lock(&made).push(n);
+                        } else if there && let Some(name) = names.get(&n) {
+                            let _ = writeln!(lock(&done_out), "{marks} {name}");
+                        }
+                    };
+                    let mark_bad = |n: usize, why: &str| {
+                        println!("pipeline {n} {}: {why}", keys[n]);
+                        let _ = writeln!(lock(&bad_out), "{} fp={fingerprint} {why}", keys[n]);
+                        lock(&answered).insert(n);
+                        lock(&state).2 += 1;
+                    };
                     while let Some(&chunk) = chunks.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        let mut rest = chunk;
-                        while !rest.is_empty() {
-                            let (made, ended) = child(rest, |n, ms, there| {
-                                if ms >= SLOW_MS {
-                                    let _ = writeln!(lock(&slow_out), "\n{} {ms:.0}", keys[n]);
-                                }
-                                lock(&answered).insert(n);
-                                let mut state = lock(&state);
-                                state.0.push(ms);
-                                state.1 += usize::from(!there);
-                                let count = state.0.len();
-                                if count.is_multiple_of(1000) {
+                        let mut rest: Vec<usize> = chunk.to_vec();
+                        let mut ended_early = 0;
+                        while !rest.is_empty() && !cannot_start.load(Ordering::Relaxed) {
+                            let (made_now, begun, ended) = child(&rest, threads, &note);
+                            let Some(why) = ended else { break };
+                            rest.retain(|n| !made_now.contains(n));
+                            if begun.is_empty() && made_now.is_empty() {
+                                ended_early += 1;
+                                if ended_early >= 2 && !cannot_start.swap(true, Ordering::Relaxed)
+                                {
                                     println!(
-                                        "{count} of {}, {:.0} s",
-                                        total,
-                                        began.elapsed().as_secs_f64()
+                                        "warm processes end before they begin a pipeline ({why}): the warm stops; no pipeline is counted bad"
                                     );
                                 }
-                                drop(state);
-                                // One with no host pipeline was left out (a
-                                // pipeline the run's switches leave out, such as
-                                // `CS_RaytracingResolve` without the structure
-                                // builder) or refused: not done, so that a warm
-                                // with other switches still makes it.
-                                // Shared: marked once the library has it (`fill_library`).
-                                if there && shared {
-                                    lock(&made).push(n);
-                                } else if there && let Some(name) = names.get(&n) {
-                                    let _ = writeln!(lock(&done_out), "{marks} {name}");
+                                continue;
+                            }
+                            ended_early = 0;
+                            if begun.is_empty() {
+                                // Ended between pipelines: none is to blame; the rest again.
+                                continue;
+                            }
+                            // Those it was making: each made again alone, so that only
+                            // the one the compiler fails on is counted bad.
+                            rest.retain(|n| !begun.contains(n));
+                            if let [n] = begun[..] {
+                                mark_bad(n, &why);
+                                continue;
+                            }
+                            for n in begun {
+                                let (made_now, _, ended) = child(&[n], 1, &note);
+                                if let Some(why) = ended.filter(|_| !made_now.contains(&n)) {
+                                    mark_bad(n, &why);
                                 }
-                            });
-                            rest = &rest[made.min(rest.len())..];
-                            match (ended, rest.split_first()) {
-                                (Some(why), Some((&n, after))) => {
-                                    // The one it was at.
-                                    println!("pipeline {n} {}: {why}", keys[n]);
-                                    let _ = writeln!(
-                                        lock(&bad_out),
-                                        "{} fp={fingerprint} {why}",
-                                        keys[n]
-                                    );
-                                    lock(&answered).insert(n);
-                                    lock(&state).2 += 1;
-                                    rest = after;
-                                }
-                                _ => break,
                             }
                         }
                     }
@@ -350,7 +423,7 @@ pub fn run(
             }
             break;
         }
-        if todo.len() == before || round == ROUNDS {
+        if cannot_start.load(Ordering::Relaxed) || todo.len() == before || round == ROUNDS {
             println!(
                 "{} pipelines were not made (their processes ended early); the next preload tries them again",
                 todo.len()
@@ -606,14 +679,23 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Has a process make `these`; how many it made, and how it ended if not well.
-fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Option<String>) {
+/// Has a process make `these` on `threads` threads; those it made, those it
+/// had begun and not made, and how it ended if not well (when well, every one
+/// counts as made).
+fn child(
+    these: &[usize],
+    threads: usize,
+    mut each: impl FnMut(usize, f64, bool),
+) -> (HashSet<usize>, Vec<usize>, Option<String>) {
+    let all = || these.iter().copied().collect::<HashSet<usize>>();
     let list: Vec<String> = these.iter().map(usize::to_string).collect();
+    let threads_arg = threads.max(1).to_string();
+    let listed = list.join(",");
     let spawned = std::env::current_exe().and_then(|exe| {
         use std::os::windows::process::CommandExt;
         const IDLE_PRIORITY_CLASS: u32 = 0x40;
         Command::new(exe)
-            .args(["warm", "--these", &list.join(",")])
+            .args(["warm", "--threads", &threads_arg, "--these", &listed])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -621,15 +703,17 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
             .spawn()
     });
     let Ok(mut process) = spawned else {
-        return (these.len(), None);
+        return (all(), Vec::new(), None);
     };
     let Some(out) = process.stdout.take() else {
-        return (these.len(), None);
+        return (all(), Vec::new(), None);
     };
     let process = Mutex::new(process);
     let (heard, over) = (Mutex::new(Instant::now()), AtomicBool::new(false));
     let hung = AtomicBool::new(false);
-    let mut made = 0;
+    let mut made = HashSet::new();
+    // In the order begun, without those made since.
+    let mut begun: Vec<usize> = Vec::new();
     std::thread::scope(|s| {
         s.spawn(|| {
             while !over.load(Ordering::Relaxed) {
@@ -644,12 +728,23 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
         for line in BufReader::new(out).lines().map_while(Result::ok) {
             *lock(&heard) = Instant::now();
             let mut words = line.split(' ');
-            if words.next() == Some("made")
-                && let (Some(n), Some(ms), Some(there)) = (words.next(), words.next(), words.next())
-                && let (Ok(n), Ok(ms)) = (n.parse(), ms.parse())
-            {
-                made += 1;
-                each(n, ms, there == "1");
+            match words.next() {
+                Some("at") => {
+                    if let Some(Ok(n)) = words.next().map(str::parse::<usize>) {
+                        begun.push(n);
+                    }
+                }
+                Some("made") => {
+                    if let (Some(n), Some(ms), Some(there)) =
+                        (words.next(), words.next(), words.next())
+                        && let (Ok(n), Ok(ms)) = (n.parse::<usize>(), ms.parse())
+                    {
+                        begun.retain(|&b| b != n);
+                        made.insert(n);
+                        each(n, ms, there == "1");
+                    }
+                }
+                _ => {}
             }
         }
         over.store(true, Ordering::Relaxed);
@@ -657,43 +752,66 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
     let status = lock(&process).wait();
     let well = status.as_ref().is_ok_and(|s| s.success());
     if well {
-        return (these.len(), None);
+        return (all(), Vec::new(), None);
     }
     let why = if hung.load(Ordering::Relaxed) {
         format!("hung for {} s", LONGEST.as_secs())
     } else {
         status.map_or_else(|e| e.to_string(), |s| format!("{s}"))
     };
-    (made, Some(why))
+    (made, begun, Some(why))
 }
 
-/// What such a process does.
-fn make(dir: &Path, these: &str) -> Result<()> {
+/// What such a process does: `these` on `threads` threads, each with every
+/// `threads`-th of them (a line a pipeline begun and made, whole lines).
+fn make(dir: &Path, these: &str, threads: usize) -> Result<()> {
     let these: Vec<usize> = these
         .split(',')
         .map(|n| n.parse().context("--these"))
         .collect::<Result<_>>()?;
     let cfg = rebar_core::Config::load()?;
     rebar_hle::known_pipelines::use_translations(cfg.cache_subdir("shaders")?);
-    let mut out = std::io::stdout();
-    known::make(dir, &these, |n, came| {
-        let told = match came {
-            None => writeln!(out, "at {n}"),
-            Some((ms, there)) => writeln!(out, "made {n} {ms:.2} {}", u8::from(there)),
-        };
-        if told.and_then(|()| out.flush()).is_err() {
-            // Whoever asked is gone.
-            std::process::exit(1);
+    let out = Mutex::new(std::io::stdout());
+    let threads = threads.clamp(1, these.len().max(1));
+    std::thread::scope(|s| {
+        for t in 0..threads {
+            let mine: Vec<usize> = these.iter().skip(t).step_by(threads).copied().collect();
+            let out = &out;
+            s.spawn(move || {
+                known::make(dir, &mine, |n, came| {
+                    let mut out = lock(out);
+                    let told = match came {
+                        None => writeln!(out, "at {n}"),
+                        Some((ms, there)) => writeln!(out, "made {n} {ms:.2} {}", u8::from(there)),
+                    };
+                    if told.and_then(|()| out.flush()).is_err() {
+                        // Whoever asked is gone.
+                        std::process::exit(1);
+                    }
+                });
+            });
         }
     });
     // Without what a run's end does (nothing to save, the host's threads).
-    let _ = out.flush();
+    let _ = lock(&out).flush();
     std::process::exit(0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At most eight processes, fewer while others of this program run, as many
+    /// at once as asked; `REBAR_WARM_PROCESSES` wins.
+    #[test]
+    fn processes_keep_to_the_drivers_cache_parts() {
+        assert_eq!(processes_and_threads(21, 0, None), (8, 3));
+        assert_eq!(processes_and_threads(21, 3, None), (6, 4));
+        assert_eq!(processes_and_threads(21, 12, None), (1, 21));
+        assert_eq!(processes_and_threads(4, 0, None), (4, 1));
+        assert_eq!(processes_and_threads(21, 0, Some(21)), (21, 1));
+        assert_eq!(processes_and_threads(0, 0, None), (1, 1));
+    }
 
     /// A pipeline that ended a process stays out under the fingerprint it did
     /// so under, and is tried again under another; lines without one stay out

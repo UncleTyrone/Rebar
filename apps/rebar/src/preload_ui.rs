@@ -625,7 +625,7 @@ mod tests {
         let p =
             after(&["25000 shaders in the cache, file 812 of 2410 (33 %, 41 % of bytes), 173 s"]);
         assert_eq!((p.step, p.done, p.total), (1, 812, 2410));
-        let known = "83559 pipelines known, 83559 to warm, named in 2.1 s (12 have no host pipeline here); 21000 made before by what is in them (marks, on RTX), 40 the same as another, 3 bad; 62500 to make, 10 processes";
+        let known = "83559 pipelines known, 83559 to warm, named in 2.1 s (12 have no host pipeline here); 21000 made before by what is in them (marks, on RTX), 40 the same as another, 3 bad; 62500 to make, 8 processes of 3 threads (21 at once; 0 other processes of this program)";
         let p = after(&[known]);
         assert_eq!((p.step, p.done, p.total), (2, 0, 62500));
         let p = after(&[known, "3000 of 62500, 95 s"]);

@@ -83,7 +83,7 @@
     "cli.translate.pipelines": "Also create a host D3D12 pipeline for each emitted shader.",
     "cli.translate.validate": "Check emitted DXIL with dxil.dll's validator (`REBAR_DXIL`, else the newest Windows SDK's).",
     "cli.warm.again": "Those made before too, and those that ended a process.",
-    "cli.warm.jobs": "Processes at once (default: two thirds of the logical cores).",
+    "cli.warm.jobs": "Pipelines made at once (default: two thirds of the logical cores). At most 8 processes (REBAR_WARM_PROCESSES overrides); the rest of the parallelism is threads inside each process, so AMD's driver cache still holds what they compile.",
     "cli.warm.limit": "At most this many pipelines.",
     "cli.warm.used": "Only the pipelines earlier runs drew with.",
     "hud.fps": "FPS:",

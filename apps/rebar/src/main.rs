@@ -521,7 +521,10 @@ enum Command {
     /// driver or the card changes; `REBAR_WARM_BAD=0` tries those again too.
     #[cfg(windows)]
     Warm {
-        /// Processes at once (default: two thirds of the logical cores).
+        /// Pipelines made at once (default: two thirds of the logical cores).
+        /// At most 8 processes (`REBAR_WARM_PROCESSES` overrides); the rest of
+        /// the parallelism is threads inside each process, so AMD's driver
+        /// cache still holds what they compile.
         #[arg(long)]
         jobs: Option<usize>,
         /// At most this many pipelines.
@@ -536,6 +539,9 @@ enum Command {
         /// (What the processes it starts are given.)
         #[arg(long, hide = true)]
         these: Option<String>,
+        /// (The threads such a process makes them on.)
+        #[arg(long, hide = true)]
+        threads: Option<usize>,
     },
     /// Preload: `shaders` and then `warm` over the title's folder, and the
     /// pipelines a run makes while it loads stored in the pipeline library
@@ -923,7 +929,8 @@ fn main() -> Result<()> {
             again,
             used,
             these,
-        } => warm::run(jobs, limit, again, used, these),
+            threads,
+        } => warm::run(jobs, limit, again, used, these, threads),
         #[cfg(windows)]
         Command::Caches { delete } => caches::run(delete),
         #[cfg(windows)]
@@ -960,7 +967,7 @@ fn main() -> Result<()> {
                     "every known pipeline (no earlier run left a list of enough pipelines; --used skips the full warm-up)"
                 }
             );
-            warm::run(jobs, None, false, used, None)?;
+            warm::run(jobs, None, false, used, None, None)?;
             warm::into_library(jobs)
         }
         #[cfg(windows)]
