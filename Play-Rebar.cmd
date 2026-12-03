@@ -1,18 +1,22 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-if not "%~1"=="" if /i not "%~1"=="pareto-residency" (
-  echo Usage: Play-Rebar.cmd pareto-residency 1>&2
-  exit /b 2
+if /i "%~1"=="pareto-residency" shift
+if /i "%~1"=="-Language" (
+  if "%~2"=="" goto usage
+  set "REBAR_MENU_LANGUAGE=%~2"
+  shift
+  shift
 )
+if not "%~1"=="" goto usage
 if not defined REBAR_GAME_DIR set "REBAR_GAME_DIR=%~dp0..\NVIDIA.Xbox.v1.0.2.1"
 if not exist "%REBAR_GAME_DIR%\game_scarlett_master.exe" (
-  echo Set REBAR_GAME_DIR to your own dump folder containing game_scarlett_master.exe. 1>&2
+  call :show_error "launcher.batch.game_missing" "Set REBAR_GAME_DIR to your own dump folder containing game_scarlett_master.exe."
   exit /b 2
 )
 set "runner=%~dp0rebar-3d-rtx-pareto-residency.exe"
 if not exist "%runner%" set "runner=%~dp0target\release\rebar.exe"
 if not exist "%runner%" (
-  echo Extract the Windows release or run cargo build --release --locked -p rebar. 1>&2
+  call :show_error "launcher.batch.runner_missing" "Extract the Windows release or run cargo build --release --locked -p rebar."
   exit /b 2
 )
 if not defined REBAR_AMBIENT_AIR set "REBAR_AMBIENT_AIR=1.5"
@@ -39,3 +43,17 @@ if not defined REBAR_CARD_BUFFERS_MIN_KB set "REBAR_CARD_BUFFERS_MIN_KB=64"
 if not defined REBAR_LOG if not defined RUST_LOG set "REBAR_LOG=warn"
 "%runner%" run "%REBAR_GAME_DIR%\game_scarlett_master.exe" --console series-s --execute
 exit /b %errorlevel%
+
+:usage
+call :show_error "launcher.batch.usage" "Usage: Play-Rebar.cmd [pareto-residency] [-Language LANG]"
+exit /b 2
+
+:show_error
+if not exist "%~dp0scripts\locale.ps1" goto fallback_error
+if not exist "%~dp0locales\en.json" goto fallback_error
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\locale.ps1" -RebarKey "%~1"
+exit /b
+
+:fallback_error
+echo %~2 1>&2
+exit /b

@@ -20,12 +20,14 @@ use windows::Win32::Media::Audio::{
     AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
     ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
     IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
-    IAudioCaptureClient, IAudioClient, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+    IAudioCaptureClient, IAudioClient, IAudioRenderClient, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
     VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVE_FORMAT_PCM, WAVEFORMATEX,
 };
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_SYNCHRONIZE, Sleep, WaitForSingleObject,
+    GetCurrentThread, OpenProcess, PROCESS_SYNCHRONIZE, SetThreadPriority, Sleep, THREAD_PRIORITY_HIGHEST,
+    WaitForSingleObject,
 };
 use windows::core::{HRESULT, IUnknown, Interface, Ref, implement};
 
@@ -86,10 +88,79 @@ pub fn child() -> bool {
     ) else {
         return false;
     };
+    tone();
     if let Err(e) = record(pid, Path::new(&path)) {
         tracing::warn!("audio capture stopped: {e}");
     }
     true
+}
+
+/// `REBAR_AUDIO_TONE=1`, recorder side: plays a 1 kHz sine from this process
+/// into the default output. The recorder is a child of the title, so its own
+/// output is inside the process tree the loopback records: a source that
+/// cannot have a gap of its own. A gap recorded in it is the recorder's, not
+/// the title's.
+fn tone() {
+    if std::env::var_os("REBAR_AUDIO_TONE").is_none() {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("rebar tone".into())
+        .spawn(|| match play_tone() {
+            Ok(()) => {}
+            Err(e) => tracing::warn!("tone not played: {e}"),
+        });
+}
+
+fn play_tone() -> Result<(), Box<dyn std::error::Error>> {
+    // SAFETY: COM calls with parameters built here; the render buffer is used
+    // only between `GetBuffer` and `ReleaseBuffer`.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        // The tone must not be the party that goes quiet: it is the reference
+        // the recording is judged against.
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        let format = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_PCM as u16,
+            nChannels: 2,
+            nSamplesPerSec: RATE,
+            nAvgBytesPerSec: RATE * FRAME_BYTES as u32,
+            nBlockAlign: FRAME_BYTES as u16,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+        client.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 2_000_000, 0, &format, None)?;
+        let size = client.GetBufferSize()?;
+        let render: IAudioRenderClient = client.GetService()?;
+        client.Start()?;
+        tracing::info!(frames = size, "tone: a 1 kHz sine into the default output");
+        let step = 2.0 * std::f32::consts::PI * 1000.0 / RATE as f32;
+        let mut phase = 0.0f32;
+        loop {
+            let padding = client.GetCurrentPadding()?;
+            let free = size.saturating_sub(padding);
+            if free > 0 {
+                let buf = render.GetBuffer(free)?;
+                let samples =
+                    std::slice::from_raw_parts_mut(buf.cast::<i16>(), free as usize * 2);
+                for pair in samples.chunks_mut(2) {
+                    let value = (phase.sin() * 8000.0) as i16;
+                    phase += step;
+                    if phase > std::f32::consts::TAU {
+                        phase -= std::f32::consts::TAU;
+                    }
+                    pair[0] = value;
+                    pair[1] = value;
+                }
+                render.ReleaseBuffer(free, 0)?;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 fn header(frames: u64) -> [u8; 44] {

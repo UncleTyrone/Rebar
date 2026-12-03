@@ -5,7 +5,7 @@
 //! (unless `REBAR_LATE_WAIT=1`, see [`late`]);
 //! overlap them with per-submission fences once more than clears run.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -1449,6 +1449,54 @@ impl<T> RetirementQueue<T> {
     }
 }
 
+/// A sample of entries left after selection, not a count of
+/// distinct resources or bytes. A later submission at a shard's head can
+/// hide ready entries behind it: threads can share a shard, and sample the
+/// retirement number before taking its lock. Observe without changing when
+/// anything is released. Each shard is observed under its own lock.
+#[derive(Default, Debug, PartialEq, Eq)]
+struct RetirementBacklog {
+    pending: usize,
+    blocked: usize,
+    blocked_shards: usize,
+    oldest_overdue: u64,
+    max_head_wait: u64,
+}
+
+impl RetirementBacklog {
+    fn observe<T>(&mut self, retired: &std::collections::VecDeque<(u64, T)>, finished: u64) {
+        self.pending += retired.len();
+        let Some((head, _)) = retired.front() else {
+            return;
+        };
+        let head = *head;
+        if head <= finished {
+            return;
+        }
+        let mut blocked = 0;
+        for (at, _) in retired.iter().skip(1) {
+            if *at <= finished {
+                blocked += 1;
+                self.oldest_overdue = self.oldest_overdue.max(finished - *at);
+            }
+        }
+        if blocked > 0 {
+            self.blocked += blocked;
+            self.blocked_shards += 1;
+            self.max_head_wait = self.max_head_wait.max(head - finished);
+        }
+    }
+}
+
+/// `REBAR_RETIRE_ORDER_DIAG=1`: sample the first and every 1024th bury call
+/// thereafter. No extra traversal when off; samples are not simultaneous
+/// across shards and the same entry may appear in more than one sample.
+fn sample_retirement_order() -> bool {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    crate::asked_for!("REBAR_RETIRE_ORDER_DIAG")
+        && (CALLS.fetch_add(1, Ordering::Relaxed) & 1023) == 0
+}
+
 /// Drops what waited for submissions up to `finished` ([`bury_lag`]).
 fn bury(finished: u64) {
     uav_pool::drain_retired_uavs(finished);
@@ -1461,6 +1509,7 @@ fn bury_shards(shards: &[Mutex<RetirementQueue<Retired>>], finished: u64) {
     let timing = relay_timing().then(Instant::now);
     let mut done: Vec<(u64, Retired)> = Vec::new();
     let mut lock_time = timing.map(|_| Duration::ZERO);
+    let mut backlog = sample_retirement_order().then(RetirementBacklog::default);
     for shard in shards {
         let asked = timing.map(|_| Instant::now());
         let mut retired = shard.lock().unwrap_or_else(|e| e.into_inner());
@@ -1468,6 +1517,21 @@ fn bury_shards(shards: &[Mutex<RetirementQueue<Retired>>], finished: u64) {
             *total += asked.elapsed();
         }
         retired.select_ready(finished, &mut done);
+        if let Some(backlog) = backlog.as_mut() {
+            backlog.observe(&retired.entries, finished);
+        }
+    }
+    if let Some(backlog) = backlog {
+        tracing::info!(
+            finished,
+            selected = done.len(),
+            pending = backlog.pending,
+            blocked = backlog.blocked,
+            blocked_shards = backlog.blocked_shards,
+            oldest_overdue = backlog.oldest_overdue,
+            max_head_wait = backlog.max_head_wait,
+            "retirement order sample"
+        );
     }
     if done.is_empty() && timing.is_none() {
         return;
@@ -1510,7 +1574,9 @@ fn bury_shards(shards: &[Mutex<RetirementQueue<Retired>>], finished: u64) {
 
 #[cfg(test)]
 mod bury_tests {
-    use super::{RETIRED, Retired, RetirementQueue, bury, bury_lag, bury_shards};
+    use super::{
+        RETIRED, Retired, RetirementBacklog, RetirementQueue, bury, bury_lag, bury_shards,
+    };
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
@@ -1520,6 +1586,75 @@ mod bury_tests {
         fn drop(&mut self) {
             self.0.store(true, Ordering::Release);
         }
+    }
+
+    #[test]
+    fn retirement_order_counts_ready_entries_hidden_behind_the_head() {
+        let retired = VecDeque::from([(120, ()), (100, ()), (105, ()), (109, ())]);
+        let mut backlog = RetirementBacklog::default();
+        backlog.observe(&retired, 110);
+        assert_eq!(
+            backlog,
+            RetirementBacklog {
+                pending: 4,
+                blocked: 3,
+                blocked_shards: 1,
+                oldest_overdue: 10,
+                max_head_wait: 10,
+            }
+        );
+        assert_eq!(retired.len(), 4);
+    }
+
+    #[test]
+    fn retirement_order_does_not_count_future_entries_or_empty_shards() {
+        let mut backlog = RetirementBacklog::default();
+        backlog.observe(&VecDeque::<(u64, ())>::new(), 110);
+        backlog.observe(&VecDeque::from([(111, ()), (120, ()), (115, ())]), 110);
+        assert_eq!(
+            backlog,
+            RetirementBacklog {
+                pending: 3,
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn retirement_order_counts_the_boundary_after_prefix_drain() {
+        let mut retired = VecDeque::from([(100, ()), (110, ()), (120, ()), (110, ())]);
+        let n = retired.iter().take_while(|(at, _)| *at <= 110).count();
+        drop(retired.drain(..n));
+        let mut backlog = RetirementBacklog::default();
+        backlog.observe(&retired, 110);
+        assert_eq!(
+            backlog,
+            RetirementBacklog {
+                pending: 2,
+                blocked: 1,
+                blocked_shards: 1,
+                oldest_overdue: 0,
+                max_head_wait: 10,
+            }
+        );
+    }
+
+    #[test]
+    fn retirement_order_aggregates_shards_without_resetting_maxima() {
+        let mut backlog = RetirementBacklog::default();
+        backlog.observe(&VecDeque::from([(140, ()), (90, ()), (110, ())]), 110);
+        backlog.observe(&VecDeque::from([(115, ()), (109, ())]), 110);
+        backlog.observe(&VecDeque::from([(112, ())]), 110);
+        assert_eq!(
+            backlog,
+            RetirementBacklog {
+                pending: 6,
+                blocked: 3,
+                blocked_shards: 2,
+                oldest_overdue: 20,
+                max_head_wait: 30,
+            }
+        );
     }
 
     #[test]
@@ -3187,6 +3322,9 @@ pub(crate) struct HostList {
     /// With `crate::cardmeter::pipelines`: the pair of the pipeline bound
     /// last, open until the next one is bound or the list closes.
     pipeline_meter: AtomicU32,
+    /// Draws and dispatches recorded since the pipeline of `pipeline_meter`
+    /// was bound.
+    pipeline_cmds: AtomicU32,
     /// The texts of the markers `note_op` set, in order (for device-removed
     /// data without marker texts), with the host GPU range a copy reads.
     #[cfg(feature = "diagnostics")]
@@ -9675,6 +9813,7 @@ impl Host {
                 _alive: Counted::new(),
                 meter: AtomicU32::new(meter),
                 pipeline_meter: AtomicU32::new(u32::MAX),
+                pipeline_cmds: AtomicU32::new(0),
                 #[cfg(feature = "diagnostics")]
                 notes,
                 #[cfg(feature = "diagnostics")]
@@ -14092,9 +14231,10 @@ impl HostList {
         if crate::texture::hoist::on() {
             self.deferred().upload_mark = Some(crate::texture::hoist::opened());
         }
-        crate::cardmeter::end(
+        crate::cardmeter::end_pipeline(
             &self.list,
             crate::cardmeter::Span::from_raw(self.pipeline_meter.swap(u32::MAX, Ordering::Relaxed)),
+            self.pipeline_cmds.swap(0, Ordering::Relaxed),
         );
         crate::cardmeter::end_named(
             &self.list,
@@ -15506,7 +15646,8 @@ impl HostList {
             // The names only feed slow-submission warnings (which print a
             // few) and the card meter's list names: past a few dozen per
             // list they were 100k+ small heap blocks for nothing.
-            let room = if crate::cardmeter::pipelines() {
+            // (`crate::cardmeter::times` classes a list by all it binds.)
+            let room = if crate::cardmeter::pipelines() || crate::cardmeter::times() {
                 usize::MAX
             } else {
                 PIPELINE_NAMES_KEPT
@@ -15515,18 +15656,32 @@ impl HostList {
                 pipelines.insert(name.to_owned());
             }
         }
+    }
+
+    /// With `crate::cardmeter::pipelines`: the pipeline `name` is bound here
+    /// (again or for the first time in the list), so the one before it ends
+    /// here on the card's clock with the draws and dispatches it had.
+    fn meter_pipeline(&self, name: &str) {
         if crate::cardmeter::pipelines() {
-            // The pipeline before it ends here on the card's clock.
-            crate::cardmeter::end(
+            crate::cardmeter::end_pipeline(
                 &self.list,
                 crate::cardmeter::Span::from_raw(
                     self.pipeline_meter.swap(u32::MAX, Ordering::Relaxed),
                 ),
+                self.pipeline_cmds.swap(0, Ordering::Relaxed),
             );
             self.pipeline_meter.store(
                 crate::cardmeter::begin_named(&self.list, name).raw(),
                 Ordering::Relaxed,
             );
+        }
+    }
+
+    /// With `crate::cardmeter::pipelines`: one of the title's draws or
+    /// dispatches is recorded with the pipeline bound last.
+    pub(crate) fn metered_command(&self) {
+        if crate::cardmeter::pipelines() {
+            self.pipeline_cmds.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -15539,6 +15694,9 @@ impl HostList {
         pso: &ID3D12PipelineState,
         root: &ID3D12RootSignature,
     ) {
+        // Every binding, the list's first of this pipeline or not: a pass
+        // that goes back to a pipeline it bound before is timed as that one.
+        self.meter_pipeline(name);
         {
             let mut deferred = self.deferred();
             if !deferred.bound.insert(pso.as_raw() as usize) {
