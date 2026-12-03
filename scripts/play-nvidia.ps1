@@ -74,7 +74,10 @@ param(
     # cannot be written — Steam's launch options hand every argument over as it was typed, and
     # anything else starting this with -File does too, and no parameter can be given twice —
     # `NAME=VALUE`, several of them comma-separated in one `-More`; `NAME=` unsets a switch.
-    [object[]]$More = @()
+    [object[]]$More = @(),
+    # Overrides the saved preload worker count for this start. Zero uses each tool's default.
+    [ValidateRange(0, 2147483647)][int]$PrecompileJobs,
+    [string]$Language
 )
 $repo = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'preload-window.ps1')
@@ -88,8 +91,14 @@ $clearShaders = $env:VICTORY_CLEAR_SHADERS -eq '1'
 # What the F1 menu saved: its own choices (VICTORY_MENU_...) stand in for this script's options, and its
 # switches go over the settings below. An empty value unsets a switch.
 $homeDir = if ($env:VICTORY_HOME) { $env:VICTORY_HOME } else { Join-Path $env:LOCALAPPDATA 'victory' }
+$homeDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($homeDir)
+# The child starts from the repository folder. Keep the profile relative to this invocation.
+if ($env:VICTORY_HOME) { $env:VICTORY_HOME = $homeDir }
 $menuDir = if ($env:VICTORY_HOME) { $homeDir } else { $repo }
 $menuFile = Join-Path $menuDir 'sandbar-settings.txt'
+$env:VICTORY_MENU_FILE = $menuFile
+if ($Language -and $Language.Trim()) { $env:VICTORY_MENU_LANGUAGE = $Language.Trim() }
+$victoryMessages = Get-VictoryMessages (Get-VictoryLanguage -SettingsFile $menuFile)
 $menu = [ordered]@{}
 if (-not $NoMenu -and (Test-Path -LiteralPath $menuFile)) {
     foreach ($line in Get-Content -LiteralPath $menuFile) {
@@ -206,8 +215,8 @@ if ($Dlss -ne 'off' -and $FgType -ne 'fsr4') {
             $settings.VICTORY_FRAMEGEN_ROOM_RESERVE = '1'
         }
     } else {
-        Write-Host "No NVIDIA files in ${sl}: running without DLSS and frame generation. Get-NVIDIA-DLSS.cmd in the"
-        Write-Host "repository folder fetches them from NVIDIA once (about 70 MB); VICTORY_STREAMLINE_DIR names another folder."
+        Write-Host ((Get-VictoryText 'launcher.sdk.nvidia_missing') -f $sl)
+        Write-Host (Get-VictoryText 'launcher.sdk.nvidia_fetch')
     }
 }
 # AMD's FidelityFX DLLs: where VICTORY_FIDELITYFX_DIR says, else where Get-AMD-FSR.cmd puts them, else victory.exe's.
@@ -225,8 +234,8 @@ if ($FgType -eq 'fsr4') {
     $settings.VICTORY_PC_FSR = '1'; $settings.VICTORY_FIDELITYFX_DIR = $fx
     $settings.VICTORY_DLSS_MODE = if ($Dlss -eq 'off') { 'quality' } else { $Dlss }
     if (-not (Test-Path (Join-Path $fx 'amd_fidelityfx_upscaler_dx12.dll'))) {
-        Write-Host "No AMD FSR files in ${fx}: Get-AMD-FSR.cmd in the repository's folder fetches them from AMD (about"
-        Write-Host '30 MB, once). Without them the title upscales on its own.'
+        Write-Host ((Get-VictoryText 'launcher.sdk.fsr_missing') -f $fx)
+        Write-Host (Get-VictoryText 'launcher.sdk.fsr_fetch')
     }
 }
 # AMD FSR 3 frame generation: made ready as DLSS Frame Generation is (on, or ready and off for the F1 menu).
@@ -238,8 +247,8 @@ if ($FgType -ne 'dlss' -and ($FrameGen -or ($FrameGenReady -and -not $NoFrameGen
     # console: it needs DLSS for the upscaling.
     $settings.VICTORY_FSR_FRAMEGEN = if ($FgType -eq 'fsr4') { '4' } else { '1' }; $settings.VICTORY_FIDELITYFX_DIR = $fx
     if (-not (Test-Path (Join-Path $fx 'amd_fidelityfx_framegeneration_dx12.dll'))) {
-        Write-Host "No AMD FSR 3 files in ${fx}: Get-AMD-FSR.cmd in the repository's folder fetches them from AMD (about"
-        Write-Host '30 MB, once). Needed only on cards without DLSS frame generation, or with FSR 3 chosen in F1.'
+        Write-Host ((Get-VictoryText 'launcher.sdk.fsr3_missing') -f $fx)
+        Write-Host (Get-VictoryText 'launcher.sdk.fsr3_fetch')
     }
     if ($FgType -in 'fsr', 'fsr4') { $settings.Remove('VICTORY_FRAMEGEN') }
     if (-not $settings.VICTORY_FRAMEGEN_X) { $settings.VICTORY_FRAMEGEN_X = if ($FrameGen) { [string]$timesWanted } else { '0' } }
@@ -255,6 +264,7 @@ elseif ($fpsWanted -ge 1000) {
     $settings.VICTORY_FRAME_INTERVAL_MS = '0'; $settings.VICTORY_TITLE_FPS = '59'
 }
 else { $settings.VICTORY_FRAME_INTERVAL_MS = ([math]::Round(1000 / $fpsWanted, 3)).ToString([Globalization.CultureInfo]::InvariantCulture) }
+if ($env:VICTORY_PRELOAD_JOBS) { $settings.VICTORY_PRELOAD_JOBS = $env:VICTORY_PRELOAD_JOBS }
 foreach ($k in $menu.Keys) {
     if ($k -like 'VICTORY_MENU_*') { continue }
     if ($k -eq 'VICTORY_TEXTURE_ROOM_PERCENT') { $settings.Remove('VICTORY_FRAMEGEN_ROOM_RESERVE') }
@@ -276,7 +286,7 @@ foreach ($item in $More) {
         if ($pair -match '^\s*(VICTORY_[A-Z0-9_]+)\s*=(.*)$') {
             $moreSettings[$Matches[1]] = $Matches[2].Trim()
         } elseif ("$pair") {
-            Write-Host "Ignoring -More `"$pair`": not NAME=VALUE."
+            Write-Host ((Get-VictoryText 'launcher.args.invalid_more') -f $pair)
         }
     }
 }
@@ -284,6 +294,10 @@ foreach ($k in $moreSettings.Keys) {
     if ($k -eq 'VICTORY_TEXTURE_ROOM_PERCENT') { $settings.Remove('VICTORY_FRAMEGEN_ROOM_RESERVE') }
     if ($moreSettings[$k]) { $settings[$k] = $moreSettings[$k] } else { $settings.Remove($k) }
 }
+if ($env:VICTORY_MENU_LANGUAGE) { $settings.VICTORY_MENU_LANGUAGE = $env:VICTORY_MENU_LANGUAGE }
+if ($PSBoundParameters.ContainsKey('PrecompileJobs')) { $settings.VICTORY_PRELOAD_JOBS = [string]$PrecompileJobs }
+# Use the same choice in the preload child, which would otherwise read its own settings file.
+if (-not $settings.VICTORY_PRELOAD_JOBS) { $settings.VICTORY_PRELOAD_JOBS = '0' }
 # A held mouse that is not put back in the middle stops at the window's edge, and with it the turning.
 if ($settings.VICTORY_MOUSE_CAPTURE -eq '1' -and -not $settings.Contains('VICTORY_MOUSE_WARP')) { $settings.VICTORY_MOUSE_WARP = '1' }
 # Mouse and keyboard (F1, MOUSE AND KEYBOARD), as victory.exe play does it (play.rs): the keys and
@@ -302,7 +316,7 @@ if ($settings.VICTORY_MNK -eq '1' -and -not $settings.VICTORY_MNK_BINDINGS) {
     }
     if (Test-Path -LiteralPath $bindings) {
         $settings.VICTORY_MNK_BINDINGS = $bindings
-        Write-Host "mouse/keyboard on: keys and sensitivity in $bindings"
+        Write-Host ((Get-VictoryText 'launcher.input.bindings') -f $bindings)
     }
 }
 $console = if ($SeriesS) { 'series-s' } else { 'series-x' }
@@ -332,7 +346,7 @@ if ($ForceMfg -and $settings.VICTORY_DLSS -eq '1') {
     if (Test-Path -LiteralPath $mfgDll) {
         $settings.VICTORY_MFG_UNLOCKER = '1'; $settings.VICTORY_MFG_UNLOCKER_DLL = $mfgDll; $settings.VICTORY_FORCE_MFG_RTX40 = '1'
     } else {
-        Write-Warning 'MFG Unlocker did not arrive: frame generation stays at what the card gives (2x on RTX 40).'
+        Write-Warning (Get-VictoryText 'launcher.sdk.mfg_missing')
     }
 }
 $settings.VICTORY_MENU_FRAMEGEN = if ($settings.VICTORY_FRAMEGEN -eq '1' -or $settings.VICTORY_FSR_FRAMEGEN -in '1', '4') { [string]$settings.VICTORY_FRAMEGEN_X } else { '0' }
@@ -347,16 +361,16 @@ $settings.VICTORY_MENU_ARGS = "-Exe `$env:VICTORY_MENU_EXE -Build $Build$(if ($F
 $victory = Join-Path $repo "target\$Build\victory.exe"
 if (-not (Test-Path $victory)) {
     # Not built yet: built here, once.
-    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { Write-Host "No $victory, and no cargo to build it with: install Rust (README), then start this again."; exit 1 }
-    Write-Host 'Building the layer (a few minutes the first time) ...'
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { Write-Host ((Get-VictoryText 'launcher.build.rust_missing') -f $victory); exit 1 }
+    Write-Host (Get-VictoryText 'launcher.build.building')
     Push-Location $repo
     try {
         if ($Build -eq 'diag') { cargo build --locked --profile diag -p victory --features diagnostics }
         else { cargo build --release --locked -p victory }
     } finally { Pop-Location }
-    if (-not (Test-Path $victory)) { Write-Host "The build did not make $victory."; exit 1 }
+    if (-not (Test-Path $victory)) { Write-Host ((Get-VictoryText 'launcher.build.output_missing') -f $victory); exit 1 }
 }
-if (-not (Test-Path -LiteralPath $Exe)) { Write-Host "No $Exe."; exit 1 }
+if (-not (Test-Path -LiteralPath $Exe)) { Write-Host ((Get-VictoryText 'launcher.file_missing') -f $Exe); exit 1 }
 # Absolute before the folder changes below: the title is started from the repository's folder, where a
 # relative path would not be found (the check above looks from the folder the launcher was started in).
 $Exe = (Resolve-Path -LiteralPath $Exe).ProviderPath
@@ -366,10 +380,11 @@ $Exe = (Resolve-Path -LiteralPath $Exe).ProviderPath
 if (-not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $victory) 'D3D12\D3D12Core.dll'))) {
     $model = "$(& $victory shader-model 2>$null | Select-Object -Last 1)".Trim()
     if ($model -notmatch '^\d+\.\d+$' -or [version]$model -lt [version]'6.6') {
-        Write-Host "Direct3D 12 here runs shader model $(if ($model -match '^\d+\.\d+$') { $model } else { 'none (no device)' }); the game's translated shaders need 6.6."
+        $displayModel = if ($model -match '^\d+\.\d+$') { $model } else { Get-VictoryText 'launcher.sdk.no_device' }
+        Write-Host ((Get-VictoryText 'launcher.sdk.shader_model_too_low') -f $displayModel)
         & $victory get-d3d12
         if ($LASTEXITCODE -ne 0 -and $model -match '^\d+\.\d+$') {
-            Write-Host "Microsoft's Direct3D 12 runtime did not arrive: every shader would be refused. ``$victory get-d3d12`` tries again."
+            Write-Host ((Get-VictoryText 'launcher.sdk.d3d12_fetch_failed') -f $victory)
             exit 1
         }
     }
@@ -385,7 +400,7 @@ if ($env:NVIDIA_ADA_MFG -eq '1') {
     $hostDir = Join-Path $repo "target\$Build\ada-mfg"
     foreach ($file in 'dxgi.dll', 'renodx-mfgunlock.addon64') {
         if (-not (Test-Path -LiteralPath (Join-Path $hostDir $file) -PathType Leaf)) {
-            throw "The optional Ada MFG host is missing $file in $hostDir"
+            throw ((Get-VictoryText 'launcher.sdk.ada_host_file_missing') -f $file, $hostDir)
         }
     }
     $hostExe = Join-Path $hostDir 'victory.exe'
@@ -416,19 +431,20 @@ try {
     }
     if ($WarmUsed) {
         $warmArgs = @('warm', '--used')
-        if ($settings.VICTORY_PRELOAD_JOBS -match '^[1-9][0-9]*$') {
-            $warmArgs += @('--jobs', $settings.VICTORY_PRELOAD_JOBS)
+        $workers = [uint64]0
+        if ([uint64]::TryParse($settings.VICTORY_PRELOAD_JOBS, [ref]$workers) -and $workers -gt 0) {
+            $warmArgs += @('--jobs', [string]$workers)
         }
         & $victory @warmArgs 2>&1 | ForEach-Object { $line = "$_"; $writer.WriteLine($line); $line }
         exit $LASTEXITCODE
     }
     if ($preload) {
         # With this start's switches (the translations depend on them); its lines go to the log too.
-        Write-Host 'Preloading shaders before the game starts. This takes a while (see the lines below).'
+        Write-Host (Get-VictoryText 'launcher.preload.begin')
         $began = Get-Date
         if (-not $NoPreloadWindow) {
-            $preloadWindow = Start-PreloadWindow -Splash (Get-SplashImage $Exe $Splash) -Icon (Get-SplashIcon $Exe) `
-                -StateFile (Join-Path $env:LOCALAPPDATA 'victory\preload-last.txt')
+            $preloadWindow = Start-PreloadWindow -Splash (Get-SplashImage $Exe $Splash $homeDir) -Icon (Get-SplashIcon $Exe) `
+                -StateFile (Join-Path $homeDir 'preload-last.txt') -Messages $victoryMessages
         }
         # (Split-Path -LiteralPath with -Parent: no such parameter set in Windows PowerShell 5.1.)
         & $victory preload ([IO.Path]::GetDirectoryName($Exe)) 2>&1 | ForEach-Object {
@@ -436,10 +452,12 @@ try {
         }
         $code = $LASTEXITCODE
         $minutes = ((Get-Date) - $began).TotalMinutes
-        $how = if ($preloadWindow -and $preloadWindow.Skipped) { 'skipped (what it did is kept)' } elseif ($code -eq 0) { 'done' } else { "ended with code $code" }
-        $said = 'Preload {0} after {1:N1} min. Starting the game.' -f $how, $minutes
+        $displayHow = if ($preloadWindow -and $preloadWindow.Skipped) { Get-VictoryText 'launcher.preload.result_skipped' }
+            elseif ($code -eq 0) { Get-VictoryText 'launcher.preload.result_done' }
+            else { (Get-VictoryText 'launcher.preload.result_failed') -f $code }
+        $said = (Get-VictoryText 'launcher.preload.summary_with_start') -f $displayHow, $minutes
         $writer.WriteLine("# $said"); Write-Host $said
-        Complete-PreloadWindow $preloadWindow ('Preload {0} after {1:N1} min.' -f $how, $minutes) ($code -eq 0)
+        Complete-PreloadWindow $preloadWindow ((Get-VictoryText 'launcher.preload.summary') -f $displayHow, $minutes) ($code -eq 0)
     }
     # DLSS Enabler (winmm.dll beside victory.exe) stays off in a process with a console window or console output,
     # so the layer runs without a window and its output comes through a pipe.

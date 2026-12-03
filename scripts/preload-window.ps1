@@ -9,12 +9,17 @@
 #   ... | ForEach-Object { Update-PreloadWindow $w "$_" }
 #   Complete-PreloadWindow $w 'Preload done after 4.2 min.' $true
 
+. (Join-Path $PSScriptRoot 'locale.ps1')
+
 # The picture behind the window: -Splash when given (a file, or an http(s) URL fetched once into
-# %LOCALAPPDATA%\victory\splash), else the title's own splash screen (SplashScreenImage in MicrosoftGame.config
-# beside the executable). '' when there is none: the window is then plain.
-function Get-SplashImage([string]$Exe, [string]$Splash) {
+# splash under VICTORY_HOME, default %LOCALAPPDATA%\victory), else the title's own splash screen
+# (SplashScreenImage in MicrosoftGame.config beside the executable). '' when there is none: the window is then plain.
+function Get-SplashImage([string]$Exe, [string]$Splash, [string]$HomeDir) {
     if ($Splash -match '^https?://') {
-        $dir = Join-Path $env:LOCALAPPDATA 'victory\splash'
+        if (-not $HomeDir) {
+            $HomeDir = if ($env:VICTORY_HOME) { $env:VICTORY_HOME } else { Join-Path $env:LOCALAPPDATA 'victory' }
+        }
+        $dir = Join-Path $HomeDir 'splash'
         $name = [IO.Path]::GetFileName(([Uri]$Splash).AbsolutePath)
         if (-not $name) { $name = 'splash.jpg' }
         $file = Join-Path $dir $name
@@ -26,13 +31,13 @@ function Get-SplashImage([string]$Exe, [string]$Splash) {
                 Move-Item -LiteralPath "$file.part" $file -Force
             } catch {
                 Remove-Item -LiteralPath "$file.part" -ErrorAction SilentlyContinue
-                Write-Host "Could not get $Splash ($($_.Exception.Message)): the title's own splash instead."
+                Write-Host ((Get-VictoryText 'launcher.splash.load_failed') -f $Splash, $_.Exception.Message)
             }
         }
         if (Test-Path -LiteralPath $file) { return $file }
     } elseif ($Splash) {
         if (Test-Path -LiteralPath $Splash) { return (Resolve-Path -LiteralPath $Splash).Path }
-        Write-Host "No $Splash`: the title's own splash instead."
+        Write-Host ((Get-VictoryText 'launcher.splash.missing') -f $Splash)
     }
     $dir = [IO.Path]::GetDirectoryName($Exe)
     $name = 'xbs_splash.png'
@@ -61,6 +66,8 @@ function Get-SplashIcon([string]$Exe) {
 $script:PreloadWindowUi = {
     param($sync)
     try {
+        . $sync.LocaleScript
+        $victoryMessages = $sync.Messages
         Add-Type -AssemblyName System.Windows.Forms, System.Drawing
         if (-not ('VictoryPreloadNative' -as [type])) {
             Add-Type -TypeDefinition @'
@@ -153,10 +160,10 @@ public static class VictoryPreloadNative {
         }
         function Format-Clock([double]$s) { '{0}:{1:00}' -f [int][Math]::Floor($s / 60), [int][Math]::Floor($s % 60) }
         function Format-Left([double]$s) {
-            if ($s -lt 45) { 'less than a minute left' }
-            elseif ($s -lt 90) { 'about a minute left' }
-            elseif ($s -lt 5400) { 'about {0} min left' -f [int][Math]::Round($s / 60) }
-            else { 'about {0:N1} h left' -f ($s / 3600) }
+            if ($s -lt 45) { Get-VictoryText 'launcher.preload.under_minute' }
+            elseif ($s -lt 90) { Get-VictoryText 'launcher.preload.about_minute' }
+            elseif ($s -lt 5400) { (Get-VictoryText 'launcher.preload.minutes_left') -f [int][Math]::Round($s / 60) }
+            else { (Get-VictoryText 'launcher.preload.hours_left') -f ($s / 3600) }
         }
         # How far the step is, 0 to 1, or -1 when it cannot be told.
         function Get-Fraction {
@@ -170,7 +177,7 @@ public static class VictoryPreloadNative {
         $form.FormBorderStyle = 'None'
         $form.StartPosition = 'CenterScreen'
         $form.ClientSize = New-Object Drawing.Size($W, $H)
-        $form.Text = 'Victory: preloading shaders'
+        $form.Text = Get-VictoryText 'launcher.preload.window_title'
         $form.BackColor = $ink
         $form.KeyPreview = $true
         $form.GetType().GetProperty('DoubleBuffered', [Reflection.BindingFlags]'Instance,NonPublic').SetValue($form, $true, $null)
@@ -185,7 +192,8 @@ public static class VictoryPreloadNative {
         $skip = {
             if ($sync.Phase -ne 'preload' -or $sync.Skipped) { return }
             $answer = [Windows.Forms.MessageBox]::Show($form,
-                "Stop the preload and start the game now?`n`nWhat is done so far is kept: the next preload goes on from there.",
+                ((Get-VictoryText 'launcher.preload.confirm_skip') + [Environment]::NewLine * 2 +
+                    (Get-VictoryText 'launcher.preload.resume_note')),
                 'Victory', 'YesNo', 'Question')
             if ($answer -ne 'Yes' -or $sync.Phase -ne 'preload') { return }
             $sync.Skipped = $true
@@ -208,34 +216,40 @@ public static class VictoryPreloadNative {
                 $view.SkipRect = $null
 
                 if ($phase -eq 'preload') {
-                    $eyebrow = 'PRELOADING SHADERS'
-                    $title = switch ($step) { 1 { "Translating the game's shaders" } 2 { 'Building the pipelines from earlier runs' } default { 'Storing the pipelines for loading' } }
+                    $eyebrow = Get-VictoryText 'launcher.preload.active'
+                    $title = switch ($step) {
+                        1 { Get-VictoryText 'launcher.preload.translate_shaders' }
+                        2 { Get-VictoryText 'launcher.preload.build_pipelines' }
+                        default { Get-VictoryText 'launcher.preload.store_pipelines' }
+                    }
                     $done = [int]$sync.Done; $total = [int]$sync.Total
                     $parts = @()
                     $parts += switch ($step) {
-                        1 { if ($total -gt 0) { '{0:N0} of about {1:N0} shaders' -f $done, $total } else { '{0:N0} shaders translated' -f $done } }
-                        2 { if ($sync.Counted -and $total -eq 0) { 'none new to build' } elseif ($total -gt 0) { '{0:N0} of {1:N0} pipelines' -f $done, $total } else { 'counting the pipelines' } }
-                        default { if ($total -gt 0) { '{0:N0} of {1:N0} pipelines stored' -f $done, $total } else { 'counting the pipelines' } }
+                        1 { if ($total -gt 0) { (Get-VictoryText 'launcher.preload.shader_count_estimate') -f $done, $total } else { (Get-VictoryText 'launcher.preload.shader_count') -f $done } }
+                        2 { if ($sync.Counted -and $total -eq 0) { Get-VictoryText 'launcher.preload.no_new_pipelines' } elseif ($total -gt 0) { (Get-VictoryText 'launcher.preload.pipeline_count') -f $done, $total } else { Get-VictoryText 'launcher.preload.counting_pipelines' } }
+                        default { if ($total -gt 0) { (Get-VictoryText 'launcher.preload.stored_pipeline_count') -f $done, $total } else { Get-VictoryText 'launcher.preload.counting_pipelines' } }
                     }
-                    if ($step -eq 2 -and [int]$sync.Failed -gt 0) { $parts += '{0:N0} failed' -f [int]$sync.Failed }
+                    if ($step -eq 2 -and [int]$sync.Failed -gt 0) { $parts += (Get-VictoryText 'launcher.preload.failure_count') -f [int]$sync.Failed }
                     $inStep = ($now - $sync.StepBegan).TotalSeconds
-                    if ($fraction -ge 0.01 -and $fraction -lt 1 -and $inStep -ge 8) { $parts += (Format-Left ($inStep * (1 - $fraction) / $fraction)) + ' in this step' }
-                    $parts += (Format-Clock ($now - $sync.Began).TotalSeconds) + ' elapsed'
+                    if ($fraction -ge 0.01 -and $fraction -lt 1 -and $inStep -ge 8) {
+                        $parts += (Get-VictoryText 'launcher.preload.current_step_time') -f (Format-Left ($inStep * (1 - $fraction) / $fraction))
+                    }
+                    $parts += (Get-VictoryText 'launcher.preload.elapsed') -f (Format-Clock ($now - $sync.Began).TotalSeconds)
                     # (Characters past ASCII by their codes: Windows PowerShell reads a .ps1 without a BOM as ANSI.)
                     $stats = $parts -join "   $([char]0x00B7)   "
                     $detail = [string]$sync.Last
-                    if ($sync.Skipped) { $title = 'Stopping the preload'; $stats = 'What is done so far is kept.' }
+                    if ($sync.Skipped) { $title = Get-VictoryText 'launcher.preload.stopping'; $stats = Get-VictoryText 'launcher.preload.progress_kept' }
                 } else {
-                    $eyebrow = if ($sync.Ok) { 'SHADERS READY' } else { 'PRELOAD STOPPED' }
-                    $title = 'Starting the game'
+                    $eyebrow = if ($sync.Ok) { Get-VictoryText 'launcher.preload.ready' } else { Get-VictoryText 'launcher.preload.stopped' }
+                    $title = Get-VictoryText 'launcher.preload.starting_game'
                     $stats = [string]$sync.Note
-                    $detail = "This window closes when the game's window opens."
+                    $detail = Get-VictoryText 'launcher.preload.close_when_game_opens'
                 }
 
                 # Eyebrow, and the three steps on its right: done ones pink, this one white, the rest dim.
                 Write-Text $g $eyebrow $fEyebrow $pink $pad $yEyebrow ($wide / 2) $sfL
                 $cx = $W - $pad
-                $names = 'SHADERS', 'PIPELINES', 'LIBRARY'
+                $names = (Get-VictoryText 'launcher.preload.tab_shaders'), (Get-VictoryText 'launcher.preload.tab_pipelines'), (Get-VictoryText 'launcher.preload.tab_library')
                 for ($i = 2; $i -ge 0; $i--) {
                     $size = $g.MeasureString($names[$i], $fEyebrow, [Drawing.PointF]::Empty, $sfL)
                     $cx -= $size.Width
@@ -272,7 +286,7 @@ public static class VictoryPreloadNative {
                 # Stats, and Skip on their right while the preload runs.
                 $skipW = 0
                 if ($phase -eq 'preload' -and -not $sync.Skipped) {
-                    $label = "Skip and start the game  $([char]0x203A)"
+                    $label = (Get-VictoryText 'launcher.preload.skip_and_start') + "  $([char]0x203A)"
                     $skipW = $g.MeasureString($label, $fSkip, [Drawing.PointF]::Empty, $sfL).Width + 4 * $u
                     $view.SkipRect = New-Object Drawing.RectangleF(($W - $pad - $skipW - 8 * $u), ($yStats - 6 * $u), ($skipW + 16 * $u), (32 * $u))
                     $color = if ($view.Hover) { $orange } else { $pink }
@@ -345,11 +359,12 @@ public static class VictoryPreloadNative {
 
 # Opens the window and returns what Update-/Complete-/Close-PreloadWindow take, or $null when it cannot open.
 # $StateFile keeps how many shaders the last preload translated: the first step's total next time.
-function Start-PreloadWindow([string]$Splash, [string]$Icon, [string]$StateFile) {
+function Start-PreloadWindow([string]$Splash, [string]$Icon, [string]$StateFile, $Messages) {
     try {
         $now = [DateTime]::UtcNow
         $sync = [hashtable]::Synchronized(@{
                 Splash = $Splash; Icon = $Icon; StateFile = $StateFile; HostPid = $PID
+                LocaleScript = Join-Path $PSScriptRoot 'locale.ps1'; Messages = $Messages
                 Began = $now; StepBegan = $now; Phase = 'preload'; Step = 1; Done = 0; Total = 0; Counted = $false
                 Failed = 0; Last = ''; Note = ''; Ok = $false; Skipped = $false; Close = $false; Error = ''
             })
@@ -365,7 +380,7 @@ function Start-PreloadWindow([string]$Splash, [string]$Icon, [string]$StateFile)
         $sync.PowerShell = $ps
         return $sync
     } catch {
-        Write-Host "No progress window ($($_.Exception.Message)); the preload's progress is below."
+        Write-Host ((Get-VictoryText 'launcher.preload.window_failed') -f $_.Exception.Message)
         return $null
     }
 }
