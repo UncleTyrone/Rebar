@@ -1,3 +1,6 @@
+//! **SKIP (foxhound Δ87):** foxhound's query heap architectural rewrite is not
+//! taken — Sandbar keeps the existing occlusion path and `list.rs` resolve stub.
+//!
 //! Query heaps, and with `VICTORY_QUERIES=1` (off) real occlusion answers ([`occlusion`]).
 //! Off, no query runs on the card and a resolve writes fixed values (`list.rs`
 //! `resolve_queries`): every object a title tests is visible.

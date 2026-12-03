@@ -1,3 +1,7 @@
+//! **SKIP (foxhound Δ158):** A full texture-aside pass (`aside_texture_pass`) is
+//! not ported — Sandbar keeps `VICTORY_HEAP_PASS_ASIDE` on the recording thread
+//! unless aside can run without a second texture pass thread.
+//!
 //! Work for a list that a thread of ours does while the title records on:
 //! the pass over the heap's buffer views (`crate::draw`), which took 12 to 17
 //! ms of one recording thread at the frame's first list that needs it, with

@@ -483,6 +483,43 @@ struct Block<B> {
     held: u64,
 }
 
+/// How [`Pool::cut`] chooses where a piece goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
+enum Fit {
+    /// The fullest block with room first ([`fullest_first`]), its lowest
+    /// place that fits.
+    Fullest,
+    /// As [`Fit::Best`] with `VICTORY_TEX_COMPACT=1` ([`tex_compact`]), else
+    /// as [`Fit::Fullest`]: the pools of textures.
+    Textures,
+    /// The free range with the least left over ([`Pool::best_fit`]), while
+    /// the blocks that hold something have [`COMPACT_SLACK`] free.
+    #[allow(dead_code)]
+    Best,
+}
+
+/// `VICTORY_TEX_COMPACT=1` (off by default): textures are cut from the free
+/// range of their pool that fits them closest ([`Pool::best_fit`]) instead of
+/// the lowest place of the fullest block.
+fn tex_compact() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("VICTORY_TEX_COMPACT");
+        if on {
+            tracing::info!(
+                "texture blocks: textures go to the free range that fits them closest while {} MiB or more are free in blocks that hold something (VICTORY_TEX_COMPACT=1)",
+                COMPACT_SLACK >> 20
+            );
+        }
+        on
+    })
+}
+
+/// Free bytes in the blocks that hold something under which [`Fit::Best`]
+/// cuts as [`Fit::Fullest`] does: a block's worth.
+const COMPACT_SLACK: u64 = BLOCK;
+
 struct Pool<B> {
     /// `None`: a block let go, its place to be used again.
     blocks: Vec<Option<Block<B>>>,
@@ -498,6 +535,8 @@ struct Pool<B> {
     /// Blocks being made ahead by a thread outside the lock ([`take_from`]),
     /// counted as empty ones so that no two threads make the same one.
     making_ahead: usize,
+    /// How a piece's place is chosen ([`Fit`]).
+    fit: Fit,
     /// When a block was last added (ms, [`now`]): with [`trim_on`] its empty
     /// blocks are kept a while after ([`trimmed`]).
     grew: u64,
@@ -506,6 +545,13 @@ struct Pool<B> {
 impl<B: Clone> Pool<B> {
     const fn new(most: usize) -> Pool<B> {
         Self::with_budget(most, &SPARES)
+    }
+
+    /// A pool of textures ([`Fit::Textures`]).
+    const fn textures(most: usize) -> Pool<B> {
+        let mut pool = Self::new(most);
+        pool.fit = Fit::Textures;
+        pool
     }
 
     const fn with_budget(most: usize, budget: &'static AtomicUsize) -> Pool<B> {
@@ -518,8 +564,36 @@ impl<B: Clone> Pool<B> {
             budget,
             retry_growth_at: 0,
             making_ahead: 0,
+            fit: Fit::Fullest,
             grew: 0,
         }
+    }
+
+    /// Whether a piece is placed by [`Pool::best_fit`] now.
+    fn best_fits(&self) -> bool {
+        let best = match self.fit {
+            Fit::Fullest => false,
+            Fit::Textures => tex_compact(),
+            Fit::Best => true,
+        };
+        best && self.slack() >= COMPACT_SLACK
+    }
+
+    /// Where `len` bytes at a multiple of `align` go in a ripe block: the
+    /// free range that fits them with the least left over.
+    fn best_fit(&mut self, len: u64, align: u64, ripe: Ripe) -> Option<(usize, u64)> {
+        let mut best: Option<(bool, u64, std::cmp::Reverse<u64>, usize, u64)> = None;
+        for (i, block) in self.blocks.iter().enumerate() {
+            let Some(block) = block.as_ref().filter(|b| ripe.is(b)) else { continue };
+            let Some((start, left)) = block.free.tightest(len, align) else { continue };
+            let key = (block.held * 4 < block.size, left, std::cmp::Reverse(block.held), i, start);
+            if best.is_none_or(|b| key < b) {
+                best = Some(key);
+            }
+        }
+        let (.., i, start) = best?;
+        let at = self.blocks[i].as_mut()?.free.take_in(start, len, align)?;
+        Some((i, at))
     }
 
     /// A piece of `len` bytes and the memory it lies in, and whether that
@@ -588,19 +662,23 @@ impl<B: Clone> Pool<B> {
         }
         self.rested(now);
         let mut found = None;
-        // The fullest block with room first ([`fullest_first`]), else the
-        // first one with room.
-        let mut order: Vec<usize> = (0..self.blocks.len()).collect();
-        if fullest_first() {
-            order.sort_by_key(|&i| std::cmp::Reverse(self.blocks[i].as_ref().map_or(0, |b| b.held)));
-        }
-        for i in order {
-            if let Some(block) = self.blocks[i].as_mut()
-                && ripe.is(block)
-                && let Some(start) = block.free.take(len, align)
-            {
-                found = Some((i, start));
-                break;
+        if self.best_fits() {
+            found = self.best_fit(len, align, ripe);
+        } else {
+            // The fullest block with room first ([`fullest_first`]), else the
+            // first one with room.
+            let mut order: Vec<usize> = (0..self.blocks.len()).collect();
+            if fullest_first() {
+                order.sort_by_key(|&i| std::cmp::Reverse(self.blocks[i].as_ref().map_or(0, |b| b.held)));
+            }
+            for i in order {
+                if let Some(block) = self.blocks[i].as_mut()
+                    && ripe.is(block)
+                    && let Some(start) = block.free.take(len, align)
+                {
+                    found = Some((i, start));
+                    break;
+                }
             }
         }
         if found.is_none() && ripe.ahead > 0 {
@@ -797,10 +875,10 @@ struct Upload(ID3D12Resource, *mut u8);
 // SAFETY: the mapping is written by the owners of its pieces, each its own.
 unsafe impl Send for Upload {}
 
-static TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(SPARE_KEPT));
+static TEXTURES: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::textures(SPARE_KEPT));
 /// Blocks of their own for the textures placed at multiples of 4 KiB
 /// ([`small_placement`], [`small_apart`]).
-static SMALL: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::new(SPARE_KEPT));
+static SMALL: Mutex<Pool<ID3D12Heap>> = Mutex::new(Pool::textures(SPARE_KEPT));
 
 /// Whether the textures placed at multiples of 4 KiB are cut from blocks of
 /// their own, never beside a texture of 64 KiB multiples
@@ -1108,10 +1186,168 @@ pub(crate) fn park_card_target() -> u64 {
     })
 }
 
-/// Whether PC shared memory may take parked copies. Cardpool glue: always true
-/// (no parked pool pressure accounting yet).
+/// DXGI local budget from the texture pass's last look ([`park_card_room`]).
+static CARD_BUDGET: AtomicU64 = AtomicU64::new(0);
+/// Whether a card block may be made for a texture now ([`park_on`]): set by
+/// each texture pass ([`park_card_room`]).
+static CARD_ROOM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// The card's bytes texture blocks may still take before the next texture
+/// pass weighs the card again ([`park_card_room`]).
+static CARD_HEADROOM: AtomicU64 = AtomicU64::new(u64::MAX);
+/// The card is over the park's target ([`park_card_target`]).
+static CARD_OVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Shared GPU memory budget and use, from [`park_card_room`].
+static PC_SHARED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+/// Whether the parked pools still have shared-GPU-memory and host-RAM room.
+static PARK_SHARED_ROOM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Bytes new parked blocks may still take ([`refresh_park_shared_room`]).
+static PARK_SHARED_HEADROOM: AtomicU64 = AtomicU64::new(u64::MAX);
+
+const PARK_SHARED_KEEP_MIN: u64 = 1536 << 20;
+const PARK_SHARED_KEEP_MAX: u64 = 3072 << 20;
+const PARK_PHYS_FLOOR_DEFAULT_MB: u64 = 1024;
+const PARK_COMMIT_FLOOR_DEFAULT_MB: u64 = 2048;
+
+fn park_holes() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VICTORY_TEX_PARK_HOLES").map_or(true, |v| v.trim() != "0"))
+}
+
+/// The bytes texture blocks may take now for a pass that found `room`.
+pub(crate) fn card_headroom(room: bool, memory: Option<[u64; 4]>, target: u64) -> u64 {
+    match memory {
+        _ if !room => 0,
+        None => u64::MAX,
+        Some([_, used, ..]) => target.saturating_sub(used),
+    }
+}
+
+fn take_headroom(headroom: &AtomicU64) -> bool {
+    headroom
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| match left {
+            u64::MAX => Some(u64::MAX),
+            left if left >= BLOCK => Some(left - BLOCK),
+            _ => None,
+        })
+        .is_ok()
+}
+
+fn park_target_less_kept(target: u64, kept: u64) -> u64 {
+    target.saturating_sub(kept).max(1024 << 20)
+}
+
+/// Whether a texture pass lets texture blocks be made on the card.
+pub(crate) fn card_may_grow(room: bool, memory: Option<[u64; 4]>, target: u64) -> bool {
+    room && memory.is_none_or(|[_, used, ..]| used.saturating_add(BLOCK) <= target)
+}
+
+/// Default shared-GPU-memory reserve kept free for the driver and staging.
+pub(crate) fn default_park_shared_keep_free(shared_budget: u64) -> u64 {
+    (shared_budget / 4)
+        .clamp(PARK_SHARED_KEEP_MIN, PARK_SHARED_KEEP_MAX)
+        .min(shared_budget / 2)
+}
+
+/// Bytes new parked blocks may take given DXGI `memory` and host RAM status.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn park_shared_headroom(
+    memory: Option<[u64; 4]>,
+    parked_blocks_bytes: u64,
+    max_park_bytes: Option<u64>,
+    keep_free_override: Option<u64>,
+    phys_free: Option<u64>,
+    phys_floor: u64,
+    instant_commit: Option<u64>,
+    commit_floor: u64,
+    critical_commit: bool,
+) -> u64 {
+    if critical_commit {
+        return 0;
+    }
+    let mut headroom = u64::MAX;
+    if phys_floor > 0
+        && let Some(free) = phys_free
+    {
+        headroom = headroom.min(free.saturating_sub(phys_floor));
+    }
+    if commit_floor > 0
+        && let Some(free) = instant_commit
+    {
+        headroom = headroom.min(free.saturating_sub(commit_floor));
+    }
+    if let Some([_, _, shared_budget, shared_used]) = memory
+        && shared_budget > 0
+    {
+        let keep_free = keep_free_override.unwrap_or_else(|| default_park_shared_keep_free(shared_budget));
+        let cap = shared_budget.saturating_sub(keep_free);
+        headroom = headroom.min(cap.saturating_sub(shared_used));
+    }
+    if let Some(cap) = max_park_bytes {
+        headroom = headroom.min(cap.saturating_sub(parked_blocks_bytes));
+    }
+    headroom
+}
+
+fn park_limits() -> (Option<u64>, Option<u64>, u64, u64) {
+    static SET: std::sync::OnceLock<(Option<u64>, Option<u64>, u64, u64)> = std::sync::OnceLock::new();
+    *SET.get_or_init(|| {
+        let mb = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok()).map(|v| v << 20);
+        let max_park = mb("VICTORY_TEX_PARK_MAX_MB");
+        let keep_free = mb("VICTORY_TEX_PARK_SHARED_KEEP_FREE_MB");
+        let phys_floor = mb("VICTORY_TEX_PARK_PHYS_FLOOR_MB").unwrap_or(PARK_PHYS_FLOOR_DEFAULT_MB << 20);
+        let commit_floor = mb("VICTORY_TEX_PARK_COMMIT_FLOOR_MB").unwrap_or(PARK_COMMIT_FLOOR_DEFAULT_MB << 20);
+        (max_park, keep_free, phys_floor, commit_floor)
+    })
+}
+
+fn refresh_park_shared_room(memory: Option<[u64; 4]>) {
+    let (max_park, keep_free, phys_floor, commit_floor) = park_limits();
+    // Cardpool glue: no parked CUSTOM heaps yet; byte cap only when env set.
+    let parked_bytes = 0u64;
+    let status = crate::residency::memory_status();
+    let phys_free = status.map(|s| s.ullAvailPhys);
+    let instant_commit = status.map(|s| s.ullAvailPageFile);
+    let critical = crate::residency::critical_commit();
+    let headroom = park_shared_headroom(
+        memory,
+        parked_bytes,
+        max_park,
+        keep_free,
+        phys_free,
+        phys_floor,
+        instant_commit,
+        commit_floor,
+        critical,
+    );
+    PARK_SHARED_HEADROOM.store(headroom, Ordering::Relaxed);
+    PARK_SHARED_ROOM.store(headroom >= BLOCK, Ordering::Relaxed);
+}
+
+/// The texture pass's word on card blocks and shared headroom.
+pub(crate) fn park_card_room(room: bool, memory: Option<[u64; 4]>) {
+    if let Some([budget, _, shared_budget, shared_used]) = memory {
+        CARD_BUDGET.store(budget, Ordering::Relaxed);
+        PC_SHARED[0].store(shared_budget, Ordering::Relaxed);
+        PC_SHARED[1].store(shared_used, Ordering::Relaxed);
+    }
+    let target = park_target_less_kept(park_card_target(), crate::shadow::card_room_kept());
+    CARD_ROOM.store(card_may_grow(room, memory, target), Ordering::Relaxed);
+    CARD_HEADROOM.store(card_headroom(room, memory, target), Ordering::Relaxed);
+    CARD_OVER.store(card_over(memory, target), Ordering::Relaxed);
+    refresh_park_shared_room(memory);
+}
+
+fn card_block_allowed() -> bool {
+    !park_on() || CARD_ROOM.load(Ordering::Relaxed) && take_headroom(&CARD_HEADROOM)
+}
+
+fn card_hole_allowed() -> bool {
+    !park_on() || park_holes() || !CARD_OVER.load(Ordering::Relaxed)
+}
+
+/// Whether PC shared memory may take parked copies (cardpool: headroom atomics).
 pub(crate) fn park_shared_room() -> bool {
-    true
+    PARK_SHARED_ROOM.load(Ordering::Relaxed) && PARK_SHARED_HEADROOM.load(Ordering::Relaxed) >= BLOCK
 }
 
 /// Free bytes in parked pools. Cardpool glue: none allocated.
@@ -1746,8 +1982,14 @@ pub(crate) unsafe fn texture(
         0
     };
     let (pool, _) = pool_for(info.Alignment.max(1), small_apart());
+    if park_on() && !card_hole_allowed() {
+        return None;
+    }
     #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
     let (piece, heap, again) = take_from(pool, info.SizeInBytes, info.Alignment.max(1), Ripe::now, || {
+        if park_on() && !card_block_allowed() {
+            return None;
+        }
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: BLOCK,
             Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
