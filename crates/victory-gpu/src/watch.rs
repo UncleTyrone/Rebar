@@ -6294,10 +6294,16 @@ pub fn title_memory_freed(at: usize, len: usize) {
     // free a heap opened on the old memory still answered for the address.
     // (Its heap goes when the last list and slot that hold it do; until
     // then the title's call fails, as it did.)
-    if crate::inplace::holds_any() {
+    let (need_inplace, need_texture) = (crate::inplace::holds_any(), crate::texture::has_host_written_ranges());
+    if need_inplace || need_texture {
         let bytes = if len != 0 { len } else { allocation_end(at, at).saturating_sub(at) };
         if bytes != 0 {
-            crate::inplace::title_memory_freeing(at, bytes);
+            if need_texture {
+                crate::texture::remapped(at, bytes);
+            }
+            if need_inplace {
+                crate::inplace::title_memory_freeing(at, bytes);
+            }
         }
     }
     placeholders_freed(at, len);
