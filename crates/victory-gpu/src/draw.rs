@@ -7218,9 +7218,11 @@ impl State {
             }
             let recording = self.recording;
             let card_table = CARD_TABLE.get();
+            let mut copy_batch = crate::descriptor::host::CopyBatch::new();
             if fast_lv {
                 crate::host::settle();
             }
+            let list_epoch = list.epoch();
             // The whole range: a shader may index past the entries its
             // used-resource list names (descriptor arrays).
             for k in 0..n {
@@ -7243,7 +7245,14 @@ impl State {
                 // and nothing more if nothing changed in the list since.
                 if list_views
                     && let Some(words) = crate::descriptor::record_at(table + u64::from(k) * 32)
-                    && let Some(mut listed) = host.make_listed(recording, words, index)
+                    && let Some((mut listed, buf_copy)) = host.make_listed_batched(
+                        recording,
+                        list_epoch,
+                        TESTED_DEPTH.get().0,
+                        words,
+                        index,
+                        &mut copy_batch,
+                    )
                 {
                     let kind = group
                         .entry(k)
@@ -7258,6 +7267,17 @@ impl State {
                         {
                             if listed.ready.2 {
                                 TESTED_DEPTH.set((tested.0, true));
+                            }
+                        } else if let Some((shadow, address, len)) = buf_copy {
+                            // Fast path: cached buffer shadow from ListView (no listed_view(),
+                            // View::clone(), placed_texture(), or shadow::find()).
+                            shadow.refresh(list, address, len);
+                            if kind == ResourceType::Uav {
+                                if STORES.get() || !write_skip() {
+                                    shadow.shader_writes(list, address, len, 0);
+                                }
+                            } else {
+                                listed.ready = (list.epoch(), tested.0, false);
                             }
                         } else if let Some(view) =
                             crate::descriptor::host::listed_view(recording, words)
@@ -7381,6 +7401,7 @@ impl State {
                     }
                 }
             }
+            copy_batch.flush();
             if shared_tables() && !constants {
                 SharedTables::add(heap_key, host.id(), first, n);
                 self.shared.push((heap_key.0, host.id(), first));

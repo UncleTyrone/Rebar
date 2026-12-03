@@ -320,6 +320,8 @@ const KEPT: &[&str] = &[
     "VICTORY_STREAMLINE_DIR",
     "VICTORY_FIDELITYFX_DIR",
     "VICTORY_LOG",
+    victory_core::i18n::LANGUAGE,
+    "VICTORY_PRELOAD_JOBS",
     "VICTORY_ALLOW_MODDED",
     "VICTORY_MENU_PAD",
     "VICTORY_NATIVE_MOUSE",
@@ -338,6 +340,8 @@ const KEPT: &[&str] = &[
 /// `--set`; a variable in the environment is cleared like any other, [`KEPT`]). Off by default:
 /// the owner's rule (2026-12-03) is that the recommended settings are offered once at the first
 /// start ([`offer_auto_detect`]) and not applied again behind the player's back.
+const PRELOAD_JOBS: &str = "VICTORY_PRELOAD_JOBS";
+
 const AUTO_SWITCHES: &str = "VICTORY_AUTO_SWITCHES";
 
 /// The settings-file line that records the one-time offer of auto-detect's picks was made
@@ -1094,6 +1098,7 @@ fn players_own(key: &str) -> bool {
         "VICTORY_ADVISOR",
         // (The opt-out of the per-start picks, `auto_switches`: the player's own choice.)
         "VICTORY_AUTO_SWITCHES",
+        PRELOAD_JOBS,
         "VICTORY_FPS_LINE",
         "VICTORY_HUD_SIDE",
         "VICTORY_FULLSCREEN",
@@ -1454,7 +1459,9 @@ fn settings(
         if k == "VICTORY_TEXTURE_ROOM_PERCENT" {
             s.remove("VICTORY_FRAMEGEN_ROOM_RESERVE");
         }
-        if v.is_empty() {
+        if k == PRELOAD_JOBS && v.is_empty() {
+            s.insert(k.clone(), "0".to_owned());
+        } else if v.is_empty() {
             s.remove(k);
         } else {
             s.insert(k.clone(), v.clone());
@@ -2236,6 +2243,98 @@ pub(crate) fn get_d3d12() -> Result<()> {
 /// frame (2026-11-27, Windows 10 21H2 LTSC with an RTX 4060, issue #290;
 /// #123 and discussion #186 found the same refusal).
 ///
+const DOWNLOAD_AT: &str = "https://github.com/SandBar-developer/VIctory-SandBar/releases/latest";
+
+const LATEST_RELEASE_API: &str =
+    "https://api.github.com/repos/SandBar-developer/VIctory-SandBar/releases/latest";
+
+/// A release build (`vYYYY.MM.DD.NN` after a hyphen) has a tag to compare; a local build (no
+/// commit, a test build) has none, and is never told to update.
+fn release_of(build: &str) -> Option<&str> {
+    let (tag, since) = build.split_once('-').unwrap_or((build, "0"));
+    if since.is_empty() || !since.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let digits = tag.strip_prefix('v')?;
+    let parts: Vec<&str> = digits.split('.').collect();
+    (parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())))
+    .then_some(tag)
+}
+
+/// Whether `latest` (a release tag) is newer than the release `build` stands on.
+/// Tags are `vYYYY.MM.DD.NN` with fixed widths, so they compare as text.
+fn newer_release<'a>(build: &str, latest: &'a str) -> Option<&'a str> {
+    let ours = release_of(build)?;
+    let theirs = release_of(latest)?;
+    (theirs.len() == ours.len() && theirs > ours).then_some(theirs)
+}
+
+/// The `tag_name` of the API's release JSON.
+fn tag_name(json: &str) -> Option<&str> {
+    let at = json.find("\"tag_name\"")? + "\"tag_name\"".len();
+    let rest = json[at..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start()
+        .strip_prefix('"')?;
+    Some(&rest[..rest.find('"')?])
+}
+
+/// Looks up the newest release in the background while the game starts, and when it is
+/// newer than this build says so in the console and at the top of the picture (the start
+/// notice is put together at the first frame, long after the answer comes). One small
+/// request for the release's name, with Windows' own curl.exe and a 5 s limit; nothing is
+/// downloaded or sent but the request. `VICTORY_UPDATE_CHECK=0` turns it off.
+fn check_for_update() {
+    if std::env::var("VICTORY_UPDATE_CHECK").is_ok_and(|v| v.trim() == "0")
+        || release_of(victory_hle::start_notice::BUILD).is_none()
+    {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut curl = std::process::Command::new("curl.exe");
+        curl.args([
+            "-s",
+            "-f",
+            "--max-time",
+            "5",
+            "-H",
+            "Accept: application/json",
+            LATEST_RELEASE_API,
+        ]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            curl.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let Ok(out) = curl
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+        else {
+            return;
+        };
+        let json = String::from_utf8_lossy(&out.stdout);
+        let Some(newer) = tag_name(&json)
+            .and_then(|latest| newer_release(victory_hle::start_notice::BUILD, latest))
+        else {
+            return;
+        };
+        println!(
+            "A newer Victory is out: {newer} (this is {}). Get it from {DOWNLOAD_AT}",
+            victory_hle::start_notice::BUILD
+        );
+        let line = format!(
+            "NEW VERSION {newer} IS OUT: {}",
+            DOWNLOAD_AT.trim_start_matches("https://").to_ascii_uppercase()
+        );
+        victory_hle::start_notice::add(&[&line]);
+    });
+}
+
 /// Under Wine and Proton nothing is checked or fetched: Wine says Windows 10,
 /// but its Direct3D 12 is vkd3d-proton, which never loads Microsoft's
 /// D3D12Core.dll and takes those root signatures (and the fetcher needs a
@@ -2592,6 +2691,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         std::fs::canonicalize(&exe).map_or(exe, |canonical| without_verbatim_prefix(&canonical));
 
     check_shader_model()?;
+    check_for_update();
     if let Some((ram, files)) = victory_hle::streamline::ram_and_page_files()
         && let Some(warning) = memory_warning(ram, &files)
     {
@@ -2925,6 +3025,13 @@ fn restart_args(o: &Play) -> String {
         o.fps.to_string(),
     ]);
     for more in &o.more {
+        // The running environment already carries this count. Let F1's saved choice win on restart.
+        if victory_core::renamed::new_names(more)
+            .split_once('=')
+            .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case(PRELOAD_JOBS))
+        {
+            continue;
+        }
         args.extend(["--set".to_owned(), quoted(more)]);
     }
     args.join(" ")
@@ -4186,5 +4293,122 @@ VICTORY_MENU_S_RES=360
         );
         assert_eq!(memory_warning(64 * GB, &[]), None);
         assert_eq!(memory_warning(16 * GB, &files(&[r"?:\pagefile.sys"])), None);
+    }
+
+    fn auto_picks() -> Vec<(&'static str, String, String)> {
+        vec![
+            (
+                "VICTORY_TEXTURE_ROOM_PERCENT",
+                "84".to_owned(),
+                "16 GB card".to_owned(),
+            ),
+            (
+                "VICTORY_PIPELINE_WORKERS",
+                "4".to_owned(),
+                "28.0 GB of commit free".to_owned(),
+            ),
+        ]
+    }
+
+    /// The per-start picks sit above the built-in values and below the file and `--set`; every
+    /// switch gets a line, with its reason or with who set it.
+    #[test]
+    fn auto_switches_yield_to_the_players_values() {
+        let (mut s, _) = settings(&options(), &[], Some(Path::new("x")));
+        s.insert("VICTORY_FRAMEGEN_ROOM_RESERVE".to_owned(), "1".to_owned());
+        let lines = apply_auto(&mut s, &[], &[], auto_picks());
+        assert_eq!(s["VICTORY_TEXTURE_ROOM_PERCENT"], "84");
+        assert_eq!(s["VICTORY_PIPELINE_WORKERS"], "4");
+        assert!(!s.contains_key("VICTORY_FRAMEGEN_ROOM_RESERVE"));
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines[0].contains("VICTORY_TEXTURE_ROOM_PERCENT=84")
+                && lines[0].contains("16 GB card")
+                && lines[0].contains("not saved"),
+            "{lines:?}"
+        );
+
+        // The settings file wins (even an empty value, which unsets it), and --set wins.
+        let menu = parse_menu("VICTORY_PIPELINE_WORKERS=8\n");
+        let more = vec!["VICTORY_TEXTURE_ROOM_PERCENT=70".to_owned()];
+        let mut s = BTreeMap::from([
+            (
+                "VICTORY_TEXTURE_ROOM_PERCENT".to_owned(),
+                "70".to_owned(),
+            ),
+            ("VICTORY_PIPELINE_WORKERS".to_owned(), "8".to_owned()),
+        ]);
+        let lines = apply_auto(&mut s, &menu, &more, auto_picks());
+        assert_eq!(
+            (
+                s["VICTORY_TEXTURE_ROOM_PERCENT"].as_str(),
+                s["VICTORY_PIPELINE_WORKERS"].as_str()
+            ),
+            ("70", "8")
+        );
+        assert_eq!(lines.len(), 2);
+        assert!(
+            lines.iter().all(|l| l.contains("left as you set it")),
+            "{lines:?}"
+        );
+        let mut s = BTreeMap::new();
+        apply_auto(
+            &mut s,
+            &parse_menu("VICTORY_PIPELINE_WORKERS=\n"),
+            &[],
+            auto_picks(),
+        );
+        assert!(!s.contains_key("VICTORY_PIPELINE_WORKERS")
+            && s.contains_key("VICTORY_TEXTURE_ROOM_PERCENT"));
+    }
+
+    /// Off unless `VICTORY_AUTO_SWITCHES=1` (file or `--set`); the switch is not passed on and
+    /// nothing here touches the settings file.
+    #[test]
+    fn auto_switches_off_by_default_and_write_nothing() {
+        let dir = std::env::temp_dir().join(format!("victory-auto-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sandbar-settings.txt");
+        let text = "VICTORY_AUTO_SWITCHES=0\r\nVICTORY_MENU_DLSS=quality\r\n";
+        std::fs::write(&file, text).unwrap();
+        let menu = parse_menu(text);
+        let (mut s, _) = settings(&options(), &menu, Some(Path::new("x")));
+        assert!(auto_switches(&mut s, &menu, &options()).is_empty());
+        assert!(!s.contains_key(AUTO_SWITCHES));
+        assert_eq!(s.get("VICTORY_PIPELINE_WORKERS").map(String::as_str), Some("12"));
+        // Nothing set: off too.
+        let (mut s, _) = settings(&options(), &[], Some(Path::new("x")));
+        assert!(auto_switches(&mut s, &[], &options()).is_empty());
+        assert_eq!(s.get("VICTORY_PIPELINE_WORKERS").map(String::as_str), Some("12"));
+        assert!(!s.contains_key("VICTORY_TEXTURE_ROOM_PERCENT"));
+        // --set 0 beats a file's 1.
+        let mut o = options();
+        o.more = vec![format!("{AUTO_SWITCHES}=0")];
+        let on = parse_menu("VICTORY_AUTO_SWITCHES=1\r\n");
+        let (mut s, _) = settings(&o, &on, Some(Path::new("x")));
+        assert!(auto_switches(&mut s, &on, &o).is_empty());
+        assert!(!s.contains_key(AUTO_SWITCHES));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        let _ = std::fs::remove_dir_all(&dir);
+        // The switch is the player's own line for the settings-version question; the picks never are.
+        assert!(players_own(AUTO_SWITCHES));
+        assert!(
+            !players_own("VICTORY_PIPELINE_WORKERS") && !players_own("VICTORY_TEXTURE_ROOM_PERCENT")
+        );
+        assert!(players_own(PRELOAD_JOBS));
+    }
+
+    /// The first-start offer is due once: not after auto-detect wrote, not after it was answered.
+    #[test]
+    fn auto_offer_is_asked_once() {
+        assert!(auto_offer_due(&parse_menu("VICTORY_MENU_DLSS=quality\r\n")));
+        assert!(auto_offer_due(&[]));
+        assert!(!auto_offer_due(&parse_menu(
+            "VICTORY_MENU_AUTO_OFFERED=1\r\n"
+        )));
+        assert!(!auto_offer_due(&parse_menu(
+            "VICTORY_MENU_AUTO=tier=2;VICTORY_MENU_PRESET=low\r\n"
+        )));
+        assert!(players_own(AUTO_OFFERED));
     }
 }

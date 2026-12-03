@@ -52,6 +52,7 @@ use super::font::{
     Canvas, Face, Rgb, border, bpp, glyph, layout_scale, s, shadow, text_px, theme, ui_scale,
 };
 use super::{Host, HostList, transition};
+use victory_core::i18n::{language_tag, saved_language, LANGUAGE};
 
 /// The longest line of text in the box, in characters: what a row does, a note.
 const COLUMNS: u32 = 60;
@@ -208,6 +209,7 @@ const RT: &str = "VICTORY_MENU_RT";
 /// The row under PRESETS that picks the page of rows shown ([`page_of`]). Only the menu
 /// reads it: it is never saved, and every start opens on the first page.
 const PAGE: &str = "VICTORY_MENU_PAGE";
+const PRELOAD_JOBS: &str = "VICTORY_PRELOAD_JOBS";
 
 /// The page a row is on (PRESETS and PAGE are on every page).
 fn page_of(var: &str) -> &'static str {
@@ -240,7 +242,7 @@ fn page_of(var: &str) -> &'static str {
         | "VICTORY_WC_NO_BACK" => "memory",
         FRAMEGEN | "VICTORY_MENU_FG_TYPE" | "VICTORY_MOVIE_GATE" | MFG | FORCE_MFG => "framegen",
         "VICTORY_ADVISOR" | "VICTORY_FPS_LINE" | HUD_SIDE | "VICTORY_FULLSCREEN"
-        | "VICTORY_HDR" => "display",
+        | "VICTORY_HDR" | LANGUAGE => "display",
         v if v == "VICTORY_PANEL" || v.starts_with("VICTORY_PANEL_") => "stats",
         "VICTORY_CONTROLS"
         | "VICTORY_MOUSE_CAPTURE"
@@ -249,7 +251,7 @@ fn page_of(var: &str) -> &'static str {
         | "VICTORY_VEHICLE_AUTO_CENTER"
         | "VICTORY_IME_ENGLISH"
         | "VICTORY_KEY_STICK_MENU" => "controls",
-        HOME_ROW | CACHE_ROW => "tools",
+        HOME_ROW | CACHE_ROW | PRELOAD_JOBS => "tools",
         _ => "advanced",
     }
 }
@@ -291,9 +293,33 @@ impl Item {
             ADAPTER => adapters(),
             HOME_ROW => folder_choices(false),
             CACHE_ROW => folder_choices(true),
+            PRELOAD_JOBS => preload_workers(),
+            LANGUAGE => language_choices(),
             _ => self.values,
         }
     }
+}
+
+fn language_choices() -> &'static [(&'static str, &'static str)] {
+    static VALUES: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
+    VALUES.get_or_init(|| {
+        std::iter::once(("auto", "SYSTEM LANGUAGE"))
+            .chain(victory_core::i18n::languages())
+            .collect()
+    })
+}
+
+fn preload_workers() -> &'static [(&'static str, &'static str)] {
+    static VALUES: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
+    VALUES.get_or_init(|| {
+        let count = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let mut values = vec![("0", "AUTO")];
+        for jobs in 1..=count {
+            let name: &'static str = Box::leak(jobs.to_string().into_boxed_str());
+            values.push((name, name));
+        }
+        values
+    })
 }
 
 /// The Victory folder (settings, saves, logs, downloads; `VICTORY_HOME`) and the shader cache
@@ -696,6 +722,12 @@ const ITEMS: &[Item] = &[
     Item { var: "VICTORY_MENU_FPS", label: "FRAME RATE CAP", values: &[("1000", "NONE"), ("120", "120"), ("60", "60"), ("30", "30 (THE GAME)")], live: false },
     Item { var: "VICTORY_FPS_LINE", label: "FPS AT THE TOP", values: &[("1", "ON"), ("0", "OFF")], live: true },
     Item { var: HUD_SIDE, label: "FPS AND STATS POSITION", values: &[("left", "TOP LEFT"), ("right", "TOP RIGHT")], live: true },
+    Item {
+        var: LANGUAGE,
+        label: "INTERFACE LANGUAGE",
+        values: &[("auto", "SYSTEM LANGUAGE")],
+        live: false,
+    },
     Item { var: "VICTORY_PANEL", label: "STATS PANEL (F3)", values: &[("0", "OFF"), ("1", "ON")], live: true },
     // What the stats panel shows, and how much of the game shows through it (panel.rs).
     Item { var: "VICTORY_PANEL_SEE", label: "SEE-THROUGH", values: &[("", "OFF (SOLID)"), ("25", "25%"), ("50", "50%"), ("75", "75%")], live: true },
@@ -718,6 +750,12 @@ const ITEMS: &[Item] = &[
     Item { var: "VICTORY_VEHICLE_AUTO_CENTER", label: "VEHICLE AUTO-CENTER", values: UNSET_ON, live: true },
     Item { var: "VICTORY_KEY_STICK_MENU", label: "MAP KEY SPEED", values: &[("0.25", "0.25"), ("0.4", "0.4"), ("", "0.5 (DEFAULT)"), ("0.75", "0.75"), ("1", "1 (FULL)")], live: true },
     Item { var: "VICTORY_IME_ENGLISH", label: "ENGLISH KEYBOARD", values: UNSET_ON, live: false },
+    Item {
+        var: PRELOAD_JOBS,
+        label: "PRECOMPILE WORKERS",
+        values: &[("0", "AUTO")],
+        live: false,
+    },
     // The PC's cards (`adapters`): the list here is only a stand-in.
     Item { var: ADAPTER, label: "GPU", values: &[("", "AUTO")], live: false },
     // The layer's switches.
@@ -883,6 +921,16 @@ fn about_item(var: &str) -> [&'static str; 3] {
         HUD_SIDE => [
             "WHERE THE FPS LINE AND THE STATS PANEL SIT: TOP LEFT OR",
             "TOP RIGHT. LIVE: MOVES THEM WITHOUT A RESTART.",
+            "",
+        ],
+        LANGUAGE => [
+            "THE LANGUAGE OF VICTORY'S MENUS AND STARTUP MESSAGES.",
+            "SAVE AND RESTART TO APPLY.",
+            "",
+        ],
+        PRELOAD_JOBS => [
+            "WORKERS FOR THE NEXT SHADER AND PIPELINE PRELOAD.",
+            "AUTO USES EACH STEP'S DEFAULT. FEWER USE LESS MEMORY.",
             "",
         ],
         "VICTORY_KEY_STICK_MENU" => [
@@ -1551,7 +1599,7 @@ fn fps_line() -> Option<String> {
 /// The index of `value` among the item's values (an unknown value: shown as
 /// itself, at the end).
 fn index_of(item: &Item, value: &str) -> Option<usize> {
-    if matches!(item.var, "VICTORY_SHADOW_LIFT" | SHARPEN) && value.is_empty() {
+    if matches!(item.var, "VICTORY_SHADOW_LIFT" | SHARPEN | PRELOAD_JOBS) && value.is_empty() {
         return Some(0);
     }
     item.values().iter().position(|(v, _)| *v == value)
@@ -2371,7 +2419,22 @@ impl Menu {
             .iter()
             .map(|i| {
                 let v = get(i.var);
-                if i.var == "VICTORY_VEHICLE_AUTO_CENTER" && v != "1" {
+                if i.var == LANGUAGE {
+                    saved_language()
+                        .filter(|tag| !tag.is_empty())
+                        .map_or_else(
+                            || "auto".to_owned(),
+                            |tag| {
+                                if tag.eq_ignore_ascii_case("system")
+                                    || tag.eq_ignore_ascii_case("auto")
+                                {
+                                    "auto".to_owned()
+                                } else {
+                                    language_tag(&tag).map_or(tag, str::to_owned)
+                                }
+                            },
+                        )
+                } else if i.var == "VICTORY_VEHICLE_AUTO_CENTER" && v != "1" {
                     String::new()
                 } else if i.var == HOME_ROW || i.var == CACHE_ROW {
                     picked_folder(i.var)
@@ -3264,6 +3327,11 @@ impl Menu {
             tracing::warn!(path = %path.display(), %error, "settings menu: reset failed");
             self.note = "COULD NOT RESET THE SETTINGS FILE".to_owned();
             return;
+        }
+        // A restart inherits this run's worker count, so reset must save Auto over it.
+        if let Some(i) = ITEMS.iter().position(|item| item.var == PRELOAD_JOBS) {
+            self.values[i] = "0".to_owned();
+            self.started[i].clear();
         }
         self.note = "RESET. PLAY DEFAULTS AT THE NEXT START".to_owned();
     }
@@ -4619,9 +4687,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("sandbar-settings.txt");
         let mut menu = settings_test_menu();
+        let workers = ITEMS.iter().position(|item| item.var == PRELOAD_JOBS).unwrap();
+        menu.values[workers] = "6".to_owned();
+        menu.started[workers] = "6".to_owned();
 
         menu.reset_at(&file);
         assert_eq!(menu.note, "RESET. PLAY DEFAULTS AT THE NEXT START");
+        assert!(menu.save_to(&file));
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .lines()
+                .any(|line| line == "VICTORY_PRELOAD_JOBS=0")
+        );
 
         std::fs::write(&file, b"VICTORY_TEST=1\r\n").unwrap();
         menu.reset_at(&file);
@@ -5472,6 +5550,57 @@ mod tests {
         );
         let (pill, size) = render_pill("FPS: 27.5  FG: 55.0", &layout).expect("a picture");
         shot("fps-line", &pill, size);
+    }
+
+    /// `VICTORY_MENU_SHOT=<folder>`: the TOOLS page with AUTO-DETECT: RUN AGAIN picked, then the
+    /// list of changes after running it over a settings file of the player's own picks (the
+    /// rows that apply at once are left out of the picks, as in `auto_picks`).
+    #[test]
+    #[ignore = "writes pictures; run with VICTORY_MENU_SHOT"]
+    fn auto_detect_pictures() {
+        let Some(dir) = std::env::var_os("VICTORY_MENU_SHOT") else {
+            return;
+        };
+        let dir = std::path::Path::new(&dir);
+        let height = std::env::var("VICTORY_MENU_SHOT_HEIGHT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1080);
+        let layout = Layout::new(ui_scale(height));
+        let shot = |name: &str, menu: &Menu| {
+            let canvas = render(&menu.view(), &layout).expect("a picture");
+            let (w, h) = (layout.width, layout.height);
+            let pitch = canvas.width as usize * 4;
+            let picture = canvas
+                .pack(DXGI_FORMAT_R8G8B8A8_UNORM, pitch)
+                .expect("packed");
+            let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    ppm.extend_from_slice(&picture[y * pitch + x * 4..y * pitch + x * 4 + 3]);
+                }
+            }
+            std::fs::write(dir.join(format!("{name}.ppm")), ppm).unwrap();
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("sandbar-settings.txt");
+        let text = format!("{DLSS}=quality\r\n{RT}=software\r\n{S_RES}=720\r\n");
+        std::fs::write(&file, text).unwrap();
+        let mut menu = blank_menu();
+        for (var, value) in [(DLSS, "quality"), (RT, "software"), (S_RES, "720")] {
+            let i = ITEMS.iter().position(|i| i.var == var).unwrap();
+            value.clone_into(&mut menu.values[i]);
+            value.clone_into(&mut menu.started[i]);
+        }
+        turn_to(&mut menu, "tools");
+        menu.at = ITEMS.len() + AUTO;
+        shot("auto-0-tools", &menu);
+        menu.run_auto_at(&file, &auto_picks());
+        shot("auto-1-changes", &menu);
+        let done = menu.auto.done.as_ref().expect("the list");
+        for row in 0..done.len() {
+            eprintln!("{}", done.line(row).0);
+        }
     }
 
     #[test]

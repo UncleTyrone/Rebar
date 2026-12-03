@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
+use victory_core::i18n;
 
 /// The Direct3D 12 runtime this program asks Windows for: Microsoft's D3D12
 /// Agility SDK 1.614, from `D3D12\D3D12Core.dll` beside victory.exe where it
@@ -403,6 +404,9 @@ fn check_d3d12_beside() {
     about = "Run an Xbox Series title natively on Windows"
 )]
 struct Cli {
+    #[arg(long = "language", global = true, value_name = "LANG", hide = true)]
+    _language: Option<String>,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -749,7 +753,29 @@ fn main() -> Result<()> {
         let _ = launcher_ui::run();
         return Ok(());
     }
-    let cli = Cli::parse();
+    let command_line: Vec<_> = std::env::args_os().collect();
+    let mut options = command_line
+        .iter()
+        .skip(1)
+        .take_while(|arg| *arg != "--")
+        .filter_map(|arg| arg.to_str());
+    let explicit = loop {
+        let Some(arg) = options.next() else {
+            break None;
+        };
+        if arg == "--language" {
+            break options.next();
+        }
+        if let Some(tag) = arg.strip_prefix("--language=") {
+            break Some(tag);
+        }
+    };
+    i18n::initialize(explicit);
+    if let Some(language) = explicit.filter(|tag| !tag.trim().is_empty()) {
+        // SAFETY: only the main thread is running; children inherit this CLI override.
+        unsafe { std::env::set_var(i18n::LANGUAGE, language) };
+    }
+    let cli = Cli::parse_from(command_line);
     // Play puts its settings into the environment and names its log file
     // before anything else is set up.
     #[cfg(windows)]

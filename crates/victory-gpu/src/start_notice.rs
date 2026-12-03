@@ -3,6 +3,10 @@
 
 use std::sync::Mutex;
 
+/// The build this program is (`VICTORY_BUILD_NAME`, else the release tag it
+/// was built from).
+pub const BUILD: &str = env!("VICTORY_BUILD");
+
 static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Adds `lines` to the start's notice. Call before the title makes its swap

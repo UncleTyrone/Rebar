@@ -10,6 +10,8 @@
 //! - **Refinement B (Lane-Private Addresses)**: every writing/RMW cluster resolves to exclusive
 //!   per-thread slots across all active group dimensions (`base + linear(tid) + off`) with
 //!   proper alignment and non-overlapping footprints across clusters.
+//! - An isolated, non-returning integer LDS add in a branch with a whole-group join. The
+//!   additions commute, and the join publishes the sum to all lanes.
 //!   Pure write-only regions also require Refinement A or B by default; the legacy write-only
 //!   shortcut stays behind the opt-in 32-lane `VICTORY_LDS_WRITE_ONLY_OK=1` switch.
 
@@ -209,6 +211,19 @@ fn lds_write_only_ok() -> bool {
     std::env::var_os("VICTORY_LDS_WRITE_ONLY_OK").is_some_and(|v| v == "1")
 }
 
+pub(super) struct Scheduling<'a> {
+    pub unordered: &'a HashSet<(usize, usize)>,
+    /// The emitter keeps the original control-flow blocks and models the full console wave.
+    pub allow_isolated_add: bool,
+}
+
+#[cfg(test)]
+impl<'a> Scheduling<'a> {
+    fn for_test(unordered: &'a HashSet<(usize, usize)>) -> Self {
+        Self { unordered, allow_isolated_add: true }
+    }
+}
+
 /// Computes per-block `(meet_before, meet_before_exit)` barrier placements for LDS regions in a
 /// `WaveSize(64)` shader lowered to 32-lane waves, or `None` if any `!all` region may have an
 /// inter-half LDS hazard.
@@ -221,7 +236,7 @@ pub(super) fn meetings(
     cs: ComputeIo,
     all: &[bool],
 ) -> Option<Vec<(bool, bool)>> {
-    analyze(p, st, io, res, cs, all, &HashSet::new()).ok()
+    analyze(p, st, io, res, cs, all, Scheduling::for_test(&HashSet::new())).ok()
 }
 
 /// Computes per-block `(meet_before, meet_before_exit)` barrier placements for LDS regions in a
@@ -234,7 +249,7 @@ pub(super) fn analyze(
     res: &Resources,
     cs: ComputeIo,
     all: &[bool],
-    unordered: &HashSet<(usize, usize)>,
+    schedule: Scheduling<'_>,
 ) -> Result<Vec<(bool, bool)>, Refusal> {
     let n = st.exits.len();
     let succ = |b: usize| -> Vec<usize> {
@@ -314,7 +329,7 @@ pub(super) fn analyze(
             if !matches!(inst.fields, Fields::Ds { .. }) {
                 continue;
             }
-            if unordered.contains(&(b, k)) {
+            if schedule.unordered.contains(&(b, k)) {
                 continue; // (no meeting: [`super::lower::LdsOrder`])
             }
             ctx.use_lanes
@@ -417,7 +432,9 @@ pub(super) fn analyze(
             let disjoint_ok = !region_has_cycle[r] && region_disjoint_ranges(&region_accesses[r]);
             let safe = disjoint_ok
                 || region_lane_private(&region_accesses[r], cs.threads)
-                || region_strided_private(&region_accesses[r], cs.threads);
+                || region_strided_private(&region_accesses[r], cs.threads)
+                || (schedule.allow_isolated_add && !has_plain_read[r]
+                    && isolated_atomic_add(p, st, cs, all, r, &region_accesses[r]));
             if !safe {
                 if !has_plain_read[r]
                     && (write_only_ok
@@ -473,6 +490,61 @@ pub(super) fn analyze(
         }
     }
     Ok(meet)
+}
+
+/// A single conditional add to an aligned LDS counter in one console wave. Its return value
+/// cannot affect any lane, and adding modulo 2^32 gives the same sum in either host-wave order.
+/// The uniform entry and join let `analyze` place a whole-group meeting on each side.
+fn isolated_atomic_add(
+    p: &Program,
+    st: &Structured,
+    cs: ComputeIo,
+    all: &[bool],
+    block: usize,
+    accesses: &[Access],
+) -> bool {
+    if super::lower::host_max_wave() != 32 || super::group_sync() == 0
+        || cs.threads.iter().try_fold(1u32, |size, &axis| size.checked_mul(axis)) != Some(64)
+    {
+        return false;
+    }
+    let [access] = accesses else { return false };
+    let Some(addr) = &access.expr else { return false };
+    if access.kind != Kind::Rmw || access.width != 4 || !addr.uniforms.is_empty()
+        || addr.tid != [0; 3] || addr.console_lane != 0 || !addr.off.is_multiple_of(4)
+        || addr.off + access.width > u64::from(cs.lds_bytes())
+    {
+        return false;
+    }
+    // Include LDS operations omitted by the ordinary hazard scan. The add must be the only
+    // LDS access in this branch, even if another access has its own ordering proof.
+    let mut lds = p.blocks[block].insts.iter().filter(|inst| match inst.fields {
+        Fields::Ds { .. } => !matches!(classify_ds(inst), DsClass::Skip),
+        Fields::Buffer { lds, .. } | Fields::Flat { lds, .. } => lds,
+        _ => false,
+    });
+    let Some(add) = lds.next() else { return false };
+    if add.name() != "ds_add_u32"
+        || !matches!(add.fields, Fields::Ds { dst: None, gds: false, .. })
+        || lds.next().is_some()
+    {
+        return false;
+    }
+    let LaneExit::Jump(join) = st.exits[block] else { return false };
+    if !all[join] {
+        return false;
+    }
+    let mut incoming = st.exits.iter().enumerate().filter(|(_, exit)| match exit {
+        LaneExit::Jump(target) => *target == block,
+        LaneExit::Branch { taken, not_taken, .. } => *taken == block || *not_taken == block,
+        _ => false,
+    });
+    let Some((entry, LaneExit::Branch { taken, not_taken, .. })) = incoming.next() else {
+        return false;
+    };
+    all[entry] && incoming.next().is_none()
+        && ((*taken == block && *not_taken == join) || (*not_taken == block && *taken == join))
+        && !super::lower::may_return_at_loop_limit(p, st)
 }
 
 fn record_kind(
@@ -2547,7 +2619,7 @@ mod tests {
         let StageIo::Cs(cs) = native.io else {
             unreachable!();
         };
-        super::analyze(&p, &st, &io, &res, cs, &all, &HashSet::new())
+        super::analyze(&p, &st, &io, &res, cs, &all, super::Scheduling::for_test(&HashSet::new()))
     }
 
     fn with_write_only_ok<T>(host_wave: u32, enabled: bool, f: impl FnOnce() -> T) -> T {
@@ -2572,7 +2644,10 @@ mod tests {
         let group = cs.threads.iter().product::<u32>();
         let refusal = all
             .as_ref()
-            .and_then(|a| super::analyze(&p, &st, &io, &res, cs, a, &HashSet::new()).err());
+            .and_then(|a| {
+                super::analyze(&p, &st, &io, &res, cs, a, super::Scheduling::for_test(&HashSet::new()))
+                    .err()
+            });
         lower::wave64_why_reasons(&p, &st, group, cs.lds_bytes() > 0, all.is_none(), refusal)
     }
 
@@ -3720,7 +3795,7 @@ mod tests {
         let all = lower::all_lane_blocks(&st).expect("all_lane_blocks");
 
         assert_eq!(
-            super::analyze(&p, &st, &io, &res, cs, &all, &HashSet::new()),
+            super::analyze(&p, &st, &io, &res, cs, &all, super::Scheduling::for_test(&HashSet::new())),
             Err(super::Refusal::ReadWriteOverlap)
         );
 
@@ -3735,7 +3810,7 @@ mod tests {
                 }
             }
         }
-        let meet = super::analyze(&p, &st, &io, &res, cs, &all, &unordered)
+        let meet = super::analyze(&p, &st, &io, &res, cs, &all, super::Scheduling::for_test(&unordered))
             .expect("unordered accesses should not refuse or force meetings");
         assert!(meet.iter().all(|&(a, b)| !a && !b));
     }

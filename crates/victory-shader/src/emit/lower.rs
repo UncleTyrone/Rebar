@@ -1429,6 +1429,26 @@ pub(super) fn code_table_after() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_CODE_TABLE_AFTER").is_some_and(|v| v == "1"))
 }
 
+/// Whether an isolated, non-returning LDS add in one console wave may run on host waves of 32
+/// (`VICTORY_LDS_ISOLATED_ADD=1`; off by default until a run checks the picture, #187).
+pub(super) fn lds_isolated_add() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_LDS_ISOLATED_ADD").is_some_and(|v| v == "1"))
+}
+
+/// A loop closed by a plain jump can return from an individual lane at the iteration limit.
+pub(super) fn may_return_at_loop_limit(p: &Program, st: &Structured) -> bool {
+    let order = crate::ir::reverse_postorder(&p.blocks);
+    let mut place = vec![usize::MAX; p.blocks.len()];
+    for (n, &b) in order.iter().enumerate() {
+        place[b] = n;
+    }
+    let at = |b: usize| place.get(b).copied().unwrap_or(usize::MAX);
+    st.exits.iter().enumerate().any(|(b, e)| {
+        matches!(*e, LaneExit::Jump(t) if at(b) != usize::MAX && at(t) <= at(b))
+    })
+}
+
 impl<'a> Lower<'a> {
     #[cfg(test)]
     fn new(x: &'a Parts<'a>, bad: &'a HashMap<Value, Why>) -> Self {
@@ -1605,7 +1625,11 @@ impl<'a> Lower<'a> {
                         let mut lds_ok = !(s.lds_dwords > 0 && group > 32) || ok;
                         let mut lds_refusal: Option<super::lds::Refusal> = None;
                         if !lds_ok {
-                            match lds_analyze(p, x.st, x.io, x.res, cs, &all, &lds_no_meeting) {
+                            let schedule = super::lds::Scheduling {
+                                unordered: &lds_no_meeting,
+                                allow_isolated_add: lds_isolated_add() && !rq.is_active() && !LOCAL_WAVES.get(),
+                            };
+                            match lds_analyze(p, x.st, x.io, x.res, cs, &all, schedule) {
                                 Ok(meet) => {
                                     lds_meet = Some((all.clone(), meet));
                                     lds_ok = true;
