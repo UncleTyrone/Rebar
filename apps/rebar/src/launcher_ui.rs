@@ -98,23 +98,32 @@ fn game_beside(program: &Path) -> Option<PathBuf> {
 pub(crate) fn run() -> Outcome {
     #[cfg(windows)]
     {
+        // Double-click allocates a console for this exe; hide it before the WPF window.
+        hide_own_console();
+
         let Ok(program) = std::env::current_exe() else {
+            show_own_console();
             eprintln!("Rebar: could not find this program's path.");
+            pause();
             return Outcome::Quit;
         };
 
         let Some(home) = home_dir() else {
+            show_own_console();
             eprintln!("Rebar: LOCALAPPDATA is not set.");
+            pause();
             return Outcome::Quit;
         };
         let extract_root = home.join("launcher");
         if let Err(e) = ensure_extracted(&extract_root) {
+            show_own_console();
             eprintln!("Rebar: could not unpack the built-in launcher: {e}");
             pause();
             return Outcome::Quit;
         }
         let script = extract_root.join("Rebar.ps1");
         if !script.is_file() {
+            show_own_console();
             eprintln!(
                 "Rebar: built-in launcher is missing Rebar.ps1 under {}.",
                 extract_root.display()
@@ -123,22 +132,38 @@ pub(crate) fn run() -> Outcome {
             return Outcome::Quit;
         }
 
+        // Same flags as Install-Rebar / Build-Exe: no PowerShell console flash.
         let mut cmd = Command::new(powershell());
-        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", "-File"])
-            .arg(&script)
-            .env("REBAR_BUILD_EXE", &program)
-            .env("REBAR_EMBEDDED_LAUNCHER", "1");
+        cmd.args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-STA",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+        ])
+        .arg(&script)
+        .env("REBAR_BUILD_EXE", &program)
+        .env("REBAR_EMBEDDED_LAUNCHER", "1");
         if let Some(game_dir) = game_beside(&program) {
             cmd.env("REBAR_GAME_DIR", game_dir);
+        }
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
         match cmd.status() {
             Ok(code) if code.success() => Outcome::Quit,
             Ok(code) => {
+                show_own_console();
                 eprintln!("Rebar launcher exited with {code}.");
                 Outcome::Quit
             }
             Err(e) => {
+                show_own_console();
                 eprintln!("Rebar launcher could not start: {e}");
                 pause();
                 Outcome::Quit
@@ -148,6 +173,30 @@ pub(crate) fn run() -> Outcome {
     #[cfg(not(windows))]
     {
         Outcome::Quit
+    }
+}
+
+/// Hide the console Windows made for a double-clicked console subsystem exe.
+#[cfg(windows)]
+fn hide_own_console() {
+    set_console_visible(false);
+}
+
+#[cfg(windows)]
+fn show_own_console() {
+    set_console_visible(true);
+}
+
+#[cfg(windows)]
+fn set_console_visible(show: bool) {
+    use windows_sys::Win32::System::Console::GetConsoleWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, ShowWindow};
+    // SAFETY: query + show/hide only; null hwnd is a no-op for ShowWindow.
+    unsafe {
+        let hwnd = GetConsoleWindow();
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, if show { SW_SHOW } else { SW_HIDE });
+        }
     }
 }
 
