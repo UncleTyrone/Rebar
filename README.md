@@ -136,19 +136,19 @@ cargo build --release --locked -p victory
 .\target\release\victory.exe play 'D:\Games\MyDump\game_scarlett_master.exe'
 ```
 
-Before you push, run the full local gate. It is much stricter than GitHub CI:
-fmt, asset policy, both clippy modes, debug and release workspace tests (plain
-and all-features/all-targets), both doc-test passes, full workspace release
-build, diagnostics-profile `victory` build, and rustdoc with `-D warnings`.
+Before you push, run the local gate. Default matches GitHub CI (clippy ×2, then
+`cargo test --workspace --locked`), plus fmt and asset policy. The test step
+cold-compiles like Actions (windows-* and workspace crates) rather than reusing
+a warm `target\debug`.
 
 ```powershell
 .\scripts\verify.ps1
 ```
 
 Exact GitHub CI steps only: `.\scripts\verify.ps1 -CiOnly` (or `.\scripts\ci.ps1`).
-Quick clippy loop: `.\scripts\verify.ps1 -Quick`. Also run `#[ignore]` benches /
-title fixtures with `-IncludeIgnored`. Keep going past failures by default;
-pass `-FailFast` to stop on the first.
+Wider matrix (release/all-features/doc/diag): `.\scripts\verify.ps1 -Full`.
+Quick clippy loop: `.\scripts\verify.ps1 -Quick`. Keep going past failures by
+default; pass `-FailFast` to stop on the first.
 
 The script launcher, its options, Steam and data folders:
 [docs/launcher.md](docs/launcher.md).
