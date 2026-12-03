@@ -870,6 +870,11 @@ pub(crate) fn view_span(at: usize, wait: bool) -> Option<(usize, usize)> {
         .map(|(&base, (bytes, ..))| (base, *bytes))
 }
 
+/// The address of the first view the runtime told of that begins after `at`.
+pub(crate) fn view_after(at: usize) -> Option<usize> {
+    views().views.range(at.saturating_add(1)..).next().map(|(&base, _)| base)
+}
+
 fn views_mut() -> std::sync::RwLockWriteGuard<'static, Views> {
     VIEWS.write().unwrap_or_else(|e| e.into_inner())
 }

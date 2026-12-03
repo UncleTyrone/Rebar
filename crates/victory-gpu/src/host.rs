@@ -14216,6 +14216,7 @@ static AMONG: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::At
 /// reads a submission, for the frame line's split of the submitting thread
 /// ([`submit_split_line`]).
 static SPLIT: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
+static SPLIT_TAKEN: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
 
 /// [`SPLIT`]'s parts of a published submission done by the thread that sends
 /// it ([`Host::send_published`]), apart from the submitting thread's: what
@@ -14238,6 +14239,7 @@ static FRONT: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::At
 /// flight noted in the line, what settled meanwhile and the landed lists
 /// reset and given back.
 static AFTER_SEND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AFTER_SEND_TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Whether a submission sent ahead begins the round of the heaps' records
 /// (`crate::descriptor::begin_sync_heaps`) as soon as it holds the
@@ -14342,9 +14344,9 @@ impl Split {
 /// to the first number; refreshes and copies are inside the lists' steps),
 /// and its time after each sending.
 fn submit_split_line(frames: f64) {
-    let ms: [f64; 16] = std::array::from_fn(|i| SPLIT[i].swap(0, Ordering::Relaxed) as f64 / 1e6 / frames);
+    let ms: [f64; 16] = std::array::from_fn(|i| take(&SPLIT[i], &SPLIT_TAKEN[i]) as f64 / 1e6 / frames);
     let f: [f64; 4] = std::array::from_fn(|i| FLUSHES[i].swap(0, Ordering::Relaxed) as f64 / frames);
-    let after = AFTER_SEND.swap(0, Ordering::Relaxed) as f64 / 1e6 / frames;
+    let after = take(&AFTER_SEND, &AFTER_SEND_TAKEN) as f64 / 1e6 / frames;
     let all: f64 = [0, 1, 2, 3, 4, 5, 11, 12, 13, 14, 15].iter().map(|&i| ms[i]).sum();
     if all + after <= 0.0 {
         return;
@@ -17413,6 +17415,8 @@ impl Meter {
         crate::shadow::back_line(frames);
         crate::shadow::unwatched_diff_line(frames);
         submit_split_line(frames);
+        #[cfg(windows)]
+        crate::cardledger::target_lines(crate::frame::current());
         fresh_open_line(frames);
         card_fills::line(frames);
         if let Some(line) = crate::shadow::tiled_line() {
@@ -19179,6 +19183,11 @@ impl Host {
     }
 
     pub(crate) fn video_memory(&self) -> Option<[u64; 4]> {
+        self.video_memory_with_windows_budget().map(|(memory, _)| memory)
+    }
+
+    /// The effective budgets and use, plus the local budget Windows reported in the same query.
+    pub(crate) fn video_memory_with_windows_budget(&self) -> Option<([u64; 4], u64)> {
         let adapter = self.adapter.as_ref()?;
         let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         let mut shared = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
@@ -19220,7 +19229,7 @@ impl Host {
         }
         // (`VICTORY_VRAM_BUDGET_MB`: no more than that is taken as the budget)
         let budget = vram_budget_cap().map_or(own.Budget, |cap| own.Budget.min(cap));
-        Some([budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
+        Some(([budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage], own.Budget))
     }
 
     /// Both of the system's memory groups for this process, in bytes: for

@@ -4903,6 +4903,60 @@ mod tests {
         assert_eq!(release(tex), 0);
     }
 
+    /// #4533: a render target of a kind copied back reaches title memory.
+    #[cfg(windows)]
+    #[test]
+    fn a_cleared_target_of_a_kind_copied_back_reaches_title_memory() {
+        use crate::object::guid;
+        use crate::resource::{create_committed, target_readback_test_descriptions};
+        let Some(device) = crate::host::host() else {
+            return;
+        };
+        let _test_kinds = ResetTestKinds(crate::texback::TEST_KINDS.replace(Some(&[(256, 256, 61)])));
+        struct ResetTestKinds(Option<&'static [(u64, u32, u32)]>);
+        impl Drop for ResetTestKinds {
+            fn drop(&mut self) {
+                crate::texback::TEST_KINDS.set(self.0);
+            }
+        }
+        let null = std::ptr::null();
+        let (heap, desc) = target_readback_test_descriptions();
+        let resource = guid(
+            0x696442be,
+            0xa72e,
+            0x4059,
+            [0xbc, 0x79, 0x5b, 0x5c, 0x98, 0x04, 0x0f, 0xaf],
+        );
+        let mut tex = null;
+        assert_eq!(
+            create_committed(null, &heap, 0, &desc, 0, null.cast(), &resource, &mut tex),
+            S_OK
+        );
+        let (layout, at, size) = crate::resource::title_texture(tex).expect("synthetic title target");
+        let release = |o: This| slot::<extern "system" fn(This) -> u32>(o, 0x10)(o);
+        let mut allocator = null;
+        assert_eq!(create_allocator(null, 0, &ALLOCATOR_IIDS[0], &mut allocator), S_OK);
+        let mut list = null;
+        assert_eq!(create_list(null, 0, 0, allocator, null, &LIST_IIDS[1], &mut list), S_OK);
+        let host = host_list(list).expect("a host list");
+        let mut descriptor = [0u64; 14];
+        let handle = descriptor.as_mut_ptr() as u64;
+        crate::descriptor::create_rtv(null, tex, null.cast(), handle);
+        clear_rtv(list, handle, &[128.0 / 255.0; 4], 0, null.cast());
+        host.close();
+        assert_eq!(host.texture_back_count(), 1, "the cleared target was read back");
+        device.execute(&[host]);
+
+        let mut texels = vec![0u8; 256 * 256];
+        // SAFETY: the texture is alive and its read-back has landed.
+        let tiled = unsafe { std::slice::from_raw_parts(at as *const u8, size) };
+        layout.detile(tiled, 0, 0, &mut texels, 256, 256 * 256).expect("linear texels");
+        assert!(texels.iter().all(|&t| t == 128), "the clear reached title memory");
+        assert_eq!(release(list), 0);
+        assert_eq!(release(allocator), 0);
+        assert_eq!(release(tex), 0);
+    }
+
     #[test]
     fn narrow_barrier_classification() {
         // Legacy buffer transitions: read-to-read skipped, write/COMMON kept.

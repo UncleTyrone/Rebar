@@ -1371,10 +1371,12 @@ fn record(
             crate::barstat::rb(list, &[transition(between, constants, dest)]);
         }
         for &(buffer, offset, at, len) in reads {
+            let _m = crate::marks::copy(list, "ours: card steps, reads");
             list.CopyBufferRegion(between, at, buffer, offset, len);
         }
         crate::barstat::rb(list, &barriers);
         for &(buffer, offset, at, len) in writes {
+            let _m = crate::marks::copy(list, "ours: card steps, writes");
             list.CopyBufferRegion(buffer, offset, between, at, len);
         }
         if !done.is_empty() {
@@ -1395,6 +1397,14 @@ struct Own {
 // thread at a time (the submitting one until it is sent, then the one that
 // lands it, then nobody until it is taken out of `POOL`).
 unsafe impl Send for Own {}
+
+/// The most lists (each with its 4 MiB buffer between, [`BETWEEN`]) [`POOL`]
+/// were ever in the air at once). A list past it goes when it lands, and the
+/// next to want one is made anew.
+fn pool_kept() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("VICTORY_CARD_STEPS_KEPT").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(usize::MAX))
+}
 
 /// Those that have landed: closed, their steps dropped.
 static POOL: Mutex<Vec<Own>> = Mutex::new(Vec::new());
@@ -1883,7 +1893,13 @@ impl Taken {
         // The host copies its steps held go; its commands stay until the
         // next use resets it.
         self.own.list.deferred().clear();
-        POOL.lock().unwrap_or_else(|e| e.into_inner()).push(self.own);
+        let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.len() < pool_kept() {
+            pool.push(self.own);
+        } else {
+            drop(pool);
+            drop(self.own);
+        }
     }
 }
 

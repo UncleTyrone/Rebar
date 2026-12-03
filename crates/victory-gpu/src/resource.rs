@@ -308,6 +308,14 @@ pub(crate) fn readback_test_descriptions() -> (HeapProperties, ResourceDesc) {
     )
 }
 
+/// As [`readback_test_descriptions`], a 256x256 R8_UNORM render target: the
+/// kind the title's water reads on the CPU (#4533).
+#[cfg(test)]
+pub(crate) fn target_readback_test_descriptions() -> (HeapProperties, ResourceDesc) {
+    let (heap, desc) = readback_test_descriptions();
+    (heap, ResourceDesc { format: 61, flags: 1, ..desc })
+}
+
 const _: () = assert!(size_of::<HeapProperties>() == 20);
 const _: () = assert!(size_of::<HeapDesc>() == 48);
 // normal_placed (descriptor.rs) clears the padding words on either side of these spans.
@@ -969,10 +977,76 @@ pub(crate) fn casting_support() -> (bool, bool) {
 /// The change's author ran `examples/cast_probe.rs` under the D3D12 debug
 /// layer and found the texture, both views and legacy barriers on it valid
 /// (RTX 5080, driver 621.40).
+///
+/// Windows 11 23H2 (builds 22631 and 22635; RTX 4070 on 621.40, RTX 5070 on
+/// 610.47, CodeFloe #226) reports relaxed casting and then removes the device
+/// (0x887A0001, invalid call) at the first such texture, 0.2-0.6 ms after it is
+/// made; builds 26200 and 26320 run it. So below [`SHARE_FROM_BUILD`] it stays
+/// off on Microsoft's Direct3D 12 (Wine's is vkd3d-proton: not held back);
+/// `VICTORY_ALIAS_SHARE=force` turns it on there too.
 #[cfg(windows)]
 pub(crate) fn alias_share() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_ALIAS_SHARE").is_some_and(|v| v == "1")) && casting_support().1
+    *ON.get_or_init(|| {
+        let asked = std::env::var("VICTORY_ALIAS_SHARE").unwrap_or_default();
+        let on = match asked.as_str() {
+            "force" => true,
+            "1" => {
+                let build = windows_build();
+                let held = !on_wine() && build.is_some_and(|b| b < SHARE_FROM_BUILD);
+                if held {
+                    tracing::info!(
+                        build = build.unwrap_or(0),
+                        "VICTORY_ALIAS_SHARE stays off on this Windows build (#226: its Direct3D 12 removes the device at the first shared texture); VICTORY_ALIAS_SHARE=force turns it on"
+                    );
+                }
+                !held
+            }
+            _ => false,
+        };
+        on && casting_support().1
+    })
+}
+
+/// The first Windows build [`alias_share`] runs on (24H2).
+#[cfg(windows)]
+const SHARE_FROM_BUILD: u32 = 26100;
+
+/// Windows' build number from `RtlGetVersion` (no compatibility shim changes it);
+/// `VICTORY_WINDOWS_BUILD` stands in for it, as in the program's own check.
+#[cfg(windows)]
+fn windows_build() -> Option<u32> {
+    if let Some(build) = std::env::var("VICTORY_WINDOWS_BUILD").ok().and_then(|v| v.trim().parse().ok()) {
+        return Some(build);
+    }
+    #[repr(C)]
+    struct OsVersionInfo {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        service_pack: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(info: *mut OsVersionInfo) -> i32;
+    }
+    let mut info = OsVersionInfo { size: size_of::<OsVersionInfo>() as u32, major: 0, minor: 0, build: 0, platform: 0, service_pack: [0; 128] };
+    // SAFETY: `info` is an OSVERSIONINFOW with its size set, as RtlGetVersion takes.
+    (unsafe { RtlGetVersion(&mut info) } == 0).then_some(info.build)
+}
+
+/// Whether this runs under Wine (Proton included): its ntdll exports `wine_get_version`.
+#[cfg(windows)]
+fn on_wine() -> bool {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    // SAFETY: ntdll is always loaded; the names are NUL-terminated literals.
+    unsafe {
+        GetModuleHandleW(windows::core::w!("ntdll.dll"))
+            .ok()
+            .is_some_and(|ntdll| GetProcAddress(ntdll, windows::core::s!("wine_get_version")).is_some())
+    }
 }
 
 /// The formats of 32 bits a texel that a host texture shaders write in one
@@ -3230,49 +3304,36 @@ pub(crate) static ROOM_ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::
 #[cfg(windows)]
 pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
+    let mut weighed = None;
+    let answer = room_weighing(memory, &mut weighed);
+    if crate::bench::on() {
+        ROOM_WEIGHED.store(weighed.map_or(0, |w: u64| w.saturating_add(1)), Relaxed);
+        ROOM_ASKED.store(((crate::host::now_ms() + 1) << 1) | u64::from(answer), Relaxed);
+    }
+    answer
+}
+
+/// [`room`]'s answer; `weighed_out` is what it weighed against its line,
+/// when it weighed.
+#[cfg(windows)]
+fn room_weighing(memory: Option<[u64; 4]>, weighed_out: &mut Option<u64>) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
     const WITHOUT_BUDGET: u64 = 4 << 30;
     let limit = texture_budget_limit();
-    // (With the tiles of the copies made level by level, whose own bytes
-    // count as none: `crate::tiles`.)
     let filled = KINDS[1].load(Relaxed) + crate::tiles::given_total();
     if let Some(limit) = limit {
-        let answer = filled < limit;
-        if crate::bench::on() {
-            ROOM_WEIGHED.store(0, Relaxed);
-            ROOM_ASKED.store(((crate::host::now_ms() + 1) << 1) | u64::from(answer), Relaxed);
-        }
-        return answer;
+        return filled < limit;
     }
     let floor = texture_floor_bytes(memory.map(|[budget, ..]| budget));
     if filled < floor {
-        if crate::bench::on() {
-            ROOM_WEIGHED.store(0, Relaxed);
-            ROOM_ASKED.store(((crate::host::now_ms() + 1) << 1) | 1, Relaxed);
-        }
         return true;
     }
     match memory {
-        // What is kept for card copies of title buffers not made yet
-        // (`crate::shadow::card_room_kept`) and for the render targets a
-        // world makes in its first frame ([`targets_room_kept`]) counts as
-        // used.
         Some([budget, used, ..]) => {
-            // Keep a bounded part of the line for slots that have never had a
-            // host texture: those draw black while the normal queue fills the
-            // line. The 72% setting is unchanged; this only reserves headroom
-            // inside it.
-            let line = texture_line(budget).saturating_sub(face_headroom_bytes());
+            let line = line_less_headroom(budget);
             let weighed = queue_use(memory, used);
+            *weighed_out = Some(weighed);
             let credited = weighed < line;
-            // The card's memory in use as the system counts it, with what
-            // lies free in texture blocks (`VICTORY_ROOM_REAL`, on by default;
-            // `=0` as before). Ported from readmet3xt-lab/foxhound commit
-            // 4349ab56 (GPL-3.0-or-later). The room above takes that free space
-            // for room, which it is only for a texture that fits a hole: when
-            // fragmented holes let `used - free_in_blocks` stay below `line`
-            // even though process usage is within 256 MiB of `budget` (or over
-            // it), new heap allocations push card memory into system RAM and
-            // risk TDRs.
             if real_budget_blocks(credited, budget, used) {
                 let n = ROOM_REAL[0].fetch_add(1, Relaxed) + 1;
                 let on = crate::toggled!("VICTORY_ROOM_REAL");
@@ -3286,27 +3347,11 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
                         "room for textures by what lies free in texture blocks alone: the card's memory in use is at its budget (VICTORY_ROOM_REAL, on unless =0, says no room then)"
                     );
                 }
-                let answer = room_allowed(credited, budget, used, on);
-                if crate::bench::on() {
-                    ROOM_WEIGHED.store(weighed.saturating_add(1), Relaxed);
-                    ROOM_ASKED.store(((crate::host::now_ms() + 1) << 1) | u64::from(answer), Relaxed);
-                }
-                return answer;
-            }
-            if crate::bench::on() {
-                ROOM_WEIGHED.store(weighed.saturating_add(1), Relaxed);
-                ROOM_ASKED.store(((crate::host::now_ms() + 1) << 1) | u64::from(credited), Relaxed);
+                return room_allowed(credited, budget, used, on);
             }
             credited
         }
-        None => {
-            let answer = filled < WITHOUT_BUDGET;
-            if crate::bench::on() {
-                ROOM_WEIGHED.store(0, Relaxed);
-                ROOM_ASKED.store(((crate::host::now_ms() + 1) << 1) | u64::from(answer), Relaxed);
-            }
-            answer
-        }
+        None => filled < WITHOUT_BUDGET,
     }
 }
 
@@ -6011,12 +6056,133 @@ pub(crate) fn targets_census(chunk: Option<usize>) -> [u64; 16] {
     c
 }
 
-/// Whether the target `at`, whose title memory is at `address`, is no longer
-/// the newest target there: the title made another at the same memory after
-/// it ([`TARGETS_AT`], `newest`, holds the newest at each address). Its host
-/// copy then holds what the title no longer draws to there.
+/// What one class of the title's targets holds on the host, for
+/// [`card_ledger_targets`]: [count, bytes] of all, superseded, first page
+/// unmapped, unused 600+ frames, named by a list or a slot now, of placed
+/// ones (title memory), and the title memory those placed ones lie in.
+#[cfg(any(windows, test))]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+struct TargetTally {
+    all: [u64; 2],
+    superseded: [u64; 2],
+    unmapped: [u64; 2],
+    unused: [u64; 2],
+    named: [u64; 2],
+    placed: [u64; 2],
+}
+
+#[cfg(any(windows, test))]
+fn tally_line(frame: u64, tallies: &[(&str, TargetTally)], placed_title: u64, placed_union: u64, shared_addresses: [u64; 2]) -> Vec<String> {
+    let mb = |b: u64| (b + (1 << 19)) >> 20;
+    let mut first = format!(
+        "card ledger targets, frame {frame}, title textures the host renders to or writes with a host copy, MB (count): \
+         all / superseded / first page unmapped / unused 600+ frames / held by a list or slot:"
+    );
+    for (name, t) in tallies {
+        first.push_str(&format!(
+            " {name} {} ({}) / {} ({}) / {} ({}) / {} ({}) / {} ({});",
+            mb(t.all[1]),
+            t.all[0],
+            mb(t.superseded[1]),
+            t.superseded[0],
+            mb(t.unmapped[1]),
+            t.unmapped[0],
+            mb(t.unused[1]),
+            t.unused[0],
+            mb(t.named[1]),
+            t.named[0]
+        ));
+    }
+    first.pop();
+    first.truncate(399);
+    let placed: [u64; 2] = tallies.iter().fold([0, 0], |a, (_, t)| [a[0] + t.placed[0], a[1] + t.placed[1]]);
+    let second = format!(
+        "card ledger targets in title memory: {} host copies, {} MB on the card; their title footprints {} MB lie in {} MB \
+         of title memory (what the console holds for them); {} addresses with more than one live target, {} MB of copies \
+         past the largest there",
+        placed[0],
+        mb(placed[1]),
+        mb(placed_title),
+        mb(placed_union),
+        shared_addresses[0],
+        mb(shared_addresses[1])
+    );
+    vec![first, second]
+}
+
+/// For the card ledger (`VICTORY_CARD_LEDGER=1`), every 600 frames: the
+/// host copies of the title's render targets, depth textures and textures
+/// shaders write (twins counted with their depth texture), by what may let
+/// them go: superseded at their address, title memory unmapped, unused for
+/// 600 frames, held by a list or a slot; and for those in title memory, the
+/// title memory they lie in, which is what the console holds for them.
 #[cfg(windows)]
-#[allow(dead_code)]
+pub(crate) fn card_ledger_targets(frame: u64) -> Vec<String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    const TARGET: u32 = 1;
+    const DEPTH: u32 = 2;
+    let newest = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut tallies = [("render-target", TargetTally::default()), ("depth", TargetTally::default()), ("uav", TargetTally::default())];
+    let mut ranges = Vec::new();
+    let mut at_address: std::collections::HashMap<u64, Vec<u64>> = std::collections::HashMap::new();
+    {
+        let all = textures();
+        for &at in all.iter() {
+            // SAFETY: the table's lock is held; a texture leaves it before it is freed.
+            let r = unsafe { &*(at as *const Resource) };
+            if fills(&r.desc) {
+                continue;
+            }
+            let Ok(made) = r.host.made.try_lock() else { continue };
+            let Some((host, twin)) = made.as_ref() else { continue };
+            let bytes = host.bytes
+                + twin.as_ref().map_or(0, |t| t.colour.bytes + t.plane.as_ref().map_or(0, |p| p.bytes));
+            let class = if r.desc.flags & DEPTH != 0 {
+                1
+            } else if r.desc.flags & TARGET != 0 {
+                0
+            } else {
+                2
+            };
+            let t = &mut tallies[class].1;
+            let add = |field: &mut [u64; 2]| {
+                field[0] += 1;
+                field[1] += bytes;
+            };
+            add(&mut t.all);
+            let data = r.data() as u64;
+            if superseded(&newest, at, data) {
+                add(&mut t.superseded);
+            }
+            let placed = matches!(r.backing, Backing::Address(_));
+            if placed && !crate::texture::committed(r.data().cast_const(), 1) {
+                add(&mut t.unmapped);
+            }
+            let used = r.host.used.load(Relaxed);
+            if frame.saturating_sub(used >> 32) >= 600 {
+                add(&mut t.unused);
+            }
+            if std::sync::Arc::strong_count(host) > 1 || crate::host::references(&host.texture) > 1 {
+                add(&mut t.named);
+            }
+            if placed {
+                add(&mut t.placed);
+                let len = footprint(&r.desc).map_or(0, |f| f.size);
+                ranges.push((data, len));
+                at_address.entry(data).or_default().push(bytes);
+            }
+        }
+    }
+    let shared = at_address.values().filter(|v| v.len() > 1).fold([0u64, 0u64], |a, v| {
+        let mut v = v.clone();
+        v.sort_unstable_by(|a, b| b.cmp(a));
+        [a[0] + 1, a[1] + v[1..].iter().sum::<u64>()]
+    });
+    let title: u64 = ranges.iter().map(|r| r.1).sum();
+    tally_line(frame, &tallies, title, union_bytes(ranges), shared)
+}
+
+#[cfg(any(windows, test))]
 fn union_bytes(mut ranges: Vec<(u64, u64)>) -> u64 {
     ranges.sort_unstable();
     let (mut sum, mut end) = (0u64, 0u64);
@@ -7700,12 +7866,38 @@ mod tests {
     use crate::object::slot;
 
     #[test]
+    fn target_readback_descriptions_are_an_rt_target() {
+        let (_, d) = target_readback_test_descriptions();
+        assert_eq!(d.format, 61);
+        assert_eq!(d.flags, 1);
+    }
+
+    #[test]
     fn union_bytes_merges_overlapping_title_ranges() {
         const MIB: u64 = 1 << 20;
         assert_eq!(union_bytes(Vec::new()), 0);
         assert_eq!(union_bytes(vec![(10 * MIB, 8 * MIB)]), 18 * MIB);
         assert_eq!(union_bytes(vec![(10 * MIB, 10 * MIB), (0, 15 * MIB)]), 20 * MIB);
         assert_eq!(union_bytes(vec![(0, MIB), (MIB, MIB)]), 2 * MIB);
+    }
+
+    #[test]
+    fn card_ledger_target_lines_stay_under_400_characters() {
+        const MIB: u64 = 1 << 20;
+        let wide = TargetTally {
+            all: [99_999, 99_999 * 1024 * MIB],
+            superseded: [99_999, 99_999 * 1024 * MIB],
+            unmapped: [99_999, 99_999 * 1024 * MIB],
+            unused: [99_999, 99_999 * 1024 * MIB],
+            named: [99_999, 99_999 * 1024 * MIB],
+            placed: [99_999, 99_999 * 1024 * MIB],
+        };
+        let tallies = [("render-target", wide), ("depth", wide), ("uav", wide)];
+        let out = tally_line(u64::from(u32::MAX), &tallies, u64::MAX / 4, u64::MAX / 4, [99_999, u64::MAX / 4]);
+        assert_eq!(out.len(), 2);
+        for line in &out {
+            assert!(line.len() < 400, "{} characters: {line}", line.len());
+        }
     }
 
     #[test]
