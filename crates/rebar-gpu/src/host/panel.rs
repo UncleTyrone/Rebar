@@ -18,6 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Once, OnceLock};
 use std::time::{Duration, Instant};
 
+use rebar_core::i18n::{format as tr_format, text as tr};
+
 use crate::cardledger::Kind as CardKind;
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -603,7 +605,7 @@ fn detail(piece: &Piece, unit: Unit) -> StatRow {
 
 fn metric(label: &str, value: String, color: Rgb) -> StatRow {
     StatRow::Metric {
-        label: label.to_owned(),
+        label: tr(label).to_owned(),
         value,
         color,
         bold: false,
@@ -616,21 +618,41 @@ fn metric(label: &str, value: String, color: Rgb) -> StatRow {
 fn generated(fps: f64, reading: crate::streamline::FramegenReading) -> StatRow {
     use crate::streamline::FramegenReading;
     let (label, value, color) = match reading {
-        FramegenReading::Off => ("FRAME GEN".to_owned(), "OFF".to_owned(), theme::MUTED),
+        FramegenReading::Off => (
+            tr("panel.metric.frame_generation").to_owned(),
+            tr("panel.frame_generation.off").to_owned(),
+            theme::MUTED,
+        ),
         FramegenReading::Dlss(None) => (
-            "FRAME GEN".to_owned(),
-            "WAITING FOR PRESENT".to_owned(),
+            tr("panel.metric.frame_generation").to_owned(),
+            tr("panel.frame_generation.waiting_for_present").to_owned(),
             theme::AMBER,
         ),
         FramegenReading::Dlss(Some(per)) => (
-            format!("FRAME GEN {per}X"),
-            format!("SHOWN {:.1} FPS", fps * f64::from(per)),
+            tr_format("panel.frame_generation.multiplier", &[&per]),
+            tr_format(
+                "panel.frame_generation.shown_fps",
+                &[&format_args!("{:.1}", fps * f64::from(per))],
+            ),
             theme::MINT,
         ),
-        FramegenReading::Fsr => (
-            "FSR 3 FRAME GEN".to_owned(),
-            "TARGET 2X".to_owned(),
-            theme::MINT,
+        FramegenReading::Fsr(version) => {
+            let label = match version {
+                Some(version) => {
+                    tr_format("panel.metric.fsr_frame_generation_version", &[&version])
+                }
+                None => tr("panel.metric.fsr_frame_generation").to_owned(),
+            };
+            (
+                label,
+                tr("panel.frame_generation.fsr_target").to_owned(),
+                theme::MINT,
+            )
+        }
+        FramegenReading::FsrOffHdr => (
+            tr("panel.metric.fsr_frame_generation").to_owned(),
+            tr("panel.frame_generation.off_hdr").to_owned(),
+            theme::AMBER,
         ),
     };
     StatRow::Metric {
@@ -654,6 +676,32 @@ fn upscaler(dlss: Option<(&str, Option<char>)>) -> StatRow {
         Some((mode, None)) => metric("DLSS", mode.to_uppercase(), theme::CYAN),
         None => metric("DLSS", "OFF  THE TITLE UPSCALES".to_owned(), theme::MUTED),
     }
+}
+
+/// The upscaling row once AMD's PC FidelityFX upscaler was made: the version
+/// of the provider AMD's DLL chose (FSR 4.x, else FSR 3.1.x), and the scale
+/// while it upscales, else idle (such as on a loading screen).
+fn fsr_upscaler(version: &str, mode: Option<crate::streamline::Mode>, upscaling: bool) -> StatRow {
+    use crate::streamline::Mode;
+    if !upscaling {
+        return metric(
+            "panel.metric.fsr",
+            format!("{version}  {}", tr("panel.fsr.idle")),
+            theme::MUTED,
+        );
+    }
+    let scale = mode.map(|mode| match mode {
+        Mode::Dlaa => tr("panel.fsr.mode.native"),
+        Mode::Quality => tr("panel.dlss.mode.quality"),
+        Mode::Balanced => tr("panel.dlss.mode.balanced"),
+        Mode::Performance => tr("panel.dlss.mode.performance"),
+        Mode::UltraPerformance => tr("panel.dlss.mode.ultra_performance"),
+    });
+    let value = match scale {
+        Some(scale) => format!("{version}  {scale}"),
+        None => version.to_owned(),
+    };
+    metric("panel.metric.fsr", value, theme::MINT)
 }
 
 /// What a text is made from, beside [`Counters`] per frame (`c`): `ms` a frame's time,
@@ -931,7 +979,10 @@ fn numbers(
         hdr: crate::host::hdr_display_info()
             .filter(|_| super::hdr_active())
             .map(|[_, max, _]| max.round() as u32),
-        upscaler: upscaler(dlss.map(|(mode, _, _, preset)| (mode, preset))),
+        upscaler: match (dlss, crate::streamline::host_upscaler()) {
+            (None, Some((version, mode, upscaling))) => fsr_upscaler(&version, mode, upscaling),
+            _ => upscaler(dlss.map(|(mode, _, _, preset)| (mode, preset))),
+        },
         framegen: generated(1e3 / ms.max(0.001), crate::streamline::framegen_reading()),
         rays,
         specs: if parts.specs {
@@ -2360,11 +2411,17 @@ mod tests {
         assert_eq!(told(27.5, Dlss(Some(0))), "FRAME GEN 0X: SHOWN 0.0 FPS");
         assert_eq!(told(27.5, Dlss(Some(1))), "FRAME GEN 1X: SHOWN 27.5 FPS");
         assert_eq!(told(27.5, Dlss(Some(2))), "FRAME GEN 2X: SHOWN 55.0 FPS");
-        assert_eq!(told(27.5, Fsr), "FSR 3 FRAME GEN: TARGET 2X");
+        assert_eq!(
+            told(27.5, Fsr(Some("4.0.2".to_owned()))),
+            "FSR 4.0.2 FRAME GEN: TARGET 2X"
+        );
+        assert_eq!(told(27.5, Fsr(None)), "FSR FRAME GEN: TARGET 2X");
+        assert_eq!(told(27.5, FsrOffHdr), "FSR FRAME GEN: OFF (HDR)");
         rows_fit(&[
             generated(999.9, Dlss(Some(6))),
             generated(27.5, Dlss(None)),
-            generated(27.5, Fsr),
+            generated(27.5, Fsr(Some("3.1.6".to_owned()))),
+            generated(27.5, FsrOffHdr),
         ]);
     }
 
@@ -2387,6 +2444,24 @@ mod tests {
             upscaler(Some(("ultra performance", Some('M')))),
             upscaler(None),
         ]);
+        use crate::streamline::Mode;
+        assert_eq!(
+            label_and_value(&fsr_upscaler("4.1.2", Some(Mode::Quality), true)),
+            ("FSR", "4.1.2  QUALITY")
+        );
+        assert_eq!(
+            label_and_value(&fsr_upscaler("4.1.2", Some(Mode::Dlaa), true)),
+            ("FSR", "4.1.2  NATIVE")
+        );
+        assert_eq!(
+            label_and_value(&fsr_upscaler("3.1.6", None, true)),
+            ("FSR", "3.1.6")
+        );
+        assert_eq!(
+            label_and_value(&fsr_upscaler("4.1.2", Some(Mode::Quality), false)),
+            ("FSR", "4.1.2  IDLE")
+        );
+        rows_fit(&[fsr_upscaler("4.1.2", Some(Mode::UltraPerformance), true)]);
     }
 
     /// Each row's name and number lie beside each other inside the box, with a space

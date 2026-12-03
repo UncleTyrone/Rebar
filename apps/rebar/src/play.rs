@@ -393,11 +393,13 @@ fn offer_auto_detect(home: &Path) {
     // A start nobody watches (a launcher or script with a console of its own) must not wait
     // here for ever: the answer is read on a thread of its own and given up on after a while.
     let (tx, rx) = std::sync::mpsc::channel();
-    let _ = std::thread::Builder::new().name("auto-offer".into()).spawn(move || {
-        let mut answer = String::new();
-        let _ = std::io::stdin().read_line(&mut answer);
-        let _ = tx.send(answer);
-    });
+    let _ = std::thread::Builder::new()
+        .name("auto-offer".into())
+        .spawn(move || {
+            let mut answer = String::new();
+            let _ = std::io::stdin().read_line(&mut answer);
+            let _ = tx.send(answer);
+        });
     let Ok(answer) = rx.recv_timeout(OFFER_WAIT) else {
         println!();
         println!(
@@ -1769,7 +1771,7 @@ fn offer_dlss(picked: bool) {
     }
 }
 
-/// Runs the AMD fetcher: AMD's FSR 3 files from AMD's GitHub into `to`.
+/// Runs the AMD fetcher: AMD's FSR 3 frame generation and FSR 4 upscaler files from AMD's GitHub into `to`.
 fn fetch_fsr(to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
     let script = to.join("get-amd-fsr.ps1");

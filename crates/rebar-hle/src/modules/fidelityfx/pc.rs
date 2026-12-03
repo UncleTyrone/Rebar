@@ -104,7 +104,10 @@ pub(super) fn init(dir: &Path) -> Result<(), String> {
     // Missing, the signature check reads it as "not validly signed" (0x80092003), which sent
     // players after a damaged download; builds before 2026-12-03 never fetched this file.
     if !path.is_file() {
-        return Err(format!("{} is missing: run `rebar get-fsr` to fetch AMD's files", path.display()));
+        return Err(format!(
+            "{} is missing: run `rebar get-fsr` to fetch AMD's files",
+            path.display()
+        ));
     }
     streamline::verify_signature(&path)?;
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -267,7 +270,7 @@ pub(super) fn create(
             }),
         );
     // Which upscaler AMD's DLL chose for this card (FSR 4 on RDNA 4, FSR 3.1
-    // elsewhere): the log is the only place that says (port of RB-404/Rebar-NVIDIA-AMD 0061fa29).
+    // elsewhere): logged, and shown in the F3 panel (port of RB-404/VIctory-NVIDIA-AMD 0061fa29).
     let provider = provider_version(api, context);
     tracing::info!(
         render = ?asked.max_render,
@@ -275,6 +278,7 @@ pub(super) fn create(
         provider = provider.as_deref().unwrap_or("?"),
         "PC FidelityFX upscaler created"
     );
+    streamline::host_upscaler_made(provider);
     OK
 }
 
