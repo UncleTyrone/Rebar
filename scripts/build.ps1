@@ -1,20 +1,17 @@
-﻿# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 <#
 .SYNOPSIS
-Build SandBar (rebar.exe + launcher) into builds\<name>\.
+Build Rebar (rebar.exe) into builds\<name>\.
 
 .DESCRIPTION
-Compiles a release (or diag) rebar.exe, rebuilds SandBar-Launcher.exe, then
-copies a complete runnable package into builds\<sandbar-<version>-<profile>\>
-(version from the workspace `Cargo.toml`, e.g. 0.3.2), overwriting that folder:
+Compiles a release (or diag) rebar.exe and packages it into
+builds\<rebar-<version>-<profile>\> (version from the workspace Cargo.toml).
+The WPF/PowerShell launcher is **embedded in rebar.exe** at compile time;
+double-click opens it (no separate launcher\ folder required).
 
-  builds\sandbar-0.3.2-release\
+  builds\rebar-0.3.2-release\
     rebar.exe
     README.txt
-    launcher\          # WPF launcher (double-click rebar.exe opens this)
-      SandBar.ps1
-      SandBar-Launcher.exe
-      lib\, ui\, data\, …
 
 .PARAMETER Profile
 Cargo profile: release (default) or diag.
@@ -25,8 +22,9 @@ Root for packaged builds. Default: <repo>\builds
 .PARAMETER Clean
 Delete OutDir entirely before packaging this build.
 
-.PARAMETER SkipLauncher
-Do not rebuild or copy the WPF launcher (rebar.exe only).
+.PARAMETER IncludeLauncher
+Also rebuild and copy the standalone launcher\ tree (debug / optional).
+Default packages only rebar.exe.
 
 .PARAMETER Jobs
 CARGO_BUILD_JOBS. 0 = logical CPU count. Default 0.
@@ -37,7 +35,7 @@ param(
     [string]$Profile = "release",
     [string]$OutDir = "",
     [switch]$Clean,
-    [switch]$SkipLauncher,
+    [switch]$IncludeLauncher,
     [int]$Jobs = 0
 )
 
@@ -76,7 +74,7 @@ function Get-RebarVersion([string]$Dir) {
 function Get-PackageName([string]$ProfileName) {
     $ver = Get-RebarVersion $Repo
     if ($ver -eq "") { throw "No workspace.package.version in $Repo\Cargo.toml" }
-    "sandbar-$ver-$ProfileName"
+    "rebar-$ver-$ProfileName"
 }
 
 function Get-FileSha256([string]$Path) {
@@ -88,14 +86,14 @@ function Copy-LauncherTree([string]$Src, [string]$Dst) {
     # Locked exes (launcher still open) are skipped with a warning — other files still refresh.
     New-Item -ItemType Directory -Force -Path $Dst | Out-Null
     foreach ($name in @(
-        "SandBar.ps1",
-        "Install-SandBar.ps1",
-        "Set-SandBarContainment.ps1",
+        "Rebar.ps1",
+        "Install-Rebar.ps1",
+        "Set-RebarContainment.ps1",
         "Build-Exe.ps1",
         "LICENSE",
         "credits.md",
-        "SandBar-Launcher.exe",
-        "Install-SandBar.exe"
+        "Rebar-Launcher.exe",
+        "Install-Rebar.exe"
     )) {
         $from = Join-Path $Src $name
         if (Test-Path -LiteralPath $from) {
@@ -114,9 +112,9 @@ function Copy-LauncherTree([string]$Src, [string]$Dst) {
     }
     # Short player-facing note (full README stays in the source tree).
     $launcherReadme = @"
-SandBar Launcher
+Rebar Launcher
 ================
-Double-click SandBar-Launcher.exe, or let rebar.exe beside this folder open it.
+Double-click Rebar-Launcher.exe, or let rebar.exe beside this folder open it.
 
 Set Game folder (Settings) to your dump with game_scarlett_master.exe.
 On Play: pick this build's rebar.exe if needed, Block (admin) once, then LAUNCH.
@@ -124,7 +122,7 @@ On Play: pick this build's rebar.exe if needed, Block (admin) once, then LAUNCH.
     Set-Content -LiteralPath (Join-Path $Dst "README.txt") -Value $launcherReadme -Encoding UTF8
 }
 
-Write-Host "SandBar build → $OutDir  (profile=$Profile)"
+Write-Host "Rebar build → $OutDir  (profile=$Profile)"
 
 if ($Jobs -eq 0) {
     $Jobs = [int]$env:NUMBER_OF_PROCESSORS
@@ -149,7 +147,7 @@ try {
         throw "Missing $exeSrc after cargo build."
     }
 
-    if (-not $SkipLauncher) {
+    if ($IncludeLauncher) {
         $buildExe = Join-Path $Repo "launcher\Build-Exe.ps1"
         if (-not (Test-Path -LiteralPath $buildExe)) {
             throw "Missing launcher\Build-Exe.ps1"
@@ -170,10 +168,10 @@ try {
     $pkg = Join-Path $OutDir $name
     Write-Host ">> packaging $pkg (overwrite in place)"
     New-Item -ItemType Directory -Force -Path $pkg | Out-Null
-    # Copy over existing files so a running launcher.exe does not block the whole package.
+    # Copy over existing files so a running rebar.exe does not block the whole package.
     Copy-Item -LiteralPath $exeSrc -Destination (Join-Path $pkg "rebar.exe") -Force
 
-    if (-not $SkipLauncher) {
+    if ($IncludeLauncher) {
         $launcherDst = Join-Path $pkg "launcher"
         New-Item -ItemType Directory -Force -Path $launcherDst | Out-Null
         Copy-LauncherTree (Join-Path $Repo "launcher") $launcherDst
@@ -190,15 +188,15 @@ try {
     }
 
     $note = @"
-SandBar package: $name
+Rebar package: $name
 Version: $(Get-RebarVersion $Repo)
 Built: $(Get-Date -Format "yyyy-MM-dd HH:mm:ss")
 Profile: $Profile
 Git: $(Get-GitShortHash $Repo)
 SHA-256 rebar.exe: $sha
 
-Double-click rebar.exe to open the SandBar launcher.
-Or open launcher\SandBar-Launcher.exe, set Game folder, Block (admin), LAUNCH.
+Double-click rebar.exe to open the built-in Rebar launcher
+(game_scarlett_master.exe beside rebar.exe is detected automatically).
 
 CLI: rebar.exe play `"D:\path\to\game_scarlett_master.exe`"
 "@
@@ -206,7 +204,7 @@ CLI: rebar.exe play `"D:\path\to\game_scarlett_master.exe`"
 
     Write-Host ""
     Write-Host "Done: $pkg"
-    Write-Host "  rebar.exe + launcher ready to copy or run."
+    Write-Host "  rebar.exe ready (launcher embedded)."
 } finally {
     Pop-Location
 }

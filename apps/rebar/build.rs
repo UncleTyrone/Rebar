@@ -1,50 +1,68 @@
-//! rebar.exe exports `D3D12SDKVersion` and `D3D12SDKPath` (main.rs): Windows'
-//! Direct3D 12 reads them from the process's executable to load Microsoft's
-//! newer runtime from `D3D12\` beside it. An executable exports nothing by
-//! itself, so the linker is told to.
-//!
-//! Direct3D 12 reads `D3D12SDKVersion` when `d3d12.dll` is loaded. Imported the
-//! usual way, it is loaded before `main` runs, so the version `main` sets from
-//! the `D3D12` folder (or Windows' own, without one) came too late and every
-//! start asked for 614. Loaded on its first use instead, it reads that version.
-//!
-//! `/EXPORT:` and `/DELAYLOAD:` are MSVC's. A GNU linker takes the same two
-//! names from a module definition file, and exporting them there also keeps
-//! them from `--gc-sections`; without it the executable's export directory is
-//! empty, Windows never sees a version, and every start asks its own Direct3D
-//! 12 for shader model 6.6 — which Windows 10's stops at 6.5, so the game is
-//! refused before a frame is drawn. `d3d12.dll` is imported the usual way
-//! there: loaded before `main`, it reads the 614 the static starts with, which
-//! is the version the `D3D12` folder holds.
-//!
-//! `/HIGHENTROPYVA:NO`: the address space is randomised from a low start, not
-//! from one above 2^40. Mappings the driver places itself (the card's memory
-//! mapped for the CPU, `rebar_gpu::cardpool`) then land where the title's
-//! addresses lie, below the by-address directory's 2^37: with high entropy
-//! they were always above 2^40 (RTX 3080, 2026-12-01), out of the title's
-//! window. Measured cost: our own memory lands among the title's, and the
-//! Series X profile's 6.5 GB heap found its window fragmented (largest free
-//! run 6 GB; the title's spare given back, `REBAR_TITLE_SPARE_MB`); the
-//! Series S profile was unaffected in six runs.
-fn main() {
-    match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
-        Ok("msvc") => {
-            println!("cargo:rustc-link-arg-bins=/HIGHENTROPYVA:NO");
-            println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
-            println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
-            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:d3d12.dll");
-            println!("cargo:rustc-link-arg-bins=delayimp.lib");
+//! Pack the WPF/PowerShell launcher (scripts + UI assets) into OUT_DIR so
+//! `launcher_ui` can embed them in rebar.exe. Skips tests, docs, and .exe wrappers.
+
+use std::path::{Path, PathBuf};
+use std::{env, fs, io};
+
+fn main() -> io::Result<()> {
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let launcher_src = manifest.join("../../launcher");
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("launcher_embed");
+    let _ = fs::remove_dir_all(&out);
+    fs::create_dir_all(&out)?;
+
+    println!("cargo:rerun-if-changed={}", launcher_src.display());
+
+    let copy_file = |from: &Path, to: &Path| -> io::Result<()> {
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)?;
         }
-        _ => {
-            let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
-            let def = std::path::Path::new(&out).join("rebar-exports.def");
-            std::fs::write(&def, "EXPORTS\nD3D12SDKVersion DATA\nD3D12SDKPath DATA\n")
-                .expect("the .def is written into OUT_DIR");
-            println!("cargo:rustc-link-arg-bins={}", def.display());
-            // GNU ld's `/HIGHENTROPYVA:NO`: without it the card's memory was
-            // mapped above 2^40 and card pools were refused, with their
-            // message box (x86_64-pc-windows-gnu, RTX 3080, 2026-12-02).
-            println!("cargo:rustc-link-arg-bins=-Wl,--disable-high-entropy-va");
+        fs::copy(from, to)?;
+        Ok(())
+    };
+
+    // Top-level script + license/credits.
+    for name in ["Rebar.ps1", "LICENSE", "credits.md"] {
+        let from = launcher_src.join(name);
+        if from.is_file() {
+            copy_file(&from, &out.join(name))?;
         }
     }
+
+    for dir in ["lib", "ui", "data"] {
+        let src = launcher_src.join(dir);
+        if !src.is_dir() {
+            continue;
+        }
+        for entry in walk(&src)? {
+            let rel = entry.strip_prefix(&launcher_src).unwrap();
+            copy_file(&entry, &out.join(rel))?;
+            println!("cargo:rerun-if-changed={}", entry.display());
+        }
+    }
+
+    // Stamp so extractors know the payload version.
+    fs::write(
+        out.join("EMBED_STAMP.txt"),
+        format!(
+            "{}\n",
+            env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0".into())
+        ),
+    )?;
+
+    Ok(())
+}
+
+fn walk(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path)?);
+        } else {
+            out.push(path);
+        }
+    }
+    Ok(out)
 }

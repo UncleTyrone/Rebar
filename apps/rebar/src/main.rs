@@ -11,11 +11,11 @@ mod launcher_ui;
 #[cfg(windows)]
 mod play;
 #[cfg(windows)]
-mod rig;
-#[cfg(windows)]
 mod preload_ui;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
+#[cfg(windows)]
+mod rig;
 mod run;
 mod shader;
 mod title_profile;
@@ -579,7 +579,7 @@ enum Command {
     GetMfg,
     /// Show the pads the game would read and, live, what each generic HID
     /// pad (a no-name USB pad and the like) sends: its button numbers, for
-    /// `REBAR_PAD_BUTTONS` in `sandbar-settings.txt`, its sticks and hat,
+    /// `REBAR_PAD_BUTTONS` in `rebar-settings.txt`, its sticks and hat,
     /// and the console pad's buttons they make.
     #[cfg(windows)]
     Pads {
@@ -606,11 +606,11 @@ enum Command {
     /// F1 preset and rows picked for it and why. Nothing is written without --write.
     #[cfg(windows)]
     Rig {
-        /// The Rebar folder whose sandbar-settings.txt to write (default: REBAR_HOME, else
+        /// The Rebar folder whose rebar-settings.txt to write (default: REBAR_HOME, else
         /// %LOCALAPPDATA%\rebar).
         #[arg(long)]
         home: Option<PathBuf>,
-        /// Write the picks into sandbar-settings.txt as your base settings, once: only rows you
+        /// Write the picks into rebar-settings.txt as your base settings, once: only rows you
         /// have not set, and nothing when auto-detect wrote there before.
         #[arg(long)]
         write: bool,
@@ -745,9 +745,10 @@ fn main() -> Result<()> {
             return Ok(());
         }
     }
-    // Started with nothing after its name (a double click): open the SandBar
-    // launcher (WPF under launcher/). That window starts
-    // `rebar play …` itself when the player hits Launch.
+    // Started with nothing after its name (a double click): open the Rebar
+    // launcher embedded in this exe (WPF/PowerShell assets unpacked under
+    // %LOCALAPPDATA%\rebar\launcher). That window starts `rebar play …`
+    // itself when the player hits Launch; build is always this executable.
     #[cfg(windows)]
     if std::env::args_os().len() == 1 {
         let _ = launcher_ui::run();
@@ -1005,7 +1006,7 @@ fn main() -> Result<()> {
             rebar_hle::runtime::set_title_args(title_args);
             // MFG Unlocker named by the script launcher (`play-nvidia.ps1 -ForceMfg` sets
             // REBAR_MFG_UNLOCKER_DLL), loaded as `play` loads it: before the device and Streamline.
-            // MFG Unlocker when the F1 menu (or sandbar-settings.txt) turned it on: `rebar play`
+            // MFG Unlocker when the F1 menu (or rebar-settings.txt) turned it on: `rebar play`
             // names the DLL itself in `REBAR_MFG_UNLOCKER_DLL`, while this path — what
             // scripts\play-nvidia.ps1 and the Steam program that runs it use — only ever set
             // `REBAR_MFG_UNLOCKER=1`, so the mod was on in the settings and never loaded in the
