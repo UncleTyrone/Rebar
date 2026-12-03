@@ -716,20 +716,12 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             if big_aside(p) {
                 dropped(p, frame);
             } else if p.graphics.is_none() && compute_waits() && compute_room(frame) {
-                // Made here, or waited for while a worker makes it: that
-                // worker runs at the title's priority meanwhile ([`boost`]).
-                // (The dispatch's thread waits on the build's lock, and a
-                // worker at the lowest priority behind a title that keeps
-                // every core busy kept it there for seconds.)
-                let began = Instant::now();
-                if p.waiters.fetch_add(1, Ordering::SeqCst) == 0 {
-                    boost(p, true);
+                // Timed wait for a worker (never unbounded `p.make()` on the
+                // recording thread — that path ran 3–6 s on cold PSOs).
+                wait_compute(p, frame);
+                if p.made.get().is_none() {
+                    dropped(p, frame);
                 }
-                p.make();
-                if p.waiters.fetch_sub(1, Ordering::SeqCst) == 1 && p.made.get().is_none() {
-                    boost(p, false);
-                }
-                compute_spent(frame, began.elapsed());
             } else {
                 let frame = crate::frame::current();
                 wait(p, frame);
@@ -890,8 +882,8 @@ fn compute_waits_most() -> Duration {
     })
 }
 
-/// The frame [`compute_spent`] counts for, and what its dispatches waited
-/// for their compute pipelines so far.
+/// The frame [`reserve_compute_wait`] counts for, and what its dispatches
+/// reserved (then refunded to actual waited) for compute pipelines so far.
 static COMPUTE_SPENT: Mutex<(u64, Duration)> = Mutex::new((u64::MAX, Duration::ZERO));
 
 /// A delayed request or completion must leave a newer frame's budget intact.
@@ -903,33 +895,83 @@ fn time_for_frame(spent: &mut (u64, Duration), frame: u64) -> Option<&mut Durati
 }
 
 /// Whether a dispatch of `frame` may still wait for its compute pipeline
-/// until it is made: after completed waits reach [`compute_waits_most`]
-/// (`VICTORY_PIPELINE_COMPUTE_WAIT_MS`, 3000), later dispatches use the ordinary
-/// budget. An inline call can still run over the remaining time. On a first
-/// run, with nothing in the pipeline library,
-/// one frame of the prologue met dozens of compute programs and made them
-/// one after the other for over 30 s; the title's own watchdog ends the game
-/// when its frames stop that long (the access violation at
-/// `+0x23cf683`, #1031, #1428).
+/// under the compute aggregate ([`compute_waits_most`]): after reserved waits
+/// reach that cap, later dispatches use the ordinary frame budget ([`wait`]).
+/// Each wait itself is capped ([`wait_compute`]); an earlier path called
+/// unbounded `p.make()` after this gate and could still freeze for seconds.
 fn compute_room(frame: u64) -> bool {
     let mut spent = COMPUTE_SPENT.lock().unwrap_or_else(|e| e.into_inner());
     time_for_frame(&mut spent, frame).is_some_and(|time| *time < compute_waits_most())
 }
 
-/// `took` was waited by a dispatch of `frame` for its compute pipeline.
-fn compute_spent(frame: u64, took: Duration) {
-    let mut spent = COMPUTE_SPENT.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(time) = time_for_frame(&mut spent, frame) else {
-        return;
+/// Remaining compute-wait allowance for `frame`, reserving up to `want`.
+fn reserve_compute_wait_into(
+    spent: &mut (u64, Duration),
+    frame: u64,
+    most: Duration,
+    want: Duration,
+) -> Duration {
+    let Some(time) = time_for_frame(spent, frame) else {
+        return Duration::ZERO;
     };
-    *time += took;
-    if *time >= compute_waits_most() && *time - took < compute_waits_most() {
-        tracing::info!(
-            frame,
-            waited_ms = time.as_millis() as u64,
-            "compute pipelines: this frame waited its most for them; the rest are made by the workers"
-        );
+    let left = most.saturating_sub(*time).min(want);
+    *time += left;
+    left
+}
+
+fn reserve_compute_wait(frame: u64, want: Duration) -> Duration {
+    let mut spent = COMPUTE_SPENT.lock().unwrap_or_else(|e| e.into_inner());
+    reserve_compute_wait_into(&mut spent, frame, compute_waits_most(), want)
+}
+
+/// Refund unused compute reservation after a timed wait returns early.
+fn refund_compute_wait(frame: u64, reserved: Duration, waited: Duration) {
+    let mut spent = COMPUTE_SPENT.lock().unwrap_or_else(|e| e.into_inner());
+    if spent.0 == frame {
+        spent.1 = spent.1.saturating_sub(reserved.saturating_sub(waited));
+        if spent.1 >= compute_waits_most()
+            && spent.1.saturating_sub(waited) < compute_waits_most()
+        {
+            tracing::info!(
+                frame,
+                waited_ms = spent.1.as_millis() as u64,
+                "compute pipelines: this frame waited its most for them; the rest are made by the workers"
+            );
+        }
     }
+}
+
+/// Timed wait for a compute pipeline on the recording thread: never calls
+/// [`Pending::make`]. Workers keep compiling; past the reserved budget the
+/// dispatch is dropped until the next frame.
+fn wait_compute(p: &Pending, frame: u64) {
+    let room = held_room().unwrap_or(Duration::MAX);
+    let want = wait_budget().min(room);
+    if want.is_zero() {
+        return;
+    }
+    let left = reserve_compute_wait(frame, want);
+    if left.is_zero() {
+        return;
+    }
+    let started = Instant::now();
+    if p.waiters.fetch_add(1, Ordering::SeqCst) == 0 {
+        boost(p, true);
+    }
+    if waited_first()
+        && p.queue_state.load(Ordering::Relaxed) == REQUESTED
+        && !p.expedited.load(Ordering::Relaxed)
+    {
+        QUEUE.lock().unwrap_or_else(|e| e.into_inner()).expedite(p);
+    }
+    let _ = wait_for_pipeline(p, started, left);
+    if p.waiters.fetch_sub(1, Ordering::SeqCst) == 1 && p.made.get().is_none() {
+        boost(p, false);
+    }
+    let waited = started.elapsed().min(left);
+    p.waited_ms
+        .fetch_add(waited.as_millis() as u64, Ordering::Relaxed);
+    refund_compute_wait(frame, left, waited);
 }
 
 fn compute_waits() -> bool {
@@ -2590,6 +2632,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A slow compute Pending must not reserve more than the aggregate cap
+    /// (and each call is capped by `want`), so `ready` never blocks unboundedly.
+    #[test]
+    fn compute_wait_reserve_caps_each_call_and_the_frame() {
+        let most = Duration::from_millis(500);
+        let want = Duration::from_millis(500);
+        let mut spent = (u64::MAX, Duration::ZERO);
+        assert_eq!(
+            reserve_compute_wait_into(&mut spent, 7, most, want),
+            want,
+            "first wait takes the full want"
+        );
+        assert_eq!(spent, (7, most));
+        assert_eq!(
+            reserve_compute_wait_into(&mut spent, 7, most, want),
+            Duration::ZERO,
+            "frame aggregate spent: later waits get nothing"
+        );
+        // A newer frame opens a fresh aggregate; held/room still clamp `want`.
+        let short = Duration::from_millis(40);
+        assert_eq!(
+            reserve_compute_wait_into(&mut spent, 8, most, short),
+            short
+        );
+        assert_eq!(spent.0, 8);
+        assert_eq!(spent.1, short);
+        // Partial want against remaining room under `most`.
+        let rest = most - short;
+        assert_eq!(
+            reserve_compute_wait_into(&mut spent, 8, most, want),
+            rest
+        );
+        assert_eq!(spent.1, most);
     }
 
     /// The slow limit is lifted once a warm library serves the run, unless
