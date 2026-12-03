@@ -24,6 +24,9 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use crate::host::{HostList, host};
 use crate::watch::PAGE;
 
+mod unwatched;
+pub(crate) use unwatched::{enabled as unwatched_diff_enabled, line as unwatched_diff_line};
+
 /// Number of page-stripes for [`Shadow::merging`]. Must be a power of two <= 64.
 const MERGE_STRIPES: usize = 64;
 
@@ -102,6 +105,8 @@ pub(crate) struct Shadow {
     memo: Box<[(AtomicUsize, AtomicUsize, AtomicU64)]>,
     /// Whether the memory is write-watched: unknown, yes, no.
     watched: AtomicU8,
+    /// Whether a full, immutable upload has established the GPU copy.
+    unwatched_baseline: unwatched::Baseline,
     /// Ranges shaders of a submission not yet copied back may be writing:
     /// title memory there is older than the copy.
     pending: Mutex<Vec<(usize, usize)>>,
@@ -4281,6 +4286,10 @@ pub(crate) fn merged_stats() -> [u64; 3] {
 /// (offset, bytes) in order: every differing byte is in a run and no equal
 /// byte is.
 fn changed_runs(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
+    let scan = victory_simd::memory::byte_kernels();
+    if scan.vector {
+        return changed_runs_with(now, was, scan);
+    }
     let n = now.len().min(was.len());
     let mut runs = Vec::new();
     let mut i = 0;
@@ -4304,6 +4313,26 @@ fn changed_runs(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
             i += 1;
         }
         runs.push((first, i - first));
+    }
+    runs
+}
+
+/// [`changed_runs`] with `victory-simd`'s scans (`VICTORY_SIMD_MEMORY=0`:
+/// the loop above): equal and differing stretches 32 bytes a comparison,
+/// to the byte the loop above finds.
+fn changed_runs_with(now: &[u8], was: &[u8], scan: victory_simd::memory::ByteKernels) -> Vec<(usize, usize)> {
+    let n = now.len().min(was.len());
+    let (now, was) = (&now[..n], &was[..n]);
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < n {
+        i += (scan.common_prefix)(&now[i..], &was[i..]);
+        if i >= n {
+            break;
+        }
+        let len = (scan.differing_prefix)(&now[i..], &was[i..]);
+        runs.push((i, len));
+        i += len;
     }
     runs
 }
@@ -6533,6 +6562,7 @@ impl Shadow {
                 .map(|_| (AtomicUsize::new(0), AtomicUsize::new(0), AtomicU64::new(0)))
                 .collect(),
             watched: AtomicU8::new(0),
+            unwatched_baseline: unwatched::Baseline::default(),
             pending: Mutex::default(),
             has_pending: std::sync::atomic::AtomicBool::new(false),
             flights: Mutex::default(),
@@ -6847,6 +6877,9 @@ impl Shadow {
     pub(crate) fn writing(&self, address: usize, len: usize) {
         if self.place.is_some() {
             return;
+        }
+        if unwatched::candidate_size(self.len) && unwatched::enabled() {
+            self.unwatched_baseline.exclude();
         }
         let range = (address, address + len);
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -7932,6 +7965,9 @@ impl Shadow {
             self.copy(start, end);
             return end - start;
         }
+        if let Some(copied) = self.refresh_unwatched_diff(from, to) {
+            return copied;
+        }
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
         #[cfg(windows)]
@@ -8681,6 +8717,9 @@ impl Shadow {
         let (from, to) = self.inside(address, bytes.len());
         if from >= to || self.place.is_some() {
             return;
+        }
+        if unwatched::candidate_size(self.len) && unwatched::enabled() {
+            self.unwatched_baseline.exclude();
         }
         let bytes = &bytes[self.start as usize + from - address..][..to - from];
         let _forget = self.onepass_forget_after(from, to);

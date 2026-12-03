@@ -6253,6 +6253,28 @@ pub(crate) fn buffer_bytes(this: This) -> Option<(*mut u8, u64)> {
     (r.desc.dimension == BUFFER).then(|| (r.data(), r.desc.width))
 }
 
+/// The heap a buffer lies in, as its type and CPU page property; `None` for a
+/// texture, a null resource, or a buffer over title memory by address (for
+/// `crate::list::query_count`).
+pub(crate) fn buffer_heap(this: This) -> Option<(u32, u32)> {
+    if this.is_null() {
+        return None;
+    }
+    let r = resource(this);
+    if r.desc.dimension != BUFFER {
+        return None;
+    }
+    match r.backing {
+        Backing::Committed(_) => Some((r.heap.kind, r.heap.cpu_pages)),
+        // SAFETY: a placed resource's heap outlives it.
+        Backing::Placed { heap, .. } => {
+            let p = unsafe { &(*heap.cast::<Heap>()).desc.properties };
+            Some((p.kind, p.cpu_pages))
+        }
+        Backing::Address(_) => None,
+    }
+}
+
 // Keep the nonblocking remap guard through detachment, but not through staging cleanup.
 #[cfg(windows)]
 fn take_if_unmapped<T>(at: usize, len: usize, slot: &mut Option<T>) -> Option<T> {

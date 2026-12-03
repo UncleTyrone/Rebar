@@ -27,6 +27,8 @@ mod ambient;
 mod bench;
 #[cfg(windows)]
 mod mirror;
+#[cfg(windows)]
+mod pooled;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod capture;
 mod spin;

@@ -609,20 +609,35 @@ fn prioritise(device: &ID3D12Device, object: &impl Interface) {
 /// priority is its pieces', and nothing the title fills
 /// lives in these heaps. Failures change nothing and are not errors.
 pub(crate) fn prioritise_target_heap(device: &ID3D12Device, heap: &ID3D12Heap) {
-    static GIVEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    keep_high(device, heap);
+}
+
+/// Objects marked by [`keep_high`], and the marks the system refused.
+pub(crate) static PRIORITY_HIGH: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Marks `object` (a heap or committed resource) high priority for residency,
+/// with [`residency_priority_on`]. A placed resource cannot be marked (its
+/// heap is): the system refuses it, counted.
+pub(crate) fn keep_high(device: &ID3D12Device, object: &impl Interface) {
     if !residency_priority_on() {
         return;
     }
-    let (Ok(device1), Ok(pageable)) = (device.cast::<ID3D12Device1>(), heap.cast::<ID3D12Pageable>()) else {
+    let (Ok(device), Ok(object)) = (device.cast::<ID3D12Device1>(), object.cast::<ID3D12Pageable>()) else {
+        PRIORITY_HIGH[1].fetch_add(1, Ordering::Relaxed);
         return;
     };
-    let objects = [Some(pageable)];
-    let priority = D3D12_RESIDENCY_PRIORITY_HIGH;
-    // SAFETY: one live object and one priority.
-    if unsafe { device1.SetResidencyPriority(1, objects.as_ptr(), &priority) }.is_ok()
-        && GIVEN.fetch_add(1, Ordering::Relaxed) == 0
-    {
-        tracing::info!("aliased render targets' heaps: high residency priority");
+    let objects = [Some(object)];
+    let priorities = [D3D12_RESIDENCY_PRIORITY_HIGH];
+    // SAFETY: one live object of the device's and its priority.
+    let done = unsafe { device.SetResidencyPriority(1, objects.as_ptr(), priorities.as_ptr()) };
+    PRIORITY_HIGH[usize::from(done.is_err())].fetch_add(1, Ordering::Relaxed);
+    let n = PRIORITY_HIGH[0].load(Ordering::Relaxed) + PRIORITY_HIGH[1].load(Ordering::Relaxed);
+    if n == 1 || n.is_power_of_two() && n >= 1024 {
+        tracing::info!(
+            marked = PRIORITY_HIGH[0].load(Ordering::Relaxed),
+            refused = PRIORITY_HIGH[1].load(Ordering::Relaxed),
+            "memory of ours marked high priority for residency (VICTORY_RESIDENCY_PRIORITY=1)"
+        );
     }
 }
 
@@ -8732,6 +8747,11 @@ impl Host {
         // (Not under CARD_WORK's lock, which the thread that sends holds while
         // it records: the work is made once, before any copy is the card's.)
         if !self.card_ready() {
+            if crate::shadow::unwatched_diff_enabled() {
+                for (shadow, ranges) in &dirty {
+                    shadow.note_unwatched_upload(ranges, false);
+                }
+            }
             return None;
         }
         // A copy whose shader writes are declared for the first time gets
@@ -9028,8 +9048,17 @@ impl Host {
                     Ok(())
                 })()
             };
+            let sent = recorded.is_ok();
             if let Err(e) = recorded {
                 fail(format_args!("host copies in the card's memory could not be brought up to date ({e})"));
+            }
+            // Kept as the copy's baseline only for an upload that went to the card in a list of
+            // our own; one that did not reach it loses the baseline.
+            if crate::shadow::unwatched_diff_enabled() {
+                let reached = sent && own.is_some();
+                for (shadow, ranges) in &dirty {
+                    shadow.note_unwatched_upload(ranges, reached);
+                }
             }
             used.push((false, sync));
         }
@@ -17584,6 +17613,7 @@ impl Meter {
         #[cfg(feature = "diagnostics")]
         spans::line(frames);
         crate::shadow::back_line(frames);
+        crate::shadow::unwatched_diff_line(frames);
         submit_split_line(frames);
         fresh_open_line(frames);
         card_fills::line(frames);
@@ -19481,6 +19511,10 @@ impl Host {
     pub(crate) fn shared_buffer_own(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         MADE[2].fetch_add(1, Ordering::Relaxed);
         MADE[3].fetch_add(size, Ordering::Relaxed);
+        // Placed in a pooled heap (`VICTORY_BUFFER_POOL=1`).
+        if let Some(made) = crate::pooled::alloc_pooled_shared(self, size) {
+            return Some(made);
+        }
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_CUSTOM,
             CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
@@ -19654,6 +19688,10 @@ impl Host {
     pub(crate) fn uav_buffer_now(&self, size: u64) -> Option<ID3D12Resource> {
         MADE[4].fetch_add(1, Ordering::Relaxed);
         MADE[5].fetch_add(size, Ordering::Relaxed);
+        // Placed in a pooled heap (`VICTORY_BUFFER_POOL=1`).
+        if let Some(made) = crate::pooled::alloc_pooled_card(self, size) {
+            return Some(made);
+        }
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_DEFAULT,
             ..Default::default()

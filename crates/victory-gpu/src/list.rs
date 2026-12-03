@@ -21,6 +21,8 @@ use crate::resource::PAGEABLE_IIDS;
 
 #[cfg(windows)]
 pub(crate) mod thin;
+#[cfg(windows)]
+pub(crate) mod query_count;
 
 const ALLOCATOR_IIDS: [Iid; 4] = [
     guid(
@@ -2722,6 +2724,9 @@ extern "system" fn dispatch_x(this: This, x: u32, y: u32, z: u32, flags: u32) {
 }
 
 extern "system" fn begin_query(this: This, heap: This, kind: u32, index: u32) {
+    if query_count::on() {
+        query_count::begin(kind);
+    }
     #[cfg(windows)]
     if let Some((list, direct)) = occlusion_list(this, kind) {
         if direct {
@@ -2733,6 +2738,9 @@ extern "system" fn begin_query(this: This, heap: This, kind: u32, index: u32) {
 }
 
 extern "system" fn end_query(this: This, heap: This, kind: u32, index: u32) {
+    if query_count::on() {
+        query_count::end(kind);
+    }
     #[cfg(windows)]
     if let Some((list, direct)) = occlusion_list(this, kind) {
         if direct {
@@ -2788,6 +2796,9 @@ extern "system" fn resolve_queries(
     };
     if end > size {
         return;
+    }
+    if query_count::on() {
+        query_count::resolve(kind, count, crate::resource::buffer_heap(buffer), data as u64 + offset, end - offset);
     }
     #[cfg(windows)]
     let measured_occlusion = kind <= BINARY && crate::query::enabled();
@@ -3349,6 +3360,9 @@ extern "system" fn execute_indirect(
     });
     let counter = crate::resource::buffer_bytes(count)
         .and_then(|(p, width)| indirect_buffer_address(p as u64, width, count_offset, 4));
+    if query_count::on() {
+        query_count::indirect(address, counter);
+    }
     let mut ran = false;
     #[cfg(windows)]
     if let ([[kind, ..]], Some(address)) = (args, address)
