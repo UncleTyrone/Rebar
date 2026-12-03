@@ -1373,6 +1373,7 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
     let free_before = crate::window::title_free();
     let fence = (!CUDA_PRELOADED.load(std::sync::atomic::Ordering::Relaxed)).then(crate::window::fence_title).flatten();
     let held = fence.is_some();
+    let _dlss_window = crate::title_window::hold();
     // SAFETY: the native device.
     let code = unsafe { (sl.set_d3d_device)(device.as_raw()) };
     drop(fence);

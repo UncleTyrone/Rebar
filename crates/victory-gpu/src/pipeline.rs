@@ -625,6 +625,19 @@ pub(crate) fn making() -> u64 {
     make::waiting()
 }
 
+/// Host pipelines created or loaded from the library since the start (`ramtrim`'s gate).
+#[cfg(windows)]
+pub(crate) fn made_so_far() -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    library::MADE.load(Relaxed) + library::LOADED.load(Relaxed)
+}
+
+/// Whether the display driver is making pipelines now.
+#[cfg(windows)]
+pub(crate) fn driver_busy() -> bool {
+    making() > 0 || library::calls_running()
+}
+
 /// The pipeline library's counters since the start, for the benchmark record.
 #[cfg(windows)]
 pub(crate) fn library_counts() -> [u64; 4] {

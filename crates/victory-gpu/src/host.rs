@@ -6595,6 +6595,42 @@ fn stale_under_flights(runs: &[&HostList]) -> Vec<(std::sync::Arc<crate::shadow:
     stale_of(pending_refresh_spans(runs))
 }
 
+/// For [`crate::askline`]: refresh spans of `list` for ahead askings.
+#[allow(dead_code)]
+pub(crate) fn refresh_spans(list: &HostList, out: &mut Vec<(usize, usize)>) -> bool {
+    let Ok(deferred) = list.deferred.try_lock() else {
+        return false;
+    };
+    let mut spans: ByCopy<(usize, usize)> = ByCopy::default();
+    for step in &deferred.copies {
+        let Step::Refresh(shadow, address, len) = step else {
+            continue;
+        };
+        if !shadow.asked_ahead() {
+            continue;
+        }
+        let (from, to) = (*address, *address + *len);
+        let span = spans.entry(std::sync::Arc::as_ptr(shadow) as usize).or_insert((from, to));
+        *span = (span.0.min(from), span.1.max(to));
+    }
+    out.extend(spans.into_values());
+    true
+}
+
+/// `VICTORY_REFRESH_ADD_SIFT=1`: sift pending refreshes when putting them among pending.
+pub(crate) fn add_sift_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_REFRESH_ADD_SIFT").is_some_and(|v| v == "1")
+            && crate::watch::light()
+            && !crate::shadow::new_batch();
+        if on {
+            tracing::info!("refreshes known to copy nothing left out as they are put among the pending (VICTORY_REFRESH_ADD_SIFT=1)");
+        }
+        on
+    })
+}
+
 fn pending_refresh_spans(runs: &[&HostList]) -> Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)> {
     use std::sync::Arc;
     // Per copy, the span of what is refreshed (a flush brings that much
@@ -7891,6 +7927,7 @@ fn recycled(
     Some((buffer, data))
 }
 mod send;
+pub(crate) mod split2;
 pub(crate) use send::{goes_as_words, own as own_sends, words_under};
 #[cfg(feature = "diagnostics")]
 pub(crate) mod spans;
@@ -17231,6 +17268,7 @@ impl Meter {
         });
         self.frames += 1;
         crate::cardmeter::collect();
+        crate::ramtrim::frame(crate::frame::current());
         if crate::alias_rt::on() {
             crate::alias_rt::report(crate::frame::current());
         }
@@ -17323,6 +17361,8 @@ impl Meter {
         crate::resource::slot_evict_line();
         card_clock_line(frames, ms);
         crate::cardmeter::line(frames);
+        crate::askline::line(frames);
+        crate::memcalls::line(frames);
         two_queues::line(frames);
         #[cfg(feature = "diagnostics")]
         spans::line(frames);

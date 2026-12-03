@@ -1811,6 +1811,29 @@ pub(crate) fn windows_by_use() -> [u64; 10] {
     out
 }
 
+/// CPU mirrors of card copies idle long enough (`crate::ramtrim`).
+pub(crate) fn idle_cpu_mirrors(idle_ms: u64, idle_frames: u64, out: &mut Vec<(usize, usize)>) {
+    let copies: Vec<std::sync::Weak<Shadow>> = CARDED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for weak in copies {
+        let Some(shadow) = weak.upgrade() else { continue };
+        let Some(card) = &shadow.card else { continue };
+        let range = match &card.staging {
+            CardCpu::Private { address, size } => (*address, *size as usize),
+            CardCpu::Shared(_) | CardCpu::File { .. } => continue,
+        };
+        if range.1 == 0
+            || card.touched.load(Ordering::Relaxed)
+            || !crate::host::long_ago(shadow.used.load(Ordering::Relaxed), idle_ms, idle_frames)
+        {
+            continue;
+        }
+        let clean = card.dirty.try_lock().is_ok_and(|d| d.is_empty()) && card.sent.try_lock().is_ok_and(|s| s.0.is_empty());
+        if clean {
+            out.push(range);
+        }
+    }
+}
+
 /// The copies in the card's memory (diagnostics: `crate::host::upcheck`).
 pub(crate) fn carded_copies() -> Vec<Arc<Shadow>> {
     CARDED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(std::sync::Weak::upgrade).collect()

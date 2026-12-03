@@ -312,6 +312,8 @@ pub(crate) fn refresh() {
     let Some(status) = memory_status() else { return };
     let (physical, commit) = (status.ullAvailPhys, available_commit(&status));
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
+    #[cfg(windows)]
+    crate::ramtrim::second(physical, status.ullTotalPhys);
     let was = pressured();
     let pressure = next_pressure(was, physical, commit);
     if pressure != was {

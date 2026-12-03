@@ -35,6 +35,8 @@ mod cardledger;
 #[cfg(windows)]
 mod cardmeter;
 #[cfg(windows)]
+mod clobber;
+#[cfg(windows)]
 pub mod cardpool;
 pub mod memory_model;
 #[cfg(windows)]
@@ -170,6 +172,8 @@ mod mesh_rest;
 #[cfg(windows)]
 mod inplace;
 #[cfg(windows)]
+mod pack;
+#[cfg(windows)]
 mod port;
 
 /// Whether renderer port 1 (`VICTORY_PORT_CONSTANTS`) is on, as the GPU side
@@ -206,6 +210,8 @@ pub mod queue;
 pub mod replay;
 #[cfg(windows)]
 mod residency;
+#[cfg(windows)]
+mod ramtrim;
 mod fetchmem;
 mod memguard;
 mod compilemem;
@@ -223,6 +229,8 @@ pub mod shader_cache;
 #[cfg(windows)]
 mod memory;
 #[cfg(windows)]
+pub mod memcalls;
+#[cfg(windows)]
 mod pairmiss;
 #[cfg(windows)]
 mod shadow;
@@ -230,11 +238,14 @@ mod shadow;
 mod tiles;
 #[cfg(windows)]
 mod tilepool;
+#[cfg(windows)]
+mod marks;
 pub mod signature;
 #[cfg(windows)]
 pub mod start_notice;
 #[cfg(windows)]
 pub mod streamline;
+pub mod title_window;
 #[cfg(windows)]
 pub mod upscale_fallback;
 #[cfg(windows)]
@@ -273,8 +284,15 @@ pub mod window;
 mod facewatch;
 #[cfg(windows)]
 mod watch;
+mod askcost;
+#[cfg(windows)]
+mod askfast;
+#[cfg(windows)]
+mod askline;
 #[cfg(windows)]
 mod texback;
+#[cfg(windows)]
+mod root_args;
 #[cfg(windows)]
 mod readwatch;
 

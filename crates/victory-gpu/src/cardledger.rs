@@ -9,6 +9,9 @@ pub(crate) enum Kind {
     AliasHeap,
     /// Card buffer made ahead of list recording ([`crate::host::reserve`]).
     AheadStore,
+    /// Packed hash slots (`crate::pack`); ledger no-op until full card ledger.
+    #[allow(dead_code)]
+    BeforeTwin,
 }
 
 /// How a shared buffer is used when [`shared_use`] is called.
@@ -27,3 +30,15 @@ pub(crate) fn shared_use(_object: &impl windows::core::Interface, _usage: Use) {
 
 /// No-op ledger hook when a buffer's role changes.
 pub(crate) fn retag(_object: &impl windows::core::Interface, _kind: Kind) {}
+
+/// No-op until full card ledger (`crate::pack`).
+#[allow(dead_code)]
+pub(crate) fn asked(_object: &impl windows::core::Interface, _bytes: u64) {
+    let _ = _bytes;
+}
+
+/// No-op until full card ledger (`crate::pack`).
+#[allow(dead_code)]
+pub(crate) fn asked_by(_kind: Kind, _plus: u64, _minus: u64) {
+    let _ = (_kind, _plus, _minus);
+}

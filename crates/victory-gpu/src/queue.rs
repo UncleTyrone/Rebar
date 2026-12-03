@@ -594,6 +594,13 @@ pub(crate) fn queued() -> u64 {
     behind::queued()
 }
 
+/// Submissions in the line that [`crate::askline`] may ask about ahead.
+#[cfg(windows)]
+#[allow(dead_code)]
+pub(crate) fn waiting_ranges(after: u64, most: usize) -> Vec<(u64, Vec<(usize, usize)>)> {
+    behind::waiting_ranges(after, most)
+}
+
 /// For the frame-rate line.
 #[cfg(windows)]
 pub(crate) fn behind_line(frames: f64) {

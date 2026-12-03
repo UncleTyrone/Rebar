@@ -1061,6 +1061,11 @@ fn loads_running() -> bool {
     CALLS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|c| c.1 == "load")
 }
 
+/// Whether any library call (load, make, store, serialise) is running (`ramtrim`'s gate).
+pub(crate) fn calls_running() -> bool {
+    !CALLS.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
 /// `VICTORY_LIBRARY_SAVE_AFTER_LOADS=1`: [`save_while_busy`] waits for a
 /// moment no load runs. Off by default.
 fn save_after_loads() -> bool {

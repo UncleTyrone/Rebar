@@ -68,6 +68,10 @@ pub(super) trait Work: Send {
     fn folded(&self) -> bool {
         false
     }
+    /// For [`crate::askline`]: ranges a submission's lists refresh (`Some(true)`).
+    fn ask_ranges(&self, _out: &mut Vec<(usize, usize)>) -> Option<bool> {
+        Some(false)
+    }
     fn unfold(self) -> Vec<Self>
     where
         Self: Sized,
@@ -298,6 +302,50 @@ impl<W: Work> Lane<W> {
         while state.runs > most && state.served < state.asked {
             state = self.moved.wait(state).unwrap_or_else(|e| e.into_inner());
         }
+    }
+
+    /// For [`crate::askline`]: submissions in the line that may be asked for now.
+    #[allow(dead_code)]
+    fn waiting(&self, after: u64, most: usize) -> Vec<(u64, Vec<(usize, usize)>)> {
+        let mut out: Vec<(u64, Vec<(usize, usize)>)> = Vec::new();
+        let mut blocked: Vec<usize> = Vec::new();
+        let mut refused: Vec<u64> = Vec::new();
+        let state = self.lock();
+        for e in &state.items {
+            if blocked.contains(&e.queue) {
+                refused.push(e.number);
+                continue;
+            }
+            if e.what.folded() || e.what.ask().is_some() {
+                blocked.push(e.queue);
+                refused.push(e.number);
+                continue;
+            }
+            if e.number < after {
+                continue;
+            }
+            let mut ranges = Vec::new();
+            match e.what.ask_ranges(&mut ranges) {
+                Some(true) => {}
+                Some(false) => continue,
+                None => {
+                    refused.push(e.number);
+                    continue;
+                }
+            }
+            match out.iter_mut().find(|o| o.0 == e.number) {
+                Some(o) => o.1.extend(ranges),
+                None => {
+                    if out.len() >= most {
+                        continue;
+                    }
+                    out.push((e.number, ranges));
+                }
+            }
+        }
+        drop(state);
+        out.retain(|o| !refused.contains(&o.0));
+        out
     }
 
     /// Looks at the line for as long as the process runs.
@@ -571,6 +619,20 @@ impl Work for Job {
 
     fn folded(&self) -> bool {
         matches!(self, Job::Lists(..))
+    }
+
+    fn ask_ranges(&self, out: &mut Vec<(usize, usize)>) -> Option<bool> {
+        let (lists, order) = match self {
+            Job::Run(_, lists, order) | Job::Joined(_, lists, order, ..) => (lists, order),
+            _ => return Some(false),
+        };
+        for &i in order {
+            let list = lists.get(i)?;
+            if !crate::host::refresh_spans(list.host(), out) {
+                return None;
+            }
+        }
+        Some(true)
     }
 
     fn unfold(self) -> Vec<Self> {
@@ -926,6 +988,12 @@ fn started() -> bool {
 /// (`crate::host::retire` waits for them too).
 pub(super) fn queued() -> u64 {
     QUEUED.load(Relaxed)
+}
+
+/// [`Lane::waiting`] of the line ([`crate::askline`]).
+#[allow(dead_code)]
+pub(super) fn waiting_ranges(after: u64, most: usize) -> Vec<(u64, Vec<(usize, usize)>)> {
+    LANE.waiting(after, most)
 }
 
 /// Something a queue may stand at moved.

@@ -849,47 +849,285 @@ fn refusals<T>(f: impl FnOnce(&mut std::collections::HashSet<(usize, usize)>) ->
 /// The pages of `[first, last)` the kernel says were written since it was
 /// last asked, in order, each once, with their written parts; `None` if the range is not write-watched
 /// memory of one reservation. The caller holds the range ([`Asking`]).
-fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
-    use windows_sys::Win32::System::Memory::GetWriteWatch;
-    const WRITE_WATCH_FLAG_RESET: u32 = 1;
-    if keep_refusals() && refusals(|r| r.contains(&(first, last))) {
+/// Bumped whenever `Journal::ahead` changes ([`crate::askline`]).
+static AHEAD_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[inline]
+fn bump_ahead_gen() {
+    AHEAD_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
+fn once_gap() -> usize {
+    static GAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *GAP.get_or_init(|| {
+        let asked = std::env::var("VICTORY_ASK_ONCE_GAP_KB").ok().and_then(|v| v.trim().parse::<usize>().ok());
+        let gap = asked.map_or(gap_pages(512), gap_pages);
+        if asked.is_some() {
+            tracing::info!(kb = gap * (PAGE >> 10), "gaps joined by a kept write-watch asking (VICTORY_ASK_ONCE_GAP_KB)");
+        }
+        gap
+    })
+}
+
+fn map_title_writes(written: &[(usize, u16)]) {
+    if !crate::pagemap::on() {
+        return;
+    }
+    let frame = crate::frame::current();
+    for &(page, _) in written {
+        crate::pagemap::cpu_wrote((page * PAGE) as u64, PAGE as u64, frame);
+    }
+}
+
+fn once_pieces(ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    crate::heap_hooks::tell_watch();
+    let owned_ranges = owned_snapshot();
+    let mut pieces: Vec<(usize, usize)> = ranges
+        .iter()
+        .filter(|r| r.0 < r.1 && !published_after_tell(r.0, r.1))
+        .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
+        .filter(|&(first, last)| !owned_in(&owned_ranges, first, last))
+        .collect();
+    pieces.sort_unstable();
+    pieces.dedup();
+    pieces
+}
+
+fn ask_pieces(
+    pieces: &[(usize, usize)],
+) -> Option<(Vec<(usize, usize)>, Vec<(usize, u16)>, Result<Askings, Asking>)> {
+    let gap = crate::askcost::gap(once_gap());
+    crate::askline::add(crate::askline::PIECES, pieces.len() as u64);
+    let runs = ahead_runs(pieces, gap);
+    crate::askline::add(crate::askline::RUNS, runs.len() as u64);
+    let holding = std::time::Instant::now();
+    let held = Askings::hold_or_all(merged(runs.iter().map(|&(.., first, last)| (first, last)).collect()));
+    crate::askline::add(crate::askline::HOLD_NS, holding.elapsed().as_nanos() as u64);
+    let (mut asked, mut written) = (Vec::new(), Vec::new());
+    for &(i, k, ..) in &runs {
+        ask_run_all(&pieces[i..k], &mut asked, &mut written);
+    }
+    Some((merged(asked), written, held))
+}
+
+fn ask_once_body(ranges: &[(usize, usize)]) {
+    use std::sync::atomic::Ordering::Relaxed;
+    ask_once_end();
+    let mut pieces = once_pieces(ranges);
+    if pieces.is_empty() {
+        return;
+    }
+    let mut held_ahead: Vec<(usize, usize)> = Vec::new();
+    if crate::askline::on() {
+        if crate::askline::fresh_now() {
+            crate::askline::STATS[crate::askline::FRESH_ASKS].fetch_add(1, Relaxed);
+        } else if let Some((covered, rewritten)) = crate::askline::covered_now(writes_since_epoch) {
+            let (ask, held) = crate::askline::split_covered(&pieces, &covered, &rewritten);
+            let reasked = crate::askline::inside_count(&ask, &covered);
+            crate::askline::STATS[crate::askline::HELD].fetch_add(held.len() as u64, Relaxed);
+            crate::askline::STATS[crate::askline::REASKED].fetch_add(reasked as u64, Relaxed);
+            if !held.is_empty() {
+                crate::askline::STATS[crate::askline::USED].fetch_add(1, Relaxed);
+            }
+            pieces = ask;
+            held_ahead = held;
+        }
+    }
+    let fast = crate::askfast::Scope::begin();
+    let (ahead, written, held) = match (pieces.is_empty(), held_ahead.is_empty()) {
+        (true, true) => return,
+        (true, false) => (Vec::new(), Vec::new(), None),
+        (false, _) => match ask_pieces(&pieces) {
+            Some((ahead, written, held)) => (ahead, written, Some(held)),
+            None if held_ahead.is_empty() => return,
+            None => (Vec::new(), Vec::new(), None),
+        },
+    };
+    let ahead = if held_ahead.is_empty() {
+        ahead
+    } else {
+        let mut all = ahead;
+        all.extend(held_ahead);
+        merged(all)
+    };
+    note_hot(&written);
+    map_title_writes(&written);
+    let mut j = journal_mut();
+    let now = next_asking();
+    j.ahead_asked = now;
+    for (page, parts) in written {
+        j.note(page, parts, now);
+    }
+    j.kept = !ahead.is_empty();
+    KEPT.store(j.kept, std::sync::atomic::Ordering::Release);
+    j.ahead = ahead;
+    bump_ahead_gen();
+    drop(j);
+    drop(held);
+    reset_behind(fast.found());
+}
+
+#[allow(dead_code)]
+pub(crate) fn pre_ask(ranges: &[(usize, usize)]) -> Option<(Vec<(usize, usize)>, u64)> {
+    let _metered = crate::askline::Metered::new(2);
+    let epoch = current_write_epoch();
+    let pieces = once_pieces(ranges);
+    if pieces.is_empty() {
         return None;
     }
+    let fast = crate::askfast::Scope::begin();
+    let (asked, written, held) = ask_pieces(&pieces)?;
+    note_hot(&written);
+    map_title_writes(&written);
+    {
+        let mut j = journal_mut();
+        let now = next_asking();
+        for (page, parts) in written {
+            j.note(page, parts, now);
+        }
+    }
+    drop(held);
+    reset_behind(fast.found());
+    (!asked.is_empty()).then_some((asked, epoch))
+}
+
+fn reset_behind(found: Vec<(usize, usize)>) {
+    if found.is_empty() {
+        return;
+    }
+    if let Err(found) = crate::askfast::queue(found, reset_now) {
+        crate::askfast::STATS[crate::askfast::INLINE].fetch_add(found.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        reset_now(found);
+    }
+}
+
+fn reset_now(ranges: Vec<(usize, usize)>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let res_of = |_| None::<usize>;
+    for (first, last, parts) in crate::askfast::group(ranges, res_of, crate::askfast::gap()) {
+        let holding = std::time::Instant::now();
+        let held = Askings::hold_or_all(vec![(first, last)]);
+        crate::askfast::STATS[crate::askfast::HELPER_HOLD_NS].fetch_add(holding.elapsed().as_nanos() as u64, Relaxed);
+        let mut written = Vec::new();
+        match kernel_written(first, last) {
+            Some(pages) => written = pages,
+            None if parts.len() > 1 => {
+                for (a, b) in parts {
+                    if let Some(pages) = kernel_written(a, b) {
+                        written.extend(pages);
+                    }
+                }
+                written.sort_unstable_by_key(|&(page, _)| page);
+                written.dedup_by(|b, a| {
+                    if a.0 == b.0 {
+                        a.1 |= b.1;
+                        true
+                    } else {
+                        false
+                    }
+                });
+            }
+            None => {}
+        }
+        if !written.is_empty() {
+            note_hot(&written);
+            map_title_writes(&written);
+            let mut j = journal_mut();
+            let now = next_asking();
+            for (page, parts) in written {
+                j.note(page, parts, now);
+            }
+        }
+        drop(held);
+    }
+}
+
+/// Whether reservation probes walk only the piece (`VICTORY_RES_BOUNDED=1`).
+pub(crate) fn res_bounded() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_RES_BOUNDED").is_some_and(|v| v == "1"))
+}
+
+fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
+    const WRITE_WATCH_FLAG_RESET: u32 = 1;
+    if keep_refusals() && refusals(|r| r.contains(&(first, last))) {
+        crate::askline::kernel((last - first) as u64, None, 0);
+        return None;
+    }
+    let metering = std::time::Instant::now();
+    let how = crate::askfast::how();
+    let whose = crate::askline::metered();
+    let cycles = crate::askfast::cycles();
     FOUND.with(|found| {
         let mut found = found.borrow_mut();
-        let mut count = (last - first) * PAGE / KERNEL_PAGE;
-        if found.len() < count {
-            found.resize(count, 0);
+        let room = (last - first) * PAGE / KERNEL_PAGE;
+        if found.len() < room {
+            found.resize(room, 0);
         }
-        let mut granularity = 0;
-        #[cfg(feature = "diagnostics")]
-        let started = std::time::Instant::now();
-        // SAFETY: the answer buffer holds `count` entries.
-        let failed = {
-            let mut call = || unsafe {
-                GetWriteWatch(
-                    WRITE_WATCH_FLAG_RESET,
-                    (first * PAGE) as *const _,
-                    (last - first) * PAGE,
-                    found.as_mut_ptr().cast(),
-                    &mut count,
-                    &mut granularity,
-                )
+        let mut count = room;
+        let ask = |flags: u32, found: &mut Vec<usize>, count: &mut usize| -> bool {
+            use crate::memcalls::sys::GetWriteWatch;
+            let mut granularity = 0;
+            let mut call = |found: &mut Vec<usize>, count: &mut usize| {
+                // SAFETY: the answer buffer holds `count` entries.
+                unsafe {
+                    GetWriteWatch(
+                        flags,
+                        (first * PAGE) as *const _,
+                        (last - first) * PAGE,
+                        found.as_mut_ptr().cast(),
+                        count,
+                        &mut granularity,
+                    )
+                }
             };
             let rc = if crate::host::watch_pipe::on() {
-                // `KERNEL_WATCH_LOCK` keeps `GetWriteWatch(RESET)` single-source across threads.
                 let _kernel_guard = KERNEL_WATCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                call()
+                call(found, count)
             } else {
-                call()
+                call(found, count)
             };
             rc != 0
         };
+        #[cfg(feature = "diagnostics")]
+        let started = std::time::Instant::now();
+        let failed = match how {
+            crate::askfast::How::Reset => ask(WRITE_WATCH_FLAG_RESET, &mut found, &mut count),
+            crate::askfast::How::FindOnly => ask(0, &mut found, &mut count),
+            crate::askfast::How::Both => {
+                let failed = ask(0, &mut found, &mut count);
+                let find_ns = metering.elapsed().as_nanos() as u64;
+                if failed {
+                    true
+                } else {
+                    let named: Vec<usize> = found[..count].to_vec();
+                    count = room;
+                    let resetting = std::time::Instant::now();
+                    let failed = ask(WRITE_WATCH_FLAG_RESET, &mut found, &mut count);
+                    if !failed {
+                        crate::askfast::checked(find_ns, resetting.elapsed().as_nanos() as u64, &named, &found[..count]);
+                    }
+                    failed
+                }
+            }
+        };
+        let ns = metering.elapsed().as_nanos() as u64;
+        crate::askfast::call(
+            whose,
+            how != crate::askfast::How::FindOnly,
+            (!failed).then_some(count as u64),
+            ns,
+            if cycles > 0 { crate::askfast::cycles().saturating_sub(cycles) } else { 0 },
+        );
+        if !failed && count > 0 && how == crate::askfast::How::FindOnly {
+            crate::askfast::found_at(found[0] / PAGE, found[count - 1] / PAGE + 1);
+        }
         #[cfg(feature = "diagnostics")]
         {
             tally(10, u64::from(failed));
             tally(11, started.elapsed().as_nanos() as u64);
         }
+        crate::askline::kernel((last - first) as u64, (!failed).then_some(count as u64), ns);
         if failed {
             if keep_refusals() {
                 near_bits(first * PAGE, last * PAGE, |word, bit| {
@@ -1215,9 +1453,10 @@ static WRITE_LOG: Mutex<WriteLog> = Mutex::new(WriteLog {
 static KERNEL_WATCH_LOCK: Mutex<()> = Mutex::new(());
 
 /// Whether our writes into title memory are logged with write epochs
-/// ([`record_write_epoch`]): for `VICTORY_SUBMIT_PIPE`.
+/// ([`record_write_epoch`]): for `VICTORY_SUBMIT_PIPE`, and for the askings
+/// made ahead in the line (`VICTORY_ASK_LINE`, [`crate::askline`]).
 pub(crate) fn epochs_on() -> bool {
-    crate::host::watch_pipe::on()
+    crate::host::watch_pipe::on() || crate::askline::on()
 }
 
 /// Advances and returns the global `SeqCst` write epoch without recording a
@@ -1305,52 +1544,12 @@ pub(crate) fn ask_once_direct(ranges: &[(usize, usize)]) {
     if !once() {
         return;
     }
-    ask_once_end();
-    crate::heap_hooks::tell_watch();
-    let owned_ranges = owned_snapshot();
-    let mut pieces: Vec<(usize, usize)> = ranges
-        .iter()
-        .filter(|r| r.0 < r.1 && !published_after_tell(r.0, r.1))
-        .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
-        .filter(|&(first, last)| !owned_in(&owned_ranges, first, last))
-        .collect();
-    if pieces.is_empty() {
-        return;
-    }
-    pieces.sort_unstable();
-    pieces.dedup();
-    let mut runs = Vec::new();
-    let mut i = 0;
-    while i < pieces.len() {
-        let first = pieces[i].0;
-        let mut last = pieces[i].1;
-        let mut k = i + 1;
-        while k < pieces.len()
-            && pieces[k].0 <= last + AHEAD_GAP
-            && last.max(pieces[k].1) - first <= AHEAD_MAX
-        {
-            last = last.max(pieces[k].1);
-            k += 1;
-        }
-        runs.push((i, k, first, last));
-        i = k;
-    }
-    let _held = Askings::hold_or_all(merged(runs.iter().map(|&(.., first, last)| (first, last)).collect()));
-    let (mut asked, mut written) = (Vec::new(), Vec::new());
-    for &(i, k, ..) in &runs {
-        ask_run_all(&pieces[i..k], &mut asked, &mut written);
-    }
-    let ahead = merged(asked);
-    note_hot(&written);
-    let mut j = journal_mut();
-    let now = next_asking();
-    j.ahead_asked = now;
-    for (page, parts) in written {
-        j.note(page, parts, now);
-    }
-    j.kept = !ahead.is_empty();
-    KEPT.store(j.kept, std::sync::atomic::Ordering::Release);
-    j.ahead = ahead;
+    let _metered = crate::askline::Metered::new(1);
+    let began = std::time::Instant::now();
+    ask_once_body(ranges);
+    use crate::askline::{ONCE_CALLS, ONCE_NS, STATS};
+    STATS[ONCE_CALLS].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    STATS[ONCE_NS].fetch_add(began.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Incrementally asks `uncovered` and re-asks `reask` (carving overlapping
