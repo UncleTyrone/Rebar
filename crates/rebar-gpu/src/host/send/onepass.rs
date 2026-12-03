@@ -144,6 +144,16 @@ pub(super) fn take(
     }
     // (A copy with nothing to send, `REBAR_PAGE_BUFFERS=3`'s windows with only tiles to map,
     // does not count.)
+    if dirty
+        .iter()
+        .any(|(shadow, ranges)| shadow.mirrorless() && !ranges.is_empty())
+    {
+        // `REBAR_NO_MIRROR`: a copy without its mirror sends out of title
+        // memory, which only the pass as before does (`Shadow::read_side`).
+        give_back(memory);
+        spare_mirror(mirror);
+        return as_before(3);
+    }
     // The plan: the records where they are, the rest behind them.
     let mut plan = PlanBuffers::take();
     let mut tail = (closed.top as u64).next_multiple_of(16);
