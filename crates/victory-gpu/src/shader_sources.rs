@@ -495,21 +495,34 @@ void main(uint3 id : SV_DispatchThreadID) {
 
 /// Moved unchanged from `host.rs` (used there under its old name).
 pub(crate) const CARD_COMPARE: &str = r#"
-#define RS "RootConstants(num32BitConstants=6, b0), SRV(t0), UAV(u0), UAV(u1)"
+#define RS "RootConstants(num32BitConstants=9, b0), SRV(t0), UAV(u0), UAV(u1), UAV(u2), UAV(u3)"
+// The bytes of a slot of `capture`: a piece as hashed, 64 KiB widened to 16 bytes at both ends.
+#define SLOT 65600u
 cbuffer Span : register(b0) {
     uint first;    // the first piece
     uint skew;     // where the copy starts in its piece 0
     uint size;     // the copy's buffer, in bytes (a multiple of 64 KiB)
     uint pieces;
     uint out_at;   // the first piece's dword in `differs`, in bytes
-    uint compare;  // 0: the hashes are stored; else compared with those stored (2: and then stored)
+    uint compare;  // 0: the hashes are stored; else compared with those stored (2: and then stored;
+                   // 4: and a piece found differing is captured)
+    // With 4: the plan's counter in `slots` (bytes), its first slot of `capture`, and how many it has.
+    uint cap_counter;
+    uint cap_base;
+    uint cap_limit;
 };
 ByteAddressBuffer now : register(t0);
 // 16 bytes per piece of the copy: the hash of its bytes when they were
 // last sent up (or hashed whole, the first time).
 RWByteAddressBuffer hashes : register(u0);
 RWByteAddressBuffer differs : register(u1);
+// With 4: beside each piece's dword of `differs`, the slot of `capture` it went to, plus one (0: none);
+// past the results, the plans' counters.
+RWByteAddressBuffer slots : register(u2);
+// With 4: the pieces found differing, a slot each, from where the compare hashes them.
+RWByteAddressBuffer capture : register(u3);
 groupshared uint4 parts[64];
+groupshared uint taken;
 [RootSignature(RS)]
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_GroupID, uint thread : SV_GroupIndex) {
@@ -556,22 +569,46 @@ void main(uint3 id : SV_GroupID, uint thread : SV_GroupIndex) {
     }
     parts[thread] = h;
     GroupMemoryBarrierWithGroupSync();
-    if (thread != 0u) return;
-    h = parts[0];
-    [loop]
-    for (uint i = 1u; i < 64u; ++i) {
-        h = (h ^ parts[i]) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
+    if (thread == 0u) {
+        h = parts[0];
+        [loop]
+        for (uint i = 1u; i < 64u; ++i) {
+            h = (h ^ parts[i]) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
+            h = h.yzwx ^ (h >> 15);
+        }
+        uint slot = 0u;
+        if (compare != 0u) {
+            // The flag, and above it 31 bits of the hash (`torn`).
+            uint folded = h.x ^ (h.y * 3u) ^ (h.z * 5u) ^ (h.w * 7u);
+            bool differ = any(h != hashes.Load4(piece * 16u));
+            differs.Store(out_at + id.x * 4u, (folded << 1u) | (differ ? 1u : 0u));
+            // With the copy-back on its own thread: the next compare of the
+            // piece finds what is written from here on.
+            if ((compare & 2u) != 0u) hashes.Store4(piece * 16u, h);
+            // Captured: a slot of the plan's, while it has one.
+            if ((compare & 4u) != 0u) {
+                if (differ) {
+                    uint n;
+                    slots.InterlockedAdd(cap_counter, 1u, n);
+                    if (n < cap_limit) slot = cap_base + n + 1u;
+                }
+                slots.Store(out_at + id.x * 4u, slot);
+            }
+        } else {
+            hashes.Store4(piece * 16u, h);
+        }
+        taken = slot;
     }
-    if (compare != 0u) {
-        // The flag, and above it 31 bits of the hash (`torn`).
-        uint folded = h.x ^ (h.y * 3u) ^ (h.z * 5u) ^ (h.w * 7u);
-        differs.Store(out_at + id.x * 4u, (folded << 1u) | (any(h != hashes.Load4(piece * 16u)) ? 1u : 0u));
-        // With the copy-back on its own thread: the next compare of the
-        // piece finds what is written from here on.
-        if (compare == 2u) hashes.Store4(piece * 16u, h);
-    } else {
-        hashes.Store4(piece * 16u, h);
+    // (The same for the whole group: a constant.)
+    if ((compare & 4u) == 0u) return;
+    GroupMemoryBarrierWithGroupSync();
+    uint slot = taken;
+    if (slot == 0u) return;
+    // The piece's bytes as hashed, each thread every 64th 16 bytes.
+    uint to = (slot - 1u) * SLOT;
+    [loop]
+    for (uint a = lo + thread * 16u; a < hi; a += 1024u) {
+        capture.Store4(to + (a - lo), now.Load4(a));
     }
 }
 "#;
@@ -1082,7 +1119,6 @@ pub(crate) fn ambient_source(part: &str) -> String {
 /// An argument clamp ([`INDIRECT_CLAMP`], [`INDIRECT_BATCH_CLAMP`]) with its three settings
 /// (`indirect.rs`): the widest group count, whether records past the budget rest, and whether a
 /// mesh record runs (X, 1, 1).
-#[allow(dead_code)]
 pub(crate) fn indirect_clamp_source(source: &str, widest: u32, rest: u32, one_dim: u32) -> String {
     format!("#define WIDEST {widest}u\n#define REST {rest}\n#define ONE_DIM {one_dim}\n{source}")
 }

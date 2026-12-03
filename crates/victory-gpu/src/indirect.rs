@@ -142,10 +142,25 @@ fn rest() -> u32 {
     u32::from(std::env::var("VICTORY_INDIRECT_REST").is_ok_and(|v| v == "1"))
 }
 
+/// Whether a mesh record runs (X, 1, 1) groups whatever its Y and Z words hold
+/// (on by default; `VICTORY_MESH_ONE_DIM=0`: Y and Z as the record gives them,
+/// at most 1, as before). The title's mesh records give only X, and some hold
+/// (n, 0, 0): multiplied out they ran nothing. Read once, when the clamp
+/// programs are made.
+fn mesh_one_dim() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_MESH_ONE_DIM").is_none_or(|v| v != "0"))
+}
+
 /// The clamp compiled from `source` (ours, or in the benchmark the one it
 /// replaced).
 fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp> {
-    let source = &format!("#define WIDEST {}u\n#define REST {}\n{source}", widest(wide_card(device)), rest());
+    let source = &crate::shader_sources::indirect_clamp_source(
+        source,
+        widest(wide_card(device)),
+        rest(),
+        u32::from(mesh_one_dim()),
+    );
     // The system's compiler, else DXC (`crate::hlsl`): Wine's builtin
     // d3dcompiler_47 refuses this shader's raw buffer loads, and without it
     // every indirect draw and dispatch is dropped (kc/nvidia).
