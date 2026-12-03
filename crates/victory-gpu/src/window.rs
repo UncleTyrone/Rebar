@@ -343,6 +343,12 @@ mod tests {
     /// The title's window, as `victory-hle`'s `xmem` gives it.
     const WINDOW: (usize, usize) = (1 << 32, (1 << 37) - 1);
 
+    /// Serialize tests that touch the process title window / fence.
+    fn one_window_test() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        ONE.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn release(p: *mut c_void) {
         // SAFETY: a reservation of this test's, nothing in it.
         assert!(unsafe { VirtualFree(p, 0, MEM_RELEASE) } != 0);
@@ -453,6 +459,8 @@ mod tests {
     /// says `ERROR_NOT_ENOUGH_MEMORY`, without the system's search.
     #[test]
     fn our_own_search_places_reservations_in_the_window() {
+        let _one = one_window_test();
+        let _views = crate::watch::one_view_test();
         let (lowest, highest) = WINDOW;
         let take = |size| reserve(lowest, highest, size, M2, MEM_RESERVE, PAGE_NOACCESS);
         let a = take(8 * M2);
@@ -484,6 +492,10 @@ mod tests {
     /// back, as it was.
     #[test]
     fn a_fence_holds_the_whole_window_and_gives_it_back() {
+        let _one = one_window_test();
+        // Views / GPU paths also reserve in the title window; hold the view
+        // lock so a parallel suite cannot fill it while we fence and release.
+        let _views = crate::watch::one_view_test();
         let (lowest, highest) = WINDOW;
         let free = || -> usize {
             regions(lowest, highest)
@@ -515,6 +527,8 @@ mod tests {
     /// the bottom, and a full window from the top gives null as well.
     #[test]
     fn our_own_search_places_reservations_from_the_top() {
+        let _one = one_window_test();
+        let _views = crate::watch::one_view_test();
         let (lowest, highest) = WINDOW;
         let low = reserve(lowest, highest, M2, M2, MEM_RESERVE, PAGE_NOACCESS);
         let high = reserve(

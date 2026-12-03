@@ -85,7 +85,9 @@ function Invoke-VerifyStep {
     $stepSw = [Diagnostics.Stopwatch]::StartNew()
     $script:LastStepExit = 0
     try {
-        $null = & $Action
+        # Do not assign/capture Action output. `$null = & $Action` steals cargo's
+        # stdout (the `test … ok` lines) while leaving stderr (`Running`/`Compiling`).
+        & $Action
         $code = [int]$script:LastStepExit
     } catch {
         Write-Host $_ -ForegroundColor Red
@@ -129,9 +131,12 @@ function Invoke-Cargo {
     $display = 'cargo ' + ($argv -join ' ')
     Write-Host $display
     Write-Log $display
+    # Native stdout must reach the console (test harness `… ok` lines live there).
     & cargo @argv
     if ($null -eq $LASTEXITCODE) { $code = 0 } else { $code = [int]$LASTEXITCODE }
     $script:LastStepExit = $code
+    # Avoid emitting $code into the caller's pipeline (would print a bare number).
+    return
 }
 
 $total = [Diagnostics.Stopwatch]::StartNew()

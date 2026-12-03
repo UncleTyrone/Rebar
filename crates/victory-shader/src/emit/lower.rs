@@ -14535,7 +14535,12 @@ impl<'a> Lower<'a> {
             let ones = self.s.m.i32(if bits == 8 { 0xff } else { 0xffff });
             let k8 = self.s.m.i32(8);
             let straddles = self.s.m.cmp(c, pred::EQ, within, k3);
-            let v = self.vgprs(inst, d, 1)?[0];
+            let mut v = self.vgprs(inst, d, 1)?[0];
+            // `_d16_hi` stores take the data's high half (same as LDS `_d16_hi` writes).
+            if hi16 {
+                let k16 = self.s.m.i32(16);
+                v = self.s.m.bin(c, Bin::LShr, v, k16);
+            }
             let v = self.s.m.bin(c, Bin::And, v, ones);
             let all = self.s.m.i32(u32::MAX);
             let clear = self.s.m.bin(c, Bin::Shl, ones, shift);
@@ -14670,8 +14675,17 @@ impl<'a> Lower<'a> {
                 }
                 vals = wide;
             }
+            // Typed stores only at element 0 of the descriptor: a static
+            // offset, offen, or nonzero soffset would be a byte address the
+            // typed DXIL path cannot express.
+            let typed_at_offset = *offen
+                || *offset != 0
+                || !matches!(
+                    soffset,
+                    Operand::Scalar { code: NULL, .. } | Operand::Const(128)
+                );
             if typed && count < 4 {
-                if *offen || *offset != 0 {
+                if typed_at_offset {
                     return Err("a typed buffer store at an offset");
                 }
                 let h = self.handle(site, src, false, (10 | u, 0x409))?;
@@ -14681,7 +14695,7 @@ impl<'a> Lower<'a> {
             }
             let mut args = Vec::new();
             let (op, name) = if typed {
-                if *offen || *offset != 0 {
+                if typed_at_offset {
                     return Err("a typed buffer store at an offset");
                 }
                 args.push(self.handle(site, src, false, (10 | u, 0x409))?);
