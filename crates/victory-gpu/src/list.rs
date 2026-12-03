@@ -1903,7 +1903,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
                     );
                     continue;
                 }
-                crate::texture::host_written(twin);
+                crate::texture::host_written_view(twin);
                 crate::texture::host_write_listed(list, twin);
                 ensure_state(list, twin, COPY_DEST);
                 if alike {
@@ -2285,7 +2285,7 @@ extern "system" fn copy_texture_region(
                     );
                 }
             }
-            crate::texture::host_written(twin);
+            crate::texture::host_written_view(twin);
             crate::texture::host_write_listed(list, twin);
             ensure_state(list, twin, COPY_DEST);
             let mut location = dst;

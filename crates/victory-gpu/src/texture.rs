@@ -5570,3 +5570,189 @@ mod live_tests {
         assert_eq!(next_after(&set, usize::MAX, usize::MAX), None);
     }
 }
+
+/// Darner lifecycle coverage for `HOST_WRITTEN_AT` vs placed-view ownership
+/// (`host_written_view` must not overwrite the source row).
+#[cfg(test)]
+mod host_written_lifecycle_tests {
+    use super::*;
+
+    fn desc_words(width: u32, height: u32, mips: u32, format: u32) -> [u32; 14] {
+        let mut w = [0u32; 14];
+        w[4] = width;
+        w[6] = height;
+        w[7] = (mips << 16) | 1;
+        w[8] = format;
+        w
+    }
+
+    #[test]
+    fn placed_view_does_not_overwrite_host_written_at_and_clears_on_remap() {
+        const ADDR: u64 = 0x7100_0000_0000;
+        const OTHER_ADDR: u64 = 0x7100_1000_0000;
+        const BYTES: u64 = 1_441_792;
+        const SOURCE: usize = 0x7100_0000_0010;
+        const VIEW_A: usize = 0x7100_0000_0020;
+        const VIEW_B: usize = 0x7100_0000_0030;
+        const OTHER_VIEW: usize = 0x7100_0000_0040;
+
+        let src_desc = desc_words(1024, 1024, 11, 77);
+        let view_a_desc = desc_words(1024, 1024, 9, 98);
+
+        assert!(mark_host_written(SOURCE));
+        record_host_written(SOURCE, ADDR, BYTES, &src_desc);
+
+        SEEDS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(VIEW_A, SOURCE);
+        assert!(mark_host_written(VIEW_A));
+        record_host_written_view(VIEW_A, ADDR, BYTES);
+        WRITE_SUBMITTED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(Default::default)
+            .insert(VIEW_A);
+
+        assert!(mark_host_written(VIEW_B));
+        record_host_written_view(VIEW_B, ADDR, BYTES);
+
+        assert!(mark_host_written(OTHER_VIEW));
+        record_host_written_view(OTHER_VIEW, OTHER_ADDR, 65_536);
+
+        assert_eq!(host_written_like(ADDR, &src_desc), Some(SOURCE as This));
+        assert_eq!(
+            host_written_block_like(ADDR, &view_a_desc),
+            Some(SOURCE as This)
+        );
+
+        forget(SOURCE);
+        assert_eq!(host_written_like(ADDR, &src_desc), None);
+        assert_eq!(host_written_block_like(ADDR, &view_a_desc), None);
+        assert!(!host_wrote(SOURCE));
+        assert!(host_wrote(VIEW_A));
+        assert!(host_wrote(VIEW_B));
+        assert!(
+            !SEEDS
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|s| s.contains_key(&VIEW_A))
+        );
+
+        remapped(ADDR as usize, 0);
+        remapped((ADDR - 4096) as usize, 4096);
+        remapped((ADDR + BYTES) as usize, 4096);
+        assert!(host_wrote(VIEW_A));
+        assert!(host_wrote(VIEW_B));
+        assert!(host_wrote(OTHER_VIEW));
+
+        remapped((ADDR + 0x1_0000) as usize, 0x1_0000);
+        assert!(!host_wrote(VIEW_A));
+        assert!(!host_wrote(VIEW_B));
+        assert!(
+            !WRITE_SUBMITTED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|s| s.contains(&VIEW_A))
+        );
+        assert!(host_wrote(OTHER_VIEW));
+
+        remapped(OTHER_ADDR as usize, 65_536);
+        assert!(!host_wrote(OTHER_VIEW));
+    }
+
+    #[test]
+    fn remapped_handles_nested_intervals_boundary_overlap_and_overflow() {
+        const BASE: u64 = 0x7200_0000_0000;
+        const OUTER: usize = 0x7200_0000_0010;
+        const INNER: usize = 0x7200_0000_0020;
+        const KEEPER: usize = 0x7200_0000_0030;
+        const SEEDED_VIEW: usize = 0x7200_0000_0040;
+
+        let outer_desc = desc_words(1024, 1024, 9, 98);
+        let inner_desc = desc_words(64, 64, 1, 98);
+        let keeper_desc = desc_words(128, 128, 1, 98);
+
+        assert!(mark_host_written(OUTER));
+        record_host_written(OUTER, BASE, 0x20_0000, &outer_desc);
+        assert!(mark_host_written(INNER));
+        record_host_written(INNER, BASE + 0x1_0000, 0x1000, &inner_desc);
+        assert!(mark_host_written(KEEPER));
+        record_host_written(KEEPER, BASE + 0x40_0000, 0x1_0000, &keeper_desc);
+
+        SEEDS
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(SEEDED_VIEW, OUTER);
+
+        remapped((BASE + 0x5_0000) as usize, 0x1_0000);
+        assert_eq!(host_written_like(BASE, &outer_desc), None);
+        assert_eq!(
+            host_written_like(BASE + 0x1_0000, &inner_desc),
+            Some(INNER as This)
+        );
+        assert_eq!(
+            host_written_like(BASE + 0x40_0000, &keeper_desc),
+            Some(KEEPER as This)
+        );
+        assert!(
+            !SEEDS
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|s| s.contains_key(&SEEDED_VIEW))
+        );
+
+        remapped((BASE + 0x1_0fff) as usize, 1);
+        assert_eq!(host_written_like(BASE + 0x1_0000, &inner_desc), None);
+        assert_eq!(
+            host_written_like(BASE + 0x40_0000, &keeper_desc),
+            Some(KEEPER as This)
+        );
+
+        remapped(usize::MAX - 0x1000, usize::MAX);
+        assert_eq!(
+            host_written_like(BASE + 0x40_0000, &keeper_desc),
+            Some(KEEPER as This)
+        );
+
+        forget(OUTER);
+        forget(INNER);
+        forget(KEEPER);
+        assert_eq!(host_written_like(BASE + 0x40_0000, &keeper_desc), None);
+    }
+
+    #[test]
+    fn title_memory_freed_with_zero_len_clears_host_written_entries() {
+        use crate::memcalls::sys::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        const SIZE: usize = 128 << 10;
+        // SAFETY: reserves and commits a fresh private test buffer.
+        let base =
+            unsafe { VirtualAlloc(std::ptr::null(), SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        assert!(!base.is_null());
+        let addr = base as u64;
+        const SOURCE: usize = 0x7300_0000_0010;
+        const VIEW: usize = 0x7300_0000_0020;
+        let desc = desc_words(256, 256, 1, 98);
+
+        assert!(mark_host_written(SOURCE));
+        record_host_written(SOURCE, addr, 64 << 10, &desc);
+        assert!(mark_host_written(VIEW));
+        record_host_written_view(VIEW, addr, 64 << 10);
+
+        crate::watch::title_memory_freed(base as usize, 0);
+
+        assert_eq!(host_written_like(addr, &desc), None);
+        assert!(!host_wrote(VIEW));
+
+        forget(SOURCE);
+        // SAFETY: releases the allocation created above.
+        unsafe { VirtualFree(base, 0, MEM_RELEASE) };
+    }
+}

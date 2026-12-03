@@ -1269,26 +1269,59 @@ pub(crate) fn park_on() -> bool {
     })
 }
 
-/// Card use ceiling for park policy (DXGI figure), env-overridable.
+/// The park's card target for a card of `budget` bytes (0: not known yet)
+/// with the player's limit `limit_mb` and `VICTORY_TEX_PARK_CARD_MB` as
+/// `given_mb`: what is given; else `percent` of the budget, and of the
+/// limit where that is lower; 9600 MB while the budget is not known.
+/// Percent is clamped to at most nine tenths (frame-generation headroom).
+#[cfg(test)]
+pub(crate) fn park_target_of(budget: u64, limit_mb: Option<u64>, given_mb: Option<u64>) -> u64 {
+    park_target_with(budget, limit_mb, given_mb, 90)
+}
+
+/// [`park_target_of`] with `percent` of the budget (and of the limit).
+pub(crate) fn park_target_with(
+    budget: u64,
+    limit_mb: Option<u64>,
+    given_mb: Option<u64>,
+    percent: u64,
+) -> u64 {
+    if let Some(mb) = given_mb {
+        return mb.max(1024) << 20;
+    }
+    let percent = percent.clamp(50, 90);
+    let of_limit = limit_mb.map(|mb| (mb * percent / 100) << 20);
+    let of_budget = (budget != 0).then(|| budget / 100 * percent);
+    match (of_budget, of_limit) {
+        (Some(b), Some(l)) => b.min(l),
+        (Some(b), None) => b,
+        (None, Some(l)) => l.min(9600 << 20),
+        (None, None) => 9600 << 20,
+    }
+    .max(1024 << 20)
+}
+
+/// Card use ceiling for park policy: live DXGI [`CARD_BUDGET`] × room percent
+/// (Darner-aligned). Frozen-at-init 9600 MiB misaligned a 12 GB card's gate.
 pub(crate) fn park_card_target() -> u64 {
-    static T: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *T.get_or_init(|| {
+    static SET: std::sync::OnceLock<(Option<u64>, Option<u64>, u64)> = std::sync::OnceLock::new();
+    let &(limit, given, percent) = SET.get_or_init(|| {
         let mb = |name: &str| {
             std::env::var(name)
                 .ok()
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .filter(|m| *m > 0)
         };
-        if let Some(m) = mb("VICTORY_TEX_PARK_CARD_MB") {
-            return m.max(1024) << 20;
-        }
         let percent = mb("VICTORY_TEX_PARK_PERCENT")
             .or_else(|| mb("VICTORY_TEXTURE_ROOM_PERCENT"))
-            .unwrap_or(90)
-            .clamp(50, 90);
-        // Budget unknown at init: Darner default 9600 MiB.
-        (9600u64 * percent / 90).max(1024) << 20
-    })
+            .unwrap_or(90);
+        (
+            mb("VICTORY_VRAM_BUDGET_MB"),
+            mb("VICTORY_TEX_PARK_CARD_MB"),
+            percent,
+        )
+    });
+    park_target_with(CARD_BUDGET.load(Ordering::Relaxed), limit, given, percent)
 }
 
 /// DXGI local budget from the texture pass's last look ([`park_card_room`]).
@@ -2458,6 +2491,46 @@ pub(crate) fn cpu_buffer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The park's card target follows the live DXGI budget (not a frozen 9600 MB).
+    #[test]
+    fn the_parks_card_target_follows_the_cards_budget() {
+        const MB: u64 = 1 << 20;
+        assert_eq!(park_target_of(0, None, None), 9600 * MB);
+        assert_eq!(
+            park_target_of(14_600 * MB, None, None),
+            14_600 * MB / 10 * 9
+        );
+        assert_eq!(
+            park_target_of(5_000 * MB, None, None),
+            5_000 * MB / 10 * 9
+        );
+        assert_eq!(
+            park_target_of(14_600 * MB, Some(8192), None),
+            (8192 * 9 / 10) * MB
+        );
+        assert_eq!(
+            park_target_of(0, Some(8192), None),
+            (8192 * 9 / 10) * MB
+        );
+        assert_eq!(
+            park_target_of(14_600 * MB, Some(8192), Some(12_000)),
+            12_000 * MB
+        );
+        assert_eq!(park_target_of(500 * MB, None, None), 1024 * MB);
+        assert_eq!(
+            park_target_with(10_800 * MB, None, None, 80),
+            10_800 * MB / 100 * 80
+        );
+        assert_eq!(
+            park_target_with(10_800 * MB, None, None, 100),
+            10_800 * MB / 100 * 90
+        );
+        assert_eq!(
+            park_target_with(10_800 * MB, Some(8192), None, 80),
+            (8192 * 80 / 100) * MB
+        );
+    }
 
     /// What size of buffer is cut from a block, and the piece it takes.
     #[test]

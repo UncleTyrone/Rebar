@@ -3850,6 +3850,10 @@ impl HostHeap {
             } else {
                 // shortcut: descriptors past the host's limit are left out; a title that reaches
                 // them needs remapping. They read the null slot instead.
+                // On NVIDIA (`PORTABLE_VIEWS=1_000_000`, default dynamic 393_216) this warn
+                // once at create with `fitted≈606783` is expected for Series X @ 1440 — not a
+                // VRAM bug. Retune `VICTORY_DYNAMIC_SLOTS` only if Gate C shows see-through
+                // holes from null title slots (393216 was chosen to fix ghosts).
                 let fitted = null - extra;
                 tracing::warn!(
                     count,
