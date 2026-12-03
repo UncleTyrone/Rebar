@@ -4200,6 +4200,20 @@ fn card_budget() -> bool {
     *ON.get_or_init(|| std::env::var_os("REBAR_INDIRECT_CARD_BUDGET").is_none_or(|v| v != "0"))
 }
 
+/// Whether a list gives the scratch buffer of its clamped indirect arguments
+/// back to the pool at each reset (`REBAR_INDIRECT_GIVE_BACK=1`; off by
+/// default: each list keeps its own, at least 64 KiB, for its whole life).
+fn indirect_give_back() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("REBAR_INDIRECT_GIVE_BACK").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("indirect argument scratch goes back to the pool at each list reset (REBAR_INDIRECT_GIVE_BACK=1)");
+        }
+        on
+    })
+}
+
 // Indirect budgets packed: memory stack by skornuta (skornuta/rebar-memory-stack 57fb136,
 // GPL-3.0), patch 23.
 
@@ -6033,6 +6047,13 @@ pub(crate) fn late_free_present() -> bool {
 fn sweep_ahead() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("REBAR_SWEEP_AHEAD").is_some_and(|v| v == "1"))
+}
+
+/// Whether a submission that finds nothing in the air sweeps whether the
+/// sweep is due or not (`REBAR_SWEEP_AT_REST=1`; off by default: only when
+/// due, with the present sent ahead).
+fn sweep_at_rest() -> bool {
+    crate::asked_for!("REBAR_SWEEP_AT_REST")
 }
 
 /// The relay's first stage (`REBAR_RELAY=1`; the relay is on by default, at its second stage, [`relay_exact`]; it turns
@@ -8134,6 +8155,23 @@ unsafe fn wait_host_fence(fence: &ID3D12Fence, target: u64, event: HANDLE, conte
     }
 }
 
+/// True once `rebar-late-wait` ([`late_helper`]) has entered its wait loop
+/// and will drain `line.landed` and call [`bury`] on every landing poke.
+static LATE_HELPER_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether [`Host::send_late`] leaves resetting landed command lists and
+/// burying retired GPU objects to [`late_helper`] when [`relay`] is active
+/// (`REBAR_ASYNC_LAND=0` restores inline recycling on the submitting thread
+/// for A/B comparisons).
+fn async_land() -> bool {
+    crate::toggled!("REBAR_ASYNC_LAND")
+}
+
+/// Pure decision helper for whether `send_late` can skip inline `land()`/`bury()`.
+fn helper_handles_landing(apart: bool, relay_on: bool, helper_up: bool, async_on: bool) -> bool {
+    apart || (relay_on && helper_up && async_on)
+}
+
 /// The thread that settles the flights once the card has run them all
 /// ([`late`]): without it a bottom-of-pipe write would reach the title only
 /// at the next call that settles, and a title thread that polls such a
@@ -8149,6 +8187,7 @@ fn late_helper() {
         tracing::warn!("no event for the thread that settles submissions sent ahead");
         return;
     };
+    LATE_HELPER_UP.store(true, Ordering::Release);
     loop {
         let target = {
             let mut line = line();
@@ -8930,6 +8969,7 @@ fn late_line(frames: f64) {
     }
     place::log_narrow(frames);
     card_steps::log(frames);
+    scoped_line(frames);
     watch_pipe::log_line(frames);
     crate::barstat::log(frames);
     crate::port::log(frames);
@@ -9049,7 +9089,16 @@ pub(crate) use stamps::{timeline_ready, timeline_restart, timeline_stamps};
 
 #[cfg(test)]
 mod late_tests {
-    use super::{continues, join_ranges, touches};
+    use super::{continues, helper_handles_landing, join_ranges, touches};
+
+    #[test]
+    fn helper_handles_landing_requires_relay_and_live_helper_unless_split() {
+        assert!(helper_handles_landing(true, false, false, false));
+        assert!(helper_handles_landing(false, true, true, true));
+        assert!(!helper_handles_landing(false, true, true, false));
+        assert!(!helper_handles_landing(false, true, false, true));
+        assert!(!helper_handles_landing(false, false, true, true));
+    }
 
     #[test]
     fn joining_flight_ranges_reuses_storage_and_keeps_covering_later_ranges() {
@@ -11989,9 +12038,11 @@ impl Host {
             LINE_MOVED.notify_one();
         }
         drop(submitted);
-        // Published: the helper thread does it, poked by every landing
-        // ([`late_helper`]), and this one goes on to the next submission.
-        if !apart {
+        // Published or relay with `REBAR_ASYNC_LAND` (default on): the helper
+        // thread resets landed lists and buries retired objects on every landing
+        // poke ([`late_helper`]), keeping command-allocator resets off the
+        // submitting thread when possible.
+        if !helper_handles_landing(apart, relay(), LATE_HELPER_UP.load(Ordering::Acquire), async_land()) {
             let _landing = crate::timeline::span("landed lists reset and given back");
             land();
             bury(FINISHED.load(Ordering::Acquire));
@@ -12638,11 +12689,18 @@ impl Host {
         // sweep waits for a submission that finds none in the air: there is
         // one at every present).
         static SWEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        // With the present sent ahead, a moment with nothing in the air comes
+        // when the title was slow to give the next submission (the frame a
+        // sudden camera turn makes): a sweep there, on this thread and ahead
+        // of the frame's submissions, let idle textures go (`resource::let_go_idle`)
+        // when the sweep is due by its interval as well, as behind flights
+        // (`REBAR_SWEEP_AT_REST=1`: at every such moment, as before).
+        let due = now_ms() > SWEPT.load(Ordering::Relaxed) + self.sweep_every_ms();
         if sweep_off_thread() {
             let asked = std::time::Instant::now();
             sweep();
             sweeper::submit_side(asked.elapsed());
-        } else if !behind {
+        } else if !behind && (due || !late_free_present() || sweep_at_rest()) {
             if upcheck::on() {
                 upcheck::at_rest(self);
             }
@@ -14342,6 +14400,14 @@ impl HostList {
             spares.append(&mut given);
             drop(spares);
             gone.into_iter().for_each(retire_resource);
+        }
+        // Nor reads the scratch of its clamped indirect arguments, which a
+        // list otherwise keeps for its whole life (`REBAR_INDIRECT_GIVE_BACK=1`):
+        // the next clamp of any list takes one from the pool again.
+        if indirect_give_back()
+            && let Some(args) = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            uav_pool::retire_uavs(vec![args]);
         }
         // Nor runs its prelude: the next submission to need one takes it.
         self.give_prelude();
@@ -16412,7 +16478,7 @@ impl HostList {
     ) -> Vec<(crate::texture::PreludeUpload, bool)> {
         for upload in &hoisted {
             let staging = upload.staging();
-            if batch.texture_due(&staging) {
+            if batch.texture_due_staging(&staging) {
                 batch.due.push(staging);
             }
         }
@@ -16494,12 +16560,13 @@ impl HostList {
                     copies += 1;
                 }
                 if join_copies() && batch.join_copy((dst, src, len)) {
+                    batch.title_wrote(dst, len);
                     bytes += len as u64;
                     continue;
                 }
                 batch.flush_copy();
                 batch.fill();
-                batch.title_written();
+                batch.title_wrote(dst, len);
                 batch.copy = Some((dst, src, len));
                 if !join_copies() {
                     batch.flush_copy();
@@ -16555,7 +16622,7 @@ impl HostList {
                         !touches(air, p.src, p.src + p.len) && !touches(air, p.dst, p.dst + p.len);
                     batch.fill();
                     if free {
-                        batch.title_written();
+                        batch.title_wrote(p.dst, p.len);
                     }
                     let kept = batch.forwards.iter().any(|f| f.copy == (n, i));
                     match p.prepare(free, kept) {
@@ -17103,11 +17170,15 @@ struct Batch {
     /// for every refresh of a submission was tens of millions of
     /// comparisons a frame.
     index: ByCopy<usize>,
-    /// Staging buffers (by address) refreshed since the last title write,
-    /// or due to be.
-    textures: std::collections::HashSet<usize, std::hash::BuildHasherDefault<AddressHash>>,
+    /// Staging buffers (by address) refreshed since the last overlapping title
+    /// write, or due to be, with their title-memory span `[from, to)`.
+    textures: ByCopy<(usize, usize)>,
     /// Those due ([`Batch::refresh_textures`]).
     due: Vec<std::sync::Arc<crate::texture::Staging>>,
+    /// Room for the refreshes and the textures due that a title write leaves
+    /// pending ([`Batch::flush_touching`]).
+    later: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
+    later_due: Vec<std::sync::Arc<crate::texture::Staging>>,
     /// What copies at their place in the submission's lists put into title
     /// memory ([`place`]): the host copy, the title address, the bytes.
     placed: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, Vec<u8>)>,
@@ -17151,6 +17222,9 @@ struct Batch {
     >,
     declared: Vec<Declared>,
     declared_at: ByCopy<usize>,
+    /// 1-entry inline caches for [`Batch::add`].
+    last_ahead: (usize, usize, usize),
+    last_index: (usize, usize),
 }
 
 thread_local! {
@@ -17555,6 +17629,8 @@ impl Batch {
         self.index.clear();
         self.textures.clear();
         self.due.clear();
+        self.later.clear();
+        self.later_due.clear();
         self.placed.clear();
         self.forwards.clear();
         self.kept.clear();
@@ -17574,6 +17650,8 @@ impl Batch {
         self.gpu_writes_seen.clear();
         self.declared.clear();
         self.declared_at.clear();
+        self.last_ahead = (0, 0, 0);
+        self.last_index = (0, 0);
         SPARE_BATCH.set(Some(self));
     }
 
@@ -17663,12 +17741,15 @@ impl Batch {
         }
         match self.index.get(&key) {
             Some(&at) => {
+                self.last_index = (key, at);
                 let r = &mut self.refreshes[at];
                 (r.1, r.2) = (r.1.min(address), r.2.max(end));
             }
             None => {
-                self.index.insert(key, self.refreshes.len());
+                let at = self.refreshes.len();
+                self.index.insert(key, at);
                 self.refreshes.push((shadow.clone(), address, end));
+                self.last_index = (key, at);
             }
         }
     }
@@ -17678,19 +17759,20 @@ impl Batch {
     fn flush_one(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>) {
         // From here on it is refreshed around what the shaders write. (What
         // is in front of all the steps was, up to here.)
+        let key = std::sync::Arc::as_ptr(shadow) as usize;
         if !self.front {
-            self.ahead
-                .remove(&(std::sync::Arc::as_ptr(shadow) as usize));
+            self.ahead.remove(&key);
+            if self.last_ahead.0 == key {
+                self.last_ahead = (0, 0, 0);
+            }
         }
         if self.refreshes.is_empty() {
             return;
         }
-        let Some(at) = self
-            .index
-            .remove(&(std::sync::Arc::as_ptr(shadow) as usize))
-        else {
+        let Some(at) = self.index.remove(&key) else {
             return;
         };
+        self.last_index = (0, 0);
         let (shadow, from, to) = self.refreshes.swap_remove(at);
         // The last entry took its place.
         if let Some(moved) = self.refreshes.get(at) {
@@ -17727,20 +17809,101 @@ impl Batch {
     }
 
     /// Whether `staging` is still to be refreshed in this submission (and
-    /// notes it refreshed).
-    fn texture_due<T>(&mut self, staging: &std::sync::Arc<T>) -> bool {
-        self.textures
-            .insert(std::sync::Arc::as_ptr(staging) as *const () as usize)
+    /// notes it refreshed, covering `[start, start + len)`).
+    fn texture_due_range<T>(&mut self, staging: &std::sync::Arc<T>, start: usize, len: usize) -> bool {
+        let key = std::sync::Arc::as_ptr(staging) as *const () as usize;
+        self.textures.insert(key, (start, start.saturating_add(len))).is_none()
     }
 
-    /// Before a step that writes title memory: pending refreshes are done
-    /// first, and textures are checked again after it.
+    fn texture_due<T>(&mut self, staging: &std::sync::Arc<T>) -> bool {
+        self.texture_due_range(staging, 0, usize::MAX)
+    }
+
+    fn texture_due_staging(&mut self, staging: &std::sync::Arc<crate::texture::Staging>) -> bool {
+        let (start, len) = staging.memory();
+        self.texture_due_range(staging, start, len)
+    }
+
+    /// Before a step that writes unknown title memory: pending refreshes are
+    /// done first, and all cached ahead/texture entries are invalidated.
     fn title_written(&mut self) {
         self.flush();
         self.ahead.clear();
+        self.last_ahead = (0, 0, 0);
         self.textures.clear();
         if watch_pipe::epoch_on() {
             watch_pipe::bump_settle_gen();
+        }
+    }
+
+    /// After a step writes `[dst, dst + len)` in title memory: evict only overlapping `ahead` and `textures`.
+    fn invalidate_written(&mut self, dst: usize, len: usize, aliases: &[usize]) {
+        if len == 0 {
+            return;
+        }
+        let end = dst.saturating_add(len);
+        let overlaps = |from: usize, to: usize| written_over(from, to, dst, end, aliases);
+        if !self.ahead.is_empty() {
+            self.ahead.retain(|_, &mut (from, to)| !overlaps(from, to));
+            self.last_ahead = (0, 0, 0);
+        }
+        if !self.textures.is_empty() {
+            self.textures.retain(|_, &mut (from, to)| !overlaps(from, to));
+        }
+    }
+
+    /// Before a step of the submission writes `[dst, dst + len)` of title
+    /// memory: what is pending and reads that memory is done first, and only
+    /// what stood for that memory is forgotten ([`scoped_writes`]; off: everything).
+    fn title_wrote(&mut self, dst: usize, len: usize) {
+        self.title_wrote_as(scoped_writes(), dst, len);
+    }
+
+    fn title_wrote_as(&mut self, scoped: bool, dst: usize, len: usize) {
+        if !scoped {
+            self.title_written();
+            return;
+        }
+        let aliases = crate::watch::elsewhere_blocks(dst, len);
+        self.flush_touching(dst, len, &aliases);
+        let (ahead, textures) = (self.ahead.len(), self.textures.len());
+        self.invalidate_written(dst, len, &aliases);
+        SCOPED[0].fetch_add(1, Ordering::Relaxed);
+        SCOPED[3].fetch_add(self.ahead.len() as u64, Ordering::Relaxed);
+        SCOPED[4].fetch_add((ahead - self.ahead.len()) as u64, Ordering::Relaxed);
+        SCOPED[5].fetch_add(self.textures.len() as u64, Ordering::Relaxed);
+        SCOPED[6].fetch_add((textures - self.textures.len()) as u64, Ordering::Relaxed);
+    }
+
+    fn flush_touching(&mut self, dst: usize, len: usize, aliases: &[usize]) {
+        let end = dst.saturating_add(len);
+        let mut later_due = std::mem::take(&mut self.later_due);
+        if !self.due.is_empty() {
+            later_due.extend(self.due.extract_if(.., |staging| {
+                let (at, n) = staging.memory();
+                !written_over(at, at.saturating_add(n), dst, end, aliases)
+            }));
+            SCOPED[7].fetch_add(later_due.len() as u64, Ordering::Relaxed);
+            self.refresh_textures();
+            self.due.append(&mut later_due);
+        }
+        self.later_due = later_due;
+        if self.refreshes.is_empty() {
+            return;
+        }
+        let mut later = std::mem::take(&mut self.later);
+        later.extend(self.refreshes.extract_if(.., |(shadow, _, _)| {
+            let (start, bytes) = shadow.span();
+            let start = start as usize;
+            !written_over(start, start.saturating_add(bytes as usize), dst, end, aliases)
+        }));
+        SCOPED[1].fetch_add(self.refreshes.len() as u64, Ordering::Relaxed);
+        SCOPED[2].fetch_add(later.len() as u64, Ordering::Relaxed);
+        self.flush_refreshes();
+        self.refreshes.append(&mut later);
+        self.later = later;
+        for (at, (shadow, _, _)) in self.refreshes.iter().enumerate() {
+            self.index.insert(std::sync::Arc::as_ptr(shadow) as usize, at);
         }
     }
 
@@ -17771,7 +17934,7 @@ impl Batch {
                         .touches
                         .push(Touch::Write(std::sync::Arc::as_ptr(shadow) as usize)),
                     Step::Texture(staging) if wide_textures() => {
-                        if self.texture_due(staging) {
+                        if self.texture_due_staging(staging) {
                             due.push(staging.clone());
                         }
                     }
@@ -18081,9 +18244,9 @@ impl Batch {
         );
     }
 
-    fn flush(&mut self) {
-        self.refresh_textures();
+    fn flush_refreshes(&mut self) {
         self.index.clear();
+        self.last_index = (0, 0);
         if self.refreshes.is_empty() {
             return;
         }
@@ -18093,6 +18256,11 @@ impl Batch {
         SPLIT[6].fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
         FLUSHES[0].fetch_add(1, Ordering::Relaxed);
         FLUSHES[1].fetch_add(all as u64, Ordering::Relaxed);
+    }
+
+    fn flush(&mut self) {
+        self.refresh_textures();
+        self.flush_refreshes();
     }
 
     fn flush_all(&mut self) {
@@ -18267,6 +18435,42 @@ impl Batch {
 /// threads before the write watch is asked ahead, as they are with few: it
 /// is asked for those left only. On by default (`REBAR_FLUSH_SIFT=0` for
 /// the old behaviour where asking ahead takes all of them).
+/// Whether `[from, to)` meets the title memory a step writes, `[dst, end)`,
+/// or one of the alias blocks ([`crate::watch::elsewhere_blocks`]).
+fn written_over(from: usize, to: usize, dst: usize, end: usize, aliases: &[usize]) -> bool {
+    (from < end && dst < to)
+        || aliases
+            .iter()
+            .any(|&other| from < other.saturating_add(crate::watch::PAGE) && other < to)
+}
+
+/// Scoped flush before title buffer copies (`REBAR_SCOPED_WRITES=0`: all, as before).
+fn scoped_writes() -> bool {
+    crate::toggled!("REBAR_SCOPED_WRITES")
+}
+
+static SCOPED: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
+fn scoped_line(frames: f64) {
+    let n: [f64; 8] = std::array::from_fn(|i| SCOPED[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    if n[0] <= 0.0 {
+        return;
+    }
+    tracing::info!(
+        "title writes among the steps per frame (REBAR_SCOPED_WRITES is on): {:.1}; before them {:.1} pending refreshes done \
+         as they read what is written, {:.1} left for a later flush; past them {:.1} copies refreshed ahead stood ({:.1} \
+         forgotten), {:.1} textures checked stood ({:.1} forgotten), {:.1} textures due left for a later flush",
+        n[0],
+        n[1],
+        n[2],
+        n[3],
+        n[4],
+        n[5],
+        n[6],
+        n[7],
+    );
+}
+
 fn flush_sift() -> bool {
     crate::toggled!("REBAR_FLUSH_SIFT")
 }
@@ -19725,6 +19929,62 @@ mod present_aside {
 /// engine frame.
 pub const BUFFERS: u32 = 8;
 
+/// The back buffers the swap chain has now ([`BUFFERS`] unless
+/// `REBAR_SWAP_BUFFERS` took fewer): what Streamline is told.
+pub(crate) static SWAP_BUFFERS_NOW: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(BUFFERS);
+
+/// [`SWAP_BUFFERS_NOW`].
+pub(crate) fn swap_buffers_now() -> u32 {
+    SWAP_BUFFERS_NOW.load(Ordering::Relaxed)
+}
+
+/// `REBAR_SWAP_BUFFERS=<2..8>`: the back buffers while no frame generation
+/// is asked for (unset, or out of range: always [`BUFFERS`]). At 1440p each
+/// is 14.7 MB of the card; 8 are for multi-frame generation, and before it
+/// the chain had 2.
+fn swap_buffers_switch() -> Option<u32> {
+    static N: OnceLock<Option<u32>> = OnceLock::new();
+    *N.get_or_init(|| {
+        let n = std::env::var("REBAR_SWAP_BUFFERS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|n| (2..=BUFFERS).contains(n));
+        if let Some(n) = n {
+            tracing::info!(
+                buffers = n,
+                "swap chain: {n} back buffers while frame generation is off, {BUFFERS} while it is on (REBAR_SWAP_BUFFERS)"
+            );
+        }
+        n
+    })
+}
+
+/// The back buffers the swap chain should have: [`BUFFERS`] with FidelityFX's
+/// frame-generation chain, while frame generation is asked for, or without
+/// the switch; else the switch's count.
+fn swap_buffers_for(switch: Option<u32>, fsr_chain: bool, framegen_asked: bool) -> u32 {
+    match switch {
+        Some(n) if !fsr_chain && !framegen_asked => n,
+        _ => BUFFERS,
+    }
+}
+
+#[cfg(test)]
+mod swap_buffers_tests {
+    use super::*;
+
+    #[test]
+    fn fewer_back_buffers_only_without_frame_generation() {
+        assert_eq!(swap_buffers_for(None, false, false), BUFFERS);
+        assert_eq!(swap_buffers_for(None, false, true), BUFFERS);
+        assert_eq!(swap_buffers_for(Some(3), false, false), 3);
+        assert_eq!(swap_buffers_for(Some(3), false, true), BUFFERS);
+        assert_eq!(swap_buffers_for(Some(3), true, false), BUFFERS);
+        assert_eq!(SWAP_BUFFERS_NOW.load(Ordering::Relaxed), BUFFERS);
+    }
+}
+
 /// The swap chain and whether making or resizing it may be tried now: a
 /// desktop can become presentable again, and DXGI calls during an outage
 /// are throttled to one a second.
@@ -19761,6 +20021,8 @@ struct Presenter {
     width: u32,
     height: u32,
     format: DXGI_FORMAT,
+    /// Its back buffers ([`swap_buffers_for`]).
+    buffers: u32,
     /// The colour space last set with `SetColorSpace1`.
     color_space: DXGI_COLOR_SPACE_TYPE,
     copy: HostList,
@@ -20796,6 +21058,7 @@ impl Meter {
                     per_frame(6) / 1e3
                 );
             }
+            crate::shadow::mirror_line();
             {
                 // What the copies' memo of ranges taken whole saved
                 // (`crate::shadow::range_memo`): the proof of its saving is
@@ -21051,7 +21314,12 @@ impl Host {
                 }
             }
         }
-        if (p.width, p.height, p.format) != (width, height, format) {
+        let buffers = swap_buffers_for(
+            swap_buffers_switch(),
+            crate::streamline::fsr::live_swap_chain(),
+            crate::streamline::framegen_asked(),
+        );
+        if (p.width, p.height, p.format, p.buffers) != (width, height, format, buffers) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
             crate::streamline::resizing();
@@ -21059,13 +21327,8 @@ impl Host {
             let resized = retry.attempt(Instant::now(), || {
                 // SAFETY: no back buffer is held; every submission was waited for.
                 unsafe {
-                    p.swap_chain.ResizeBuffers(
-                        BUFFERS,
-                        width,
-                        height,
-                        format,
-                        chain_flags(p.tearing),
-                    )
+                    p.swap_chain
+                        .ResizeBuffers(buffers, width, height, format, chain_flags(p.tearing))
                 }
             })?;
             match resized {
@@ -21074,7 +21337,8 @@ impl Host {
                         p.composer = None;
                         hdr::reset(&mut p.color_space);
                     }
-                    (p.width, p.height, p.format) = (width, height, format);
+                    (p.width, p.height, p.format, p.buffers) = (width, height, format, buffers);
+                    SWAP_BUFFERS_NOW.store(buffers, Ordering::Relaxed);
                     tracing::info!(
                         width,
                         height,
@@ -21773,6 +22037,7 @@ impl Host {
                 height,
                 format,
                 color_space: hdr::new_swap_chain(),
+                buffers: BUFFERS,
                 copy,
                 ahead: Vec::new(),
                 hwnd,

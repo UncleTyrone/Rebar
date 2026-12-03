@@ -3793,7 +3793,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         set_reflex(functions, wanted != 0);
         calls.reflex_on = wanted != 0;
     }
-    let on = on && wanted != 0;
+    let on = on && wanted != 0 && !crate::frame::pause_idle_active();
     let times = if on { wanted } else { 0 };
     // RTX 50 / NGX override path: menu asks 2x (`num_frames_to_generate=1`) but
     // `num_frames_actually_presented` stays at 6 (`generate_max=5`) — often when
@@ -3821,7 +3821,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         // picture's size, which the driver takes into what it says it generates.
         // Always eOn (not eAuto/eDynamic): those ignore num_frames_to_generate and can
         // ramp to generate_max to chase the display rate.
-        options.num_back_buffers = crate::host::BUFFERS;
+        options.num_back_buffers = crate::host::swap_buffers_now();
         options.num_frames_to_generate = wanted.max(2) - 1;
         options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
         options.color_width = planes.size[0];
@@ -3845,7 +3845,7 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         options.num_frames_to_generate = generated;
         FG_TIMES.store(if on { generated + 1 } else { 1 }, Relaxed);
         options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
-        options.num_back_buffers = crate::host::BUFFERS;
+        options.num_back_buffers = crate::host::swap_buffers_now();
         options.color_width = planes.size[0];
         options.color_height = planes.size[1];
         options.on_error_callback = Some(present_error);
@@ -4010,6 +4010,13 @@ fn framegen_wanted() -> u32 {
 
 /// Whether frame generation can be switched and changed while the title runs: it was planned
 /// at the start, so our swap chain is Streamline's proxy (the F1 menu asks).
+/// Whether frame generation can run and is asked for now (menu, switch or
+/// cycle): the swap chain keeps all its back buffers then
+/// ([`crate::host::swap_buffers_now`]).
+pub(crate) fn framegen_asked() -> bool {
+    framegen_live() && framegen_wanted() != 0
+}
+
 pub(crate) fn framegen_live() -> bool {
     FG_READY.load(Acquire) && SWAP_CHAIN_PROXIED.load(Acquire) || fsr::live_swap_chain()
 }
@@ -5321,7 +5328,7 @@ mod framegen_tests {
     #[test]
     fn dlssg_options_num_back_buffers_matches_host_buffers() {
         let mut options = abi::DlssgOptions::new(abi::DLSSG_ON);
-        options.num_back_buffers = crate::host::BUFFERS;
+        options.num_back_buffers = crate::host::swap_buffers_now();
         assert_eq!(
             options.num_back_buffers,
             crate::host::BUFFERS,

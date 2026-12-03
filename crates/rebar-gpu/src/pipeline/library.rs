@@ -2008,6 +2008,17 @@ fn used() -> std::sync::MutexGuard<'static, Option<HashSet<String>>> {
 /// `REBAR_EARLY_ALL=1`: every title pipeline is started at creation,
 /// requested before or not, so that the driver's own cache holds it for
 /// later runs.
+/// Whether `key` is on the early list itself (`REBAR_EARLY_ALL` aside).
+pub(crate) fn listed(key: &str) -> bool {
+    used().as_ref().is_some_and(|s| s.contains(key))
+}
+
+/// The early list's entry for the sample-mask variant of the title pipeline with `key`
+/// ([`super::make::masked_drawn`]).
+pub(crate) fn masked_entry(key: &str) -> String {
+    format!("{key}+mask")
+}
+
 pub(crate) fn wanted_early(key: &str) -> bool {
     static ALL: OnceLock<bool> = OnceLock::new();
     if *ALL.get_or_init(|| std::env::var_os("REBAR_EARLY_ALL").is_some_and(|v| v == "1")) {

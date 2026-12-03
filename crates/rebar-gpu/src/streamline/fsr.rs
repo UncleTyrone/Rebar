@@ -955,7 +955,8 @@ pub(crate) fn before_present(
     let wanted = super::gate::allow("FSR frame generation")
         && super::framegen_wanted() != 0
         && line
-        && !video;
+        && !video
+        && !crate::frame::pause_idle_active();
     // Take the newest inputs even while held off: leaving them queued would
     // let the first present after the movie generate from stale movie frames.
     let mut fresh = super::fresh_inputs().filter(|_| wanted);
