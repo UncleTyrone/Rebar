@@ -313,7 +313,7 @@ struct Card {
     /// GPU virtual address: set once when shader writes are first declared
     /// for the copy, and compared with hashes of the card's side, on the card,
     /// after each submission that declares some.
-    before: std::sync::OnceLock<(ID3D12Resource, u64)>,
+    before: std::sync::OnceLock<Before>,
     /// Serializes one-time creation of `before` in [`Shadow::card_make_before`].
     before_lock: Mutex<()>,
     /// Offsets of the copy whose bytes changed on the CPU's side and have
@@ -626,6 +626,39 @@ pub(crate) fn card_stats() -> [u64; 10] {
 /// has one piece more).
 pub(crate) fn card_hash_bytes(size: u64) -> u64 {
     (size / PIECE as u64 + 2) * 16
+}
+
+/// Byte charge for a dedicated "before" buffer (`D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT`);
+/// with `VICTORY_PACK_SMALL` a slot may hold fewer accounted bytes ([`Before::held`]).
+fn card_before_bytes(size: u64) -> u64 {
+    card_hash_bytes(size).next_multiple_of(1 << 16)
+}
+
+/// Where a copy's "before" hashes lie ([`Card::before`]): a buffer of their
+/// own, or with `VICTORY_PACK_SMALL` a slot of a shared one (`crate::pack`),
+/// reached only as an unordered-access root view at [`Before::gpu`].
+pub(crate) enum BeforeSide {
+    Own(ID3D12Resource),
+    Packed(crate::pack::Slot),
+}
+
+/// A copy's "before" hashes: where they lie, their GPU address, and the
+/// card's bytes [`CARD_BYTES`] counts for them.
+struct Before {
+    side: BeforeSide,
+    gpu: u64,
+    held: u64,
+}
+
+impl Before {
+    /// The resource the hashes lie in (a pack's chunk for a slot): for
+    /// unordered-access barriers.
+    fn resource(&self) -> &ID3D12Resource {
+        match &self.side {
+            BeforeSide::Own(buffer) => buffer,
+            BeforeSide::Packed(slot) => slot.resource(),
+        }
+    }
 }
 
 thread_local! {
@@ -5666,8 +5699,8 @@ impl Drop for Shadow {
             } else {
                 CARD_BYTES[0].fetch_sub(card.size, Ordering::Relaxed);
             }
-            if card.before.get_mut().is_some() {
-                CARD_BYTES[1].fetch_sub(card_hash_bytes(card.size), Ordering::Relaxed);
+            if let Some(before) = card.before.get() {
+                CARD_BYTES[1].fetch_sub(before.held, Ordering::Relaxed);
             }
         }
     }
@@ -8693,7 +8726,7 @@ impl Shadow {
     /// card side's bytes from before if made yet, and their size.
     pub(crate) fn card_sides(&self) -> Option<(Option<&ID3D12Resource>, Option<&ID3D12Resource>, u64)> {
         let card = self.card.as_ref()?;
-        let before = card.before.get().map(|(b, _)| b);
+        let before = card.before.get().map(Before::resource);
         Some((card.staging.shared(), before, card.size))
     }
 
@@ -8708,7 +8741,7 @@ impl Shadow {
     /// hash buffer, if created.
     #[inline]
     pub(crate) fn card_before_gpu(&self) -> Option<u64> {
-        self.card.as_ref()?.before.get().map(|&(_, gpu)| gpu)
+        self.card.as_ref()?.before.get().map(|b| b.gpu)
     }
 
     /// Shader writes are declared for a copy in the card's memory: makes
@@ -8716,7 +8749,7 @@ impl Shadow {
     /// Whether one was made now: the caller fills it, whole, from the
     /// card's side before the submission's lists run. Without one (no
     /// memory) every piece of a declared range is fetched.
-    pub(crate) fn card_make_before(&self, make: impl FnOnce(u64) -> Option<ID3D12Resource>) -> bool {
+    pub(crate) fn card_make_before(&self, make: impl FnOnce(u64) -> Option<BeforeSide>) -> bool {
         let Some(card) = &self.card else {
             return false;
         };
@@ -8729,14 +8762,17 @@ impl Shadow {
         if card.before.get().is_some() {
             return false;
         }
-        let Some(buf) = make(card.size) else {
+        let Some(side) = make(card.size) else {
             return false;
         };
-        // SAFETY: `buf` is a live D3D12 buffer created by `make`.
-        let gpu = unsafe { buf.GetGPUVirtualAddress() };
-        let set = card.before.set((buf, gpu));
+        let (gpu, held) = match &side {
+            // SAFETY: a live D3D12 buffer created by `make`.
+            BeforeSide::Own(buffer) => (unsafe { buffer.GetGPUVirtualAddress() }, card_before_bytes(card.size)),
+            BeforeSide::Packed(slot) => (slot.gpu(), slot.bytes()),
+        };
+        let set = card.before.set(Before { side, gpu, held });
         debug_assert!(set.is_ok());
-        CARD_BYTES[1].fetch_add(card_hash_bytes(card.size), Ordering::Relaxed);
+        CARD_BYTES[1].fetch_add(held, Ordering::Relaxed);
         true
     }
 

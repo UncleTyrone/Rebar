@@ -738,6 +738,9 @@ pub(crate) struct State {
     recording: u64,
     /// See [`State::rebinds`].
     rebinds: [u64; 2],
+    /// `VICTORY_ROOT_ARG_SKIP`: the graphics root arguments the host list
+    /// holds since its root signature was last set ([`crate::root_args`]).
+    root_args: crate::root_args::RootArgs,
     /// Calls to `SetGraphicsRootSignature` / `SetComputeRootSignature` on the host list (tests).
     #[cfg(test)]
     pub(crate) root_binds: [u64; 2],
@@ -2969,6 +2972,9 @@ impl State {
                     l.SetGraphicsRootSignature(&p.root);
                 }
             }
+            if !compute {
+                self.root_args.clear();
+            }
             self.host_roots[usize::from(compute)] = root;
         }
         // By host object: a title pipeline released and another made at its
@@ -3077,11 +3083,12 @@ impl State {
                     self.user.clear();
                     self.user.extend_from_slice(values);
                 }
+                let skip = !compute && crate::root_args::on() && !self.root_args.constants(param, values);
                 // SAFETY: an open list; `values` covers the parameter.
                 unsafe {
                     if compute {
                         l.SetComputeRoot32BitConstants(param, dwords, values.as_ptr().cast(), 0);
-                    } else {
+                    } else if !skip {
                         l.SetGraphicsRoot32BitConstants(param, dwords, values.as_ptr().cast(), 0);
                     }
                 }
@@ -3091,15 +3098,7 @@ impl State {
                     if srv && slot == victory_shader::emit::SLOT_MEMORY {
                         // Ours: the directory of title memory by address.
                         if let Some(m) = &memory {
-                            // SAFETY: an open list; the directory lives as
-                            // long as the process and the list holds it.
-                            unsafe {
-                                if compute {
-                                    l.SetComputeRootShaderResourceView(param, m.directory);
-                                } else {
-                                    l.SetGraphicsRootShaderResourceView(param, m.directory);
-                                }
-                            }
+                            self.root_arg(l, compute, param, crate::root_args::Kind::Srv, m.directory);
                         }
                         continue;
                     }
@@ -3295,6 +3294,32 @@ impl State {
             crate::copystat::stage("bind.roots", &mut mark);
         }
         true
+    }
+
+    /// Sets a root view (or one-view table, `value` its descriptor handle)
+    /// at `param`: compute's always, graphics' unless the host list holds
+    /// that very one there already (`VICTORY_ROOT_ARG_SKIP=1`,
+    /// [`crate::root_args`]).
+    fn root_arg(&mut self, l: &ID3D12GraphicsCommandList, compute: bool, param: u32, kind: crate::root_args::Kind, value: u64) {
+        use crate::root_args::Kind;
+        if !compute && crate::root_args::on() && !self.root_args.view(param, kind, value) {
+            return;
+        }
+        let table = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: value };
+        // SAFETY: an open list; the callers pass live views and handles in
+        // the bound heap, as they did to the calls themselves.
+        unsafe {
+            match (compute, kind) {
+                (false, Kind::Cbv) => l.SetGraphicsRootConstantBufferView(param, value),
+                (false, Kind::Srv) => l.SetGraphicsRootShaderResourceView(param, value),
+                (false, Kind::Uav) => l.SetGraphicsRootUnorderedAccessView(param, value),
+                (false, Kind::Table) => l.SetGraphicsRootDescriptorTable(param, table),
+                (true, Kind::Cbv) => l.SetComputeRootConstantBufferView(param, value),
+                (true, Kind::Srv) => l.SetComputeRootShaderResourceView(param, value),
+                (true, Kind::Uav) => l.SetComputeRootUnorderedAccessView(param, value),
+                (true, Kind::Table) => l.SetComputeRootDescriptorTable(param, table),
+            }
+        }
     }
 
     /// Binds a root UAV: a raw unordered access view of the title buffer's
@@ -4542,6 +4567,8 @@ impl State {
         let mut claim_cache: std::collections::VecDeque<(usize, Option<crate::descriptor::host::TextureRecheck<'_>>)> =
             std::collections::VecDeque::new();
         use crate::descriptor::host::Told;
+        let mut slot_claims = (frame_pass && crate::texture::claim::on())
+            .then(|| crate::texture::claim::RunClaims::new(&crate::texture::claim::CLAIMS, std::ptr::from_ref(host) as usize));
         for pos in 0..due.len() {
             let cached_claim = if claim_cache.front().is_some_and(|&(p, _)| p == pos) {
                 claim_cache.pop_front().map(|(_, c)| c)
@@ -4561,6 +4588,11 @@ impl State {
                 // Already left the queue (finished by a concurrent pass, read
                 // through a table, made stale, or overwritten with a non-texture):
                 // nothing to tell back (`TextureQueue::same` would drop it).
+                continue;
+            }
+            if let Some(slot_claims) = slot_claims.as_mut()
+                && !slot_claims.take(index)
+            {
                 continue;
             }
             outcome(slot_outcome::TAKEN);
@@ -5167,6 +5199,10 @@ impl State {
         }
         // Told before anything after the loop looks at the queue.
         tells.flush();
+        if let Some(mut slot_claims) = slot_claims.take() {
+            slot_claims.release();
+            crate::texture::claim::PASSED.fetch_add(slot_claims.passed, Ordering::Relaxed);
+        }
         if sync.is_none() && baking && served {
             BAKE_SERVED.store(host.texture_news().0 + 1, Ordering::Relaxed);
         }
