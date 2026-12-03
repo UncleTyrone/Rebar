@@ -71,8 +71,9 @@ const EXACT64_RT: &str = "1";
 /// `PASSES_HOT` / `HELPER_PRIORITY`) ⊕ this fork's cardpool stack
 /// (`CARD_POOLS`, `HEAP_HOOKS`, `POOL_MIRROR*`, `POOL_COHERENT*`, …).
 /// Not imported from Darner (permanent GPU SKIP / fights cardpool):
-/// `PAGE_BUFFERS`, `HEAP_TWIN`, `CBV_ALIGN`, `ASK_JOIN_COST`,
-/// `DLSS_WINDOW_HOLD`, Darner `LEAVE_OUT` hashes, selective `EXACT64`.
+/// `PAGE_BUFFERS`, `HEAP_TWIN`, `CBV_ALIGN`, Darner `LEAVE_OUT` hashes,
+/// selective `EXACT64`, `HEAP_SYNC*` at Darner values, `TEXTURE_CATCHUP=1`,
+/// `NO_MIRROR` (opt-in only until measured under cardpool).
 /// `TEX_PARK=1` is cardpool-safe glue (gates block growth; no PARKED heaps).
 const SETTINGS: &[(&str, &str)] = &[
     // Submission and copy machinery
@@ -97,6 +98,8 @@ const SETTINGS: &[(&str, &str)] = &[
     // 77,554 times a minute at the old default, 0 at 2, same fps
     ("REBAR_KEEP_SHOWN", "2"),
     ("REBAR_MAP_THREADS", "1"),
+    // Darner play: join-cost ask on (cardpool-safe; not twin-coupled).
+    ("REBAR_ASK_JOIN_COST", "1"),
     // A frame's texture passes within 8 ms together; helpers woken at each submission's start
     // (foxhound 0.2.0-pre.4, from its PR #13; its launcher sets 8 and 1)
     ("REBAR_TEXSPK_PASS_MS", "8"),
@@ -107,11 +110,17 @@ const SETTINGS: &[(&str, &str)] = &[
     // helpers; time critical (audio) kept (Series S bench, RTX 5070 + Ryzen 5 7500X3D: frame time
     // in the heavy part 44.7 -> 40.8 ms, p99 55.6 -> 50.5 ms, textures shown in time far more often)
     ("REBAR_TITLE_PRIORITY_MAX", "0"),
+    // Hybrid CPUs: leave the title free of the layer's affinity mask (Darner play).
+    ("REBAR_TITLE_AFFINITY", "free"),
     // Shader writes into big write-combined copies stay on the card
     ("REBAR_WC_NO_BACK", "1"),
     ("REBAR_WC_NO_BACK_MIN_KB", "1024"),
+    // Non-coherent graphics maps as write-combined (Darner play; xmem reader ported).
+    ("REBAR_NONCOHERENT_NO_BACK", "1"),
     // The title's page-mapping copies kept without Windows views
     ("REBAR_SOFT_VIEWS", "copies"),
+    // Scarlett known write sites (Darner play `auto`; loader known_list).
+    ("REBAR_WRITE_SITES", "auto"),
     // Textures
     ("REBAR_TEXTURE_POOL", "1"),
     ("REBAR_RIPE_BLOCKS", "0"),
@@ -301,6 +310,8 @@ const SETTINGS: &[(&str, &str)] = &[
     // camera, frames over 100 ms 4.5 -> 3.2 %, the worst second's p95 210 -> 121 ms
     // (with the windows' table read-locked, shadow.rs `loose`).
     ("REBAR_DYNAMIC_CHUNK", "256"),
+    // Darner play: keep the DLSS window across present (title_window.rs).
+    ("REBAR_DLSS_WINDOW_HOLD", "1"),
     // Not the #3838 copy-back classes (REBAR_UNIFIED_BACK with WC_PIECES=2,
     // WC_NO_BACK_PC=1, WC_NO_BACK_MIN_BYTES=1024; on in v2026.11.30.01): shader
     // writes left on the card in write-combined memory pulled faces and hair

@@ -40,6 +40,13 @@ Assert-equal "1" $team["REBAR_TEX_COMPACT"] "compact texture placements"
 Assert-equal "1" $team["REBAR_POOL_TRIM"] "trim empty texture blocks over target"
 Assert-equal "1" $team["REBAR_SLOT_EVICT_KEPT"] "slot eviction counts as the queue"
 Assert-equal "71883e40620a567a+7168dd781ca7efb9" $team["REBAR_EXACT64"] "play EXACT64_NO_RT (not blanket 1)"
+Assert-equal "1" $team["REBAR_DLSS_WINDOW_HOLD"] "Darner-parity: DLSS window hold"
+Assert-equal "free" $team["REBAR_TITLE_AFFINITY"] "Darner-parity: title affinity free"
+Assert-equal "1" $team["REBAR_ASK_JOIN_COST"] "Darner-parity: ask join cost"
+Assert-equal "auto" $team["REBAR_WRITE_SITES"] "Darner-parity: write sites auto"
+Assert-equal "1" $team["REBAR_NONCOHERENT_NO_BACK"] "Darner-parity: noncoherent no back"
+Assert-False ($team.Contains("REBAR_NO_MIRROR")) "NO_MIRROR stays opt-in (not play default)"
+Assert-False ($team.Contains("REBAR_CBV_ALIGN")) "Darner CBV_ALIGN not imported"
 
 # Per preset: console, ray tracing, its switches. Env is KEPT paths only (play clears the rest).
 $wantPreset = [ordered]@{
@@ -260,8 +267,10 @@ $plainEnv = Get-GameEnvironment $playSet $folders
 Assert-equal $folders.GameDir $plainEnv["REBAR_GAME_DIR"] "REBAR_GAME_DIR is set"
 Assert-equal $folders.CacheDir $plainEnv["REBAR_CACHE_DIR"] "REBAR_CACHE_DIR is set"
 Assert-equal $folders.DataDir $plainEnv["REBAR_DATA_DIR"] "REBAR_DATA_DIR is set"
-Assert-equal 0 @($plainEnv.Keys | Where-Object { $_ -clike "REBAR_*" }).Count "Get-GameEnvironment emits no REBAR_* keys"
+$keptOnly = @("REBAR_LOG", "REBAR_GAME_DIR", "REBAR_CACHE_DIR", "REBAR_DATA_DIR", "REBAR_FIDELITYFX_DIR")
+Assert-equal 0 @($plainEnv.Keys | Where-Object { $_ -clike "REBAR_*" -and $_ -notin $keptOnly }).Count "Get-GameEnvironment emits only KEPT path/log keys"
 Assert-False ($plainEnv.Contains("REBAR_BVH_BUILDER")) "BVH is not in env (passed via --set)"
+Assert-False ($plainEnv.Contains("REBAR_THIN")) "play SETTINGS are not in env (passed via play/--set)"
 
 Assert-True ((Get-RebarVersion) -match '^\d+\.\d+\.\d+') "the launcher version is a version string"
 

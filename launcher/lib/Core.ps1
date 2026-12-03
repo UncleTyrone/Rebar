@@ -195,8 +195,8 @@ function Get-PlayDefaults {
     # Same set as apps/rebar/src/play.rs `SETTINGS`: upstream Rebar play defaults
     # + foxhound (TEXSPK_PASS_MS / PASSES_HOT / HELPER_PRIORITY / KEEP_SHOWN /
     # TITLE_PRIORITY_MAX) + this fork's cardpool stack. Not Darner's permanent GPU
-    # SKIP paths (PAGE_BUFFERS, HEAP_TWIN, CBV_ALIGN, ASK_JOIN_COST,
-    # DLSS_WINDOW_HOLD, LEAVE_OUT hashes, selective EXACT64).
+    # SKIP paths (PAGE_BUFFERS, HEAP_TWIN, CBV_ALIGN, LEAVE_OUT hashes,
+    # selective EXACT64, HEAP_SYNC at Darner values, TEXTURE_CATCHUP=1, NO_MIRROR).
     # TEX_PARK=1 is cardpool-safe (block gating only; no PARKED heaps).
     # REBAR_POOL_MIRROR stays at the Series S size here; `rebar play` raises it
     # to 2199 on Series X unless overridden with --set.
@@ -205,9 +205,11 @@ function Get-PlayDefaults {
         REBAR_WIDE_BACK = "1"; REBAR_CARD_REHASH_RUNS = "1"; REBAR_JOIN_COPIES = "1"; REBAR_CARD_STEPS = "2"
         REBAR_CARD_BUFFERS_MIN_KB = "64"; REBAR_INDIRECT_WINDOW = "1"; REBAR_INDIRECT_BATCH = "2"
         REBAR_UPLOAD_AHEAD = "1"; REBAR_SHOW_AFTER = "1"; REBAR_KEEP_SHOWN = "2"; REBAR_MAP_THREADS = "1"
+        REBAR_ASK_JOIN_COST = "1"
         REBAR_TEXSPK_PASS_MS = "8"; REBAR_PASSES_HOT = "1"; REBAR_HELPER_PRIORITY = "1"
-        REBAR_TITLE_PRIORITY_MAX = "0"
-        REBAR_WC_NO_BACK = "1"; REBAR_WC_NO_BACK_MIN_KB = "1024"; REBAR_SOFT_VIEWS = "copies"
+        REBAR_TITLE_PRIORITY_MAX = "0"; REBAR_TITLE_AFFINITY = "free"
+        REBAR_WC_NO_BACK = "1"; REBAR_WC_NO_BACK_MIN_KB = "1024"
+        REBAR_NONCOHERENT_NO_BACK = "1"; REBAR_SOFT_VIEWS = "copies"; REBAR_WRITE_SITES = "auto"
         REBAR_TEXTURE_POOL = "1"; REBAR_RIPE_BLOCKS = "0"; REBAR_TEXTURE_NO_WAIT = "1"
         # Darner foliage recipe: POOL_SMALL=0, LEVELS_ON_DEMAND=0, SAMPLED_EVICT=0,
         # NO_NEUTRAL unset (not their tree fix). Fold-before-wave-wide is in rebar-shader.
@@ -241,7 +243,7 @@ function Get-PlayDefaults {
         REBAR_NO_GUARDS = "1"; REBAR_COMING_AT_SUBMIT = "1"
         REBAR_SUBMIT_FRAMES = "2"; REBAR_SUBMIT_DEPTH = "128"
         REBAR_WINDOW_KB = "256"; REBAR_WINDOW_TAILS = "1"; REBAR_STREAM_BOUND = "1"
-        REBAR_DYNAMIC_CHUNK = "256"
+        REBAR_DYNAMIC_CHUNK = "256"; REBAR_DLSS_WINDOW_HOLD = "1"
     }
 }
 
