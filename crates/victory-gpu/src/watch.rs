@@ -9799,6 +9799,9 @@ mod tests {
     /// told as written keeps its guard notes too.
     #[test]
     fn a_late_fault_leaves_the_guard_taken_since() {
+        // Parallel suite: another test's settle of OPENED / guards must not
+        // clear our clean bits between `guard` and the assert.
+        let _one = crate::watch::one_view_test();
         let (section, one, two) = two_views(BLOCK);
         let block = |view: usize| view / BLOCK;
         assert_eq!(guard(one, one + BLOCK), Some(vec![block(one)]));

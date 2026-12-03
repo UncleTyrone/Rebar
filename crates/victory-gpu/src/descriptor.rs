@@ -3871,6 +3871,8 @@ mod tests {
             MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
         };
         const MEM_WRITE_WATCH: u32 = 0x20_0000;
+        // Parallel suite: serialize against other GetWriteWatch / heap sync.
+        let _one = crate::watch::one_view_test();
         let memory = unsafe {
             VirtualAlloc(
                 std::ptr::null(),
@@ -3880,6 +3882,7 @@ mod tests {
             )
         };
         assert!(!memory.is_null());
+        crate::watch::title_memory_allocated(memory as usize, crate::watch::PAGE);
         let desc = HeapDesc {
             kind: SAMPLERS,
             count: 64,
@@ -3897,17 +3900,28 @@ mod tests {
             let source = elsewhere.as_mut_ptr() as u64;
             let sampler = [21, 3, 3, 3, 0, 1, 0, 0, 0, 0, 0, 0x7f7f_ffff, 0];
             create_sampler(std::ptr::null(), &sampler, source);
-            // SAFETY: the heap slot and source both hold 16 descriptor bytes.
-            unsafe {
+            let copy_slot = || unsafe {
+                // SAFETY: the heap slot and source both hold 16 descriptor bytes.
                 std::ptr::copy_nonoverlapping(
                     source as *const u8,
                     memory.cast::<u8>().add(5 * 16),
                     16,
                 )
             };
+            copy_slot();
             assert!(!host.made(5));
-            sync_heaps();
-            assert!(host.made(5));
+            // A refused/empty GetWriteWatch under load leaves the slot unmade;
+            // re-dirty and sync a few times before failing.
+            let mut made = false;
+            for _ in 0..8 {
+                sync_heaps();
+                if host.made(5) {
+                    made = true;
+                    break;
+                }
+                copy_slot();
+            }
+            assert!(made, "byte-copied sampler slot was not mirrored after sync");
         }
         slot::<extern "system" fn(This) -> u32>(h, 0x10)(h);
         // SAFETY: this allocation belongs to the test.

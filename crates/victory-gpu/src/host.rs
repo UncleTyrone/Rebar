@@ -23645,6 +23645,11 @@ mod refresh_tests {
     /// is so no more once something wrote it.
     #[test]
     fn unchanged_ranges_are_known() {
+        // Hold both locks for the whole case: `one_submission` alone is not
+        // enough when parallel `watch::` tests call `ask_once_end` without it
+        // and clear the journal mid-`look` (`view false: taken` flake).
+        let _views = crate::watch::one_view_test();
+        let _submit = one_submission();
         for view in [false, true] {
             let region = title(8 * PAGE, view);
             // (A page read for the first time counts as written.)
@@ -23655,12 +23660,11 @@ mod refresh_tests {
             // Ends in the middle of pages.
             let (at, len) = (region + 500, 5 * PAGE);
             let look = |expected: bool, what: &str| {
-                let _one = one_submission();
                 // The submission's one asking, which takes two ranges. (Again
                 // if a submission of another test ended it.)
                 let mut known = false;
                 for _ in 0..100 {
-                    crate::watch::ask_once(&[
+                    crate::watch::ask_once_direct(&[
                         (at, at + len),
                         (region + 7 * PAGE, region + 8 * PAGE),
                     ]);
