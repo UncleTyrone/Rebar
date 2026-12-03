@@ -442,6 +442,15 @@ static FG_ON_ALL: AtomicU64 = AtomicU64::new(0);
 static FG_SHOWN_ALL: AtomicU64 = AtomicU64::new(0);
 /// Upscalings noted so far (their ids).
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Cumulative generated frames while a frame-generation feature is active.
+pub(crate) fn generated_frames() -> Option<u64> {
+    if FG_READY.load(Acquire) && SWAP_CHAIN_PROXIED.load(Acquire) {
+        Some(FG_SHOWN_ALL.load(Relaxed))
+    } else {
+        None
+    }
+}
 /// [`check`] presents from its one thread, with nothing else submitting.
 static CHECKING: AtomicBool = AtomicBool::new(false);
 /// MFG Unlocker is in this process: [`load_mod`] loaded it. Its wrapping of NVIDIA's frame

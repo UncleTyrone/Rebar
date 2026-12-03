@@ -2427,6 +2427,9 @@ const BATCHES: u32 = 8;
 
 /// A host command list and its allocator, always used together.
 pub(crate) struct HostList {
+    /// The card's time by pass: this recording's timestamps ([`prof`],
+    /// `VICTORY_PROFILE=1`).
+    prof: Mutex<prof::ListStamps>,
     /// Its command allocator and when it was made ([`now_ms`]): with
     /// [`allocator_trim`] a reset now and then takes a new one, and the old
     /// one, which keeps the most memory its list ever recorded into it, goes.
@@ -7797,6 +7800,20 @@ pub use menu::{settings_pad_capture, settings_pad_key};
 mod pace;
 mod panel;
 mod overlay;
+pub(crate) mod prof;
+mod fps;
+mod mark;
+
+/// Puts the profile's end stamp and resolve into a host list when dropped
+/// (`VICTORY_PROFILE=1`, [`prof::close`]).
+struct ProfClose<'a>(&'a HostList);
+
+impl Drop for ProfClose<'_> {
+    fn drop(&mut self) {
+        prof::close(self.0);
+    }
+}
+
 mod specs;
 pub(crate) mod place;
 mod pacing;
@@ -8328,6 +8345,7 @@ impl Host {
             // The list is open and empty: its run is timed from here.
             let meter = crate::cardmeter::begin(&list, crate::cardmeter::Kind::Lists).raw();
             Ok(HostList {
+                prof: Mutex::default(),
                 allocator: Mutex::new((allocator, now_ms())),
                 list7: list.cast::<ID3D12GraphicsCommandList7>().ok(),
                 list,
@@ -8678,6 +8696,7 @@ impl Host {
                 (|| -> windows::core::Result<()> {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
+                    prof::own_begin(list, prof::OWN_SEND);
                     let timed = crate::cardmeter::begin(list, crate::cardmeter::Kind::Sync);
                     if upcheck::on() {
                         looks = upcheck::record(self, list, &dirty);
@@ -8811,6 +8830,7 @@ impl Host {
                             }
                         }
                     }
+                    prof::own_end(list);
                     crate::cardmeter::end(list, timed);
                     list.Close()?;
                     if let Some(own) = &own {
@@ -8958,6 +8978,7 @@ impl Host {
                 (|| -> windows::core::Result<ID3D12CommandList> {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
+                    prof::own_begin(list, prof::OWN_COMPARE);
                     let timed = crate::cardmeter::begin(list, crate::cardmeter::Kind::Check);
                     // What the submission's shaders wrote to the compared copies,
                     // plus the compare's hash and result buffers, first.
@@ -9095,6 +9116,7 @@ impl Host {
                     if flown {
                         diff = land_diff::record(list, &plan.ranges, differs_gpu);
                     }
+                    prof::own_end(list);
                     crate::cardmeter::end(list, timed);
                     list.Close()?;
                     list.cast()
@@ -9608,9 +9630,11 @@ impl Host {
             (|| -> windows::core::Result<u64> {
                 allocator.Reset()?;
                 list.Reset(&allocator, None)?;
+                prof::own_begin(&list, prof::OWN_FETCH);
                 for (shadow, lo, hi, at) in check.as_ref().map_or(&pieces, |c| &c.copies) {
                     list.CopyBufferRegion(&buffer, *at, &shadow.buffer, *lo as u64, (*hi - *lo) as u64);
                 }
+                prof::own_end(&list);
                 list.Close()?;
                 let lists = [Some(list.cast::<ID3D12CommandList>()?)];
                 let _fetching = crate::timeline::span("landing: fetching pieces");
@@ -11769,6 +11793,9 @@ impl HostList {
     pub(crate) fn close(&self) {
         let _closing = crate::timeline::span("closing a host list");
         self.left_open[0].store(0, Ordering::Release);
+        // The card's time by pass (`VICTORY_PROFILE=1`): the end stamp and
+        // the resolve (after the steps below, which record into the list).
+        let _prof = ProfClose(self);
         self.flush_indirect();
         self.leave_mesh();
         if crate::query::enabled() {
@@ -11985,6 +12012,9 @@ impl HostList {
     /// Only after the list's last submission finished (every one is waited
     /// for).
     pub(crate) fn reset(&self) {
+        // Every submission of the recording has run: its stamps are read
+        // (`VICTORY_PROFILE=1`).
+        prof::harvest(self);
         // Before the epoch moves on below.
         let left_open = self.still_left_open();
         self.changed_something();
@@ -16813,6 +16843,7 @@ struct Presenter {
     ahead: Vec<(HostList, u64)>,
     hwnd: HWND,
     meter: Meter,
+    fps: fps::Overlay,
     composer: Option<crate::compose::Composer>,
     /// Draws a single packed-float plane into the FP16 swap chain
     /// (R11G11B10_FLOAT, R9G9B9E5); made at the first such present.
@@ -17105,6 +17136,7 @@ impl Meter {
 
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND, first: i32, retry: Option<i32>) {
+        prof::presented();
         crate::pipeline::presented();
         #[cfg(feature = "diagnostics")]
         tracing::debug!(target: "victory_gpu::frame", token = crate::frame::current(), "present");
@@ -17243,6 +17275,7 @@ impl Meter {
         land_diff::line(frames);
         crate::mesh_rest::line(frames);
         crate::heap_marks::line(frames);
+        prof::line();
         #[cfg(feature = "diagnostics")]
         split_line(frames);
         {
@@ -18172,10 +18205,25 @@ impl Host {
             };
             #[cfg(test)]
             present_seen::read(&self.device, list, &back);
+            // F8: a mark, the picture of what is shown and a line in the log (`mark`).
+            let marked = if mark::pressed() {
+                if composed {
+                    list.ResourceBarrier(&[transition(&back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                    let taken = mark::take(&self.device, list, &back, frame);
+                    list.ResourceBarrier(&[transition(&back, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                    taken
+                } else {
+                    mark::take(&self.device, list, texture, frame)
+                }
+            } else {
+                None
+            };
             // What the screen will show of the title's, before our own
             // panel, notice, advisor and menu go over it (`VICTORY_FLICKER_DETECT=1`).
             #[cfg(feature = "diagnostics")]
             let flicker_slot = p.flicker.as_mut().and_then(|d| d.record(self, list, &back, format, (width, height), frame));
+            p.fps.frame(crate::streamline::generated_frames());
+            p.fps.draw(self, copy, &back, (width, height), format);
             p.panel.draw(self, copy, &back, (width, height), format);
             p.notice.draw(self, copy, &back, (width, height), format);
             p.advisor.draw(self, copy, &back, (width, height), format, p.notice.showing());
@@ -18235,6 +18283,9 @@ impl Host {
             }
             if defrag_copied {
                 crate::resource::tex_defrag_sent(flown);
+            }
+            if let Some(taken) = marked {
+                mark::sent(taken, flown, frame);
             }
             #[cfg(feature = "diagnostics")]
             if let Some(taken) = watched {
@@ -18476,6 +18527,7 @@ impl Host {
                 ahead: Vec::new(),
                 hwnd,
                 meter: Meter::new(),
+                fps: fps::Overlay::new(),
                 composer: None,
                 single: None,
                 panel: panel::Panel::new(),

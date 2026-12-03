@@ -1064,6 +1064,17 @@ pub(crate) fn texture_widest_free() -> u64 {
     widest(&lock(&TEXTURES)).max(widest(&lock(&SMALL)))
 }
 
+/// For the memory by holder (`crate::host::prof`): texture block bytes and staging bytes.
+pub(crate) fn blocks_bytes() -> [u64; 2] {
+    let textures = {
+        let a = lock(&TEXTURES).blocks.iter().flatten().count();
+        let b = lock(&SMALL).blocks.iter().flatten().count();
+        (a + b) as u64 * BLOCK
+    };
+    let staging = lock(&STAGING).blocks.iter().flatten().map(|block| block.size).sum::<u64>();
+    [textures, staging]
+}
+
 /// For the memory line: blocks of textures and of staging buffers, in MiB.
 #[cfg(any(test, feature = "diagnostics"))]
 pub(crate) fn memory() -> [u64; 2] {

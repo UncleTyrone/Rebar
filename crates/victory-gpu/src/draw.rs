@@ -5208,6 +5208,18 @@ impl State {
         });
     }
 
+    /// A timestamp in front of the command of `kind` about to be recorded,
+    /// named by the bound pipeline (`VICTORY_PROFILE=1`, `crate::host::prof`).
+    fn prof_mark(&self, list: &HostList, kind: u8) {
+        if !crate::host::prof::on() {
+            return;
+        }
+        let pipeline = self.pipeline;
+        crate::host::prof::mark(list, kind, pipeline, || {
+            crate::pipeline::host_pipeline(pipeline as This).map_or_else(|| format!("{pipeline:#x}"), |p| p.name.clone())
+        });
+    }
+
     /// Runs a dispatch on the host.
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, flags: u32) {
         // It may write the arguments a window holds clamped.
@@ -5288,6 +5300,7 @@ impl State {
         {
             crate::hwrt::note_dispatch(&s.translated().host.ray_queries);
         }
+        self.prof_mark(list, crate::host::prof::DISPATCH);
         // SAFETY: an open list with everything set.
         unsafe { list.list.Dispatch(x, y, z) };
         if crate::barstat::on() {
@@ -5996,6 +6009,7 @@ impl State {
                     if let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) {
                         list.ran_indirect(p.pso.as_raw() as usize, &p.name, crate::host::indirects::DIRECT, _total, &self.user);
                     }
+                    self.prof_mark(list, crate::host::prof::MESH);
                     // SAFETY: an open list with the pipeline bound and a grid within host limits.
                     unsafe { l6.DispatchMesh(x, y, z) };
                     self.drew(crate::pipeline::host_pipeline(self.pipeline as This));
@@ -6720,6 +6734,7 @@ impl State {
             if let Some(viewport) = frontend {
                 viewports(list, &[viewport]);
             }
+            self.prof_mark(list, crate::host::prof::DRAW);
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
@@ -6906,6 +6921,7 @@ impl State {
         if ran {
             #[cfg(feature = "diagnostics")]
             list.note_op(|| self.op_text(format!("indexed {indices}x{instances}"), false));
+            self.prof_mark(list, crate::host::prof::INDEXED);
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
@@ -7424,6 +7440,14 @@ impl State {
                 if kind == MESH {
                     self.mesh_scissor(list, true);
                 }
+                self.prof_mark(
+                    list,
+                    if kind == DISPATCH {
+                        crate::host::prof::INDIRECT_DISPATCH
+                    } else {
+                        crate::host::prof::INDIRECT_DRAW
+                    },
+                );
                 // SAFETY: an open list with everything set; the scratch buffer and
                 // host copies are kept alive by the list, and the signature is cached.
                 unsafe {

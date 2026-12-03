@@ -1441,6 +1441,7 @@ fn buffer_copy(this: This, list: &crate::host::HostList, to: *mut u8, from: *con
     if len == 0 {
         return;
     }
+    crate::host::prof::mark(list, crate::host::prof::COPY, 0, String::new);
     let placed = list.place_copy(to as usize, from as usize, len);
     let late = !placed && crate::host::place::late_size_copy(to as usize, from as usize, len);
     if placed {
@@ -1682,6 +1683,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
         let Some(list) = host_list(this) else {
             return;
         };
+        crate::host::prof::mark(list, crate::host::prof::COPY, 0, String::new);
         if let (Some(to), Some(from)) = (
             crate::resource::host_resource(dst),
             crate::resource::host_resource(src),
@@ -2882,6 +2884,7 @@ extern "system" fn sync(this: This, flags: u32, control: u32, address: u64, size
             }
             title_wait(this, true);
             if wait_needed(this) && !wait_shared(list) {
+                crate::host::prof::mark(list, crate::host::prof::WAIT, 0, String::new);
                 // SAFETY: the same layout; no resource named.
                 let barrier = unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
                 // SAFETY: an open list.
@@ -4297,6 +4300,7 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
             }
             title_wait(this, true);
             if wait_needed(this) && !wait_shared(list) {
+                crate::host::prof::mark(list, crate::host::prof::WAIT, 0, String::new);
                 // SAFETY: the same layout; no resource named.
                 let barrier = unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
                 // SAFETY: an open list.
