@@ -1,10 +1,10 @@
 //! `rebar play`, and `rebar` started with no command at all (a double
-//! click): opens the SandBar launcher to pick `game_scarlett_master.exe`, then
+//! click): opens the Rebar launcher to pick `game_scarlett_master.exe`, then
 //! plays with the settings this fork uses. What `scripts\play-nvidia.ps1` does,
 //! built in. The dump need not sit beside `rebar.exe`.
 //!
 //! Nothing is written beside the program or into the title's folder: the
-//! settings the F1 menu saves (`sandbar-settings.txt`), the logs and NVIDIA's
+//! settings the F1 menu saves (`rebar-settings.txt`), the logs and NVIDIA's
 //! files are kept under `%LOCALAPPDATA%\rebar`, where the caches and the
 //! saves already are.
 //!
@@ -56,10 +56,18 @@ const FSR_FILES: [&str; 2] = [
 /// The AMD PC upscaler DLL (FidelityFX SDK 2.x, used for FSR 4 / FSR 3.1).
 const FSR_UPSCALER_FILE: &str = "amd_fidelityfx_upscaler_dx12.dll";
 
+/// `REBAR_EXACT64` without ray tracing: the two programs CodeFloe issue 267 found right with it off.
+const EXACT64_NO_RT: &str = "71883e40620a567a+7168dd781ca7efb9";
+/// `REBAR_EXACT64` with ray tracing (F1 RAY TRACING software or hardware): all three. Left out,
+/// 34992f2b65a789a5 (the census names it CS_TemporalResolve1_Alpha) takes the ray-traced
+/// reflections off windows and other see-through surfaces (RTX 2080 Ti, hardware ray tracing,
+/// 2026-12-03: none on the house's windows without it, there again with it).
+const EXACT64_RT: &str = "1";
+
 /// The settings the title is started with (`scripts\play-nvidia.ps1` has
 /// the same, with what each is for).
 ///
-/// Baseline: upstream Sandbar play defaults ⊕ foxhound (`TEXSPK_PASS_MS` /
+/// Baseline: upstream Rebar play defaults ⊕ foxhound (`TEXSPK_PASS_MS` /
 /// `PASSES_HOT` / `HELPER_PRIORITY`) ⊕ this fork's cardpool stack
 /// (`CARD_POOLS`, `HEAP_HOOKS`, `POOL_MIRROR*`, `POOL_COHERENT*`, …).
 /// Not imported from Darner (permanent GPU SKIP / fights cardpool):
@@ -108,7 +116,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("REBAR_TEXTURE_POOL", "1"),
     ("REBAR_RIPE_BLOCKS", "0"),
     ("REBAR_TEXTURE_NO_WAIT", "1"),
-    // Catch-up off: on (Darner 1/24) made SandBar hitch hard under cardpool pressure
+    // Catch-up off: on (Darner 1/24) made Rebar hitch hard under cardpool pressure
     // (log 2026-12-03: multi-second frames). Prefer stable frame time; mips catch via
     // KEEP_SHOWN / PRELUDE / ahead buffers instead.
     ("REBAR_TEXTURE_CATCHUP", "0"),
@@ -139,7 +147,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("REBAR_POOL_SMALL", "0"),
     ("REBAR_TABLED_REREAD", "1"),
     ("REBAR_QUEUE_HOST_TEXTURES", "0"),
-    // Heap sync: Darner play has FIRST=1 / AT_SUBMIT=1. Under SandBar cardpool those
+    // Heap sync: Darner play has FIRST=1 / AT_SUBMIT=1. Under Rebar cardpool those
     // waits stuck ~250 ms/frame on SyncedHeaps drop (card idle, ~2 fps) — keep off.
     ("REBAR_HEAP_SYNC", "0"),
     ("REBAR_HEAP_SYNC_FIRST", "0"),
@@ -163,8 +171,12 @@ const SETTINGS: &[(&str, &str)] = &[
     // The three reflection programs refused on 32 lanes (two temporal resolves and the
     // screen-space ray pre-pass, their dispatches dropped every frame) run folded with LDS in
     // order across the lanes: no specks or grey wash, the lighting better, and no cost
-    // (2026-12-02, RTX 3080, Series S: 27.1 against 26.2 fps in the same scene)
-    ("REBAR_EXACT64", "1"),
+    // (2026-12-02, RTX 3080, Series S: 27.1 against 26.2 fps in the same scene).
+    // Without ray tracing 34992f2b65a789a5 is left out: folded, it washed out the phone's screen and
+    // glass (CodeFloe issue 267, ray tracing off; the reporter's per-hash runs: the other two alone look right, it
+    // alone does not). With ray tracing it stays ([`EXACT64_RT`]). `--set REBAR_EXACT64=1` folds
+    // all three again.
+    ("REBAR_EXACT64", EXACT64_NO_RT),
     // No pass is left out (REBAR_LEAVE_OUT unset). The decal heap's
     // defragmentation (02384a60fda6f2d0, once 11.85 ms of the card a frame on
     // 64-lane waves spun on 32 lanes) is ~26 us a dispatch now; the heat haze
@@ -176,7 +188,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("REBAR_PIPELINE_BOOK", "1"),
     // Darner world recipe: workers not at THREAD_PRIORITY_LOWEST, and the slow
     // list not capped to 1/4 of them. With the defaults, world entry saturates
-    // cores and recording threads wait 3–10 s for compute PSOs (SandBar log:
+    // cores and recording threads wait 3–10 s for compute PSOs (Rebar log:
     // waited_ms up to 10342; Darner: zero such stalls).
     ("REBAR_PIPELINE_LOWEST", "0"),
     ("REBAR_PIPELINE_SLOW", "0"),
@@ -372,10 +384,30 @@ fn offer_auto_detect(home: &Path) {
         rec.preset.to_uppercase(),
         rec.reasons.join("; ")
     );
-    print!("Apply them now? Only settings you have not changed are set; this is asked once. [Y/n] ");
+    print!(
+        "Apply them now? Only settings you have not changed are set; this is asked once. [Y/n] \
+         (no answer in {} s: not applied) ",
+        OFFER_WAIT.as_secs()
+    );
     let _ = std::io::stdout().flush();
-    let mut answer = String::new();
-    let _ = std::io::stdin().read_line(&mut answer);
+    // A start nobody watches (a launcher or script with a console of its own) must not wait
+    // here for ever: the answer is read on a thread of its own and given up on after a while.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name("auto-offer".into()).spawn(move || {
+        let mut answer = String::new();
+        let _ = std::io::stdin().read_line(&mut answer);
+        let _ = tx.send(answer);
+    });
+    let Ok(answer) = rx.recv_timeout(OFFER_WAIT) else {
+        println!();
+        println!(
+            "No answer: not applied. `rebar rig --write` or F1 AUTO-DETECT applies them later."
+        );
+        if let Err(e) = rebar_hle::settings::write(&file, &offered_note(&file)) {
+            println!("could not note the offer in {}: {e}", file.display());
+        }
+        return;
+    };
     if answer.trim().to_ascii_lowercase().starts_with('n') {
         println!("Not applied. `rebar rig --write` applies them later; F1 changes any setting.");
     } else {
@@ -385,13 +417,24 @@ fn offer_auto_detect(home: &Path) {
             Err(e) => println!("{e:#}"),
         }
     }
+    if let Err(e) = rebar_hle::settings::write(&file, &offered_note(&file)) {
+        println!("could not note the answer in {}: {e}", file.display());
+    }
+}
+
+/// How long the one-time offer waits for an answer.
+#[cfg(windows)]
+const OFFER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The lines that mark the offer as made. A file made here gets this build's settings version,
+/// like auto-detect's own write, so the next start does not ask its one-time question about it.
+#[cfg(windows)]
+fn offered_note(file: &Path) -> Vec<(&'static str, &'static str)> {
     let mut note = vec![(AUTO_OFFERED, "1")];
     if !file.exists() {
         note.push(settings_version());
     }
-    if let Err(e) = rebar_hle::settings::write(&file, &note) {
-        println!("could not note the answer in {}: {e}", file.display());
-    }
+    note
 }
 
 /// Puts the per-start picks of `rebar_gpu::rig::per_start` into `s`, as the lowest layer above
@@ -469,8 +512,9 @@ fn apply_auto(
 
 /// A `REBAR_...` variable (in any case, as Windows reads the names) that is not a kept path.
 fn stale_switch(name: &str) -> bool {
-    name.get(..8)
-        .is_some_and(|p| p.eq_ignore_ascii_case("REBAR_"))
+    const PREFIX: &str = "REBAR_";
+    name.get(..PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
         && !KEPT.iter().any(|kept| name.eq_ignore_ascii_case(kept))
 }
 
@@ -915,17 +959,16 @@ pub(crate) fn one_at_a_time() -> Result<()> {
     Ok(())
 }
 
-/// `rebar pads`: the pad settings `sandbar-settings.txt` holds (`REBAR_PAD_BUTTONS`,
+/// `rebar pads`: the pad settings `rebar-settings.txt` holds (`REBAR_PAD_BUTTONS`,
 /// `REBAR_GENERIC_PADS`, `REBAR_DUALSENSE`) put into the environment, as a start puts them,
 /// so it shows what the game will read. One already in the environment is kept.
 pub fn pad_settings() {
     let Ok(home) = home() else { return };
-    let text = std::fs::read_to_string(home.join("sandbar-settings.txt")).unwrap_or_default();
+    let text = std::fs::read_to_string(home.join("rebar-settings.txt")).unwrap_or_default();
     // The last line of a setting wins, as at a start.
     for (k, v) in parse_menu(&text).into_iter().rev() {
-        let pads = k.starts_with("REBAR_PAD_")
-            || k == "REBAR_GENERIC_PADS"
-            || k == "REBAR_DUALSENSE";
+        let pads =
+            k.starts_with("REBAR_PAD_") || k == "REBAR_GENERIC_PADS" || k == "REBAR_DUALSENSE";
         if pads && std::env::var_os(&k).is_none() {
             // SAFETY: called before any other thread is started.
             unsafe { std::env::set_var(k, v) };
@@ -992,11 +1035,13 @@ fn fidelityfx_dir(here: &Path, need_upscaler: bool) -> Option<PathBuf> {
         here.join("amd-sdk").join("FidelityFX").join("bin"),
         here.to_path_buf(),
     ];
-    named
-        .into_iter()
-        .chain(ours)
-        .chain(beside)
-        .find(|d| if need_upscaler { has_pc_fsr(d) } else { has_fsr(d) })
+    named.into_iter().chain(ours).chain(beside).find(|d| {
+        if need_upscaler {
+            has_pc_fsr(d)
+        } else {
+            has_fsr(d)
+        }
+    })
 }
 
 /// F1's ULTRA PERFORMANCE row: on, a start takes the cheapest picture and passes
@@ -1184,7 +1229,7 @@ fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
 /// Brings the settings file up to this build's version, once: the switches of
 /// file that are not the player's own choices ([`players_own`]) are taken out, if the
 /// player says yes ([`ask_reset`]), so the build's defaults apply, the file as it was kept beside it
-/// (`sandbar-settings.txt.before-v2`). What to tell the player. A file that
+/// (`rebar-settings.txt.before-v2`). What to tell the player. A file that
 /// cannot be read or written is left alone.
 fn migrate_settings(file: &Path) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(file) else {
@@ -1208,8 +1253,7 @@ fn migrate_settings(file: &Path) -> Vec<String> {
         ];
     }
     if !gone.is_empty() {
-        let backup =
-            file.with_file_name(format!("sandbar-settings.txt.before-v{SETTINGS_VERSION}"));
+        let backup = file.with_file_name(format!("rebar-settings.txt.before-v{SETTINGS_VERSION}"));
         if !backup.exists() && std::fs::write(&backup, &text).is_err() {
             return Vec::new();
         }
@@ -1221,7 +1265,7 @@ fn migrate_settings(file: &Path) -> Vec<String> {
         return Vec::new();
     }
     let mut said = vec![format!(
-        "Settings updated for this version: {} engine switch line(s) were removed so the tested defaults apply (your file as it was: sandbar-settings.txt.before-v{SETTINGS_VERSION}):",
+        "Settings updated for this version: {} engine switch line(s) were removed so the tested defaults apply (your file as it was: rebar-settings.txt.before-v{SETTINGS_VERSION}):",
         gone.len()
     )];
     said.extend(gone.iter().map(|l| format!("  {l}")));
@@ -1239,7 +1283,7 @@ fn ask_reset(gone: &[String]) -> bool {
             IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO, MessageBoxW,
         };
         let mut text = String::from(
-            "This version of SandBar changes how textures and video memory are handled, and its built-in engine settings are the ones tested to work best with it.\n\nYour settings file has engine switches from an earlier version, or set by hand, that would override them:\n\n",
+            "This version of Rebar changes how textures and video memory are handled, and its built-in engine settings are the ones tested to work best with it.\n\nYour settings file has engine switches from an earlier version, or set by hand, that would override them:\n\n",
         );
         for line in gone.iter().take(24) {
             text.push_str("    ");
@@ -1250,14 +1294,14 @@ fn ask_reset(gone: &[String]) -> bool {
             text.push_str(&format!("    ... and {} more\n", gone.len() - 24));
         }
         text.push_str(
-            "\nRecommended: remove these lines so the tested defaults apply. Your picture, texture quality, video memory limit, frame generation, controls and stats panel choices are kept, and your file as it was is saved as sandbar-settings.txt.before-v2.\n\nYes: use the recommended settings.\nNo: keep my lines as they are.\n\nYou are asked this once.",
+            "\nRecommended: remove these lines so the tested defaults apply. Your picture, texture quality, video memory limit, frame generation, controls and stats panel choices are kept, and your file as it was is saved as rebar-settings.txt.before-v2.\n\nYes: use the recommended settings.\nNo: keep my lines as they are.\n\nYou are asked this once.",
         );
         let wide = |t: &str| {
             t.encode_utf16()
                 .chain(std::iter::once(0))
                 .collect::<Vec<u16>>()
         };
-        let (text, caption) = (wide(&text), wide("SandBar: recommended settings"));
+        let (text, caption) = (wide(&text), wide("Rebar: recommended settings"));
         // SAFETY: both strings are NUL-terminated and live through the call; no owner window.
         let answer = unsafe {
             MessageBoxW(
@@ -1322,8 +1366,8 @@ fn settings(
     .and_then(|r| S_SIZES.iter().find(|(h, _)| *h == r))
     .or_else(|| S_SIZES.iter().find(|(_, m)| *m == dlss))
     .map_or("720", |(h, _)| *h);
-    let s_out = saved("REBAR_MENU_S_OUT")
-        .filter(|o| series_s && s_output_switches(Some(o)).is_some());
+    let s_out =
+        saved("REBAR_MENU_S_OUT").filter(|o| series_s && s_output_switches(Some(o)).is_some());
     if ultra {
         // DLSS's upscaling makes 960x540 the scene; without NVIDIA's files the start falls
         // back to the game's own 1280x720 (the other sizes need DLSS). Not 640x360: there the
@@ -1515,6 +1559,10 @@ fn settings(
         "off"
     };
     s.insert(RT.to_owned(), rt.to_owned());
+    // The default exact programs follow ray tracing; any other value set by hand stays.
+    if rt != "off" && s.get("REBAR_EXACT64").is_some_and(|v| v == EXACT64_NO_RT) {
+        s.insert("REBAR_EXACT64".to_owned(), EXACT64_RT.to_owned());
+    }
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
     set(
         "REBAR_MENU_CONSOLE",
@@ -1634,21 +1682,30 @@ fn log_file(logs: &Path) -> Result<PathBuf> {
 }
 
 /// The start of the built-in launcher's log names (scripts\play-nvidia.ps1's
-/// are `rebar-sandbar-<date>-<time>.log`, kept apart from these).
-const LOG_PREFIX: &str = "rebar-sandbar-play-";
+/// are `rebar-<date>-<time>.log`, kept apart from these).
+const LOG_PREFIX: &str = "rebar-play-";
+
+/// Windows PowerShell running a fetcher `script` into `to`. Without the
+/// caller's `PSModulePath`: started from PowerShell 7, it names 7's modules
+/// first, Windows PowerShell then loads 7's Microsoft.PowerShell.Utility,
+/// which it cannot use, and `Get-FileHash` is missing. Windows PowerShell
+/// rebuilds its own path when the variable is not set.
+fn run_fetcher(script: &Path, to: &Path) -> std::io::Result<std::process::ExitStatus> {
+    std::process::Command::new("powershell.exe")
+        .env_remove("PSModulePath")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(script)
+        .arg("-To")
+        .arg(to)
+        .status()
+}
 
 /// Runs the fetcher: NVIDIA's files from NVIDIA's GitHub into `to`.
 fn fetch(to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
     let script = to.join("get-nvidia-sdks.ps1");
     std::fs::write(&script, FETCH).with_context(|| format!("writing {}", script.display()))?;
-    let status = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&script)
-        .arg("-To")
-        .arg(to)
-        .status()
-        .context("starting Windows PowerShell")?;
+    let status = run_fetcher(&script, to).context("starting Windows PowerShell")?;
     let _ = std::fs::remove_file(&script);
     anyhow::ensure!(
         status.success() && has_streamline(&to.join("Streamline").join("bin").join("x64")),
@@ -1717,13 +1774,7 @@ fn fetch_fsr(to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
     let script = to.join("get-amd-fsr.ps1");
     std::fs::write(&script, FETCH_FSR).with_context(|| format!("writing {}", script.display()))?;
-    let status = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&script)
-        .arg("-To")
-        .arg(to)
-        .status()
-        .context("starting Windows PowerShell")?;
+    let status = run_fetcher(&script, to).context("starting Windows PowerShell")?;
     let _ = std::fs::remove_file(&script);
     anyhow::ensure!(
         status.success() && has_fsr(to) && has_pc_fsr(to),
@@ -1806,13 +1857,7 @@ fn fetch_mfg(to: &Path) -> Result<()> {
     std::fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
     let script = to.join("get-mfg-unlocker.ps1");
     std::fs::write(&script, FETCH_MFG).with_context(|| format!("writing {}", script.display()))?;
-    let status = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&script)
-        .arg("-To")
-        .arg(to)
-        .status()
-        .context("starting Windows PowerShell")?;
+    let status = run_fetcher(&script, to).context("starting Windows PowerShell")?;
     let _ = std::fs::remove_file(&script);
     anyhow::ensure!(
         status.success() && to.join(MFG_DLL).is_file(),
@@ -2050,7 +2095,10 @@ fn card_has_hardware_rt() -> bool {
 /// by `REBAR_AMD_LOSS_GUARD` (`relay0` when unset: the relay at stage 0; `split`: placed
 /// constants off where the card has GPU upload heaps, else the relay at stage 0; `off`: nothing).
 /// `upload_heaps` is asked only for `split`.
-fn amd_loss_guard(guard: Option<&str>, upload_heaps: impl FnOnce() -> bool) -> Vec<(&'static str, &'static str)> {
+fn amd_loss_guard(
+    guard: Option<&str>,
+    upload_heaps: impl FnOnce() -> bool,
+) -> Vec<(&'static str, &'static str)> {
     match guard.map(str::trim) {
         Some("off" | "0") => Vec::new(),
         Some("split") if upload_heaps() => vec![("REBAR_PLACED_CONSTANTS", "0")],
@@ -2169,11 +2217,7 @@ fn prefer_hardware_rt(s: &mut BTreeMap<String, String>, card: impl FnOnce() -> b
 /// before anything reads `REBAR_HW_RT` (the HLE module list, the translator).
 #[cfg(windows)]
 pub(crate) fn prefer_hardware_rt_env() {
-    let names = [
-        "REBAR_BVH_BUILDER",
-        "REBAR_HW_RT",
-        "REBAR_RT_HARDWARE",
-    ];
+    let names = ["REBAR_BVH_BUILDER", "REBAR_HW_RT", "REBAR_RT_HARDWARE"];
     let mut s: BTreeMap<String, String> = names
         .iter()
         .filter_map(|&k| std::env::var(k).ok().map(|v| (k.to_owned(), v)))
@@ -2210,13 +2254,7 @@ fn fetch_d3d12(to: &Path) -> Result<()> {
     let script = std::env::temp_dir().join(format!("rebar-get-d3d12-{}.ps1", std::process::id()));
     std::fs::write(&script, FETCH_D3D12)
         .with_context(|| format!("writing {}", script.display()))?;
-    let status = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&script)
-        .arg("-To")
-        .arg(to)
-        .status()
-        .context("starting Windows PowerShell")?;
+    let status = run_fetcher(&script, to).context("starting Windows PowerShell")?;
     let _ = std::fs::remove_file(&script);
     anyhow::ensure!(
         status.success() && to.join("D3D12Core.dll").is_file(),
@@ -2243,10 +2281,10 @@ pub(crate) fn get_d3d12() -> Result<()> {
 /// frame (2026-11-27, Windows 10 21H2 LTSC with an RTX 4060, issue #290;
 /// #123 and discussion #186 found the same refusal).
 ///
-const DOWNLOAD_AT: &str = "https://github.com/SandBar-developer/Rebar-SandBar/releases/latest";
+const DOWNLOAD_AT: &str = "https://github.com/Rebar-developer/Rebar/releases/latest";
 
 const LATEST_RELEASE_API: &str =
-    "https://api.github.com/repos/SandBar-developer/Rebar-SandBar/releases/latest";
+    "https://api.github.com/repos/Rebar-developer/Rebar/releases/latest";
 
 /// A release build (`vYYYY.MM.DD.NN` after a hyphen) has a tag to compare; a local build (no
 /// commit, a test build) has none, and is never told to update.
@@ -2329,7 +2367,9 @@ fn check_for_update() {
         );
         let line = format!(
             "NEW VERSION {newer} IS OUT: {}",
-            DOWNLOAD_AT.trim_start_matches("https://").to_ascii_uppercase()
+            DOWNLOAD_AT
+                .trim_start_matches("https://")
+                .to_ascii_uppercase()
         );
         rebar_hle::start_notice::add(&[&line]);
     });
@@ -2470,9 +2510,11 @@ fn runtime_in_place_advice(build: Option<u32>) -> String {
              (build 18363.1350, or 19041.789 for 2004 and 20H2; 1809 and LTSC 2019 not at all): \
              update Windows (Windows Update), or the graphics driver"
         ),
-        _ => "Microsoft's newer runtime is in place (D3D12 beside rebar.exe), so it is the graphics \
+        _ => {
+            "Microsoft's newer runtime is in place (D3D12 beside rebar.exe), so it is the graphics \
               driver: update it, or use Windows 11"
-            .to_owned(),
+                .to_owned()
+        }
     }
 }
 
@@ -2680,7 +2722,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
             .with_context(|| {
                 format!(
                     "no {GAME} found beside this program ({}), in the saved path, or cwd: \
-                     open SandBar (double-click rebar.exe) and Browse, or run \
+                     open Rebar (double-click rebar.exe) and Browse, or run \
                      `rebar play <path to {GAME}>`",
                     here.display()
                 )
@@ -2700,7 +2742,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
 
     let home = home()?;
     std::fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;
-    let menu_file = home.join("sandbar-settings.txt");
+    let menu_file = home.join("rebar-settings.txt");
     for line in migrate_settings(&menu_file) {
         println!("{line}");
     }
@@ -2852,9 +2894,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     let named_cache = std::env::var_os("REBAR_CACHE_DIR").is_some();
     // Not forced (user, 2026-11-30): only F1's PRELOAD SHADERS preloads, or
     // `--set REBAR_FIRST_START_PRELOAD=1` for the old first-start preload.
-    let first_start = s
-        .get("REBAR_FIRST_START_PRELOAD")
-        .is_some_and(|v| v == "1");
+    let first_start = s.get("REBAR_FIRST_START_PRELOAD").is_some_and(|v| v == "1");
     let warmup_mark = if restart || named_cache || !first_start {
         None
     } else {
@@ -2981,7 +3021,7 @@ pub(crate) fn apply_defaults() {
     use clap::Parser;
     let Ok(home) = home() else { return };
     let menu =
-        parse_menu(&std::fs::read_to_string(home.join("sandbar-settings.txt")).unwrap_or_default());
+        parse_menu(&std::fs::read_to_string(home.join("rebar-settings.txt")).unwrap_or_default());
     let (s, _) = settings(&Plain::parse_from(["play"]).play, &menu, None);
     // SAFETY: before anything else is set up: no other thread of ours runs yet.
     unsafe {
@@ -3122,10 +3162,7 @@ mod tests {
             g(Some("split"), || true),
             vec![("REBAR_PLACED_CONSTANTS", "0")]
         );
-        assert_eq!(
-            g(Some("split"), || false),
-            vec![("REBAR_RELAY", "0")]
-        );
+        assert_eq!(g(Some("split"), || false), vec![("REBAR_RELAY", "0")]);
         assert!(g(Some("off"), || panic!("not asked")).is_empty());
     }
 
@@ -3340,20 +3377,15 @@ mod tests {
         );
         assert_eq!(
             gone,
-            [
-                "REBAR_ALIAS_TARGETS=0",
-                "REBAR_TEX_PARK=",
-                "REBAR_RELAY=2"
-            ]
+            ["REBAR_ALIAS_TARGETS=0", "REBAR_TEX_PARK=", "REBAR_RELAY=2"]
         );
         assert!(migrated(&new).is_none());
         // Set by hand again afterwards: the player's line stays.
         assert!(migrated(&format!("{new}REBAR_ALIAS_TARGETS=0\r\n")).is_none());
         // A file of version 1 (the test build's question) is asked once more: the rule is wider now.
-        let (again, more) = migrated(
-            "REBAR_MENU_SETTINGS_VERSION=1\r\nREBAR_THIN=1\r\nREBAR_MENU_RT=off\r\n",
-        )
-        .unwrap();
+        let (again, more) =
+            migrated("REBAR_MENU_SETTINGS_VERSION=1\r\nREBAR_THIN=1\r\nREBAR_MENU_RT=off\r\n")
+                .unwrap();
         assert_eq!(
             (again.as_str(), more),
             (
@@ -3425,10 +3457,7 @@ mod tests {
             "rebar_lowercase",
         ];
         let gone = leftovers(names.into_iter().map(String::from));
-        assert_eq!(
-            gone,
-            ["rebar_framegen", "Rebar_Fps", "rebar_lowercase"]
-        );
+        assert_eq!(gone, ["rebar_framegen", "Rebar_Fps", "rebar_lowercase"]);
     }
 
     #[test]
@@ -3570,8 +3599,7 @@ mod tests {
         // frame generation off and not made ready: no swap chain of Streamline's, no memory held back
         assert!(!s.contains_key("REBAR_FRAMEGEN") && !s.contains_key("REBAR_FRAMEGEN_X"));
         assert!(
-            !s.contains_key("REBAR_FSR_FRAMEGEN")
-                && !s.contains_key("REBAR_TEXTURE_ROOM_PERCENT")
+            !s.contains_key("REBAR_FSR_FRAMEGEN") && !s.contains_key("REBAR_TEXTURE_ROOM_PERCENT")
         );
         // ready, off, with a little memory held back for it, when asked
         let mut o = options();
@@ -3704,6 +3732,43 @@ REBAR_MENU_ULTRA=1
             Some("software")
         );
         assert_eq!(get(&run(""), "REBAR_MENU_RT").as_deref(), Some("off"));
+    }
+
+    #[test]
+    fn exact_programs_follow_ray_tracing() {
+        let run = |text: &str, more: &[&str]| {
+            let mut o = options();
+            o.more = more.iter().map(|m| (*m).to_owned()).collect();
+            settings(&o, &parse_menu(text), Some(Path::new("sdk"))).0
+        };
+        let exact = |s: &BTreeMap<String, String>| s.get("REBAR_EXACT64").cloned();
+        assert_eq!(exact(&run("", &[])).as_deref(), Some(EXACT64_NO_RT));
+        assert_eq!(
+            exact(&run("REBAR_MENU_RT=off\r\n", &[])).as_deref(),
+            Some(EXACT64_NO_RT)
+        );
+        assert_eq!(
+            exact(&run("REBAR_MENU_RT=software\r\n", &[])).as_deref(),
+            Some(EXACT64_RT)
+        );
+        assert_eq!(
+            exact(&run("REBAR_MENU_RT=hardware\r\n", &[])).as_deref(),
+            Some(EXACT64_RT)
+        );
+        assert_eq!(
+            exact(&run("", &["REBAR_HW_RT=1"])).as_deref(),
+            Some(EXACT64_RT)
+        );
+        // Set by hand, it stays.
+        assert_eq!(
+            exact(&run(
+                "REBAR_MENU_RT=hardware\r\n",
+                &["REBAR_EXACT64=71883e40"]
+            ))
+            .as_deref(),
+            Some("71883e40")
+        );
+        assert_eq!(exact(&run("", &["REBAR_EXACT64=1"])).as_deref(), Some("1"));
     }
 
     #[test]
@@ -4332,10 +4397,7 @@ REBAR_MENU_S_RES=360
         let menu = parse_menu("REBAR_PIPELINE_WORKERS=8\n");
         let more = vec!["REBAR_TEXTURE_ROOM_PERCENT=70".to_owned()];
         let mut s = BTreeMap::from([
-            (
-                "REBAR_TEXTURE_ROOM_PERCENT".to_owned(),
-                "70".to_owned(),
-            ),
+            ("REBAR_TEXTURE_ROOM_PERCENT".to_owned(), "70".to_owned()),
             ("REBAR_PIPELINE_WORKERS".to_owned(), "8".to_owned()),
         ]);
         let lines = apply_auto(&mut s, &menu, &more, auto_picks());
@@ -4358,8 +4420,10 @@ REBAR_MENU_S_RES=360
             &[],
             auto_picks(),
         );
-        assert!(!s.contains_key("REBAR_PIPELINE_WORKERS")
-            && s.contains_key("REBAR_TEXTURE_ROOM_PERCENT"));
+        assert!(
+            !s.contains_key("REBAR_PIPELINE_WORKERS")
+                && s.contains_key("REBAR_TEXTURE_ROOM_PERCENT")
+        );
     }
 
     /// Off unless `REBAR_AUTO_SWITCHES=1` (file or `--set`); the switch is not passed on and
@@ -4368,18 +4432,24 @@ REBAR_MENU_S_RES=360
     fn auto_switches_off_by_default_and_write_nothing() {
         let dir = std::env::temp_dir().join(format!("rebar-auto-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("sandbar-settings.txt");
+        let file = dir.join("rebar-settings.txt");
         let text = "REBAR_AUTO_SWITCHES=0\r\nREBAR_MENU_DLSS=quality\r\n";
         std::fs::write(&file, text).unwrap();
         let menu = parse_menu(text);
         let (mut s, _) = settings(&options(), &menu, Some(Path::new("x")));
         assert!(auto_switches(&mut s, &menu, &options()).is_empty());
         assert!(!s.contains_key(AUTO_SWITCHES));
-        assert_eq!(s.get("REBAR_PIPELINE_WORKERS").map(String::as_str), Some("12"));
+        assert_eq!(
+            s.get("REBAR_PIPELINE_WORKERS").map(String::as_str),
+            Some("12")
+        );
         // Nothing set: off too.
         let (mut s, _) = settings(&options(), &[], Some(Path::new("x")));
         assert!(auto_switches(&mut s, &[], &options()).is_empty());
-        assert_eq!(s.get("REBAR_PIPELINE_WORKERS").map(String::as_str), Some("12"));
+        assert_eq!(
+            s.get("REBAR_PIPELINE_WORKERS").map(String::as_str),
+            Some("12")
+        );
         assert!(!s.contains_key("REBAR_TEXTURE_ROOM_PERCENT"));
         // --set 0 beats a file's 1.
         let mut o = options();
