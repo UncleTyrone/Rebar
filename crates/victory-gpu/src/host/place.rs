@@ -56,9 +56,11 @@ pub(super) static STATS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync:
 /// Constants read on the card directly from a placed copy's host copy.
 pub(super) static CONSTANTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Pool counters for [`super::reserve::line`] (full ledger not ported).
+/// The buffers of placed constants ([`HostList::place_constant`]) that went
+/// back to the card's scratch pool once their list had run, and those still
+/// shown by a descriptor slot then, which were let go as before.
 #[allow(dead_code)]
-pub(crate) static PLACED_POOL: [std::sync::atomic::AtomicU64; 2] =
+pub(super) static PLACED_POOL: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// Whether constant buffers reading bytes written earlier in the same list by

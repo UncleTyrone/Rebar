@@ -46,6 +46,11 @@ fn merge_mask(first_page: usize, last_page: usize) -> u64 {
     mask
 }
 
+/// Bytes of title memory a whole refresh copies at a time with
+/// `VICTORY_SEND_ONEPASS`, then into the send memory from the caches.
+#[allow(dead_code)]
+const ONEPASS_PIECE: usize = 256 << 10;
+
 /// [`Shadow::onepass_forget_after`].
 struct OnePassForget<'a>(&'a Shadow, usize, usize);
 
@@ -144,6 +149,11 @@ pub(crate) struct Shadow {
     /// Asks for the copy that gave no length (root views: they read from
     /// their address to the copy's end, whatever lies there).
     unsized_asks: AtomicU64,
+    /// Of a window, the asks for it (draws, root views, slots, the heap
+    /// pass) since [`hot_windows_report`] last took them, counted only while
+    /// [`count_asks`]: which windows are read most, for the report and for
+    /// [`hot_windows`].
+    asks: AtomicU64,
     /// Whether shaders were ever declared to write it.
     written: std::sync::atomic::AtomicBool,
     /// A number no other copy has had. Its address is no name for a copy:
@@ -1519,12 +1529,48 @@ pub(crate) type DirtyRanges = Arc<Vec<(usize, usize)>>;
 fn card_late() -> u32 {
     static FRAMES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *FRAMES.get_or_init(|| {
-        match std::env::var("VICTORY_CARD_WINDOWS_LATE").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
-            Some(1) => 2,
-            Some(frames) => frames,
-            None => 0,
-        }
+        late_frames(
+            std::env::var("VICTORY_CARD_WINDOWS_LATE").ok().and_then(|v| v.trim().parse::<u32>().ok()),
+            hot_windows(),
+        )
     })
+}
+
+/// [`card_late`] from `VICTORY_CARD_WINDOWS_LATE` and [`hot_windows`]: with
+/// the hot order and the frames unset, 2 (the hot order works through the
+/// late move).
+fn late_frames(set: Option<u32>, hot: bool) -> u32 {
+    match set {
+        Some(1) => 2,
+        Some(frames) => frames,
+        None if hot => 2,
+        None => 0,
+    }
+}
+
+/// Whether the windows moved late to the card ([`card_late_windows`]) are
+/// taken hottest first: by the asks for them since the last report
+/// ([`Shadow::asks`]), not by the frames that asked
+/// (`VICTORY_CARD_WINDOWS_HOT=1`; off by default). A window one draw reads
+/// in every frame and one a hundred draws read in every frame count the
+/// same frames; the card's time goes to the second, read over the bus a
+/// hundred times. Implies `VICTORY_CARD_WINDOWS_LATE=2` when that is unset.
+pub(crate) fn hot_windows() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_WINDOWS_HOT").is_some_and(|v| v == "1"))
+}
+
+/// Whether asks for windows are counted ([`Shadow::asks`]): for the hot
+/// order, or for the report of `VICTORY_CARD_TIMES=1`.
+fn count_asks() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| hot_windows() || crate::cardmeter::times())
+}
+
+/// The order [`card_late_windows`] takes windows due in: by (asks, frames)
+/// with [`hot_windows`], else by frames alone; the most first.
+fn late_order(hot: bool, asks: u64, frames: u32) -> (u64, u64) {
+    if hot { (asks, u64::from(frames)) } else { (u64::from(frames), 0) }
 }
 
 /// Most windows [`card_late_windows`] moves at one submission: each is a
@@ -1567,7 +1613,10 @@ fn card_late_windows() {
     if due.is_empty() {
         return;
     }
-    due.sort_unstable_by_key(|(_, s)| std::cmp::Reverse(s.frames.load(Ordering::Relaxed)));
+    let hot = hot_windows();
+    due.sort_unstable_by_key(|(_, s)| {
+        std::cmp::Reverse(late_order(hot, s.asks.load(Ordering::Relaxed), s.frames.load(Ordering::Relaxed)))
+    });
     due.truncate(LATE_AT_ONCE);
     let mut made = Vec::new();
     for (key, old) in due {
@@ -1822,6 +1871,110 @@ pub(crate) fn send_copied(dst: usize, len: usize) {
         for (a, b) in outside(from, to, busy) {
             shadow.copy(a, b);
         }
+    }
+}
+
+/// Where a window's side for shaders lies, for [`hot_windows_report`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum WindowSide {
+    /// In the card's memory (its own side, one the CPU maps there).
+    Card,
+    /// Held page by page (not used in Sandbar; kept for report layout).
+    #[allow(dead_code)]
+    Paged,
+    /// Read over the bus: a copy in the PC's memory, or title memory in place.
+    Bus,
+}
+
+impl Shadow {
+    fn side(&self) -> WindowSide {
+        if self.mapped || self.card.is_some() {
+            return WindowSide::Card;
+        }
+        if self.place.is_none()
+            && crate::residency::class_of(&self.buffer) == crate::residency::HeapClass::DeviceLocal
+        {
+            return WindowSide::Card;
+        }
+        WindowSide::Bus
+    }
+}
+
+/// One line of [`hot_windows_report`]'s table: (asks, start, bytes, frames
+/// that asked, bytes between the lowest and highest address asked, side).
+type HotRow = (u64, u64, u64, u32, u64, WindowSide);
+
+/// The totals of [`hot_windows_report`] by side (card, paged, bus): windows,
+/// bytes, asks; and the rows of the windows read over the bus, the most
+/// asked first, at most `most`.
+fn hot_table(rows: &[HotRow], most: usize) -> ([[u64; 3]; 3], Vec<HotRow>) {
+    let mut sums = [[0u64; 3]; 3];
+    for &(asks, _, len, _, _, side) in rows {
+        let at = side as usize;
+        sums[at][0] += 1;
+        sums[at][1] += len;
+        sums[at][2] += asks;
+    }
+    let mut bus: Vec<HotRow> = rows.iter().copied().filter(|r| r.5 == WindowSide::Bus && r.0 > 0).collect();
+    bus.sort_unstable_by_key(|r| std::cmp::Reverse((r.0, r.2)));
+    bus.truncate(most);
+    (sums, bus)
+}
+
+/// `VICTORY_CARD_TIMES=1`, with the card's times by class
+/// (`crate::cardmeter`): the windows of title memory outside buffers by where
+/// shaders read them, and the asks for them per frame since the last report
+/// (taken: the counts start again). The windows read over the bus that were
+/// asked for most follow, with their size: the ones to have on the card
+/// first. An ask is a draw, root view, slot or heap pass naming the window,
+/// not bytes read: what a shader reads of it only a profile of the card says.
+pub(crate) fn hot_windows_report(frames: f64) {
+    if !count_asks() || frames <= 0.0 {
+        return;
+    }
+    let rows: Vec<HotRow> = {
+        let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
+        let mut seen = std::collections::HashSet::new();
+        loose
+            .values()
+            .filter(|s| seen.insert(Arc::as_ptr(s) as usize))
+            .map(|s| {
+                let asked = s.asked[1].load(Ordering::Relaxed).saturating_sub(s.asked[0].load(Ordering::Relaxed));
+                (
+                    s.asks.swap(0, Ordering::Relaxed),
+                    s.start,
+                    s.len,
+                    s.frames.load(Ordering::Relaxed),
+                    asked,
+                    s.side(),
+                )
+            })
+            .collect()
+    };
+    let (sums, top) = hot_table(&rows, 16);
+    let mb = |b: u64| b as f64 / (1u64 << 20) as f64;
+    tracing::info!(
+        "windows outside buffers by where shaders read them, asks per frame over {frames:.0} frames (VICTORY_CARD_TIMES):          on the card {} windows {:.0} MB {:.0} asks; held page by page {} {:.0} MB {:.0} asks; over the bus {} {:.0} MB {:.0} asks",
+        sums[0][0],
+        mb(sums[0][1]),
+        sums[0][2] as f64 / frames,
+        sums[1][0],
+        mb(sums[1][1]),
+        sums[1][2] as f64 / frames,
+        sums[2][0],
+        mb(sums[2][1]),
+        sums[2][2] as f64 / frames,
+    );
+    let mut running = 0u64;
+    for (asks, start, len, frames_asked, asked, _) in top {
+        running += len;
+        tracing::info!(
+            "  over the bus: {:7.1} asks a frame, {start:#x} {:6.2} MB (asked over {:.2} MB), asked in {frames_asked} frames;              {:.0} MB down the table",
+            asks as f64 / frames,
+            mb(len),
+            mb(asked),
+            mb(running),
+        );
     }
 }
 
@@ -6578,6 +6731,7 @@ impl Shadow {
             frames: Default::default(),
             asked: [AtomicU64::new(u64::MAX), AtomicU64::new(0)],
             unsized_asks: AtomicU64::new(0),
+            asks: AtomicU64::new(0),
             written: Default::default(),
             id: {
                 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -10719,6 +10873,9 @@ pub(crate) fn heap_used(shadow: &Shadow) {
             shadow.frames.fetch_add(1, Ordering::Relaxed);
         }
     }
+    if count_asks() {
+        shadow.asks.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Shadow>> {
@@ -10743,6 +10900,9 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         }
         if unsized_ask {
             shadow.unsized_asks.fetch_add(1, Ordering::Relaxed);
+        }
+        if count_asks() {
+            shadow.asks.fetch_add(1, Ordering::Relaxed);
         }
     };
     if grow() {
@@ -11020,6 +11180,7 @@ fn grown(address: u64, end: u64, unsized_ask: bool, note: &dyn Fn(&Shadow)) -> O
         shadow.asked[0].fetch_min(old.asked[0].load(Ordering::Relaxed), Ordering::Relaxed);
         shadow.asked[1].fetch_max(old.asked[1].load(Ordering::Relaxed), Ordering::Relaxed);
         shadow.unsized_asks.fetch_add(old.unsized_asks.load(Ordering::Relaxed), Ordering::Relaxed);
+        shadow.asks.fetch_add(old.asks.load(Ordering::Relaxed), Ordering::Relaxed);
         GROWN[0].fetch_add(1, Ordering::Relaxed);
     }
     note(&shadow);

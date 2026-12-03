@@ -24,7 +24,7 @@
 //! queries and a resolve a list. The frame-rate line is followed by the
 //! per-kind totals ([`line`]).
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -175,6 +175,18 @@ fn make() -> Option<Meter> {
     }
 }
 
+/// Whether the card's time is also kept by class of list for a report every
+/// 600 frames (`VICTORY_CARD_TIMES=1`; off by default): the layer's preludes
+/// and DLSS's evaluation timed too (two more queries and a resolve each), the
+/// title's lists by what they bind, and how much of the frame the card was
+/// busy at all (the union of every timed list on its clock); with it the
+/// windows of title memory asked for most and read over the bus
+/// (`crate::shadow::hot_windows_report`). The tool for the next run.
+pub(crate) fn times() -> bool {
+    static ON: std::sync::OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| on() && std::env::var_os("VICTORY_CARD_TIMES").is_some_and(|v| v == "1"))
+}
+
 /// For the frame-rate line, over `frames` frames: the card's time per frame
 /// by kind of list, as read since the last line (of the frames a moment ago,
 /// see the module's notes).
@@ -196,6 +208,9 @@ pub(crate) fn line(frames: f64) {
         ms(check_us),
         checks as f64 / frames
     );
+    if times() {
+        crate::shadow::hot_windows_report(frames);
+    }
 }
 
 /// A list of `kind` begins here: the first timestamp of a pair.

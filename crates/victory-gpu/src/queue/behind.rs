@@ -68,7 +68,9 @@ pub(super) trait Work: Send {
     fn folded(&self) -> bool {
         false
     }
-    /// For [`crate::askline`]: ranges a submission's lists refresh (`Some(true)`).
+    /// For an asking made ahead ([`crate::askline`]): of a submission, the
+    /// ranges of title memory its lists refresh, added to `out` (`Some(true)`);
+    /// `Some(false)`: no submission; `None`: not known now.
     fn ask_ranges(&self, _out: &mut Vec<(usize, usize)>) -> Option<bool> {
         Some(false)
     }
@@ -304,8 +306,13 @@ impl<W: Work> Lane<W> {
         }
     }
 
-    /// For [`crate::askline`]: submissions in the line that may be asked for now.
-    #[allow(dead_code)]
+    /// For the askings made ahead ([`crate::askline`]): of the submissions
+    /// in the line numbered `after` or later, up to `most` numbers, those
+    /// that may be asked for now, with the ranges their lists refresh. Not
+    /// one behind a wait, or behind work whose parts are not known yet, in
+    /// its queue (what it reads may be written until the wait is met), nor
+    /// any part of a number one of whose parts is (the answer is kept by
+    /// number); nor one whose ranges cannot be read now.
     fn waiting(&self, after: u64, most: usize) -> Vec<(u64, Vec<(usize, usize)>)> {
         let mut out: Vec<(u64, Vec<(usize, usize)>)> = Vec::new();
         let mut blocked: Vec<usize> = Vec::new();
@@ -336,6 +343,8 @@ impl<W: Work> Lane<W> {
             match out.iter_mut().find(|o| o.0 == e.number) {
                 Some(o) => o.1.extend(ranges),
                 None => {
+                    // (Looked through to the end all the same: a later
+                    // part of a number taken may stand behind a wait.)
                     if out.len() >= most {
                         continue;
                     }
@@ -511,6 +520,8 @@ impl<W: Work> Lane<W> {
         }
         // What follows it in its queue, if that can go with it. (Nobody else
         // takes anything out, and what comes in goes to the end.)
+        // Whether anything was taken along with it.
+        let mut joined = false;
         while runs > 0 && !forced {
             let next = {
                 let mut state = self.lock();
@@ -535,6 +546,7 @@ impl<W: Work> Lane<W> {
             let waits = what.ask().is_some() && what.raises();
             match entry.what.take_along(what) {
                 Ok(run) => {
+                    joined = true;
                     runs += usize::from(run);
                     mark = mark.max(theirs);
                     if waits {
@@ -552,7 +564,17 @@ impl<W: Work> Lane<W> {
             let floor = self.lock().floor(entry.queue);
             entry.what.marked(mark.max(floor));
         }
+        // The askings made ahead are kept by the line's number: one prepared
+        // with others taken along (their numbers differ, some may have come
+        // behind a wait) uses none.
+        if crate::askline::on() {
+            crate::askline::serving((!joined && !forced && runs > 0).then_some(entry.number));
+            crate::askline::line_moved();
+        }
         entry.what.go(forced);
+        if crate::askline::on() {
+            crate::askline::serving(None);
+        }
         {
             let mut state = self.lock();
             state.running = None;

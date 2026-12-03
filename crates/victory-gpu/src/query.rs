@@ -1,4 +1,6 @@
-//! Title query heaps and optional host occlusion measurements.
+//! Query heaps, and with `VICTORY_QUERIES=1` (off) real occlusion answers ([`occlusion`]).
+//! Off, no query runs on the card and a resolve writes fixed values (`list.rs`
+//! `resolve_queries`): every object a title tests is visible.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use crate::object::{self, E_INVALIDARG, HRESULT, Iid, Object, QUERY_HEAP, Table, This, guid};
