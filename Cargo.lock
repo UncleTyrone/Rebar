@@ -707,6 +707,7 @@ dependencies = [
  "mimalloc",
  "tempfile",
  "tracing",
+ "victory-core",
  "victory-formats",
  "victory-pipeline",
  "victory-profile",

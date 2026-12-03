@@ -53,6 +53,9 @@ const FSR_FILES: [&str; 2] = [
     "amd_fidelityfx_framegeneration_dx12.dll",
 ];
 
+/// The AMD PC upscaler DLL (FidelityFX SDK 2.x, used for FSR 4 / FSR 3.1).
+const FSR_UPSCALER_FILE: &str = "amd_fidelityfx_upscaler_dx12.dll";
+
 /// The settings the title is started with (`scripts\play-nvidia.ps1` has
 /// the same, with what each is for).
 ///
@@ -330,6 +333,135 @@ const KEPT: &[&str] = &[
     "VICTORY_VEHICLE_AUTO_CENTER",
     "VICTORY_PROMPTS",
 ];
+
+/// The switch that turns [`auto_switches`] on (`VICTORY_AUTO_SWITCHES=1`, in the settings file or
+/// `--set`; a variable in the environment is cleared like any other, [`KEPT`]). Off by default:
+/// the owner's rule (2026-12-03) is that the recommended settings are offered once at the first
+/// start ([`offer_auto_detect`]) and not applied again behind the player's back.
+const AUTO_SWITCHES: &str = "VICTORY_AUTO_SWITCHES";
+
+/// The settings-file line that records the one-time offer of auto-detect's picks was made
+/// (answered either way), so it is never asked again.
+const AUTO_OFFERED: &str = "VICTORY_MENU_AUTO_OFFERED";
+
+/// Whether the first-start offer is still due: auto-detect never wrote to this file (no
+/// `VICTORY_MENU_AUTO` mark) and the offer was not made before.
+fn auto_offer_due(lines: &[(String, String)]) -> bool {
+    victory_hle::rig::auto_mark(lines).is_none()
+        && victory_hle::settings::saved(lines, AUTO_OFFERED).is_none()
+}
+
+/// Offers auto-detect's picks for this PC once, at the first start in `home` from a console
+/// ([`crate::rig::base_once`]: only rows the player has not set). Either answer is recorded
+/// ([`AUTO_OFFERED`]) and the question never comes back; `victory rig --write` or F1's
+/// "run auto-detect again" apply the picks later.
+#[cfg(windows)]
+fn offer_auto_detect(home: &Path) {
+    let file = victory_hle::settings::file_in(home);
+    let lines = victory_hle::settings::read(&file).unwrap_or_default();
+    if !auto_offer_due(&lines) || !std::io::stdin().is_terminal() {
+        return;
+    }
+    let rec = victory_hle::rig::recommend(&victory_hle::rig::detect());
+    println!(
+        "Recommended settings for this PC: preset {} ({}).",
+        rec.preset.to_uppercase(),
+        rec.reasons.join("; ")
+    );
+    print!("Apply them now? Only settings you have not changed are set; this is asked once. [Y/n] ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    let _ = std::io::stdin().read_line(&mut answer);
+    if answer.trim().to_ascii_lowercase().starts_with('n') {
+        println!("Not applied. `victory rig --write` applies them later; F1 changes any setting.");
+    } else {
+        match crate::rig::base_once(home, &rec) {
+            Ok(Some(_)) => println!("{}", victory_hle::rig::summary(&rec)),
+            Ok(None) => {}
+            Err(e) => println!("{e:#}"),
+        }
+    }
+    let mut note = vec![(AUTO_OFFERED, "1")];
+    if !file.exists() {
+        note.push(settings_version());
+    }
+    if let Err(e) = victory_hle::settings::write(&file, &note) {
+        println!("could not note the answer in {}: {e}", file.display());
+    }
+}
+
+/// Puts the per-start picks of `victory_gpu::rig::per_start` into `s`, as the lowest layer above
+/// the built-in defaults: a value the player has in the settings file or `--set` stays.
+fn auto_switches(
+    s: &mut BTreeMap<String, String>,
+    menu: &[(String, String)],
+    o: &Play,
+) -> Vec<String> {
+    let more: Vec<String> = o
+        .more
+        .iter()
+        .map(|m| victory_core::renamed::new_names(m))
+        .collect();
+    let file = menu
+        .iter()
+        .rev()
+        .find(|(k, _)| k == AUTO_SWITCHES)
+        .map(|(_, v)| v.trim().to_owned());
+    let set = more
+        .iter()
+        .rev()
+        .filter_map(|m| m.split_once('='))
+        .find(|(k, _)| k.trim() == AUTO_SWITCHES)
+        .map(|(_, v)| v.trim().to_owned());
+    let in_s = s.remove(AUTO_SWITCHES).map(|v| v.trim().to_owned());
+    if set.or(in_s).or(file).as_deref() != Some("1") {
+        return Vec::new();
+    }
+    #[cfg(windows)]
+    {
+        let hw = victory_hle::rig::detect_in_game();
+        let x = s
+            .get("VICTORY_FRAMEGEN_X")
+            .and_then(|x| x.parse::<u32>().ok())
+            .unwrap_or(0);
+        apply_auto(s, menu, &more, victory_hle::rig::per_start(&hw, x))
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+/// [`auto_switches`] for given picks.
+fn apply_auto(
+    s: &mut BTreeMap<String, String>,
+    menu: &[(String, String)],
+    more: &[String],
+    picks: Vec<(&'static str, String, String)>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (key, value, reason) in picks {
+        let theirs = menu.iter().any(|(k, _)| k == key)
+            || more
+                .iter()
+                .filter_map(|m| m.split_once('='))
+                .any(|(k, _)| k.trim() == key);
+        if theirs {
+            lines.push(format!(
+                "auto switch {key}: left as you set it (settings file or --set); auto-detect would use {value} ({reason})."
+            ));
+            continue;
+        }
+        if key == "VICTORY_TEXTURE_ROOM_PERCENT" {
+            s.remove("VICTORY_FRAMEGEN_ROOM_RESERVE");
+        }
+        lines.push(format!(
+            "auto switch {key}={value}: {reason} (this start only, not saved)."
+        ));
+        s.insert(key.to_owned(), value);
+    }
+    lines
+}
 
 /// A `VICTORY_...` variable (in any case, as Windows reads the names) that is not a kept path.
 fn stale_switch(name: &str) -> bool {
@@ -696,7 +828,7 @@ fn without_verbatim_prefix(path: &Path) -> PathBuf {
 }
 
 /// `%LOCALAPPDATA%\victory`, or the folder `VICTORY_HOME` names.
-fn home() -> Result<PathBuf> {
+pub(crate) fn home() -> Result<PathBuf> {
     if let Some(home) = victory_core::config::home_override() {
         return Ok(home);
     }
@@ -839,10 +971,14 @@ fn has_fsr(dir: &Path) -> bool {
     FSR_FILES.iter().all(|f| dir.join(f).is_file())
 }
 
-/// The folder with AMD's FSR 3 files: the one `VICTORY_FIDELITYFX_DIR` names,
+fn has_pc_fsr(dir: &Path) -> bool {
+    dir.join(FSR_UPSCALER_FILE).is_file()
+}
+
+/// The folder with AMD's FidelityFX DLLs: the one `VICTORY_FIDELITYFX_DIR` names,
 /// where `get-fsr` puts them, or beside this program (a `fidelityfx` folder,
 /// a repository's `amd-sdk`, or the files themselves).
-fn fidelityfx_dir(here: &Path) -> Option<PathBuf> {
+fn fidelityfx_dir(here: &Path, need_upscaler: bool) -> Option<PathBuf> {
     let named = std::env::var_os("VICTORY_FIDELITYFX_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
@@ -856,7 +992,7 @@ fn fidelityfx_dir(here: &Path) -> Option<PathBuf> {
         .into_iter()
         .chain(ours)
         .chain(beside)
-        .find(|d| has_fsr(d))
+        .find(|d| if need_upscaler { has_pc_fsr(d) } else { has_fsr(d) })
 }
 
 /// F1's ULTRA PERFORMANCE row: on, a start takes the cheapest picture and passes
@@ -895,6 +1031,7 @@ const ULTRA_LEAVE_OUT: &str = "731a39171b568298";
 
 /// The saved choices a safe start leaves out ([`safe_start`]).
 const SAFE_START_LEAVES_OUT: &[&str] = &[
+    "VICTORY_MENU_S_OUT",
     "VICTORY_MENU_RES",
     "VICTORY_MENU_RT",
     "VICTORY_MENU_PRESET",
@@ -927,6 +1064,15 @@ fn safe_start() -> bool {
 const SETTINGS_VERSION: u32 = 2;
 /// A `VICTORY_MENU_` name: kept in the file by the menu, never a switch of the run.
 const SETTINGS_VERSION_KEY: &str = "VICTORY_MENU_SETTINGS_VERSION";
+/// The version line a launcher puts in a settings file it makes (`victory rig`), so the next
+/// start has nothing to ask.
+pub(crate) fn settings_version() -> (&'static str, &'static str) {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    (
+        SETTINGS_VERSION_KEY,
+        VERSION.get_or_init(|| SETTINGS_VERSION.to_string()),
+    )
+}
 /// The player's own choices, which the one-time question never offers to remove: the
 /// picture (resolution, DLSS, ray tracing, frame generation, preset, texture quality, the
 /// video memory limit), the look (ambient light rows), controls and the stats panel. Every
@@ -946,6 +1092,8 @@ fn players_own(key: &str) -> bool {
     const NAMES: &[&str] = &[
         "VICTORY_ADAPTER",
         "VICTORY_ADVISOR",
+        // (The opt-out of the per-start picks, `auto_switches`: the player's own choice.)
+        "VICTORY_AUTO_SWITCHES",
         "VICTORY_FPS_LINE",
         "VICTORY_HUD_SIDE",
         "VICTORY_FULLSCREEN",
@@ -980,7 +1128,7 @@ fn players_own(key: &str) -> bool {
 /// What a settings file of `text` becomes for this build, and the lines taken
 /// out: `None` when it is of this version already (or newer). Every other
 /// line stays as it is, in its place; the version line goes last.
-fn migrated(text: &str) -> Option<(String, Vec<String>)> {
+pub(crate) fn migrated(text: &str) -> Option<(String, Vec<String>)> {
     let key_of = |l: &str| l.split_once('=').map(|(k, _)| k.trim().to_owned());
     let version = text
         .lines()
@@ -1169,6 +1317,8 @@ fn settings(
     .and_then(|r| S_SIZES.iter().find(|(h, _)| *h == r))
     .or_else(|| S_SIZES.iter().find(|(_, m)| *m == dlss))
     .map_or("720", |(h, _)| *h);
+    let s_out = saved("VICTORY_MENU_S_OUT")
+        .filter(|o| series_s && s_output_switches(Some(o)).is_some());
     if ultra {
         // DLSS's upscaling makes 960x540 the scene; without NVIDIA's files the start falls
         // back to the game's own 1280x720 (the other sizes need DLSS). Not 640x360: there the
@@ -1219,7 +1369,13 @@ fn settings(
     let (mut dlss_on, mut framegen_x) = (false, None);
     if pc_fsr {
         set("VICTORY_PC_FSR", "1");
-        set("VICTORY_DLSS_MODE", "quality");
+        set(
+            "VICTORY_DLSS_MODE",
+            if dlss == "off" { "quality" } else { dlss },
+        );
+        for (k, v) in s_output_switches(s_out).unwrap_or_default() {
+            set(k, v);
+        }
     }
     if !pc_fsr
         && dlss != "off"
@@ -1229,6 +1385,9 @@ fn settings(
         set("VICTORY_DLSS", "1");
         set("VICTORY_DLSS_MODE", dlss);
         set("VICTORY_STREAMLINE_DIR", &dir.to_string_lossy());
+        for (k, v) in s_output_switches(s_out).unwrap_or_default() {
+            set(k, v);
+        }
         if framegen {
             framegen_x = Some(times);
         } else if o.framegen_ready && !o.no_framegen_ready {
@@ -1355,11 +1514,18 @@ fn settings(
         if series_s { "series-s" } else { "series-x" },
     );
     set("VICTORY_MENU_RES", res);
-    set("VICTORY_MENU_S_RES", if dlss_on { s_res } else { "720" });
+    set(
+        "VICTORY_MENU_S_RES",
+        if dlss_on || pc_fsr { s_res } else { "720" },
+    );
+    set(
+        "VICTORY_MENU_S_OUT",
+        s_out.filter(|_| dlss_on || pc_fsr).unwrap_or(""),
+    );
     // A failed SDK download disables the runtime for this start. F1 still edits the saved mode.
     set(
         "VICTORY_MENU_DLSS",
-        if dlss_on {
+        if dlss_on || pc_fsr {
             dlss
         } else {
             saved_dlss.unwrap_or("off")
@@ -1373,7 +1539,7 @@ fn settings(
     set("VICTORY_MENU_FRAMEGEN", &menu_framegen.to_string());
     set("VICTORY_MENU_FG_TYPE", fg_type);
     set("VICTORY_MENU_FPS", &fps.to_string());
-    if !dlss_on {
+    if !dlss_on && !pc_fsr {
         let mut off = Vec::new();
         if fg_type != "dlss" && (framegen || o.framegen_ready && !o.no_framegen_ready) {
             off.push("FRAME GEN OFF: DLSS IS OFF (FSR 3 NEEDS DLSS'S UPSCALING)");
@@ -1381,11 +1547,27 @@ fn settings(
         if series_s && s_res != "720" {
             off.push("SERIES S PICTURE SET BACK TO 1280X720: OTHER SIZES NEED DLSS");
         }
+        if series_s && s_out.is_some() {
+            off.push("SERIES S PICTURE SIZE SET BACK TO 1920X1080: LARGER NEEDS DLSS");
+        }
         if !off.is_empty() {
             set(NO_DLSS_NOTE, &off.join("\n"));
         }
     }
     (s, series_s)
+}
+
+/// F1's Series S PICTURE SIZE (`VICTORY_MENU_S_OUT`): the switches of a larger
+/// output, `None` for the game's 1920x1080.
+fn s_output_switches(saved: Option<&str>) -> Option<&'static [(&'static str, &'static str)]> {
+    match saved? {
+        "1440" => Some(&[("VICTORY_NATIVE_1440P", "1")]),
+        "4k" => Some(&[
+            ("VICTORY_NATIVE_1440P", "1"),
+            ("VICTORY_NATIVE_SIZE", "3840x2160"),
+        ]),
+        _ => None,
+    }
 }
 
 /// `year-month-day-hour-minute-second` (UTC) of `seconds` since 1970.
@@ -1537,8 +1719,8 @@ fn fetch_fsr(to: &Path) -> Result<()> {
         .context("starting Windows PowerShell")?;
     let _ = std::fs::remove_file(&script);
     anyhow::ensure!(
-        status.success() && has_fsr(to),
-        "AMD's files did not arrive (see above); the title runs without FSR 3 frame generation"
+        status.success() && has_fsr(to) && has_pc_fsr(to),
+        "AMD's files did not arrive (see above); the title runs without PC FSR upscaling and frame generation"
     );
     Ok(())
 }
@@ -1855,6 +2037,102 @@ fn card_has_hardware_rt() -> bool {
                 .lines()
                 .any(|l| l.trim() == "dxr 1.1")
         })
+}
+
+/// What [`prepare`] sets on an AMD card whose player set neither the relay nor placed constants,
+/// by `VICTORY_AMD_LOSS_GUARD` (`relay0` when unset: the relay at stage 0; `split`: placed
+/// constants off where the card has GPU upload heaps, else the relay at stage 0; `off`: nothing).
+/// `upload_heaps` is asked only for `split`.
+fn amd_loss_guard(guard: Option<&str>, upload_heaps: impl FnOnce() -> bool) -> Vec<(&'static str, &'static str)> {
+    match guard.map(str::trim) {
+        Some("off" | "0") => Vec::new(),
+        Some("split") if upload_heaps() => vec![("VICTORY_PLACED_CONSTANTS", "0")],
+        _ => vec![("VICTORY_RELAY", "0")],
+    }
+}
+
+/// Whether the game's card has GPU upload heaps, asked by a process of our own (`victory
+/// hardware-rt`, as [`card_has_hardware_rt`]). `false` when it cannot tell.
+#[cfg(windows)]
+fn card_has_upload_heaps() -> bool {
+    let Ok(program) = std::env::current_exe() else {
+        return false;
+    };
+    std::process::Command::new(program)
+        .arg("hardware-rt")
+        .env_remove("VICTORY_LOG_FILE")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|out| {
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .any(|l| l.trim() == "gpu upload heaps")
+        })
+}
+
+#[cfg(not(windows))]
+fn card_has_upload_heaps() -> bool {
+    false
+}
+
+/// Whether the player set `key` themselves: a line of the settings file (F1 writes there), a
+/// `--set`, or the environment; not a default of victory.exe's.
+fn player_set(menu: &[(String, String)], o: &Play, key: &str) -> bool {
+    menu.iter().any(|(k, _)| k == key)
+        || o.more
+            .iter()
+            .map(|m| victory_core::renamed::new_names(m))
+            .any(|m| m.split_once('=').is_some_and(|(k, _)| k.trim() == key))
+        || std::env::var_os(key).is_some()
+}
+
+/// An AMD Radeon card, by its adapter name ("AMD Radeon RX 9070 XT", "Radeon RX 6600 XT").
+fn amd_card(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.contains("radeon") || n.starts_with("amd ")
+}
+
+/// An AMD RDNA 2 / 3 / 3.5 (e.g. Radeon 8060S, 890M) / 4 card that can use
+/// AMD's PC FidelityFX FSR 4 upscaler (with FSR 3.1 fallback where FSR 4 is absent).
+fn amd_fsr4_card(name: &str) -> bool {
+    if !amd_card(name) {
+        return false;
+    }
+    let clean: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    let words: Vec<&str> = clean.split_whitespace().collect();
+    for pair in words.windows(2) {
+        if pair[0] == "RX"
+            && pair[1].len() == 4
+            && pair[1].bytes().all(|b| b.is_ascii_digit())
+            && matches!(pair[1].as_bytes()[0], b'6' | b'7' | b'9')
+        {
+            return true;
+        }
+    }
+    words.iter().any(|w| {
+        let b = w.as_bytes();
+        (b.len() == 5
+            && b[0] == b'8'
+            && b[1] == b'0'
+            && b[2].is_ascii_digit()
+            && b[3].is_ascii_digit()
+            && b[4] == b'S')
+            || (b.len() == 4
+                && b[0] == b'8'
+                && b[1].is_ascii_digit()
+                && b[2].is_ascii_digit()
+                && b[3] == b'M')
+    })
 }
 
 /// The F1 menu's RAY TRACING (`VICTORY_BVH_BUILDER=1`) on the card's ray tracing cores where it
@@ -2228,6 +2506,18 @@ pub(crate) struct Ready {
     /// That mark's path even when it is there (`None` with the warm-up restart):
     /// a cache without made pipelines is preloaded too ([`preload_needed`]).
     pub(crate) preload_mark: Option<PathBuf>,
+    log: PathBuf,
+}
+
+impl Ready {
+    pub(crate) fn log_run_error(&self, error: &anyhow::Error) -> Result<()> {
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&self.log)
+            .with_context(|| format!("opening the play log {}", self.log.display()))?;
+        writeln!(log, "Error: {error:#}")
+            .with_context(|| format!("writing to the play log {}", self.log.display()))
+    }
 }
 
 /// The mark to preload with: this exe's first start, or a shader cache whose
@@ -2314,6 +2604,8 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     for line in migrate_settings(&menu_file) {
         println!("{line}");
     }
+    #[cfg(windows)]
+    offer_auto_detect(&home);
     let mut menu = parse_menu(&std::fs::read_to_string(&menu_file).unwrap_or_default());
     // Safe start: Shift held while starting leaves the saved picture choices out of this
     // start (the file is not changed), so a choice the PC cannot run (4K with hardware
@@ -2329,14 +2621,24 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         .rev()
         .find(|(k, _)| k == "VICTORY_MENU_DLSS")
         .map(|(_, v)| v.as_str());
-    let (planned, _) = settings(o, &menu, Some(Path::new(".")));
+    let mut effective = o.clone();
+    if effective.fg_type == "auto"
+        && !menu.iter().any(|(k, _)| k == "VICTORY_MENU_FG_TYPE")
+        && victory_hle::streamline::adapter_name().is_some_and(|c| amd_fsr4_card(&c))
+    {
+        effective.fg_type = "fsr4".to_owned();
+    }
+    let (planned, _) = settings(&effective, &menu, Some(Path::new(".")));
     let uses_pc_fsr = planned.get("VICTORY_PC_FSR").is_some_and(|v| v == "1");
     if !uses_pc_fsr && planned.contains_key("VICTORY_DLSS") && streamline_dir(&here).is_none() {
         offer_dlss(picked.is_some_and(|d| DLSS_MODES.contains(&d)));
     }
     let streamline = streamline_dir(&here);
-    let (mut s, series_s) = settings(o, &menu, streamline.as_deref());
+    let (mut s, series_s) = settings(&effective, &menu, streamline.as_deref());
     let no_dlss_note = s.remove(NO_DLSS_NOTE).unwrap_or_default();
+    for line in auto_switches(&mut s, &menu, o) {
+        println!("{line}");
+    }
     // Mouse and keyboard (F1, MOUSE AND KEYBOARD; ItsMK1/VIctory-MnK-patches, GPL-3.0): the
     // bindings in `bindings.ini` here, written with the defaults the first time; a
     // VICTORY_MNK_BINDINGS already set (--set) names another file.
@@ -2354,23 +2656,44 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
             );
         }
     }
-    // FSR 3 made ready: AMD's files, asked for only where they would be used (FSR 3 chosen,
-    // or a card without DLSS Frame Generation).
+    // FSR 3 / PC FSR 4: AMD's files, asked for only where they would be used.
     if s.contains_key("VICTORY_FSR_FRAMEGEN") || uses_pc_fsr {
-        if !uses_pc_fsr && fidelityfx_dir(&here).is_none() {
+        if fidelityfx_dir(&here, uses_pc_fsr).is_none() {
             let chosen = s
                 .get("VICTORY_MENU_FG_TYPE")
                 .is_some_and(|t| matches!(t.as_str(), "fsr" | "fsr4"));
             let card = victory_hle::streamline::adapter_name().unwrap_or_default();
-            if chosen || !victory_hle::streamline::dlss_framegen_card(&card) {
-                offer_fsr(if chosen { "" } else { &card });
+            if uses_pc_fsr || chosen || !victory_hle::streamline::dlss_framegen_card(&card) {
+                offer_fsr(if chosen || uses_pc_fsr { "" } else { &card });
             }
         }
-        if let Some(dir) = fidelityfx_dir(&here) {
+        if let Some(dir) = fidelityfx_dir(&here, uses_pc_fsr) {
             s.insert(
                 "VICTORY_FIDELITYFX_DIR".to_owned(),
                 dir.to_string_lossy().into_owned(),
             );
+        }
+    }
+    // The relay (VICTORY_RELAY) at stage 0 on AMD cards unless the player set it (the settings
+    // file, F1, `--set` or the environment). Players' AMD runs with ray tracing off, 2026-12-02/03:
+    // at stage 2, 4.8 device losses an hour with Resizable BAR and 16 without; at stage 1 too
+    // (RX 6800); at stage 0, three players who lost the card every run at a fixed spot or within
+    // minutes (RX 6700 XT, RX 6800, RX 7900 GRE) played 20 to 50 minutes clean.
+    // VICTORY_PLACED_CONSTANTS=0 at stage 2 did not stop it (RX 6700 XT). Stage 0 costs about
+    // half the frame rate.
+    // `VICTORY_AMD_LOSS_GUARD=split`: with GPU upload heaps (Resizable BAR on) the relay stays and
+    // placed constants go instead. `off`: neither.
+    if !player_set(&menu, o, "VICTORY_RELAY")
+        && !player_set(&menu, o, "VICTORY_PLACED_CONSTANTS")
+        && victory_hle::streamline::adapter_name().is_some_and(|c| amd_card(&c))
+    {
+        let guard = s
+            .get("VICTORY_AMD_LOSS_GUARD")
+            .cloned()
+            .or_else(|| std::env::var("VICTORY_AMD_LOSS_GUARD").ok());
+        for (k, v) in amd_loss_guard(guard.as_deref(), card_has_upload_heaps) {
+            s.insert(k.to_owned(), v.to_owned());
+            println!("{k}={v} (AMD loss guard)");
         }
     }
     // MFG Unlocker (F1, MFG UNLOCKER): DLSS frame generation on RTX 20 and 30 cards. Asked once
@@ -2499,6 +2822,7 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         series_s,
         warmup_mark,
         preload_mark,
+        log,
     })
 }
 
@@ -2678,6 +3002,51 @@ pub(crate) fn minimise_console(ours: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_amd_loss_guard_picks_by_upload_heaps_only_when_split() {
+        use super::amd_loss_guard as g;
+        assert_eq!(g(None, || panic!("not asked")), vec![("VICTORY_RELAY", "0")]);
+        assert_eq!(
+            g(Some("relay0"), || panic!("not asked")),
+            vec![("VICTORY_RELAY", "0")]
+        );
+        assert_eq!(
+            g(Some("split"), || true),
+            vec![("VICTORY_PLACED_CONSTANTS", "0")]
+        );
+        assert_eq!(
+            g(Some("split"), || false),
+            vec![("VICTORY_RELAY", "0")]
+        );
+        assert!(g(Some("off"), || panic!("not asked")).is_empty());
+    }
+
+    #[test]
+    fn amd_cards_from_names() {
+        assert!(
+            amd_card("AMD Radeon RX 9070 XT")
+                && amd_card("AMD Radeon(TM) RX 6600 XT")
+                && amd_card("Radeon RX 7900 XTX")
+        );
+        assert!(
+            !amd_card("NVIDIA GeForce RTX 4090")
+                && !amd_card("Intel(R) Arc(TM) A770 Graphics")
+                && !amd_card("")
+        );
+        assert!(
+            amd_fsr4_card("AMD Radeon(TM) 8060S Graphics")
+                && amd_fsr4_card("AMD Radeon 890M Graphics")
+        );
+        assert!(
+            amd_fsr4_card("AMD Radeon RX 9070 XT")
+                && amd_fsr4_card("AMD Radeon RX 7900 XTX")
+                && amd_fsr4_card("AMD Radeon RX 6800")
+        );
+        assert!(
+            !amd_fsr4_card("AMD Radeon RX 5700 XT") && !amd_fsr4_card("NVIDIA GeForce RTX 4090")
+        );
+    }
 
     /// RAY TRACING goes to the card's ray tracing cores where it has them, unless the switch
     /// was given or `VICTORY_RT_HARDWARE=0`; the card is asked only when it could apply.

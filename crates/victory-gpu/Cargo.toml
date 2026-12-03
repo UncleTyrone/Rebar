@@ -20,6 +20,7 @@ victory-simd.workspace = true
 victory-pipeline.workspace = true
 victory-profile.workspace = true
 victory-shader = { workspace = true, features = ["host"] }
+victory-core.workspace = true
 
 [build-dependencies]
 blake3.workspace = true

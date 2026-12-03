@@ -67,6 +67,20 @@ mod stadia;
 #[cfg(any(windows, test))]
 mod menu_pad;
 
+/// Whether a PlayStation pad is connected now (DualSense, DualSense Edge or
+/// DualShock 4, on USB or Bluetooth), for the runner's prompt choice
+/// (unless `VICTORY_PROMPTS` names a family). False with `VICTORY_DUALSENSE=0`.
+pub fn playstation_pad_present() -> bool {
+    #[cfg(windows)]
+    {
+        playstation::present()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Stops the motors of the PlayStation pads read over HID, before the
 /// process ends (XInput pads stop by themselves when it does).
 pub(crate) fn stop_rumble() {
@@ -151,35 +165,7 @@ const FALLBACK_BUTTONS: [(u8, u32); 20] = [
     (0xA3, RIGHT_STICK), // RCtrl
 ];
 
-/// Where the stand-in pad's letters are on the keyboard: scan code (set 1)
-/// and the letter a US layout prints there.
-const LETTER_POSITIONS: [(u32, u8); 17] = [
-    (0x10, b'Q'),
-    (0x11, b'W'),
-    (0x12, b'E'),
-    (0x13, b'R'),
-    (0x15, b'Y'),
-    (0x17, b'I'),
-    (0x1E, b'A'),
-    (0x1F, b'S'),
-    (0x20, b'D'),
-    (0x21, b'F'),
-    (0x23, b'H'),
-    (0x24, b'J'),
-    (0x25, b'K'),
-    (0x26, b'L'),
-    (0x2C, b'Z'),
-    (0x2D, b'X'),
-    (0x2E, b'C'),
-];
-
-/// The scan code of the stand-in pad's letter `vk` on a US layout.
-fn letter_position(vk: u8) -> Option<u32> {
-    LETTER_POSITIONS
-        .iter()
-        .find(|(_, letter)| *letter == vk)
-        .map(|&(scan, _)| scan)
-}
+use victory_core::pad::{LETTER_POSITIONS, letter_in_layout, letter_position};
 
 /// Which of the stand-in pad's keys `key` is. A letter key counts by where
 /// it is, not by what the layout prints on it: with the virtual key, an
@@ -769,6 +755,20 @@ pub(crate) fn a_device_id() -> [u8; 32] {
     Device::new(0).info.id
 }
 
+/// `GameInputRumbleMotor`: low and high frequency, left and right trigger.
+/// The title only builds and sends trigger effects when the device claims
+/// the trigger motors, so `VICTORY_DS_TRIGGERS` has to report them too.
+fn rumble_motors(index: usize) -> u32 {
+    if index > FALLBACK {
+        return 0;
+    }
+    #[cfg(any(windows, test))]
+    if playstation::enabled() {
+        return 0xF;
+    }
+    0x3
+}
+
 impl Device {
     fn new(index: usize) -> Device {
         let mut id = [0; 32];
@@ -779,8 +779,7 @@ impl Device {
             id,
             root_id: id,
             supported_input: kind(index),
-            // Low and high frequency.
-            rumble_motors: if index <= FALLBACK { 0x3 } else { 0 },
+            rumble_motors: rumble_motors(index),
             ..Default::default()
         };
         Device {
@@ -1306,6 +1305,29 @@ pub fn prompt_keys() -> Option<Vec<(victory_core::pad::PadControl, Vec<u8>)>> {
     None
 }
 
+/// For the keyboard prompts: the letter the player's keyboard layout prints where the US
+/// layout has each of A to Z, for the letters read by their place ([`letter_in_layout`]; Z
+/// for W on AZERTY), the letter itself for the others. Read from this thread's layout: at
+/// the start, the player's own one (F1's ENGLISH KEYBOARD switches only the game window's
+/// thread, and the keys still print what they print).
+#[cfg(windows)]
+pub fn printed_letters() -> [u8; 26] {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardLayout, MAPVK_VSC_TO_VK, MapVirtualKeyExW,
+    };
+    // SAFETY: plain queries of the calling thread's layout; no pointers.
+    let layout = unsafe { GetKeyboardLayout(0) };
+    std::array::from_fn(|i| {
+        letter_in_layout(b'A' + i as u8, |scan| unsafe {
+            MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout)
+        })
+    })
+}
+#[cfg(not(windows))]
+pub fn printed_letters() -> [u8; 26] {
+    std::array::from_fn(|i| b'A' + i as u8)
+}
+
 #[cfg(windows)]
 fn host() -> Box<dyn Source> {
     Box::new(host::Host::default())
@@ -1788,12 +1810,18 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     if device.index >= PADS && !(one_pad && device.index == FALLBACK) {
         return;
     }
-    let [low, high, ..] = if params.is_null() {
+    let [low, high, left_trigger, right_trigger] = if params.is_null() {
         [0.0; 4]
     } else {
-        // SAFETY: checked non-null; four motor levels.
+        // SAFETY: checked non-null; four levels.
         unsafe { *params }
     };
+    #[cfg(windows)]
+    if playstation::enabled() {
+        playstation::set_levels(left_trigger, right_trigger);
+    }
+    #[cfg(not(windows))]
+    let _ = (left_trigger, right_trigger);
     let speed = |level: f32| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
     let mut source = lock(&device.hub().source);
     if one_pad {
@@ -2003,6 +2031,8 @@ static READING: Table<33> = Table([
 ]);
 
 pub(crate) fn module() -> HleModule {
+    #[cfg(windows)]
+    playstation::install_hook();
     HleModule {
         name: "gameinput",
         dlls: &["gameinput.dll"],

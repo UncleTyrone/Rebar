@@ -1291,6 +1291,40 @@ pub fn card_hardware_rt() -> Option<bool> {
     Some(crate::hwrt::supported(&device))
 }
 
+/// Whether the game's card offers GPU upload heaps (memory of its own the CPU maps: Resizable
+/// BAR, and a Windows and driver that have them), asked of a device of our own; `None`: no
+/// device.
+pub fn card_upload_heaps() -> Option<bool> {
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+    let (adapter, _) = game_adapter()?;
+    // SAFETY: a plain D3D12 call with an owned result.
+    let device = unsafe {
+        let mut device: Option<ID3D12Device> = None;
+        let _ = D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device);
+        if device.is_none() {
+            let fallback = CreateDXGIFactory1::<IDXGIFactory1>()
+                .ok()?
+                .EnumAdapters1(0)
+                .ok()?;
+            D3D12CreateDevice(&fallback, D3D_FEATURE_LEVEL_11_0, &mut device).ok()?;
+        }
+        device?
+    };
+    let mut options =
+        windows::Win32::Graphics::Direct3D12::D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+    // SAFETY: writes `options` of the given size.
+    let ok = unsafe {
+        device
+            .CheckFeatureSupport(
+                windows::Win32::Graphics::Direct3D12::D3D12_FEATURE_D3D12_OPTIONS16,
+                (&raw mut options).cast(),
+                size_of_val(&options) as u32,
+            )
+            .is_ok()
+    };
+    Some(ok && options.GPUUploadHeapSupported.as_bool())
+}
+
 /// The PC's RAM in bytes and its page files as Windows keeps them (`PagingFiles`
 /// under Memory Management, one "path min max" a file, in MB), for the check
 /// before a start; `None` where either cannot be read.

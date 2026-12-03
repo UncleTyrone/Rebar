@@ -66,6 +66,12 @@ pub use victory_gpu::start_notice;
 /// DLSS and frame generation (`VICTORY_DLSS`, `VICTORY_FRAMEGEN`).
 #[cfg(windows)]
 pub use victory_gpu::streamline;
+/// The PC's card, memory and monitor, and the F1 settings picked from them (`victory rig`).
+#[cfg(windows)]
+pub use victory_gpu::rig;
+/// The F1 menu's rows, presets and settings file, for a launcher.
+#[cfg(windows)]
+pub use victory_gpu::settings;
 
 #[cfg(windows)]
 pub use victory_gpu::heap_hooks;

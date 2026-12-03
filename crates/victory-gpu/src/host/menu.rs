@@ -466,7 +466,7 @@ fn save_folders(picked: &[(&str, String)]) -> io::Result<()> {
 /// `bytes` as the whole of `path`: written and synced beside it, then put in its place, so the
 /// file is the old one or the new one. (`std::fs::write` empties it first: a full disk left it
 /// empty.)
-fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -1162,7 +1162,7 @@ fn get(var: &str) -> String {
 /// Where the menu saves: the file `VICTORY_MENU_FILE` names (`victory play` sets it); else,
 /// however the game was started (a script, another launcher), the one `victory play` reads at
 /// every start, `sandbar-settings.txt` in `VICTORY_HOME` or `%LOCALAPPDATA%\victory`.
-fn settings_file() -> Option<std::path::PathBuf> {
+pub(crate) fn settings_file() -> Option<std::path::PathBuf> {
     let set = |name: &str| {
         std::env::var_os(name)
             .filter(|v| !v.is_empty())
@@ -2817,6 +2817,8 @@ impl Menu {
         match new_console(&shell, cwd.as_deref()) {
             Ok(()) => {
                 tracing::info!(command, ?then, "settings menu: restarting");
+                // The pipelines made since the last save would go with the process.
+                crate::pipeline::save_library_now();
                 // Ended at once: std::process::exit runs the DLLs' unloading, which with
                 // Streamline loaded did not come back (a windowless leftover process).
                 // SAFETY: this process, with nothing of its own left to save.
@@ -3099,6 +3101,8 @@ impl Menu {
             SAVE_QUIT => {
                 if self.save() {
                     tracing::info!("settings menu: saved, closing the game");
+                    // The pipelines made since the last save would go with the process.
+                    crate::pipeline::save_library_now();
                     // Ended at once, as a restart ends it (`restart_as` says why).
                     // SAFETY: this process, with nothing of its own left to save.
                     #[cfg(windows)]
@@ -3556,6 +3560,88 @@ impl Menu {
             };
             list.CopyTextureRegion(&to, x, y, 0, &from, Some(&part));
         }
+    }
+}
+
+/// Whether a row is kept in the settings file: PAGE never is, and the two folder rows go to
+/// `folders.txt` (`save_folders`).
+fn saved_row(var: &str) -> bool {
+    var != PAGE && var != HOME_ROW && var != CACHE_ROW
+}
+
+/// The settings file's text `previous` with the rows of `changed` put in, as the menu saves:
+/// every other `VICTORY_` line kept in its place, a changed row's old lines taken out and its new
+/// one added at the end. A launcher writes with it too (`crate::settings::write`), so the two
+/// cannot drift apart.
+pub(crate) fn merged_settings(previous: &str, changed: &[(&str, &str)]) -> String {
+    let mut kept: Vec<(String, String)> = previous
+        .lines()
+        .filter_map(|l| l.split_once('=').map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned())))
+        .filter(|(k, _)| k.starts_with("VICTORY_"))
+        .collect();
+    for &(var, value) in changed {
+        kept.retain(|(k, _)| k != var);
+        // A launcher's choice back to NOT SET: no line. An empty one would override the
+        // launcher's own option (`VICTORY_MENU_CONSOLE=` reads as Series X).
+        if value.is_empty()
+            && var.starts_with("VICTORY_MENU_")
+            && ITEMS
+                .iter()
+                .find(|item| item.var == var)
+                .is_none_or(|item| index_of(item, value).is_none())
+        {
+            continue;
+        }
+        kept.push((var.to_owned(), value.to_owned()));
+    }
+    let mut text = String::from(
+        "# Saved by the F1 menu; applied over the play settings at every start (an empty value: unset).\r\n",
+    );
+    for (k, v) in &kept {
+        text.push_str(&format!("{k}={v}\r\n"));
+    }
+    text
+}
+
+/// A row as a launcher sees it (`crate::settings::Row`).
+pub(crate) struct RowInfo {
+    pub(crate) var: &'static str,
+    pub(crate) label: &'static str,
+    pub(crate) page: &'static str,
+    pub(crate) values: &'static [(&'static str, &'static str)],
+    pub(crate) live: bool,
+    pub(crate) in_presets: bool,
+    pub(crate) saved: bool,
+}
+
+/// Every row, in the menu's order (the GPU and folder rows' values found on the PC).
+pub(crate) fn rows() -> Vec<RowInfo> {
+    ITEMS
+        .iter()
+        .map(|item| RowInfo {
+            var: item.var,
+            label: item.label,
+            page: page_of(item.var),
+            values: item.values(),
+            live: item.live,
+            in_presets: PRESET_ROWS.contains(&item.var),
+            saved: saved_row(item.var) && item.var != BINDS,
+        })
+        .collect()
+}
+
+/// The presets (name, the rows it sets), from the most frames to the best picture.
+pub(crate) fn presets() -> &'static [(&'static str, &'static [(&'static str, &'static str)])] {
+    PRESETS
+}
+
+/// The file a symlink at `path` names, so that replacing it keeps the link; `path` itself
+/// otherwise.
+pub(crate) fn followed(path: &Path) -> io::Result<std::path::PathBuf> {
+    if std::fs::symlink_metadata(path).is_ok_and(|entry| entry.is_symlink()) {
+        std::fs::canonicalize(path)
+    } else {
+        Ok(path.to_owned())
     }
 }
 

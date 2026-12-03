@@ -11,6 +11,8 @@ mod launcher_ui;
 #[cfg(windows)]
 mod play;
 #[cfg(windows)]
+mod rig;
+#[cfg(windows)]
 mod preload_ui;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
@@ -596,6 +598,23 @@ enum Command {
     #[cfg(windows)]
     #[command(hide = true)]
     HardwareRt,
+    /// Show the PC as the game sees it (card, video memory budget, memory, monitor), the
+    /// F1 preset and rows picked for it and why. Nothing is written without --write.
+    #[cfg(windows)]
+    Rig {
+        /// The Victory folder whose sandbar-settings.txt to write (default: VICTORY_HOME, else
+        /// %LOCALAPPDATA%\victory).
+        #[arg(long)]
+        home: Option<PathBuf>,
+        /// Write the picks into sandbar-settings.txt as your base settings, once: only rows you
+        /// have not set, and nothing when auto-detect wrote there before.
+        #[arg(long)]
+        write: bool,
+        /// Run auto-detect again: every pick replaces the file's value, your own included, and
+        /// each change is shown.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
         exe: PathBuf,
@@ -770,7 +789,16 @@ fn main() -> Result<()> {
                 };
                 // Every question is asked and answered: the console goes out of the way.
                 play::minimise_console(own_console);
-                run::run(&ready.exe, Unimplemented::Trap, false, true, console)
+                run::run(&ready.exe, Unimplemented::Trap, false, true, console).inspect_err(
+                    |error| {
+                        victory_core::logging::flush(std::time::Duration::from_millis(250));
+                        if let Err(log_error) = ready.log_run_error(error) {
+                            eprintln!(
+                                "The run failed and could not be written to the log: {log_error:#}"
+                            );
+                        }
+                    },
+                )
             });
         return done;
     }
@@ -931,8 +959,15 @@ fn main() -> Result<()> {
                 Some(false) => println!("no dxr 1.1"),
                 None => println!("no device"),
             }
+            match victory_hle::streamline::card_upload_heaps() {
+                Some(true) => println!("gpu upload heaps"),
+                Some(false) => println!("no gpu upload heaps"),
+                None => {}
+            }
             Ok(())
         }
+        #[cfg(windows)]
+        Command::Rig { home, write, apply } => rig::run(home, write, apply),
         Command::Run {
             exe,
             unimplemented,

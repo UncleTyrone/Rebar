@@ -115,6 +115,60 @@ pub(super) fn prepare_scene_pool(image: &mut PreparedImage, units: u32) -> Resul
     Ok(array)
 }
 
+/// The title's Series X streaming heap size, in MiB.
+const STOCK_TILE_HEAP_MB: u64 = 6236;
+/// The least `VICTORY_TILE_HEAP_MB` accepted (below it the title stops in System Init).
+const MIN_TILE_HEAP_MB: u64 = 1024;
+/// `movabs r11, 0x185c00000`: the stock size load.
+const TILE_HEAP_SITE: u32 = 0x0247_96bc;
+const STOCK_TILE_HEAP_CODE: [u8; 10] = [0x49, 0xbb, 0x00, 0x00, 0xc0, 0x85, 0x01, 0x00, 0x00, 0x00];
+
+/// `VICTORY_TILE_HEAP_MB=<MiB>`, 1,024 to 6,236; `None` if unset or out of
+/// range (said why on standard error).
+pub(super) fn tile_heap_asked() -> Option<u64> {
+    let spec = std::env::var("VICTORY_TILE_HEAP_MB").ok()?;
+    let mb = parse_tile_heap_mb(&spec);
+    if mb.is_none() {
+        eprintln!(
+            "VICTORY_TILE_HEAP_MB={spec}: expected MiB from {MIN_TILE_HEAP_MB} to {STOCK_TILE_HEAP_MB}; ignored"
+        );
+    }
+    mb
+}
+
+fn parse_tile_heap_mb(spec: &str) -> Option<u64> {
+    spec.trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|mb| (MIN_TILE_HEAP_MB..=STOCK_TILE_HEAP_MB).contains(mb))
+}
+
+/// The size load with `mb` MiB in place of the title's.
+fn tile_heap_code(mb: u64) -> [u8; 10] {
+    let mut code = STOCK_TILE_HEAP_CODE;
+    code[2..].copy_from_slice(&(mb << 20).to_le_bytes());
+    code
+}
+
+/// Patches `image`: the Series X streaming heap is `mb` MiB.
+pub(super) fn prepare_tile_heap(image: &mut PreparedImage, mb: u64) -> Result<()> {
+    ensure!(
+        image.original_hash.to_hex().as_str() == RETAIL_BUILD,
+        "the streaming heap is only known for the retail build {RETAIL_BUILD}"
+    );
+    ensure!(
+        (MIN_TILE_HEAP_MB..=STOCK_TILE_HEAP_MB).contains(&mb),
+        "the streaming heap asked for is out of range"
+    );
+    let at = field::<10>(image, TILE_HEAP_SITE)?;
+    ensure!(
+        *at == STOCK_TILE_HEAP_CODE,
+        "unexpected bytes at the streaming heap size (+{TILE_HEAP_SITE:#x}); another build?"
+    );
+    *at = tile_heap_code(mb);
+    Ok(())
+}
+
 /// The only four places that take the per-unit array's address, each a
 /// 7-byte `lea reg, [rip+disp]` (its RVA and the stock bytes' hash): the
 /// pool's allocation and check (three) and its reservation, which fills the
