@@ -14240,7 +14240,9 @@ crate::hot_local::hot_local! {
 pub(crate) fn listed_view(recording: u64, words: [u32; 3]) -> Option<View> {
     LIST_VIEWS.with(|views| {
         let views = views.borrow();
-        let views = views.as_ref().filter(|v| v.recording == recording)?;
+        let views = views
+            .as_ref()
+            .filter(|v| list_views_frame() || v.recording == recording)?;
         views.made.get(&words).map(|m| m.view.clone())
     })
 }
@@ -14251,7 +14253,7 @@ pub(crate) fn note_listed(recording: u64, words: [u32; 3], listed: Listed) {
         if let Some(views) = views
             .borrow_mut()
             .as_mut()
-            .filter(|v| v.recording == recording)
+            .filter(|v| list_views_frame() || v.recording == recording)
             && let Some(made) = views.made.get_mut(&words)
         {
             made.listed = listed;

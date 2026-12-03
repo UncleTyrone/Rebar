@@ -90,6 +90,28 @@ const RESET: usize = 2;
 /// of them while they are picked.
 const EXPORT: usize = 3;
 const IMPORT: usize = 4;
+/// The action that runs auto-detect again (`crate::rig`): it saves its picks for every row at
+/// once and shows what changed, old -> new, with UNDO ([`AutoDone`]). No question first: the
+/// change can be undone. An action the player picks, so no switch turns it on; auto-detect
+/// never runs by itself in the game.
+const AUTO: usize = 5;
+const AUTO_TITLE: &str = "AUTO-DETECT";
+const AUTO_HELP: &str = "UP/DOWN PICK  ENTER SELECTS";
+/// With a pad driving F1 (as IMPORT SAVE's list does).
+const AUTO_HINT_PAD: &str = "ESC OR B/CIRCLE GOES BACK";
+const AUTO_HELP_PAD: &str = "UP/DOWN PICK   ENTER OR A/CROSS SELECTS";
+const AUTO_UNDO: &str = "UNDO: PUT MY OLD SETTINGS BACK";
+const AUTO_SAME: &str = "NO SETTING CHANGED";
+const ABOUT_AUTO: [&str; 3] = [
+    "SETS EVERY SETTING AGAIN FROM THIS PC: ITS CARD, VIDEO",
+    "MEMORY, RAM AND MONITOR. EACH CHANGE IS SHOWN, WITH UNDO.",
+    "",
+];
+const ABOUT_AUTO_DONE: [&str; 3] = [
+    "AMBER (YOURS): YOUR OWN VALUE WAS REPLACED.",
+    "(AUTO): AUTO-DETECT SET THE OLD VALUE.",
+    "UNDO WORKS UNTIL YOU LEAVE THIS LIST OR CLOSE F1.",
+];
 const ABOUT_EXPORT: [&str; 3] = [
     "MAKES A ZIP OF YOUR SAVE IN SAVES, IN THE FOLDER OF",
     "GAME_SCARLETT_MASTER.EXE. SEND THAT ZIP TO SHARE IT.",
@@ -1113,12 +1135,13 @@ const ABOUT_SAVE_QUIT: [&str; 3] = [
     "",
 ];
 /// The lines after the settings; the three that save are the last.
-const ACTIONS: [&str; 9] = [
+const ACTIONS: [&str; 10] = [
     "PRELOAD SHADERS (RESTARTS THE GAME)",
     "CLEAR SHADER CACHE (RESTARTS THE GAME)",
     "RESET ALL TO PLAY DEFAULTS",
     "EXPORT SAVE (TO SAVES IN THE GAME FOLDER)",
     "IMPORT SAVE (PICK FROM SAVES)",
+    "AUTO-DETECT: RUN AGAIN",
     "CLOSE",
     "SAVE AND CLOSE GAME",
     "SAVE AND RESTART NOW",
@@ -1126,10 +1149,209 @@ const ACTIONS: [&str; 9] = [
 ];
 /// The line that closes the menu, and the lines that save: and close the game, and start it
 /// again, and no more.
-const CLOSE: usize = 5;
-const SAVE_QUIT: usize = 6;
-const SAVE_RESTART: usize = 7;
-const SAVE_NEXT: usize = 8;
+const CLOSE: usize = 6;
+const SAVE_QUIT: usize = 7;
+const SAVE_RESTART: usize = 8;
+const SAVE_NEXT: usize = 9;
+
+/// What "AUTO-DETECT: RUN AGAIN" did, shown in place of the settings: UNDO, one line per change
+/// (old -> new, and whether the old value was the player's or auto-detect's), the one-line
+/// summary of what was found, then BACK last (as the other lists have it), picked at first
+/// so a stray Enter undoes nothing. UNDO is kept until the list is left or F1 closes. The
+/// summary and change lines are selectable and do nothing (the other lists have no
+/// non-selectable line of their own text).
+struct AutoDone {
+    changes: Vec<crate::rig::Change>,
+    /// [`crate::rig::short_summary`], on one line of the box.
+    summary: String,
+    undo: AutoUndo,
+    /// The line picked.
+    at: usize,
+}
+
+/// What UNDO puts back: the file's old values and its old mark ([`crate::rig::Written::undo`]),
+/// and the menu's values as they were.
+struct AutoUndo {
+    file: Vec<(&'static str, String)>,
+    values: Vec<String>,
+    started: Vec<String>,
+}
+
+/// What Enter on the line picked in [`AutoDone`] does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AutoPick {
+    Back,
+    Undo,
+    /// A line that only says something.
+    Nothing,
+}
+
+impl AutoDone {
+    const UNDO: usize = 0;
+
+    /// The list after `done` wrote `rec`'s picks; `values` and `started` are the menu's before.
+    fn new(rec: &crate::rig::Recommendation, done: &crate::rig::Written, values: Vec<String>, started: Vec<String>) -> AutoDone {
+        let done = only_shown_changes(done.clone());
+        let mut done = AutoDone {
+            changes: done.changes.clone(),
+            summary: drawn_text(&crate::rig::short_summary(rec)).chars().take(COLUMNS as usize - 2).collect(),
+            undo: AutoUndo { file: done.undo(), values, started },
+            at: 0,
+        };
+        done.at = done.back();
+        done
+    }
+
+    /// Its lines: UNDO, the changes (or that there were none), the summary, BACK.
+    fn len(&self) -> usize {
+        3 + self.changes.len().max(1)
+    }
+
+    /// BACK's line, the last.
+    fn back(&self) -> usize {
+        self.len() - 1
+    }
+
+    fn step(&mut self, step: isize) {
+        self.at = (self.at as isize + step).rem_euclid(self.len() as isize) as usize;
+    }
+
+    fn enter(&self) -> AutoPick {
+        match self.at {
+            Self::UNDO => AutoPick::Undo,
+            at if at == self.back() => AutoPick::Back,
+            _ => AutoPick::Nothing,
+        }
+    }
+
+    /// Line `row` as text and its colour: UNDO in the colour of the actions, a change of the
+    /// player's own value in a warning's (the help line says so).
+    fn line(&self, row: usize) -> (String, Rgb) {
+        if row == Self::UNDO {
+            return (AUTO_UNDO.to_owned(), theme::CYAN);
+        }
+        if row == self.back() {
+            return (BINDS_BACK.to_owned(), theme::PINK);
+        }
+        if row == self.back() - 1 {
+            return (self.summary.clone(), theme::TEXT);
+        }
+        match self.changes.get(row - 1) {
+            Some(change) => {
+                let colour = if change.was == crate::rig::Origin::Player { theme::AMBER } else { theme::TEXT };
+                (change_line(change), colour)
+            }
+            None => (AUTO_SAME.to_owned(), theme::TEXT),
+        }
+    }
+}
+
+/// `value` of row `key` as F1 shows it (an empty value: the row's own name for it, or NOT SET).
+fn shown_for(key: &str, value: &str) -> String {
+    let item = ITEMS.iter().find(|i| i.var == key);
+    drawn_text(&item.map_or_else(|| value.to_ascii_uppercase(), |i| shown_value(i, value)))
+}
+
+/// `text` without its last word, or `None` when it is one word (or less).
+fn without_last_word(text: &str) -> Option<&str> {
+    text.trim_end().rsplit_once(' ').map(|(head, _)| head.trim_end())
+}
+
+/// `text` without a trailing ` (...)`, or `None` when it has none.
+fn without_parenthetical(text: &str) -> Option<&str> {
+    let text = text.trim_end();
+    if !text.ends_with(')') {
+        return None;
+    }
+    text.rfind(" (").map(|i| text[..i].trim_end())
+}
+
+/// A change as one line: `DLSS: QUALITY (YOURS) -> PERFORMANCE`. When too long, the old value
+/// loses its trailing parenthetical (`(THE GAME)`) as a whole, then whole words, then the label is
+/// shortened (its own parenthetical first): never part of a word, never the new value.
+fn change_line(change: &crate::rig::Change) -> String {
+    let width = COLUMNS as usize - 2;
+    let item = ITEMS.iter().find(|i| i.var == change.key);
+    let shown = |v: &str| shown_for(change.key, v);
+    // Both resolution rows are called RESOLUTION in the list: say which console's.
+    let label = match change.key {
+        X_RES => "RESOLUTION (SERIES X)",
+        S_RES => "RESOLUTION (SERIES S)",
+        key => item.map_or(key, |i| i.label),
+    };
+    let label = drawn_text(label);
+    let old = shown(change.old.as_deref().unwrap_or(""));
+    let was = match change.was {
+        crate::rig::Origin::Player => " (YOURS)",
+        crate::rig::Origin::Auto => " (AUTO)",
+        crate::rig::Origin::Unset => "",
+    };
+    let new = format!(" -> {}", shown(change.new));
+    let line = |label: &str, old: &str| format!("{label}: {old}{was}{new}");
+    let fits = |s: &str| s.chars().count() <= width;
+    let (mut label, mut old) = (label.as_str(), old.as_str());
+    if !fits(&line(label, old))
+        && let Some(short) = without_parenthetical(old)
+    {
+        old = short;
+    }
+    // Whole words of the old value go before the label is touched, so "(SERIES X)" stays.
+    while !fits(&line(label, old)) {
+        match without_last_word(old) {
+            Some(short) => old = short,
+            None => break,
+        }
+    }
+    while !fits(&line(label, old)) {
+        match without_parenthetical(label).or_else(|| without_last_word(label)) {
+            Some(short) => label = short,
+            None => break,
+        }
+    }
+    let out = line(label, old);
+    // Still too long (one very long word): the front stays, the new value is kept whole.
+    let over = out.chars().count().saturating_sub(width);
+    if over == 0 {
+        return out;
+    }
+    let keep = out.chars().count() - new.chars().count();
+    let front: String = out.chars().take(keep.saturating_sub(over)).collect();
+    format!("{front}{new}")
+}
+
+/// `done` without the changes that show the same value before and after (an unset row and an
+/// empty pick both read OFF, say): they are not listed, counted or undone.
+fn only_shown_changes(mut done: crate::rig::Written) -> crate::rig::Written {
+    done.changes.retain(|c| shown_for(c.key, c.old.as_deref().unwrap_or("")) != shown_for(c.key, c.new));
+    done
+}
+
+/// `text` in the box's letters: upper case, `;` as `,`, and anything the font lacks as a space.
+fn drawn_text(text: &str) -> String {
+    text.chars()
+        .map(|c| match c.to_ascii_uppercase() {
+            ';' => ',',
+            c if c.is_ascii_alphanumeric() || "./%-><*:_=()+,!? ".contains(c) => c,
+            _ => ' ',
+        })
+        .collect()
+}
+
+/// The read-only line under AUTO-DETECT: whether the settings are still as auto-detect set
+/// them, from the file's `lines` ([`crate::rig::origin`]).
+fn auto_status(lines: &[(String, String)]) -> String {
+    let Some(mark) = crate::rig::auto_mark(lines) else {
+        return "AUTO-DETECT HAS NOT SET THESE SETTINGS".to_owned();
+    };
+    let changed = mark.picks.iter().filter(|(k, _)| crate::rig::origin(k, lines) == crate::rig::Origin::Player).count();
+    if changed == 0 {
+        "ALL STILL AS AUTO-DETECT SET THEM".to_owned()
+    } else {
+        // (No apostrophe: the font has none.)
+        format!("YOU CHANGED {changed} OF THE {} AUTO-DETECT SETTINGS", mark.picks.len())
+    }
+}
+
 /// The line under MOUSE AND KEYBOARD that opens the list of key bindings ([`binds`]):
 /// a setting of one value, never saved.
 const BINDS: &str = "VICTORY_MENU_KEY_BINDINGS";
@@ -1812,7 +2034,7 @@ fn value_colour(var: &str, shown: &str) -> Rgb {
 fn action_colour(action: usize, picked: bool) -> Rgb {
     match action {
         SAVE_RESTART | SAVE_QUIT => theme::PINK,
-        SAVE_NEXT | EXPORT | IMPORT => theme::CYAN,
+        SAVE_NEXT | EXPORT | IMPORT | AUTO => theme::CYAN,
         CLEAR | RESET => theme::AMBER,
         _ if picked => theme::TEXT,
         _ => theme::LABEL,
@@ -2123,6 +2345,18 @@ pub(super) struct Menu {
     /// The preset shown on the PRESETS row but not applied yet: left and right only pick one,
     /// Enter applies it (a stray press must not change resolution and ray tracing).
     preset_pick: Option<String>,
+    /// AUTO-DETECT: RUN AGAIN's state.
+    auto: AutoRun,
+}
+
+/// AUTO-DETECT: RUN AGAIN's list of changes, and the line that says whether the settings are
+/// still auto-detect's.
+#[derive(Default)]
+struct AutoRun {
+    /// The list of changes (with UNDO), while it is shown.
+    done: Option<AutoDone>,
+    /// [`auto_status`] of the file as the menu last read or wrote it.
+    status: String,
 }
 
 impl Menu {
@@ -2167,6 +2401,7 @@ impl Menu {
             backbuffer: (0, 0),
             last_cursor: None,
             preset_pick: None,
+            auto: AutoRun::default(),
         }
     }
 
@@ -2231,6 +2466,13 @@ impl Menu {
         (first_slot, (first..(first + rows).min(total)).collect())
     }
 
+    /// Visible rows of AUTO-DETECT's list of changes in the current scroll window.
+    fn auto_visible_rows(ask: &AutoDone) -> Vec<usize> {
+        let total = ask.len();
+        let first = ask.at.saturating_sub(ROWS / 2).min(total.saturating_sub(ROWS));
+        (first..(first + ROWS).min(total)).collect()
+    }
+
     /// Visible key-binding rows in the current scroll window.
     fn bind_visible_rows(b: &binds::Binds) -> Vec<usize> {
         let total = binds::ROWS.len() + 1;
@@ -2247,6 +2489,8 @@ impl Menu {
             self.pick_visible_layout()
         } else if let Some(b) = &self.binds {
             (0, Self::bind_visible_rows(b))
+        } else if let Some(ask) = &self.auto.done {
+            (0, Self::auto_visible_rows(ask))
         } else {
             (0, self.main_visible_rows())
         }
@@ -2287,6 +2531,9 @@ impl Menu {
         }
         if let Some(b) = &self.binds {
             return self.bind_view(b);
+        }
+        if let Some(ask) = &self.auto.done {
+            return self.auto_view(ask);
         }
         let visible = self.main_visible_rows();
         let pad_help = "D-PAD/ARROWS PICK OR CHANGE   A/CROSS OR ENTER SELECTS";
@@ -2337,10 +2584,13 @@ impl Menu {
             })
             .collect();
         let (about, about_colour) = self.about(streamline_configured);
-        let note = if self.note.is_empty() {
-            "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE".to_owned()
-        } else {
+        let note = if !self.note.is_empty() {
             self.note.clone()
+        } else if self.at == ITEMS.len() + AUTO && !self.auto.status.is_empty() {
+            // Read only: whether the settings are still as auto-detect set them.
+            self.auto.status.clone()
+        } else {
+            "* = CHANGED: APPLIES AT THE NEXT START UNLESS LIVE".to_owned()
         };
         View {
             title: TITLE,
@@ -2355,10 +2605,42 @@ impl Menu {
         }
     }
 
+    /// The list AUTO-DETECT: RUN AGAIN shows after it saved ([`AutoDone`]).
+    fn auto_view(&self, done: &AutoDone) -> View {
+        let visible = Self::auto_visible_rows(done);
+        let picked = visible.iter().position(|row| *row == done.at);
+        let rows = visible
+            .iter()
+            .map(|&row| {
+                let (text, colour) = done.line(row);
+                Row::Line { text, colour, strong: row == AutoDone::UNDO || row == done.back() }
+            })
+            .collect();
+        let note = if self.note.is_empty() { self.auto.status.clone() } else { self.note.clone() };
+        let (hint, help) = if crate::settings_pad_mode() != crate::SettingsPadMode::Off {
+            (AUTO_HINT_PAD, AUTO_HELP_PAD)
+        } else {
+            (BINDS_HINT, AUTO_HELP)
+        };
+        View {
+            title: AUTO_TITLE,
+            hint,
+            help,
+            lead: None,
+            rows,
+            picked,
+            about: ABOUT_AUTO_DONE,
+            about_colour: theme::CYAN,
+            note,
+        }
+    }
+
     /// What the row picked does, in the three lines under the list, and the colour it is
     /// said in: a warning's for what costs something, an accent's for what saves or shares.
     fn about(&self, streamline_configured: bool) -> ([&'static str; 3], Rgb) {
-        if self.at == ITEMS.len() + PRELOAD {
+        if self.at == ITEMS.len() + AUTO {
+            (ABOUT_AUTO, theme::CYAN)
+        } else if self.at == ITEMS.len() + PRELOAD {
             (ABOUT_PRELOAD, theme::CYAN)
         } else if self.at == ITEMS.len() + CLEAR {
             (ABOUT_CLEAR, theme::AMBER)
@@ -2773,6 +3055,7 @@ impl Menu {
             Ok(()) => {
                 tracing::info!(path = %path.display(), "settings menu: saved");
                 self.started = self.values.clone();
+                self.refresh_auto_status(path);
                 self.note = if std::env::var_os("VICTORY_MENU_FILE").is_some() {
                     "SAVED. APPLIES AT THE NEXT START"
                 } else {
@@ -2987,6 +3270,106 @@ impl Menu {
 
     /// Changes a setting and saves it at once: many players changed settings and closed the
     /// menu without the save lines, and lost them. The save lines stay (and restart, preload).
+    /// AUTO-DETECT: RUN AGAIN: looks at the PC (`crate::rig::detect_in_game`: DXGI, the
+    /// registry and a display query, all local and quick; no D3D12 device, no Vulkan) and saves
+    /// its picks.
+    fn run_auto(&mut self) {
+        let Some(path) = settings_file() else {
+            self.note = "NO FOLDER FOR THE SETTINGS FILE".to_owned();
+            return;
+        };
+        let rec = crate::rig::recommend(&crate::rig::detect_in_game());
+        self.run_auto_at(&path, &rec);
+    }
+
+    /// Saves `rec`'s picks for every row into the file at `path` ([`crate::rig::Fill::All`],
+    /// with the mark, as the launcher's run-again does), sets them in the menu (the live ones
+    /// at once), and shows what changed with UNDO ([`AutoDone`]).
+    fn run_auto_at(&mut self, path: &Path, rec: &crate::rig::Recommendation) {
+        let (values, started) = (self.values.clone(), self.started.clone());
+        let done = match crate::rig::apply(path, rec, crate::rig::Fill::All, &[]) {
+            Ok(done) => done,
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "settings menu: auto-detect not saved");
+                self.note = "COULD NOT SAVE THE SETTINGS FILE".to_owned();
+                return;
+            }
+        };
+        let list = AutoDone::new(rec, &done, values, started);
+        tracing::info!(tier = rec.tier.number(), preset = rec.preset, changed = list.changes.len(), "settings menu: auto-detect saved its picks");
+        let restart = self.set_values(done.written.iter().map(|(k, v)| (*k, *v)));
+        self.preset_pick = None;
+        self.refresh_auto_status(path);
+        self.note = if restart { "SAVED. SOME APPLY AFTER SAVE AND RESTART NOW" } else { "SAVED. ON NOW" }.to_owned();
+        self.auto.done = Some(list);
+    }
+
+    /// Sets the rows `pairs` names in the menu as saved, the live ones at once. Whether one that
+    /// changed needs a restart.
+    fn set_values<'a>(&mut self, pairs: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
+        let mut restart = false;
+        for (key, value) in pairs {
+            let Some(i) = ITEMS.iter().position(|item| item.var == key) else { continue };
+            if self.values[i] != value {
+                value.clone_into(&mut self.values[i]);
+                if live(&ITEMS[i]) {
+                    self.apply_live(i);
+                } else {
+                    restart = true;
+                }
+            }
+            self.started[i] = self.values[i].clone();
+        }
+        restart
+    }
+
+    /// Enter on the line picked in AUTO-DETECT's list.
+    fn auto_enter(&mut self) {
+        let Some(done) = &self.auto.done else { return };
+        match done.enter() {
+            AutoPick::Back => {
+                self.auto.done = None;
+                self.note.clear();
+            }
+            AutoPick::Undo => match settings_file() {
+                Some(path) => self.undo_auto_at(&path),
+                None => self.note = "NO FOLDER FOR THE SETTINGS FILE".to_owned(),
+            },
+            AutoPick::Nothing => {}
+        }
+    }
+
+    /// UNDO: the file's old values and old mark back at `path`, and the menu's values as they
+    /// were; the list closes.
+    fn undo_auto_at(&mut self, path: &Path) {
+        let Some(done) = self.auto.done.take() else { return };
+        let undo = done.undo;
+        let pairs: Vec<(&str, &str)> = undo.file.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        if let Err(error) = crate::settings::write(path, &pairs) {
+            tracing::warn!(path = %path.display(), %error, "settings menu: auto-detect not undone");
+            self.note = "COULD NOT SAVE THE SETTINGS FILE".to_owned();
+            self.auto.done = Some(AutoDone { undo, ..done });
+            return;
+        }
+        tracing::info!("settings menu: auto-detect undone");
+        for (i, item) in ITEMS.iter().enumerate() {
+            if self.values[i] != undo.values[i] {
+                self.values[i] = undo.values[i].clone();
+                if live(item) {
+                    self.apply_live(i);
+                }
+            }
+        }
+        self.started = undo.started;
+        self.refresh_auto_status(path);
+        self.note = "UNDONE: YOUR OLD SETTINGS ARE BACK".to_owned();
+    }
+
+    /// Reads [`auto_status`] from the file at `path` (nothing shown if it cannot be read).
+    fn refresh_auto_status(&mut self, path: &Path) {
+        self.auto.status = crate::settings::read(path).map(|lines| auto_status(&lines)).unwrap_or_default();
+    }
+
     fn change_and_save(&mut self, i: usize, step: isize) {
         self.change(i, step);
         if self.save() && live(&ITEMS[i]) {
@@ -3003,6 +3386,8 @@ impl Menu {
         self.binds = None;
         self.last_cursor = None;
         self.preset_pick = None;
+        // UNDO lasts until F1 closes.
+        self.auto.done = None;
         self.changed = true;
     }
 
@@ -3073,6 +3458,10 @@ impl Menu {
                 } else if let Some(b) = self.binds.as_mut() {
                     let changed = b.at != hit.row;
                     b.at = hit.row;
+                    changed
+                } else if let Some(done) = self.auto.done.as_mut() {
+                    let changed = done.at != hit.row;
+                    done.at = hit.row;
                     changed
                 } else {
                     let changed = self.at != hit.row;
@@ -3145,6 +3534,7 @@ impl Menu {
                 }
             }
             RESET => self.reset(),
+            AUTO => self.run_auto(),
             EXPORT => self.export_save(),
             IMPORT => {
                 self.read_imports();
@@ -3175,6 +3565,9 @@ impl Menu {
         if self.picking {
             self.import_at = hit.row;
             self.activate_pick(confirmed);
+        } else if let Some(done) = self.auto.done.as_mut() {
+            done.at = hit.row;
+            self.auto_enter();
         } else if let Some(b) = self.binds.as_mut() {
             b.at = hit.row;
             if hit.row == binds::ROWS.len() {
@@ -3229,6 +3622,9 @@ impl Menu {
             self.picking = false;
             self.note.clear();
             self.changed = true;
+        } else if self.auto.done.take().is_some() {
+            self.note.clear();
+            self.changed = true;
         } else {
             self.close_menu();
         }
@@ -3248,6 +3644,8 @@ impl Menu {
             } else if let Some(b) = self.binds.as_mut() {
                 let n = binds::ROWS.len() + 1;
                 b.at = (b.at as isize + dir).rem_euclid(n as isize) as usize;
+            } else if let Some(done) = self.auto.done.as_mut() {
+                done.step(dir);
             } else {
                 self.at = self.step(dir);
             }
@@ -3306,6 +3704,13 @@ impl Menu {
                 pending_hit = cursor.and_then(|pos| self.hit_test(pos));
                 continue;
             }
+            // Esc in AUTO-DETECT's list goes back to the settings (UNDO goes with it).
+            if open && vk == VK_ESCAPE && self.auto.done.take().is_some() {
+                self.note.clear();
+                self.changed = true;
+                pending_hit = cursor.and_then(|pos| self.hit_test(pos));
+                continue;
+            }
             // Esc in the list of saves goes back to the settings.
             if open && self.picking && vk == VK_ESCAPE {
                 self.picking = false;
@@ -3321,6 +3726,10 @@ impl Menu {
                     self.note.clear();
                     self.picking = false;
                     self.binds = None;
+                    self.auto.done = None;
+                    if let Some(path) = settings_file() {
+                        self.refresh_auto_status(&path);
+                    }
                     self.read_imports();
                     if let Some(i) = ITEMS
                         .iter()
@@ -3362,6 +3771,17 @@ impl Menu {
                     VK_UP => self.import_at = (self.import_at + n - 1) % n,
                     VK_DOWN => self.import_at = (self.import_at + 1) % n,
                     VK_RETURN => self.activate_pick(confirmed),
+                    _ => {}
+                }
+                self.changed = true;
+                pending_hit = cursor.and_then(|pos| self.hit_test(pos));
+                continue;
+            }
+            if let Some(done) = self.auto.done.as_mut() {
+                match vk {
+                    VK_UP => done.step(-1),
+                    VK_DOWN => done.step(1),
+                    VK_RETURN => self.auto_enter(),
                     _ => {}
                 }
                 self.changed = true;
@@ -3924,6 +4344,8 @@ mod tests {
             ABOUT_SAVE_NEXT,
             ABOUT_RESET,
             ABOUT_CLOSE,
+            ABOUT_AUTO,
+            ABOUT_AUTO_DONE,
         ] {
             about.iter().for_each(|l| fits(l));
         }
@@ -3976,7 +4398,177 @@ mod tests {
             backbuffer: (0, 0),
             last_cursor: None,
             preset_pick: None,
+            auto: AutoRun::default(),
         }
+    }
+
+    fn auto_picks() -> crate::rig::Recommendation {
+        let hw = crate::rig::Hardware {
+            gpu: Some(crate::rig::Gpu {
+                name: "NVIDIA GeForce RTX 2070 SUPER".to_owned(),
+                vendor_id: crate::rig::NVIDIA,
+                device_id: 0x1E84,
+                dedicated_mb: 8192,
+                budget_mb: Some(7300),
+            }),
+            ram_mb: 32 * 1024,
+            commit_limit_mb: 64 * 1024,
+            commit_free_mb: 40 * 1024,
+            hags: Some(true),
+            ..Default::default()
+        };
+        let mut rec = crate::rig::recommend(&hw);
+        rec.settings
+            .retain(|(k, _)| ITEMS.iter().find(|i| i.var == *k).is_some_and(|i| !live(i)));
+        assert!(rec.settings.iter().any(|(k, _)| *k == DLSS), "{:?}", rec.settings);
+        rec
+    }
+
+    #[test]
+    fn auto_detect_lists_its_changes_with_undo() {
+        use crate::rig::{AUTO_KEY, Change, Origin, Written};
+        let rec = auto_picks();
+        let written = Written {
+            written: rec.settings.clone(),
+            kept: Vec::new(),
+            changes: vec![
+                Change {
+                    key: DLSS,
+                    old: Some("quality".to_owned()),
+                    was: Origin::Player,
+                    new: "performance",
+                },
+                Change {
+                    key: PRESET,
+                    old: None,
+                    was: Origin::Unset,
+                    new: "low",
+                },
+            ],
+            mark_before: Some("tier=2".to_owned()),
+        };
+        assert_eq!(
+            written.undo(),
+            vec![
+                (DLSS, "quality".to_owned()),
+                (PRESET, String::new()),
+                (AUTO_KEY, "tier=2".to_owned()),
+            ]
+        );
+        let mut done = AutoDone::new(&rec, &written, Vec::new(), Vec::new());
+        assert_eq!(done.len(), 5);
+        assert_eq!((done.at, done.enter()), (done.back(), AutoPick::Back));
+        assert_eq!(done.line(done.back()).0, BINDS_BACK);
+        done.step(1);
+        assert_eq!((done.at, done.enter()), (AutoDone::UNDO, AutoPick::Undo));
+        assert_eq!(done.line(AutoDone::UNDO), (AUTO_UNDO.to_owned(), theme::CYAN));
+        done.step(1);
+        assert_eq!(done.enter(), AutoPick::Nothing);
+        let lines: Vec<(String, Rgb)> = (0..done.len()).map(|r| done.line(r)).collect();
+        for (line, _) in &lines {
+            assert!(
+                line.chars().count() <= COLUMNS as usize
+                    && line.chars().all(|c| c == ' ' || c.is_ascii_graphic()),
+                "{line}"
+            );
+        }
+        let (dlss, colour) = &lines[1];
+        assert!(dlss.contains("(YOURS) -> "), "{dlss}");
+        assert_eq!(*colour, theme::AMBER);
+        assert!(lines[2].0.contains("NOT SET -> "), "{:?}", lines);
+        assert_eq!(lines[3].0, "PRESET LOW FOR 7.1 GB VIDEO MEMORY, RTX 20 SERIES");
+        assert_eq!(lines[4].0, BINDS_BACK);
+        let none = Written { changes: Vec::new(), ..written };
+        let done = AutoDone::new(&rec, &none, Vec::new(), Vec::new());
+        assert_eq!(done.line(1).0, AUTO_SAME);
+        assert_eq!(done.len(), 4);
+    }
+
+    #[test]
+    fn change_lines_keep_the_new_value() {
+        use crate::rig::{Change, Origin};
+        let long = Change {
+            key: X_RES,
+            old: Some("1080to1440".to_owned()),
+            was: Origin::Player,
+            new: "4k",
+        };
+        let line = change_line(&long);
+        assert!(line.starts_with("RESOLUTION (SERIES X): "), "{line}");
+        assert!(line.ends_with(" -> 3840X2160"), "{line}");
+        let s = change_line(&Change {
+            key: S_RES,
+            old: Some("626".to_owned()),
+            was: Origin::Auto,
+            new: "540",
+        });
+        assert_eq!(s, "RESOLUTION (SERIES S): 1113X626 (AUTO) -> 960X540");
+    }
+
+    #[test]
+    fn drawn_text_keeps_the_fonts_letters() {
+        assert_eq!(drawn_text("a; b'c"), "A, B C");
+    }
+
+    #[test]
+    fn auto_status_says_whose_the_settings_are() {
+        let lines = |text: &str| crate::settings::parse(text);
+        assert_eq!(
+            auto_status(&lines("VICTORY_MENU_DLSS=quality\r\n")),
+            "AUTO-DETECT HAS NOT SET THESE SETTINGS"
+        );
+        let auto = "VICTORY_MENU_DLSS=performance\r\nVICTORY_MENU_AUTO=tier=1;VICTORY_MENU_DLSS=performance;VICTORY_MENU_PRESET=low\r\nVICTORY_MENU_PRESET=low\r\n";
+        assert_eq!(
+            auto_status(&lines(auto)),
+            "ALL STILL AS AUTO-DETECT SET THEM"
+        );
+        let changed = format!("{auto}VICTORY_MENU_DLSS=quality\r\n");
+        assert_eq!(
+            auto_status(&lines(&changed)),
+            "YOU CHANGED 1 OF THE 2 AUTO-DETECT SETTINGS"
+        );
+    }
+
+    #[test]
+    fn auto_detect_saves_at_once_and_undo_puts_it_all_back() {
+        use crate::rig::AUTO_KEY;
+        use crate::settings::{read, saved};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sandbar-settings.txt");
+        let before = "VICTORY_MENU_DLSS=quality\r\nVICTORY_MENU_AUTO=tier=3;VICTORY_MENU_DLSS=quality\r\nVICTORY_EXTRA_SWITCH=keep\r\n";
+        std::fs::write(&file, before).unwrap();
+        let old = read(&file).unwrap();
+        let rec = auto_picks();
+        let mut menu = settings_test_menu();
+
+        menu.run_auto_at(&file, &rec);
+        let now = read(&file).unwrap();
+        for (k, v) in &rec.settings {
+            assert_eq!(saved(&now, k), Some(*v), "{k}");
+            let i = ITEMS.iter().position(|i| i.var == *k).unwrap();
+            assert_eq!(
+                (menu.values[i].as_str(), menu.started[i].as_str()),
+                (*v, *v),
+                "{k}"
+            );
+        }
+        assert!(saved(&now, AUTO_KEY).is_some_and(|m| m.starts_with("tier=1;")));
+        assert_eq!(saved(&now, "VICTORY_EXTRA_SWITCH"), Some("keep"));
+        assert!(menu.auto.done.is_some());
+        assert!(menu.note.starts_with("SAVED."), "{}", menu.note);
+        assert_eq!(menu.auto.status, "ALL STILL AS AUTO-DETECT SET THEM");
+
+        menu.auto.done.as_mut().unwrap().at = AutoDone::UNDO;
+        menu.undo_auto_at(&file);
+        let back = read(&file).unwrap();
+        let set = |lines: &[(String, String)], k: &str| {
+            saved(lines, k).filter(|v| !v.is_empty()).map(str::to_owned)
+        };
+        for (k, _) in &rec.settings {
+            assert_eq!(set(&back, k), set(&old, k), "{k}");
+        }
+        assert_eq!(saved(&back, AUTO_KEY), saved(&old, AUTO_KEY));
+        assert_eq!(saved(&back, "VICTORY_EXTRA_SWITCH"), Some("keep"));
     }
 
     #[test]
@@ -4095,6 +4687,7 @@ mod tests {
             backbuffer: (0, 0),
             last_cursor: None,
             preset_pick: None,
+            auto: AutoRun::default(),
         };
         assert_eq!(shown_value(&ITEMS[row], ""), "0% (OFF)");
         assert!(live(&ITEMS[row]));
@@ -4228,6 +4821,7 @@ mod tests {
             backbuffer: (0, 0),
             last_cursor: None,
             preset_pick: None,
+            auto: AutoRun::default(),
         };
         menu.started = menu.values.clone();
         let dlss = ITEMS
@@ -4315,6 +4909,7 @@ mod tests {
             backbuffer: (0, 0),
             last_cursor: None,
             preset_pick: None,
+            auto: AutoRun::default(),
         };
         menu.started = menu.values.clone();
         for note in ["", "SAVED"] {
@@ -4362,6 +4957,8 @@ mod tests {
                     assert_eq!(about, ABOUT_SAVE_QUIT);
                 } else if at == ITEMS.len() + RESET {
                     assert_eq!(about, ABOUT_RESET);
+                } else if at == ITEMS.len() + AUTO {
+                    assert_eq!(about, ABOUT_AUTO);
                 } else {
                     assert_eq!(about, ABOUT_CLOSE);
                 }
@@ -4471,6 +5068,7 @@ mod tests {
             backbuffer: (0, 0),
             last_cursor: None,
             preset_pick: None,
+            auto: AutoRun::default(),
         };
         menu.started = menu.values.clone();
         let at = |var: &str| {
@@ -4622,6 +5220,7 @@ mod tests {
             backbuffer: (0, 0),
             last_cursor: None,
             preset_pick: None,
+            auto: AutoRun::default(),
         };
         menu.started = menu.values.clone();
         let mut fixed = [
@@ -4895,6 +5494,7 @@ mod tests {
             backbuffer: (0, 0),
             last_cursor: None,
             preset_pick: None,
+            auto: AutoRun::default(),
         };
         menu.started = menu.values.clone();
         // (Not PRESETS, the row at 0: that one stops at its ends.)
@@ -4931,6 +5531,7 @@ mod tests {
             backbuffer: (0, 0),
             last_cursor: None,
             preset_pick: None,
+            auto: AutoRun::default(),
         };
         let ambient = ITEMS
             .iter()
@@ -5007,6 +5608,7 @@ mod tests {
             backbuffer: (0, 0),
             last_cursor: None,
             preset_pick: None,
+            auto: AutoRun::default(),
         };
         menu.started = menu.values.clone();
         let check = |menu: &Menu| {
@@ -5092,6 +5694,7 @@ mod tests {
             backbuffer: (1920, 1080),
             last_cursor: None,
             preset_pick: None,
+            auto: AutoRun::default(),
         }
     }
 
