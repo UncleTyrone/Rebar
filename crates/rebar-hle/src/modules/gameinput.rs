@@ -2949,7 +2949,10 @@ pub fn adjust_mouse_sensitivity(factor: f32) -> f32 {
 /// across the radial wheel opening keeps the left shoulder pressed, so the wheel stays open
 /// until the button is let go.
 fn wheel_hold() -> bool {
-    rebar_gpu::asked_for!("REBAR_WHEEL_HOLD")
+    // Direct env read: `rebar_gpu::asked_for!` expands to private `ab::*` under
+    // diagnostics/all-features and cannot be used from outside rebar-gpu.
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_WHEEL_HOLD").is_some_and(|v| v == "1"))
 }
 static WHEEL_HOLD_LATCH: AtomicBool = AtomicBool::new(false);
 
