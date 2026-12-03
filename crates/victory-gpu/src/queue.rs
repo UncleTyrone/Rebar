@@ -1326,6 +1326,10 @@ extern "system" fn present(
     crate::texture::ahead::presented();
     #[cfg(windows)]
     crate::chain::present_called(frame);
+    // An outside tool's pins, patches to the title's code (put in and taken
+    // out on this thread) and screenshot requests (`VICTORY_REMOTE`).
+    #[cfg(windows)]
+    crate::remote::presented(frame);
     #[cfg(all(windows, feature = "diagnostics"))]
     crate::capture::poll_request(frame);
     #[cfg(windows)]

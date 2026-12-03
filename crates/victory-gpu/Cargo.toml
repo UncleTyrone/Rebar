@@ -32,6 +32,8 @@ windows = { workspace = true, features = ["Win32_Graphics_Direct3D", "Win32_Grap
 diagnostics = []
 # The A/B switches (`VICTORY_AB`, crate::ab) without the rest of diagnostics.
 ab = []
+# The benchmark kit's remote block; off by default.
+bench-remote = []
 
 [lints]
 workspace = true

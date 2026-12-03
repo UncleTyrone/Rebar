@@ -198,6 +198,8 @@ pub mod procmem;
 #[cfg(windows)]
 mod primitive;
 pub mod query;
+#[cfg(windows)]
+pub mod remote;
 pub mod queue;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub mod replay;
