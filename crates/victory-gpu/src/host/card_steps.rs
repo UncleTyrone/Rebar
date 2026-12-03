@@ -79,8 +79,302 @@ pub(super) fn stage() -> u32 {
     *STAGE.get_or_init(|| match std::env::var("VICTORY_CARD_STEPS").ok().as_deref() {
         Some("1") => 1,
         Some("2") => 2,
+        Some("3") => 3,
         _ => 0,
     })
+}
+
+/// Stage `3` (off unless asked for; 2 stays the default) also takes the
+/// title's buffer copies that no flight holds up, whenever both sides are
+/// host copies in the card's own memory: see [`three`].
+/// `VICTORY_CARD_STEPS=3`: the title's buffer copies left to submission (`Step::Copy`, those
+/// [`HostList::place_copy`] did not place) whose source and destination are both host copies
+/// in the card's own memory are done on the card, out of the source's host copy into the
+/// destination's, whether flights are in the air or not. Before, each was a copy in title memory
+/// on the submitting thread, then a refresh of the destination's host copy and a send of the
+/// same bytes up to the card: bytes that never needed to leave it.
+///
+/// What is done: our list in front of the submission's lists ([`Own`]) refreshes the source's
+/// and the destination's ranges (what the title's CPU wrote there goes up with the submission's
+/// sends, which the card runs ahead of every list of it, ours too), copies with one
+/// `CopyBufferRegion` each, after the copies stage 2 took and in the order of the steps, and
+/// declares the destination written by the card. The CPU leaves the step out: no copy in title
+/// memory, and nothing to refresh or send for it.
+///
+/// When the title's memory has the bytes: at the landing of the submission's flight, by the
+/// compare of the declared write (what changed is put into title memory before the title is told
+/// anything of the flight: its fences come after). With the CPU's copy title memory had them
+/// while the submission was prepared, before it went to the card. On the console the copy is
+/// the card's, so the title can only count on them after its fence; a read of its CPU before that
+/// now finds the old bytes. Code of ours that reads title memory: later submissions' steps find
+/// the range declared and wait, or are done on the card ([`copied_read`], `blocked_by`); the
+/// texture pass reads apart from the steps, so a destination under a placed texture is refused
+/// (the gap stage 2 leaves open, closed here by not taking such a copy).
+///
+/// Refused, and left to the CPU as before (counted by reason, [`log`]): a step of ours that runs
+/// in the submission; a side that is not a host copy in the card's memory (none, title memory in
+/// place, one side only, a second side in the PC's memory with `VICTORY_CARD_ALL`); a destination
+/// whose declared writes stay on the card (write-combined `VICTORY_WC_NO_BACK`,
+/// `VICTORY_UNIFIED_BACK`, card-owned) or lie in a descriptor heap (its records are read on the
+/// CPU at submission) or under a placed texture; bytes flights in the air may write (stage 2's);
+/// memory not all mapped; source and destination overlapping or in one card buffer; another step
+/// of the submission writing either side, or reading the destination behind it (on the CPU, or
+/// another host copy of it refreshed); a card buffer read by one taken copy and written by
+/// another ([`pick3`]).
+fn three() -> bool {
+    stage() >= 3
+}
+
+/// Where a side of a copy [`three`] looks at is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    /// No host copy holds all of it.
+    None,
+    /// Its host copy is title memory itself.
+    InPlace,
+    /// Its host copy has one side, in the PC's memory.
+    Pc,
+    /// Its host copy's second side is in the PC's memory (`VICTORY_CARD_ALL`, a spilled arena).
+    System,
+    /// A host copy with a side in the card's own memory.
+    Card,
+}
+
+/// A title buffer copy [`three`] looks at: its place in the plan's steps, where its sides are,
+/// their host copies and card buffers (by address), and what [`pick3`] asks of it: whether a
+/// write declared at the destination lands in title memory, flights may write either side, the
+/// destination lies in a descriptor heap, and all of both is mapped.
+#[derive(Clone, Copy, Debug)]
+struct Cand {
+    i: usize,
+    src: Side,
+    dst: Side,
+    dst_copy: usize,
+    src_buf: usize,
+    dst_buf: usize,
+    lands: bool,
+    flights: bool,
+    heap: bool,
+    mapped: bool,
+}
+
+/// Why [`pick3`] leaves a copy to the CPU.
+const R3_RUN: &str = "a step of ours runs in the submission (it may write anything)";
+const R3_EMPTY: &str = "nothing to copy";
+const R3_SELF: &str = "source and destination overlap";
+const R3_NONE: &str = "a side has no host copy that holds all of it";
+const R3_IN_PLACE: &str = "a side's host copy is title memory in place";
+const R3_PC: &str = "a side's host copy has no side in the card's memory";
+const R3_SYSTEM: &str = "a side's card side is in the PC's memory (VICTORY_CARD_ALL second side, spilled arena)";
+const R3_STAYS: &str = "what the card writes at the destination stays on the card (write-combined, unified back, card-owned)";
+const R3_FLIGHTS: &str = "flights in the air may write its bytes";
+const R3_HEAP: &str = "the destination is in a descriptor heap (its records are read on the CPU)";
+const R3_MAPPED: &str = "not all of it is mapped";
+const R3_ONE_BUFFER: &str = "source and destination are in one card buffer";
+const R3_OVERLAP: &str = "another buffer copy of the submission writes its bytes or reads its destination behind it (overlapping copies)";
+const R3_WRITTEN: &str = "a copy at its place in a list writes its bytes";
+const R3_READ_BEHIND: &str = "a step behind it reads the destination on the CPU (texture, vertices, fill, copy at its place)";
+const R3_REFRESHED: &str = "another host copy of the destination is refreshed behind it";
+const R3_TEXTURE: &str = "the destination is under a placed texture (the texture pass reads it apart from the steps)";
+const R3_BUFFERS: &str = "a card buffer is read by one copy on the card and written by another";
+
+/// Which of `cands` (copies of `does` that stage 2 did not take, nor flights hold up) [`three`]
+/// does on the card, in their order: `Ok` or why not, for each. `texture`: whether a placed
+/// texture lies over a destination (asked last, it takes a lock). Pure but for `texture`.
+///
+/// What is left on the CPU or done by stage 2 is in order with them so: no other step writes
+/// their bytes, nor reads a destination behind them (it would read title memory before the
+/// landing); a step ahead that reads a destination reads it before the copy either way (on the
+/// CPU, title memory as it is; on the card, stage 2's copies are recorded first). Reads of a
+/// source by others change nothing. Two taken copies never meet but where both only read.
+fn pick3(does: &[Does], cands: &[Cand], mut texture: impl FnMut(usize, usize) -> bool) -> Vec<Result<(), &'static str>> {
+    if does.iter().any(|d| matches!(d, Does::Run)) {
+        return vec![Err(R3_RUN); cands.len()];
+    }
+    let mut out = Vec::with_capacity(cands.len());
+    let (mut read_bufs, mut written_bufs): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+    for c in cands {
+        let Does::Copy { dst, src, len, .. } = does[c.i] else {
+            out.push(Err(R3_EMPTY));
+            continue;
+        };
+        let (from, to) = ((src, src + len), (dst, dst + len));
+        let why = (|| {
+            if len == 0 {
+                return Err(R3_EMPTY);
+            }
+            if meet(from, to) {
+                return Err(R3_SELF);
+            }
+            for side in [c.src, c.dst] {
+                match side {
+                    Side::None => return Err(R3_NONE),
+                    Side::InPlace => return Err(R3_IN_PLACE),
+                    Side::Pc => return Err(R3_PC),
+                    Side::System => return Err(R3_SYSTEM),
+                    Side::Card => {}
+                }
+            }
+            if !c.lands {
+                return Err(R3_STAYS);
+            }
+            if c.flights {
+                return Err(R3_FLIGHTS);
+            }
+            if c.heap {
+                return Err(R3_HEAP);
+            }
+            if !c.mapped {
+                return Err(R3_MAPPED);
+            }
+            if c.src_buf == c.dst_buf {
+                return Err(R3_ONE_BUFFER);
+            }
+            for (j, d) in does.iter().enumerate() {
+                if j == c.i {
+                    continue;
+                }
+                let behind = j > c.i;
+                match *d {
+                    Does::Copy { dst: d2, src: s2, len: n, .. } => {
+                        let (r, w) = ((s2, s2 + n), (d2, d2 + n));
+                        if meet(w, from) || meet(w, to) || behind && meet(r, to) {
+                            return Err(R3_OVERLAP);
+                        }
+                    }
+                    Does::Placed { dst: d2, src: s2, len: n } => {
+                        let (r, w) = ((s2, s2 + n), (d2, d2 + n));
+                        if meet(w, from) || meet(w, to) {
+                            return Err(R3_WRITTEN);
+                        }
+                        if behind && meet(r, to) {
+                            return Err(R3_READ_BEHIND);
+                        }
+                    }
+                    Does::Fill { src: s2, len: n, .. } if behind && meet((s2, s2 + n), to) => return Err(R3_READ_BEHIND),
+                    Does::Read { from: a, to: b, .. } if behind && meet((a, b), to) => return Err(R3_READ_BEHIND),
+                    Does::Refresh { shadow, from: a, to: b } if behind && shadow != c.dst_copy && meet((a, b), to) => {
+                        return Err(R3_REFRESHED);
+                    }
+                    _ => {}
+                }
+            }
+            if texture(dst, len) {
+                return Err(R3_TEXTURE);
+            }
+            if written_bufs.contains(&c.src_buf) || read_bufs.contains(&c.dst_buf) {
+                return Err(R3_BUFFERS);
+            }
+            Ok(())
+        })();
+        if why.is_ok() {
+            read_bufs.push(c.src_buf);
+            written_bufs.push(c.dst_buf);
+        }
+        out.push(why);
+    }
+    out
+}
+
+/// Since the last line ([`log3`]): copies [`three`] did on the card and their bytes, those it
+/// looked at, and the frames counted; why the others were left to the CPU.
+static THREE: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+static THREE_REFUSED: Mutex<Vec<(&'static str, u64)>> = Mutex::new(Vec::new());
+
+fn count3(why: &'static str) {
+    let mut all = THREE_REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+    match all.iter_mut().find(|(w, _)| std::ptr::eq(*w, why)) {
+        Some((_, n)) => *n += 1,
+        None => all.push((why, 1)),
+    }
+}
+
+/// Every 600 frames: what [`three`] did and left (totals over those frames).
+fn log3(frames: f64) {
+    const EVERY: u64 = 600;
+    let seen = THREE[3].fetch_add(frames.round() as u64, Ordering::Relaxed) + frames.round() as u64;
+    if seen < EVERY {
+        return;
+    }
+    THREE[3].store(0, Ordering::Relaxed);
+    let [done, bytes, looked] = [0, 1, 2].map(|i| THREE[i].swap(0, Ordering::Relaxed));
+    let refused = std::mem::take(&mut *THREE_REFUSED.lock().unwrap_or_else(|e| e.into_inner()));
+    let why: Vec<String> = refused.iter().map(|(why, n)| format!("{n} {why}")).collect();
+    // (Taken by the plan, then left with their submission when it was refused whole: a
+    // refusal named on the submissions' line, or the list or buffer of ours not had.)
+    let whole = looked.saturating_sub(done + refused.iter().map(|(_, n)| n).sum::<u64>());
+    tracing::info!(
+        "buffer copies on the card (VICTORY_CARD_STEPS=3), in the last {seen} frames: {done} of {looked} looked at, {:.1} MB, \
+         not copied in title memory, refreshed or sent; left to the CPU: {whole} with their submission, {}",
+        bytes as f64 / 1e6,
+        if why.is_empty() { "no other".to_string() } else { why.join("; ") },
+    );
+}
+
+/// Where a side of a copy of `len` bytes at `at` is, for [`three`], and its host copy if that
+/// holds all of it. Looked up, never made.
+fn side3(at: usize, len: usize) -> (Side, Option<Arc<Shadow>>) {
+    let Some(shadow) = crate::shadow::peek(at as u64, len as u64) else {
+        return (Side::None, None);
+    };
+    let (start, n) = shadow.span();
+    if (at as u64) < start || (at + len) as u64 > start + n {
+        return (Side::None, None);
+    }
+    let side = if shadow.in_place() {
+        Side::InPlace
+    } else if !shadow.carded() {
+        Side::Pc
+    } else if !shadow.card_in_vram() {
+        Side::System
+    } else {
+        Side::Card
+    };
+    (side, Some(shadow))
+}
+
+/// Records [`three`]'s copies (destination buffer and offset, source buffer and offset, bytes)
+/// into `list` (open), after whatever it holds: every buffer in the common state before and
+/// after, what shaders of earlier lists wrote to them seen first.
+fn record3(list: &ID3D12GraphicsCommandList, copies: &[(&ID3D12Resource, u64, &ID3D12Resource, u64, u64)]) {
+    if copies.is_empty() {
+        return;
+    }
+    let common = D3D12_RESOURCE_STATE_COMMON;
+    let (source, dest) = (D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    let mut sources: Vec<&ID3D12Resource> = Vec::new();
+    let mut dests: Vec<&ID3D12Resource> = Vec::new();
+    for &(to, _, from, _, _) in copies {
+        if !sources.iter().any(|b| b.as_raw() == from.as_raw()) {
+            sources.push(from);
+        }
+        if !dests.iter().any(|b| b.as_raw() == to.as_raw()) {
+            dests.push(to);
+        }
+    }
+    let before: Vec<D3D12_RESOURCE_BARRIER> = sources
+        .iter()
+        .map(|b| transition(b, common, source))
+        .chain(dests.iter().map(|b| transition(b, common, dest)))
+        .collect();
+    let after: Vec<D3D12_RESOURCE_BARRIER> = sources
+        .iter()
+        .map(|b| transition(b, source, common))
+        .chain(dests.iter().map(|b| transition(b, dest, common)))
+        .collect();
+    // SAFETY: an open list; live buffers ([`pick3`]: no buffer is both a source and a
+    // destination here), the ranges inside them.
+    unsafe {
+        let uav = crate::host::scoped_uav_barriers(sources.iter().copied().chain(dests.iter().copied()));
+        if !uav.is_empty() {
+            crate::barstat::rb(list, &uav);
+        }
+        crate::barstat::rb(list, &before);
+        for &(to, at, from, offset, len) in copies {
+            list.CopyBufferRegion(to, at, from, offset, len);
+        }
+        crate::barstat::rb(list, &after);
+    }
 }
 
 /// Whether a copy at its place in a list ([`place`]) is only in the way of
@@ -1604,9 +1898,11 @@ impl Host {
         if stage() == 0 || !relay_exact() {
             return None;
         }
+        // ([`three`]: a buffer copy left to submission is reason enough to look.)
+        let copying = three() && runs.iter().any(|l| l.deferred().copies.iter().any(|s| matches!(s, Step::Copy(..))));
         let (written, copies) = {
             let line = line();
-            if line.blocking().is_empty() {
+            if line.blocking().is_empty() && !copying {
                 return None;
             }
             (line.blocking().clone(), copies(&line))
@@ -1617,15 +1913,21 @@ impl Host {
         if let Some(seen) = seen {
             COPIED[usize::from(seen.host)].fetch_add(1, Ordering::Relaxed);
         }
-        if !blocked && seen.is_none() && forwards.is_empty() {
+        let stage2 = blocked || seen.is_some() || !forwards.is_empty();
+        if !stage2 && !copying {
             return None;
         }
         let taken = match seen {
             Some(seen) => Err(seen.why()),
-            None => self.take_steps(&written, runs, forwards, later),
+            None => self.take_steps(&written, runs, forwards, later, stage2),
         };
         match taken {
             Ok(taken) => taken,
+            // Only [`three`]'s copies were looked at: nothing waits for it.
+            Err(why) if !stage2 => {
+                count3(why);
+                None
+            }
             Err(why) => {
                 DONE[3].fetch_add(1, Ordering::Relaxed);
                 count_refusal(why);
@@ -1637,20 +1939,80 @@ impl Host {
         }
     }
 
-    fn take_steps(&self, written: &[(usize, usize)], runs: &[&HostList], forwards: Vec<Forward>, later: bool) -> Result<Option<Taken>, &'static str> {
+    fn take_steps(
+        &self,
+        written: &[(usize, usize)],
+        runs: &[&HostList],
+        forwards: Vec<Forward>,
+        later: bool,
+        stage2: bool,
+    ) -> Result<Option<Taken>, &'static str> {
         let mut spent = crate::timeline::span("steps on the card: chosen");
         let (mut does, steps) = does_of(written, runs);
         let serve = placed_fills();
-        let by_source = !serve && placed_reads() && read_behind_placed(&mut does, written) > 0;
+        let by_source = stage2 && !serve && placed_reads() && read_behind_placed(&mut does, written) > 0;
         if by_source && placed_read_on_cpu(&does, written) {
             return Err(PLACED_READER);
         }
         let mut served = Vec::new();
-        let chosen = plan_with(&does, stage(), placed_order() || by_source || serve, serve, &mut None, &mut served)?;
+        let chosen = if stage2 {
+            plan_with(&does, stage(), placed_order() || by_source || serve, serve, &mut None, &mut served)?
+        } else {
+            Vec::new()
+        };
+        // [`three`]: the copies stage 2 left, that no flight holds up.
+        let mut copies3: Vec<(usize, Arc<Shadow>, Arc<Shadow>)> = Vec::new();
+        if three() {
+            let mut by2 = vec![false; does.len()];
+            for i in chosen.iter().map(|&(i, _)| i).chain(served.iter().map(|&(i, _)| i)) {
+                by2[i] = true;
+            }
+            let mut room = HashMap::default();
+            let mut cands = Vec::new();
+            let mut sides = Vec::new();
+            for (i, d) in does.iter().enumerate() {
+                let Does::Copy { dst, src, len, asked: false } = *d else {
+                    continue;
+                };
+                if by2[i] {
+                    continue;
+                }
+                THREE[2].fetch_add(1, Ordering::Relaxed);
+                let (from, to) = (side3(src, len), side3(dst, len));
+                let card = from.0 == Side::Card && to.0 == Side::Card;
+                let (s, t) = (from.1.clone(), to.1.clone());
+                let flights = card
+                    && (s.as_ref().is_some_and(|s| s.writes_pending_in(src, src + len))
+                        || t.as_ref().is_some_and(|t| t.writes_pending_in(dst, dst + len)));
+                cands.push(Cand {
+                    i,
+                    src: from.0,
+                    dst: to.0,
+                    dst_copy: t.as_ref().map_or(0, |t| Arc::as_ptr(t) as usize),
+                    src_buf: s.as_ref().map_or(0, |s| s.buffer.as_raw() as usize),
+                    dst_buf: t.as_ref().map_or(0, |t| t.buffer.as_raw() as usize),
+                    lands: t.as_ref().is_some_and(|t| t.declared_writes_land()),
+                    flights,
+                    heap: card && crate::descriptor::in_shader_heap(dst, len),
+                    mapped: !card || mapped(src, src + len, &mut room) && mapped(dst, dst + len, &mut room),
+                });
+                sides.push((s, t));
+            }
+            let picked = pick3(&does, &cands, |dst, len| {
+                crate::resource::placed_texture_over(dst as u64, (dst + len) as u64)
+            });
+            for ((c, why), (s, t)) in cands.iter().zip(picked).zip(sides) {
+                match (why, s, t) {
+                    (Ok(()), Some(s), Some(t)) => copies3.push((c.i, s, t)),
+                    (Err(why), ..) => count3(why),
+                    (Ok(()), ..) => count3(R3_NONE),
+                }
+            }
+        }
         // Every fill of the submission, taken or not: one done on the CPU is
         // done now too, not after the wait ([`late`]).
         let mut learned = Vec::new();
-        if late::on() {
+        if stage2 && late::on() {
             learned = (0..does.len())
                 .filter(|&i| matches!(does[i], Does::Fill { src, len, .. } if late::written(src, src + len)))
                 .collect();
@@ -1675,7 +2037,7 @@ impl Host {
             }
             return Err(WRITTEN_LATE);
         }
-        if chosen.is_empty() && served.is_empty() && forwards.is_empty() {
+        if chosen.is_empty() && served.is_empty() && forwards.is_empty() && copies3.is_empty() {
             return Ok(None);
         }
         // The fills given a copy at its place's bytes: the slot, and where in
@@ -1813,6 +2175,17 @@ impl Host {
                 (span.1, span.2) = (span.1.min(at), span.2.max(at + op.len));
             }
         }
+        // [`three`]'s copies the same: what the title's CPU wrote at the source goes up with the
+        // submission's sends, ahead of this list.
+        for (i, s, t) in &copies3 {
+            let Does::Copy { dst, src, len, .. } = does[*i] else {
+                continue;
+            };
+            for (shadow, at) in [(s, src), (t, dst)] {
+                let span = spans.entry(Arc::as_ptr(shadow) as usize).or_insert_with(|| (shadow.clone(), at, at + len));
+                (span.1, span.2) = (span.1.min(at), span.2.max(at + len));
+            }
+        }
         for (shadow, from, to) in spans.into_values() {
             shadow.refresh(&own.list, from as u64, (to - from) as u64);
         }
@@ -1822,6 +2195,19 @@ impl Host {
                 to.gpu_writes(&own.list, *dst as u64, op.len as u64);
                 copied.push((to.clone(), *dst, *dst + op.len));
             }
+        }
+        // (Their destinations declared written: compared and put into title memory at the
+        // landing.)
+        let mut direct = Vec::with_capacity(copies3.len());
+        let mut bytes3 = 0u64;
+        for (i, s, t) in &copies3 {
+            let Does::Copy { dst, src, len, .. } = does[*i] else {
+                continue;
+            };
+            t.gpu_writes(&own.list, dst as u64, len as u64);
+            copied.push((t.clone(), dst, dst + len));
+            direct.push((&t.buffer, t.offset(dst as u64), &s.buffer, s.offset(src as u64), len as u64));
+            bytes3 += len as u64;
         }
         #[cfg(feature = "diagnostics")]
         own.list.note_op(|| {
@@ -1882,6 +2268,9 @@ impl Host {
             let first_uav = (level == 0).then_some(later_uav.as_slice());
             record(first_uav, &own.list.list, &own.between, &reads, &writes);
         }
+        // [`three`]'s, behind stage 2's (whose steps ahead of them that read a destination read
+        // it before), card copy to card copy.
+        record3(&own.list.list, &direct);
         // What the fills read, read back ([`late`]): each place once, and
         // where its bytes are in the buffer between.
         let mut sent: Vec<(usize, usize, u64)> = Vec::new();
@@ -1889,7 +2278,7 @@ impl Host {
             // (The buffer between is readable as constants and as a copy
             // source after the last level.)
             // SAFETY: an open list; both buffers live and `BETWEEN` long.
-            unsafe { own.list.list.CopyBufferRegion(back, 0, &own.between, 0, end) };
+            { let _m = crate::marks::copy(&*own.list.list, "ours: card steps, back"); unsafe { own.list.list.CopyBufferRegion(back, 0, &own.between, 0, end) }; }
             let mut seen: HashMap<(usize, usize), ()> = HashMap::default();
             for op in ops.iter().filter(|op| !matches!(op.to, To::Copy(..))) {
                 if seen.insert((op.from.1, op.len), ()).is_none() {
@@ -1947,18 +2336,24 @@ impl Host {
         READS.fetch_add(read_spans.len() as u64, Ordering::Relaxed);
         COPIED[2].fetch_add(forwards.len() as u64, Ordering::Relaxed);
         COPIED[3].fetch_add(forwards.iter().map(|f| (f.end - f.at) as u64).sum(), Ordering::Relaxed);
+        THREE[0].fetch_add(direct.len() as u64, Ordering::Relaxed);
+        THREE[1].fetch_add(bytes3, Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         noted(&ops);
         spent.end();
         let put_off: std::collections::HashSet<(usize, usize), std::hash::BuildHasherDefault<AddressHash>> =
             learned.iter().map(|&i| steps[i]).collect();
-        let steps: std::collections::HashSet<(usize, usize), std::hash::BuildHasherDefault<AddressHash>> =
-            chosen.iter().map(|&(i, _)| steps[i]).chain(served.iter().map(|&(i, _)| steps[i])).collect();
+        let steps: std::collections::HashSet<(usize, usize), std::hash::BuildHasherDefault<AddressHash>> = chosen
+            .iter()
+            .map(|&(i, _)| steps[i])
+            .chain(served.iter().map(|&(i, _)| steps[i]))
+            .chain(copies3.iter().map(|&(i, ..)| steps[i]))
+            .collect();
         // The fills left to the CPU: done when the submission is prepared,
         // now, into upload memory that holds them until its lists are reset.
         let mut cpu = Vec::new();
         let mut later = Vec::new();
-        if late::on() {
+        if stage2 && late::on() {
             for list in runs {
                 let at = std::ptr::from_ref::<HostList>(list) as usize;
                 for (i, step) in list.deferred().copies.iter().enumerate() {
@@ -2069,6 +2464,9 @@ pub(super) fn log(frames: f64) {
             c[2],
             c[3] / 1024.0,
         );
+    }
+    if three() {
+        log3(frames);
     }
     let served = SERVED.swap(0, Ordering::Relaxed) as f64 / frames;
     if placed_fills() {

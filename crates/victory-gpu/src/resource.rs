@@ -2504,10 +2504,20 @@ fn grow_small_ranked(rank: Option<&std::collections::HashMap<usize, u64>>, most:
     (grew, bytes)
 }
 
+/// What the page map would know a resource by (Sandbar: no pagemap module).
+#[allow(dead_code)]
+fn pagemap_range(r: &Resource) -> Option<(u64, u64)> {
+    let at = r.data() as u64;
+    let len = if r.desc.dimension == BUFFER { r.desc.width } else { footprint(&r.desc).map_or(0, |f| f.size) };
+    (at != 0 && len != 0).then_some((at, len))
+}
+
 /// Cardpool glue: Darner page-map host notify. Sandbar has no `pagemap` module —
 /// residency never enables alongside a page map (`texres` checks `pagemap::on()`).
 #[cfg(windows)]
-fn pagemap_host(_r: &Resource, _alive: bool) {}
+fn pagemap_host(r: &Resource, _alive: bool) {
+    let _ = pagemap_range(r);
+}
 
 /// The slots of title texture `r`, whose host copy was taken out to be made
 /// again with other levels, are due at the next texture pass (as if its
@@ -3251,7 +3261,7 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
             // host texture: those draw black while the normal queue fills the
             // line. The 72% setting is unchanged; this only reserves headroom
             // inside it.
-            let line = room_line(budget).saturating_sub(face_headroom_bytes());
+            let line = texture_line(budget).saturating_sub(face_headroom_bytes());
             let weighed = queue_use(memory, used);
             let credited = weighed < line;
             // The card's memory in use as the system counts it, with what
@@ -3748,12 +3758,12 @@ pub(crate) fn room_terms(memory: Option<[u64; 4]>) -> Option<[u64; 8]> {
             crate::pool::texture_room(),
             crate::shadow::card_room_kept(),
             targets_room_kept(memory),
-            room_line(budget),
+            texture_line(budget),
             // What `room()` actually compares against, after the headroom
             // kept inside the 72% line, and the texture bytes that count
             // toward first uploads. Logging only the raw line made the
             // starvation look like it began 20 seconds later than it did.
-            room_line(budget).saturating_sub(face_headroom_bytes()),
+            texture_line(budget).saturating_sub(face_headroom_bytes()),
             KINDS[1].load(std::sync::atomic::Ordering::Relaxed) + crate::tiles::given_total(),
         ]
         .map(|bytes| bytes >> 20),
@@ -3776,6 +3786,180 @@ pub(crate) fn room_lately() -> bool {
     let room = room(crate::host::host().and_then(|h| h.video_memory()));
     LAST.store((tenth << 1) | u64::from(room), Relaxed);
     room
+}
+
+//
+// On NVIDIA the card's memory the layer holds is mapped into the process by
+// the driver (write-combined private pages, `crate::procmem::card_mapped`) and
+// counted in its private bytes, the commit Windows has to back with RAM or the
+// page file. The texture queue fills the card up to its line whatever the PC's
+// commit: on an RTX 5080 with 32 GB of RAM the process went from 28.4 to
+// 33.1 GB private in five minutes of walking while the card went from 12.4 to
+// 15.2 GB, the PC's commit left 0.3-2.4 GB, and Windows grew its page file
+// during camera turns (24.6 -> 26.6 GB). On another 32 GB PC the 28 -> 3 fps
+// drops went away with a 32-64 GB page file (#3443).
+//
+// So while the PC's commit left (of the moment, without the page file's
+// growth) is under `VICTORY_TEXTURE_COMMIT_FLOOR_MB`, the texture line comes
+// down by what it lacks, a step at a time, and the sweep and slot eviction let
+// idle textures go down to it as on a smaller card. It comes down further
+// only once the card's use has followed, and not while texture blocks hold
+// much free space: textures let go out of blocks that stay (holes) give no
+// commit back, and new textures fill those holes first. It goes back up
+// slowly once the commit has room.
+
+/// The PC's commit the texture queue keeps free, in bytes
+/// (`VICTORY_TEXTURE_COMMIT_FLOOR_MB`, 4096; `0`: none, the line as before).
+#[cfg(windows)]
+fn commit_floor() -> u64 {
+    static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        std::env::var("VICTORY_TEXTURE_COMMIT_FLOOR_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(COMMIT_FLOOR_MB)
+            << 20
+    })
+}
+
+/// [`commit_floor`]'s default, in MiB: the line under which the layer's own
+/// pressure starts (`crate::residency`: 4 GiB of commit).
+#[cfg(any(windows, test))]
+const COMMIT_FLOOR_MB: u64 = 4096;
+/// The most the line comes down by in a second, and goes back up by.
+#[cfg(any(windows, test))]
+const CUT_DOWN_STEP: u64 = 256 << 20;
+#[cfg(any(windows, test))]
+const CUT_UP_STEP: u64 = 128 << 20;
+/// How far over the floor the commit left must be before the line goes up.
+#[cfg(any(windows, test))]
+const CUT_HYSTERESIS: u64 = 1 << 30;
+/// Free space in texture blocks from which the line goes no deeper.
+#[cfg(any(windows, test))]
+const CUT_HOLES: u64 = 2 * CUT_DOWN_STEP;
+
+/// How far the line is down now, in bytes.
+#[cfg(windows)]
+static COMMIT_CUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Since the start: seconds the line was cut, and the deepest cut.
+#[cfg(windows)]
+static COMMIT_CUT_SEEN: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// What the line's cut looks at, once a second.
+#[derive(Clone, Copy, Debug)]
+#[cfg(any(windows, test))]
+struct CutInputs {
+    /// [`commit_floor`]; 0: off.
+    floor: u64,
+    /// Whether the card's memory counts in the process's commit.
+    counted_in_commit: bool,
+    /// The PC's commit left now, without the page file's growth.
+    headroom: u64,
+    /// The card's use as the texture queue counts it ([`queue_use`]).
+    counted: u64,
+    /// The texture line before the cut.
+    line: u64,
+    /// How near the cut line the use must be to count as there (2 % of the
+    /// budget: the band the sweep's card rule lets nothing go in).
+    slack: u64,
+    /// The deepest cut allowed.
+    most: u64,
+    /// Free space in texture blocks (`crate::pool::texture_room`).
+    holes: u64,
+}
+
+/// The cut after a second with `t`.
+#[cfg(any(windows, test))]
+fn next_cut(cut: u64, t: CutInputs) -> u64 {
+    if t.floor == 0 || !t.counted_in_commit {
+        return 0;
+    }
+    let cut = cut.min(t.most);
+    if t.headroom >= t.floor + CUT_HYSTERESIS {
+        return cut.saturating_sub(CUT_UP_STEP);
+    }
+    // Short of the floor by less than the hysteresis: as it is.
+    if t.headroom >= t.floor
+        // The use has not come down to the line yet: the sweep is on its way.
+        || t.counted > t.line.saturating_sub(cut) + t.slack
+        // The textures that went left holes in blocks that stay: no commit
+        // came back, and new textures take that room first.
+        || t.holes >= CUT_HOLES
+    {
+        return cut;
+    }
+    (cut + (t.floor - t.headroom).min(CUT_DOWN_STEP)).min(t.most)
+}
+
+/// How far the texture line is down for the PC's commit now, in bytes.
+#[cfg(windows)]
+pub(crate) fn commit_cut() -> u64 {
+    COMMIT_CUT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The line the texture queue weighs the card's use against ([`room`]),
+/// what the sweep and slot eviction let idle textures go down to, before the
+/// headroom kept for faces: [`room_line`] less [`commit_cut`].
+#[cfg(windows)]
+pub(crate) fn texture_line(budget: u64) -> u64 {
+    room_line(budget).saturating_sub(commit_cut())
+}
+
+/// Once a second, by the submission sweep: the texture line's cut for the
+/// PC's commit ([`next_cut`]), and a line when it starts, ends, or every
+/// 30 s while it lasts.
+#[cfg(windows)]
+pub(crate) fn commit_cut_tick(memory: Option<[u64; 4]>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let floor = commit_floor();
+    let Some([budget, used, ..]) = memory else { return };
+    let Some(status) = crate::residency::memory_status() else { return };
+    let mapped = crate::procmem::card_mapped();
+    let line = texture_line(budget).saturating_sub(face_headroom_bytes());
+    let inputs = CutInputs {
+        floor,
+        // Half the card's use is mapped into the process: its commit counts
+        // the card's memory (none of it on drivers that do not map it).
+        counted_in_commit: mapped.is_some_and(|wc| wc >= used / 2),
+        headroom: status.ullAvailPageFile,
+        counted: queue_use(memory, used),
+        line,
+        slack: budget / 50,
+        most: (budget / 4).min(line.saturating_sub(texture_floor_bytes(Some(budget)))),
+        holes: crate::pool::texture_room(),
+    };
+    let was = COMMIT_CUT.load(Relaxed);
+    let cut = next_cut(was, inputs);
+    COMMIT_CUT.store(cut, Relaxed);
+    if cut > 0 {
+        COMMIT_CUT_SEEN[0].fetch_add(1, Relaxed);
+        COMMIT_CUT_SEEN[1].fetch_max(cut, Relaxed);
+    }
+    static SAID_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    let started_or_ended = (was == 0) != (cut == 0);
+    if started_or_ended || (cut > 0 && now >= SAID_AT.load(Relaxed) + 30_000) {
+        SAID_AT.store(now, Relaxed);
+        tracing::info!(
+            "texture line under the PC's commit (VICTORY_TEXTURE_COMMIT_FLOOR_MB={}): {} MB down ({} MB at most), the line {} MB; \
+             the PC's commit left {} MB (of a limit of {} MB, without the page file's growth); the card {} MB in use of a budget of \
+             {} MB ({} MB free in texture blocks), {} MB of the process's private bytes write-combined (the card's memory \
+             mapped into it); cut {} s since the start, at most {} MB",
+            floor >> 20,
+            cut >> 20,
+            inputs.most >> 20,
+            line.saturating_sub(cut) >> 20,
+            status.ullAvailPageFile >> 20,
+            status.ullTotalPageFile >> 20,
+            used >> 20,
+            budget >> 20,
+            inputs.holes >> 20,
+            mapped.unwrap_or(0) >> 20,
+            COMMIT_CUT_SEEN[0].load(Relaxed),
+            COMMIT_CUT_SEEN[1].load(Relaxed) >> 20,
+        );
+    }
 }
 
 /// The share of the card's budget, in percent, up to which host copies of
@@ -3838,13 +4022,19 @@ pub(crate) fn room_line(budget: u64) -> u64 {
     room_line_for(budget, percent, framegen_reserve, crate::streamline::framegen_available())
 }
 
+/// [`room_line`] less the face headroom: what [`room`] weighs against.
+#[cfg(windows)]
+fn line_less_headroom(budget: u64) -> u64 {
+    texture_line(budget).saturating_sub(face_headroom_bytes())
+}
+
 /// The line [`room`] weighs against for the benchmark record.
 #[cfg(windows)]
 pub(crate) fn bench_texture_line(budget: u64) -> Option<u64> {
     if texture_budget_limit().is_some() {
         return None;
     }
-    Some(room_line(budget).saturating_sub(face_headroom_bytes()))
+    Some(line_less_headroom(budget))
 }
 
 #[cfg(any(windows, test))]
@@ -4198,6 +4388,199 @@ fn soft_keep(filled: u64, soft: u64, kept: (u64, u64)) -> (u64, u64) {
 /// makes the list or the slot hold it) is protected by that idle time alone.
 /// Every caller uses it at once, within the title's call.
 /// Called before a submission starts, by the thread that submits.
+/// Blocks under this many thousandths full are compacted.
+#[cfg(windows)]
+const COMPACT_SPARSE_PER_MILLE: u64 = 350;
+/// The least idle time of a texture compaction lets go.
+#[cfg(windows)]
+const COMPACT_IDLE_MS: u64 = 3000;
+/// The most compaction lets go at one look, and its time.
+#[cfg(windows)]
+const COMPACT_MOST: u64 = 384 << 20;
+#[cfg(windows)]
+const COMPACT_MOST_US: u128 = 3000;
+/// Free bytes in texture blocks under which there is nothing to compact.
+#[cfg(windows)]
+const COMPACT_HOLES: u64 = 512 << 20;
+
+/// The PC's commit left under which compaction runs
+/// (`VICTORY_COMPACT_COMMIT_FLOOR_MB`, 4096 by default, where the layer's
+/// own pressure starts (`crate::residency`); `0`: only for the card).
+#[cfg(windows)]
+fn compact_commit_floor() -> u64 {
+    static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        std::env::var("VICTORY_COMPACT_COMMIT_FLOOR_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(4096)
+            << 20
+    })
+}
+
+/// Since the start: looks that compacted, textures let go, their bytes.
+#[cfg(windows)]
+static COMPACTED: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// `VICTORY_COMPACT_SPARSE=0` turns compaction off.
+#[cfg(windows)]
+fn compact_on() -> bool {
+    crate::toggled!("VICTORY_COMPACT_SPARSE")
+}
+
+/// The same while the card is over its budget.
+#[cfg(windows)]
+const COMPACT_SPARSE_PER_MILLE_CARD: u64 = 500;
+/// The least time between two compactions.
+#[cfg(windows)]
+const COMPACT_EVERY_MS: u64 = 5000;
+
+/// The sparse blocks to empty now, or `None`: compaction off, too little free
+/// in texture blocks, or neither the PC short of commit nor the card over its
+/// budget.
+///
+/// The card over its budget is the second reason (run of 2026-11-30, RTX 5070,
+/// Series X 1440p, frame generation 2x, 32 minutes): 12.0 GB in use of a
+/// budget of 10.7 from the tenth minute on, 1.8 GB of that free in texture
+/// blocks, 41 "out of VRAM" warnings of frame generation, frames of 900 ms
+/// and then the device removed. The queue's room takes the holes off the use,
+/// so nothing made it let them go; the card pays for them all the same. Over
+/// the budget the blocks under half full are compacted, a look in five
+/// seconds at most.
+#[cfg(windows)]
+fn compact_plan(memory: Option<[u64; 4]>) -> Option<std::collections::HashSet<(usize, usize)>> {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !compact_on() || !crate::pool::on() {
+        return None;
+    }
+    let card_holes = crate::pool::texture_room() >= COMPACT_HOLES;
+    let park_holes = crate::pool::park_on() && crate::pool::parked_room() >= COMPACT_HOLES;
+    if !card_holes && !park_holes {
+        return None;
+    }
+    let floor = compact_commit_floor();
+    let short_of_commit =
+        floor != 0 && crate::residency::memory_status().is_some_and(|status| status.ullAvailPageFile < floor);
+    let card_over = memory.is_some_and(|[budget, used, ..]| used > budget);
+    let park_tight = crate::pool::park_on()
+        && (!crate::pool::park_shared_room() || crate::residency::pressured() || crate::residency::host_room_low());
+    // SKIP: `park_blocks` / `sparse_parked_blocks` — Sandbar pool API differs; card blocks only.
+    let do_card = card_holes && (short_of_commit || card_over);
+    let do_park = false;
+    if !do_card && !do_park {
+        return None;
+    }
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    if now < LAST.load(Relaxed) + COMPACT_EVERY_MS {
+        return None;
+    }
+    LAST.store(now, Relaxed);
+    let mut sparse = std::collections::HashSet::new();
+    if do_card {
+        let per_mille = if card_over { COMPACT_SPARSE_PER_MILLE_CARD } else { COMPACT_SPARSE_PER_MILLE };
+        let (_, blocks) = crate::pool::texture_blocks_sparse(per_mille, usize::MAX);
+        sparse.extend(blocks.into_iter().map(|((at, i), _)| (at, i)));
+    }
+    let _ = (do_park, park_tight, park_holes);
+    (!sparse.is_empty()).then_some(sparse)
+}
+
+/// Parked blocks of `held` bytes with `free` of them free hold more holes than
+/// is worth keeping: [`PARK_WASTE`] or more free, and more free than taken.
+///
+/// #201 (RTX 3090, 64 GB of RAM, 83 minutes on v2026.12.02.01): 137 parked blocks held 8,768 MB
+/// for 1.5 to 2.3 GB of textures, 99 of them under a quarter full; the PC's memory shared with
+/// the card grew from 3.1 to 15.8 GB. With 20 GB of RAM free and the shared memory under its
+/// line, neither the commit nor the park's room made compaction run, and a block with one
+/// texture left in it is never given back.
+#[allow(dead_code)]
+#[cfg(windows)]
+fn park_wasteful(held: u64, free: u64) -> bool {
+    free >= PARK_WASTE && free.saturating_mul(2) > held
+}
+
+/// Free bytes in parked blocks from which they are compacted whatever the PC's room
+/// (`VICTORY_PARK_COMPACT_WASTE=1`, off by default until tested in long runs).
+#[cfg(windows)]
+const PARK_WASTE: u64 = 2 << 30;
+
+/// Lets the idle textures of `sparse` blocks go ([`compact_plan`]), as the
+/// sweep lets an idle texture go: held by its title texture alone, no list
+/// and no slot on it.
+#[cfg(windows)]
+fn compact_sparse(all: &std::collections::BTreeSet<usize>, sparse: &std::collections::HashSet<(usize, usize)>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    const IDLE_FRAMES: u64 = 4;
+    let began = std::time::Instant::now();
+    let (mut went, mut bytes, mut looked) = (0u64, 0u64, 0usize);
+    // Where the last look stopped: a look bounded in time goes on from there,
+    // so the whole table is reached over a few looks (as the sweep's `FROM`).
+    static FROM: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let from = FROM.load(Relaxed);
+    let mut stopped_at = None;
+    for &at in all.range(from..).chain(all.range(..from)) {
+        if bytes >= COMPACT_MOST || (looked & 255) == 255 && began.elapsed().as_micros() >= COMPACT_MOST_US {
+            stopped_at = Some(at);
+            break;
+        }
+        looked += 1;
+        // SAFETY: a texture leaves the table before it is freed, under the
+        // table's lock, which the caller holds (`Drop for Resource`).
+        let r = unsafe { &*(at as *const Resource) };
+        let used = r.host.used.load(Relaxed);
+        if used == 0 || !fills(&r.desc) || !crate::host::long_ago(used, COMPACT_IDLE_MS, IDLE_FRAMES) || crate::texture::host_wrote(at) {
+            continue;
+        }
+        let Ok(mut made) = r.host.made.try_lock() else { continue };
+        let take = made.as_ref().is_some_and(|(host, _)| {
+            crate::host::long_ago(r.host.used.load(Relaxed), COMPACT_IDLE_MS, IDLE_FRAMES)
+                && std::sync::Arc::strong_count(host) == 1
+                && crate::host::references(&host.texture) == 1
+                && crate::pool::block_of(&host.texture).is_some_and(|b| sparse.contains(&b))
+        });
+        if !take {
+            continue;
+        }
+        // As in `let_go_idle`: under the lock, the next use must not find the
+        // staging state of the texture let go, and it stamps `used` anew.
+        crate::texture::unstage(at as This);
+        r.host.wanted.store(u32::MAX, Relaxed);
+        r.host.used.store(0, Relaxed);
+        let gone = made.take();
+        drop(made);
+        if let Some((host, _)) = gone {
+            if crate::pagemap::on() {
+                pagemap_host(r, false);
+            }
+            r.host.gone.store(true, Relaxed);
+            KINDS[2].fetch_add(1, Relaxed);
+            KINDS[3].fetch_add(host.bytes, Relaxed);
+            went += 1;
+            bytes += host.bytes;
+            crate::host::retire(host);
+        }
+    }
+    FROM.store(stopped_at.unwrap_or(0), Relaxed);
+    if went == 0 {
+        return;
+    }
+    let looks = COMPACTED[0].fetch_add(1, Relaxed) + 1;
+    COMPACTED[1].fetch_add(went, Relaxed);
+    COMPACTED[2].fetch_add(bytes, Relaxed);
+    if looks.is_power_of_two() || looks.is_multiple_of(30) {
+        tracing::info!(
+            "texture compaction (VICTORY_COMPACT_SPARSE; the PC short of commit or the card over its budget): {went} idle \
+             textures ({} MB) let go from {} sparse blocks; since the start {} looks, {} textures, {} MB",
+            bytes >> 20,
+            sparse.len(),
+            looks,
+            COMPACTED[1].load(Relaxed),
+            COMPACTED[2].load(Relaxed) >> 20,
+        );
+    }
+}
+
 /// `VICTORY_TEXTURE_SWEEP=0` lets nothing go.
 #[cfg(windows)]
 pub(crate) fn let_go_idle() {
@@ -4242,7 +4625,7 @@ pub(crate) fn let_go_idle() {
             let used = used.saturating_sub(crate::pool::texture_room())
                 + crate::shadow::card_room_kept()
                 + targets_room_kept(memory);
-            let line = room_line(budget).saturating_sub(face_headroom_bytes());
+            let line = texture_line(budget).saturating_sub(face_headroom_bytes());
             crate::host::vram_keep_below(budget, used, line)
         }
         _ => (crate::host::vram_idle_ms(memory), u64::MAX),
@@ -4264,6 +4647,7 @@ pub(crate) fn let_go_idle() {
     // For the trail (`crate::host::trail`): how many went, their bytes,
     // and the first one.
     let (mut went, mut bytes, mut first) = (0u64, 0u64, None);
+    let sparse = if flush == 0 { compact_plan(memory) } else { None };
     let all = textures();
     // First, whatever the card's use: copies of placed textures the title
     // streamed out (their first page unmapped) that nothing holds and nothing
@@ -4471,6 +4855,9 @@ pub(crate) fn let_go_idle() {
             }
             crate::host::retire(host);
         }
+    }
+    if let Some(sparse) = &sparse {
+        compact_sparse(&all, sparse);
     }
     // The table of textures is let go first: `reclaim_dead_render_targets`
     // takes `TARGETS_AT` before `textures()` and queries descriptor heaps
@@ -4807,14 +5194,40 @@ fn reclaim_dead_render_targets() {
     static NEXT_DEAD_RT_SWEEP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now_ms = crate::host::now_ms();
     let next_rt = NEXT_DEAD_RT_SWEEP.load(Relaxed);
+    let (every_ms, unmapped_ms, frames) = dead_rt_timing(dead_rt_fast());
     if now_ms < next_rt
         || NEXT_DEAD_RT_SWEEP
-            .compare_exchange(next_rt, now_ms.saturating_add(5_000), Relaxed, Relaxed)
+            .compare_exchange(next_rt, now_ms.saturating_add(every_ms), Relaxed, Relaxed)
             .is_err()
     {
         return;
     }
-    reclaim_dead_render_targets_with(now_ms, SUPERSEDED_IDLE_MS, UNMAPPED_IDLE_MS, RT_IDLE_FRAMES);
+    reclaim_dead_render_targets_with(now_ms, SUPERSEDED_IDLE_MS, unmapped_ms, frames);
+}
+
+/// `VICTORY_DEAD_RT_FAST=1` (off by default): host copies of targets whose
+/// title memory is wholly unmapped go after 2 s and 60 frames unused, looked
+/// for every second, in place of 30 s and 60 frames every 5 s. The title
+/// cannot read a texture in memory it unmapped (the console's GPU would
+/// fault), and memory it maps there again holds other bytes, not these, so
+/// nothing it can read changes. Superseded targets wait as before.
+#[cfg(windows)]
+fn dead_rt_fast() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_DEAD_RT_FAST").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("targets in unmapped title memory go after 2 s and 60 frames unused (VICTORY_DEAD_RT_FAST=1)");
+        }
+        on
+    })
+}
+
+/// [`reclaim_dead_render_targets`]'s period, and how long a target in
+/// unmapped title memory waits (ms, frames), with [`dead_rt_fast`] or not.
+#[cfg(windows)]
+fn dead_rt_timing(fast: bool) -> (u64, u64, u64) {
+    if fast { (1_000, 2_000, RT_IDLE_FRAMES) } else { (5_000, UNMAPPED_IDLE_MS, RT_IDLE_FRAMES) }
 }
 
 #[cfg(windows)]
@@ -5596,6 +6009,26 @@ pub(crate) fn targets_census(chunk: Option<usize>) -> [u64; 16] {
         }
     });
     c
+}
+
+/// Whether the target `at`, whose title memory is at `address`, is no longer
+/// the newest target there: the title made another at the same memory after
+/// it ([`TARGETS_AT`], `newest`, holds the newest at each address). Its host
+/// copy then holds what the title no longer draws to there.
+#[cfg(windows)]
+#[allow(dead_code)]
+fn union_bytes(mut ranges: Vec<(u64, u64)>) -> u64 {
+    ranges.sort_unstable();
+    let (mut sum, mut end) = (0u64, 0u64);
+    for (start, len) in ranges {
+        let stop = start.saturating_add(len);
+        if stop <= end {
+            continue;
+        }
+        sum += stop - start.max(end);
+        end = stop;
+    }
+    sum
 }
 
 /// Whether the target `at`, whose title memory is at `address`, is no longer
@@ -6735,6 +7168,28 @@ pub(crate) fn texture_bytes(this: This) -> Option<u64> {
     footprint(&r.desc).map(|f| f.size)
 }
 
+/// Whether a texture placed in title memory lies over any of `[from, to)`.
+#[cfg(windows)]
+pub(crate) fn placed_texture_over(from: u64, to: u64) -> bool {
+    const LOOKBACK: u64 = 256 << 20;
+    const MOST: usize = 4096;
+    if from >= to {
+        return false;
+    }
+    let before: Vec<(u64, usize)> = {
+        let map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut before = Vec::new();
+        for (&(at, _), &r) in map.range((from.saturating_sub(LOOKBACK), [0; 14])..(to, [0; 14])) {
+            if at >= from || before.len() >= MOST {
+                return true;
+            }
+            before.push((at, r));
+        }
+        before
+    };
+    before.into_iter().any(|(at, r)| texture_bytes(r as This).is_none_or(|bytes| at.saturating_add(bytes) > from))
+}
+
 /// The resource [`texture_at`] made for a texture placed at `address` with
 /// the description `desc`, if it has made one: never made here (for the
 /// frame listing, which must not count as a use).
@@ -7243,6 +7698,15 @@ pub(crate) fn test_buffer(width: u64) -> This {
 mod tests {
     use super::*;
     use crate::object::slot;
+
+    #[test]
+    fn union_bytes_merges_overlapping_title_ranges() {
+        const MIB: u64 = 1 << 20;
+        assert_eq!(union_bytes(Vec::new()), 0);
+        assert_eq!(union_bytes(vec![(10 * MIB, 8 * MIB)]), 18 * MIB);
+        assert_eq!(union_bytes(vec![(10 * MIB, 10 * MIB), (0, 15 * MIB)]), 20 * MIB);
+        assert_eq!(union_bytes(vec![(0, MIB), (MIB, MIB)]), 2 * MIB);
+    }
 
     #[test]
     fn unregistering_page_pools_reclaims_their_records() {

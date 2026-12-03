@@ -794,7 +794,8 @@ impl Buffers {
 /// Where a box in a corner lies: its margin from the picture's edges, as far as it fits.
 fn corner(pct: u32, (w, h): (u32, u32), (width, height): (u32, u32)) -> (u32, u32) {
     let margin = s(10, layout_scale(pct));
-    (margin.min(width.saturating_sub(w)), margin.min(height.saturating_sub(h)))
+    let right = super::menu::hud_right().load(Ordering::Relaxed);
+    (super::menu::hud_x(right, w, width, margin), margin.min(height.saturating_sub(h)))
 }
 
 /// The panel of a presenter.

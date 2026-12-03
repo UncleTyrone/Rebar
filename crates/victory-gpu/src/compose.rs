@@ -56,69 +56,7 @@ impl Placement {
 /// is a second plane, then the shadow lift.
 const CONSTANTS: u32 = 18;
 
-const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=18, b0, visibility=SHADER_VISIBILITY_PIXEL), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
-Texture2D<float4> scene : register(t0);
-Texture2D<float4> over : register(t1);
-SamplerState smooth_ : register(s0);
-cbuffer Planes : register(b0) {
-    float4 scene_source; float4 scene_place;
-    float4 over_source; float4 over_place;
-    uint has_over; float shadow_lift;
-};
-struct V { float4 at : SV_Position; float2 uv : TEXCOORD0; };
-[RootSignature(RS)]
-V vs(uint id : SV_VertexID) {
-    V v;
-    v.uv = float2((id << 1) & 2, id & 2);
-    v.at = float4(v.uv * float2(2, -2) + float2(-1, 1), 0, 1);
-    return v;
-}
-// A plane at screen position `uv`: its source rectangle stretched over its
-// place, nothing (zero) outside that place.
-float4 plane(Texture2D<float4> t, float4 source, float4 place, float2 uv) {
-    float2 f = (uv - place.xy) / (place.zw - place.xy);
-    if (any(f < 0) || any(f > 1)) return 0;
-    float2 sample_uv = lerp(source.xy, source.zw, f);
-    if (any(source.xy != 0) || any(source.zw != 1)) {
-        // The sampler clamps at the texture edge. When a crop is enlarged,
-        // clamp at its outer texel centres so the filter stays inside it.
-        uint width, height;
-        t.GetDimensions(width, height);
-        float2 half_texel = 0.5 / float2(width, height);
-        sample_uv = clamp(sample_uv, source.xy + half_texel, source.zw - half_texel);
-    }
-    return t.SampleLevel(smooth_, sample_uv, 0);
-}
-[RootSignature(RS)]
-// Bit-level NaN/Inf-safe saturate (from aki-runtime 33c21b9 via ProjectLeonida/mandy a8d2f48):
-// plain saturate(NaN) evaluates to 0.0 (black specks / black sun).
-float clean1(float x) {
-#if CLEAN
-    return (asuint(x) & 0x7FFFFFFFu) > 0x7F800000u ? 1.0 : saturate(x);
-#else
-    return saturate(x);
-#endif
-}
-float3 clean(float3 x) {
-    return float3(clean1(x.r), clean1(x.g), clean1(x.b));
-}
-float4 ps(V v) : SV_Target {
-    float4 s = plane(scene, scene_source, scene_place, v.uv);
-    // Preserve bright and saturated highlights. The overlay is blended only
-    // afterwards, so opaque phone/interface pixels retain their own colour.
-    float dark = saturate(1.0 - 2.0 * max(s.r, max(s.g, s.b)));
-    s.rgb += shadow_lift * dark * dark;
-    float4 o = has_over != 0 ? plane(over, over_source, over_place, v.uv) : 0;
-    return float4(clean(o.rgb + s.rgb * (1 - clean1(o.a))), 1);
-}
-// One plane alone, unclamped: what a copy into a swap chain of its family
-// would show (a float swap chain keeps values above one).
-[RootSignature(RS)]
-float4 ps_single(V v) : SV_Target {
-    return float4(scene.SampleLevel(smooth_, v.uv, 0).rgb, 1);
-}
-"#;
+const SOURCE: &str = crate::shader_sources::COMPOSE;
 
 /// Whether the composer's clamp keeps a NaN from coming out black
 /// (`VICTORY_COMPOSE_NAN=0`: plain `saturate`, as before).

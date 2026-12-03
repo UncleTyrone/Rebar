@@ -847,6 +847,29 @@ fn views() -> std::sync::RwLockReadGuard<'static, Views> {
     VIEWS.read().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The base and byte length of the view that contains `at` ([`title_memory_view`]).
+/// `None`: no view, or (`wait` false) `VIEWS` is busy (fault-handler path).
+pub(crate) fn view_span(at: usize, wait: bool) -> Option<(usize, usize)> {
+    use std::sync::atomic::Ordering;
+    if at < VIEWS_MIN.load(Ordering::Acquire) || at >= VIEWS_MAX.load(Ordering::Acquire) {
+        return None;
+    }
+    let v = if wait {
+        views()
+    } else {
+        match VIEWS.try_read() {
+            Ok(v) => v,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        }
+    };
+    v.views
+        .range(..=at)
+        .next_back()
+        .filter(|(base, (bytes, ..))| at < **base + bytes)
+        .map(|(&base, (bytes, ..))| (base, *bytes))
+}
+
 fn views_mut() -> std::sync::RwLockWriteGuard<'static, Views> {
     VIEWS.write().unwrap_or_else(|e| e.into_inner())
 }

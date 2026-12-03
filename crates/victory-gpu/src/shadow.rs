@@ -5064,6 +5064,10 @@ fn wc_bar_allowed(mode: Option<&str>, cutoff: Option<u64>, len: u64) -> bool {
     }
 }
 
+fn wc_bar_is_smart() -> bool {
+    std::env::var("VICTORY_WC_BAR").is_ok_and(|v| matches!(v.trim(), "3" | "smart"))
+}
+
 /// A buffer of `size` bytes in card memory the CPU maps, for [`wc_bar`],
 /// counted with the card sides of copies ([`card_limits`]).
 fn wc_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
@@ -8598,6 +8602,25 @@ impl Shadow {
     /// ([`cards`]).
     pub(crate) fn carded(&self) -> bool {
         self.card.is_some()
+    }
+
+    /// Whether the side shaders see is in the card's own memory (not a spilled arena's).
+    pub(crate) fn card_in_vram(&self) -> bool {
+        self.card.as_ref().is_some_and(|c| c.arena != Arena::Spilled)
+    }
+
+    /// Whether a write declared by [`Shadow::gpu_writes`] comes back to title memory at its
+    /// flight's landing (`crate::host::card_steps`, stage 3).
+    pub(crate) fn declared_writes_land(&self) -> bool {
+        if self.place.is_some() || unified_back().is_some() {
+            return false;
+        }
+        let left = (self.card.is_some() && wc_no_back_cutoff().is_some_and(|min| self.len >= min)
+            || wc_no_back_pc() && self.card.is_none() && !self.mapped && wc_no_back_cutoff().is_some_and(|min| self.len >= min)
+            || self.mapped && !self.window
+                && (!wc_bar_is_smart() || wc_no_back_cutoff().is_some_and(|min| self.len >= min)))
+            && self.write_combined();
+        !left
     }
 
     /// What kind of copy this is, for the copy counter's landing split

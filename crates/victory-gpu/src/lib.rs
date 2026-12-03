@@ -127,6 +127,35 @@ pub static SETTINGS_MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic
 /// Counts the times F1's KEY BINDINGS wrote the mouse and keyboard bindings file: the input
 /// module reads the file again when it changes.
 pub static MNK_BINDINGS_CHANGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// `VICTORY_KEY_STICK_MENU` (0.1..1.0, default 0.5): stick factor for keys in menus and map.
+static KEY_STICK_MENU_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+const KEY_STICK_MENU_DEFAULT: f32 = 0.5;
+
+fn parse_key_stick_menu(v: Option<&str>) -> f32 {
+    v.and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|f| f.is_finite())
+        .map_or(KEY_STICK_MENU_DEFAULT, |f| f.clamp(0.1, 1.0))
+}
+
+/// Live factor for key-driven sticks in menus (0.5 when unset).
+pub fn key_stick_menu() -> f32 {
+    use std::sync::atomic::Ordering::Relaxed;
+    let bits = KEY_STICK_MENU_BITS.load(Relaxed);
+    if bits != 0 {
+        return f32::from_bits(bits);
+    }
+    let f = parse_key_stick_menu(std::env::var("VICTORY_KEY_STICK_MENU").ok().as_deref());
+    KEY_STICK_MENU_BITS.store(f.to_bits(), Relaxed);
+    f
+}
+
+/// Sets the factor from a settings value (empty or invalid = 0.5).
+pub fn set_key_stick_menu(value: &str) {
+    let f = parse_key_stick_menu(Some(value));
+    KEY_STICK_MENU_BITS.store(f.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Accumulated `WM_MOUSEWHEEL` delta (`WHEEL_DELTA = 120` per notch) while [`SETTINGS_MENU_OPEN`]
 /// is true (pushed by the window procedure, drained by `host/menu.rs`).
 pub static SETTINGS_MENU_WHEEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);

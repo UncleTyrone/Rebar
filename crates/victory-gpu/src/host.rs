@@ -1025,6 +1025,7 @@ fn sweep_pass(reclaimed_request: bool, now: u64) {
     {
         let _s = crate::timeline::span("sweep: video memory, pool room, memory line");
         let video = host().and_then(|h| h.video_memory());
+        crate::resource::commit_cut_tick(video);
         crate::pool::room(video);
         memory_now(video);
     }
@@ -2939,27 +2940,9 @@ mod prelude_tests {
 /// the host turns the same float into the same 24 bits. The step divided
 /// by 65535 is another float for 512 of the 65,536 steps (none under 257),
 /// and lands in another 24-bit step for 127 of them (none under 385).
-const PLANE_CORNERS: &str = r#"
-float4 corner(uint i : SV_VertexID) : SV_Position {
-    return float4(float(i & 1) * 4.0 - 1.0, float(i >> 1) * 4.0 - 1.0, 0.0, 1.0);
-}
-"#;
-const PLANE_STEPS: &str = r#"
-#define RS "DescriptorTable(SRV(t0), visibility = SHADER_VISIBILITY_PIXEL)"
-Texture2DArray<uint> twin : register(t0);
-[RootSignature(RS)]
-float plane(float4 p : SV_Position) : SV_Depth {
-    return float(twin.Load(int4(int2(p.xy), 0, 0))) * asfloat(0x37800080);
-}
-"#;
-const PLANE_FLOATS: &str = r#"
-#define RS "DescriptorTable(SRV(t0), visibility = SHADER_VISIBILITY_PIXEL)"
-Texture2DArray<float> twin : register(t0);
-[RootSignature(RS)]
-float plane(float4 p : SV_Position) : SV_Depth {
-    return twin.Load(int4(int2(p.xy), 0, 0));
-}
-"#;
+const PLANE_CORNERS: &str = crate::shader_sources::PLANE_CORNERS;
+const PLANE_STEPS: &str = crate::shader_sources::PLANE_STEPS;
+const PLANE_FLOATS: &str = crate::shader_sources::PLANE_FLOATS;
 
 /// Per kind of twin and depth format, the root signature and pipeline
 /// made when first needed (`None` if the host refused).
@@ -4458,124 +4441,7 @@ fn take_card_jobs(n: u32, cap: u32, counted: &mut bool) -> Option<u32> {
 /// walked the piece before, 4,096 steps; the passes took 24.8 ms of a frame's
 /// 82 on the card (capture replay1, 405 of them), most of it waiting for
 /// those steps.
-pub(crate) const CARD_COMPARE: &str = r#"
-#define RS "RootConstants(num32BitConstants=9, b0), SRV(t0), UAV(u0), UAV(u1), UAV(u2), UAV(u3)"
-// The bytes of a slot of `capture`: a piece as hashed, 64 KiB widened to 16 bytes at both ends.
-#define SLOT 65600u
-cbuffer Span : register(b0) {
-    uint first;    // the first piece
-    uint skew;     // where the copy starts in its piece 0
-    uint size;     // the copy's buffer, in bytes (a multiple of 64 KiB)
-    uint pieces;
-    uint out_at;   // the first piece's dword in `differs`, in bytes
-    uint compare;  // 0: the hashes are stored; else compared with those stored (2: and then stored;
-                   // 4: and a piece found differing is captured)
-    // With 4: the plan's counter in `slots` (bytes), its first slot of `capture`, and how many it has.
-    uint cap_counter;
-    uint cap_base;
-    uint cap_limit;
-};
-ByteAddressBuffer now : register(t0);
-// 16 bytes per piece of the copy: the hash of its bytes when they were
-// last sent up (or hashed whole, the first time).
-RWByteAddressBuffer hashes : register(u0);
-RWByteAddressBuffer differs : register(u1);
-// With 4: beside each piece's dword of `differs`, the slot of `capture` it went to, plus one (0: none);
-// past the results, the plans' counters.
-RWByteAddressBuffer slots : register(u2);
-// With 4: the pieces found differing, a slot each, from where the compare hashes them.
-RWByteAddressBuffer capture : register(u3);
-groupshared uint4 parts[64];
-groupshared uint taken;
-[RootSignature(RS)]
-[numthreads(64, 1, 1)]
-void main(uint3 id : SV_GroupID, uint thread : SV_GroupIndex) {
-    uint piece = first + id.x;
-    uint lo = piece * 65536u;
-    lo = lo > skew ? lo - skew : 0u;
-    uint hi = min((piece + 1u) * 65536u - skew, size);
-    lo = lo & ~15u;
-    hi = (hi + 15u) & ~15u;
-    uint4 h = uint4(0x9E3779B9u, 0x85EBCA6Bu, 0xC2B2AE35u, 0x27D4EB2Fu) + thread;
-    uint at = lo + thread * 16u;
-    // Eight loads at once: one after the other, each waits for memory.
-    [loop]
-    for (; at + 7168u < hi; at += 8192u) {
-        uint4 v0 = now.Load4(at + 0u);
-        uint4 v1 = now.Load4(at + 1024u);
-        uint4 v2 = now.Load4(at + 2048u);
-        uint4 v3 = now.Load4(at + 3072u);
-        uint4 v4 = now.Load4(at + 4096u);
-        uint4 v5 = now.Load4(at + 5120u);
-        uint4 v6 = now.Load4(at + 6144u);
-        uint4 v7 = now.Load4(at + 7168u);
-        h = (h ^ v0) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-        h = (h ^ v1) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-        h = (h ^ v2) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-        h = (h ^ v3) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-        h = (h ^ v4) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-        h = (h ^ v5) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-        h = (h ^ v6) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-        h = (h ^ v7) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-    }
-    [loop]
-    for (; at < hi; at += 1024u) {
-        h = (h ^ now.Load4(at)) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-    }
-    parts[thread] = h;
-    GroupMemoryBarrierWithGroupSync();
-    if (thread == 0u) {
-        h = parts[0];
-        [loop]
-        for (uint i = 1u; i < 64u; ++i) {
-            h = (h ^ parts[i]) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-            h = h.yzwx ^ (h >> 15);
-        }
-        uint slot = 0u;
-        if (compare != 0u) {
-            // The flag, and above it 31 bits of the hash (`torn`).
-            uint folded = h.x ^ (h.y * 3u) ^ (h.z * 5u) ^ (h.w * 7u);
-            bool differ = any(h != hashes.Load4(piece * 16u));
-            differs.Store(out_at + id.x * 4u, (folded << 1u) | (differ ? 1u : 0u));
-            // With the copy-back on its own thread: the next compare of the
-            // piece finds what is written from here on.
-            if ((compare & 2u) != 0u) hashes.Store4(piece * 16u, h);
-            // Captured: a slot of the plan's, while it has one.
-            if ((compare & 4u) != 0u) {
-                if (differ) {
-                    uint n;
-                    slots.InterlockedAdd(cap_counter, 1u, n);
-                    if (n < cap_limit) slot = cap_base + n + 1u;
-                }
-                slots.Store(out_at + id.x * 4u, slot);
-            }
-        } else {
-            hashes.Store4(piece * 16u, h);
-        }
-        taken = slot;
-    }
-    // (The same for the whole group: a constant.)
-    if ((compare & 4u) == 0u) return;
-    GroupMemoryBarrierWithGroupSync();
-    uint slot = taken;
-    if (slot == 0u) return;
-    // The piece's bytes as hashed, each thread every 64th 16 bytes.
-    uint to = (slot - 1u) * SLOT;
-    [loop]
-    for (uint a = lo + thread * 16u; a < hi; a += 1024u) {
-        capture.Store4(to + (a - lo), now.Load4(a));
-    }
-}
-"#;
+pub(crate) const CARD_COMPARE: &str = crate::shader_sources::CARD_COMPARE;
 
 /// The hash [`CARD_COMPARE`] gives of a piece with its flag.
 #[cfg(test)]
@@ -4612,82 +4478,7 @@ unsafe fn card_pass(list: &ID3D12GraphicsCommandList, span: &crate::shadow::Card
 /// per contiguous piece span, one dispatch processes an arbitrary list of
 /// `(piece, out_at_bytes)` jobs for a `(copy, hashes, mode)` group. Produces
 /// bit-identical hashes and `differs` dwords to [`CARD_COMPARE`].
-pub(crate) const CARD_COMPARE_BATCH: &str = r#"
-#define RS "RootConstants(num32BitConstants=4, b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1)"
-cbuffer Batch : register(b0) {
-    uint skew;     // where the copy starts in its piece 0
-    uint size;     // the copy's buffer, in bytes (a multiple of 64 KiB)
-    uint job_base; // byte offset of the first uint2(piece, out_at_bytes) job in `jobs`
-    uint compare;  // 0: store hashes; 1: compare; 2: compare and store
-};
-ByteAddressBuffer now : register(t0);
-ByteAddressBuffer jobs : register(t1);
-RWByteAddressBuffer hashes : register(u0);
-RWByteAddressBuffer differs : register(u1);
-groupshared uint4 parts[64];
-[RootSignature(RS)]
-[numthreads(64, 1, 1)]
-void main(uint3 id : SV_GroupID, uint thread : SV_GroupIndex) {
-    uint2 job = jobs.Load2(job_base + id.x * 8u);
-    uint piece = job.x;
-    uint out_at = job.y;
-    uint lo = piece * 65536u;
-    lo = lo > skew ? lo - skew : 0u;
-    uint hi = min((piece + 1u) * 65536u - skew, size);
-    lo = lo & ~15u;
-    hi = (hi + 15u) & ~15u;
-    uint4 h = uint4(0x9E3779B9u, 0x85EBCA6Bu, 0xC2B2AE35u, 0x27D4EB2Fu) + thread;
-    uint at = lo + thread * 16u;
-    [loop]
-    for (; at + 7168u < hi; at += 8192u) {
-        uint4 v0 = now.Load4(at + 0u);
-        uint4 v1 = now.Load4(at + 1024u);
-        uint4 v2 = now.Load4(at + 2048u);
-        uint4 v3 = now.Load4(at + 3072u);
-        uint4 v4 = now.Load4(at + 4096u);
-        uint4 v5 = now.Load4(at + 5120u);
-        uint4 v6 = now.Load4(at + 6144u);
-        uint4 v7 = now.Load4(at + 7168u);
-        h = (h ^ v0) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-        h = (h ^ v1) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-        h = (h ^ v2) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-        h = (h ^ v3) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-        h = (h ^ v4) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-        h = (h ^ v5) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-        h = (h ^ v6) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-        h = (h ^ v7) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-    }
-    [loop]
-    for (; at < hi; at += 1024u) {
-        h = (h ^ now.Load4(at)) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-    }
-    parts[thread] = h;
-    GroupMemoryBarrierWithGroupSync();
-    if (thread != 0u) return;
-    h = parts[0];
-    [loop]
-    for (uint i = 1u; i < 64u; ++i) {
-        h = (h ^ parts[i]) * uint4(0x01000193u, 0x9E3779B1u, 0x85EBCA77u, 0xC2B2AE3Du);
-        h = h.yzwx ^ (h >> 15);
-    }
-    if (compare != 0u) {
-        uint folded = h.x ^ (h.y * 3u) ^ (h.z * 5u) ^ (h.w * 7u);
-        differs.Store(out_at, (folded << 1u) | (any(h != hashes.Load4(piece * 16u)) ? 1u : 0u));
-        if (compare == 2u) hashes.Store4(piece * 16u, h);
-    } else {
-        hashes.Store4(piece * 16u, h);
-    }
-}
-"#;
+pub(crate) const CARD_COMPARE_BATCH: &str = crate::shader_sources::CARD_COMPARE_BATCH;
 
 /// Whether multi-span rehash and compare passes on a carded copy are batched
 /// through [`CARD_COMPARE_BATCH`] (`VICTORY_CARD_BATCH=0`: off, per-span
@@ -14774,6 +14565,8 @@ struct Batch {
     ahead: ByCopy<(usize, usize)>,
     /// Reusable snapshot of `watch`'s `ahead` ranges across flushes (zero alloc).
     ahead_snap: Vec<(usize, usize)>,
+    /// Generation of the last [`ahead_snap`] fill ([`crate::watch::ahead_snapshot_cached`]).
+    ahead_gen: u64,
     /// `ahead` holds everything the submission refreshes
     /// ([`Batch::refresh_front`]).
     front: bool,
@@ -15162,6 +14955,11 @@ fn wide_textures() -> bool {
 }
 
 impl Batch {
+    #[inline]
+    fn ensure_ahead_snap(&mut self) {
+        crate::watch::ahead_snapshot_cached(&mut self.ahead_snap, &mut self.ahead_gen);
+    }
+
     /// This thread's last one, emptied ([`SPARE_BATCH`]), or a new one.
     fn reused() -> Batch {
         SPARE_BATCH.take().unwrap_or_default()
@@ -15404,7 +15202,7 @@ impl Batch {
         const FEW: usize = 256;
         let parallel_sift = front_sift() && !batch && self.front_spans.len() > FEW;
         if !batch && !self.front_spans.is_empty() {
-            crate::watch::ahead_snapshot_into(&mut self.ahead_snap);
+            self.ensure_ahead_snap();
         }
         let mut all = 0usize;
         if !batch && !parallel_sift {
@@ -15543,7 +15341,7 @@ impl Batch {
         }
         let started = std::time::Instant::now();
         if !due.is_empty() {
-            crate::watch::ahead_snapshot_into(&mut self.ahead_snap);
+            self.ensure_ahead_snap();
             let ahead_snap = &self.ahead_snap;
             due.retain(|(shadow, from, to)| !shadow.nothing_new_with(ahead_snap, *from, *to - *from));
         }
@@ -15682,7 +15480,7 @@ impl Batch {
                 let mut same = crate::shadow::nothing_new_all(self.refreshes.iter().map(|(shadow, from, to)| (&**shadow, *from, *to))).into_iter();
                 self.refreshes.retain(|_| !same.next().unwrap_or(false));
             } else {
-                crate::watch::ahead_snapshot_into(&mut self.ahead_snap);
+                self.ensure_ahead_snap();
                 snapped = true;
                 let ahead_snap = &self.ahead_snap;
                 self.refreshes.retain(|(shadow, from, to)| !shadow.nothing_new_with(ahead_snap, *from, *to - *from));
@@ -15702,7 +15500,7 @@ impl Batch {
         if sifted {
             let started = std::time::Instant::now();
             if !snapped {
-                crate::watch::ahead_snapshot_into(&mut self.ahead_snap);
+                self.ensure_ahead_snap();
                 snapped = true;
             }
             self.refreshes = sift_spans(std::mem::take(&mut self.refreshes), &self.ahead_snap);
@@ -15752,7 +15550,7 @@ impl Batch {
                 // filtered out, grain 64 when checking thousands of no-ops in
                 // parallel using the lock-free `ahead` snapshot.
                 if check_noop && !snapped {
-                    crate::watch::ahead_snapshot_into(&mut self.ahead_snap);
+                    self.ensure_ahead_snap();
                 }
                 let ahead_snap = &self.ahead_snap;
                 let grain = if check_noop { MANY_CHUNK } else { crate::shadow::wide_chunk() };
@@ -15782,7 +15580,7 @@ impl Batch {
             PREPARING[0].fetch_sub(summed.saturating_sub(started.elapsed().as_micros() as u64), Ordering::Relaxed);
         } else if check_noop {
             if !snapped {
-                crate::watch::ahead_snapshot_into(&mut self.ahead_snap);
+                self.ensure_ahead_snap();
             }
             let ahead_snap = &self.ahead_snap;
             let mut noops = 0u64;

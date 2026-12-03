@@ -157,6 +157,8 @@ const X_RES: &str = "VICTORY_MENU_RES";
 const S_RES: &str = "VICTORY_MENU_S_RES";
 /// The top row: a whole set of the rows below it at once (`PRESETS`).
 const PRESET: &str = "VICTORY_MENU_PRESET";
+/// Which top corner the frame-rate line and the stats panel are in ([`hud_right`]).
+const HUD_SIDE: &str = "VICTORY_HUD_SIDE";
 /// Ray tracing in one row: off, the game's own in shaders (`VICTORY_BVH_BUILDER`), or the
 /// card's ray tracing cores (`VICTORY_HW_RT`); apps\victory\src\play.rs sets the two.
 const RT: &str = "VICTORY_MENU_RT";
@@ -173,10 +175,10 @@ fn page_of(var: &str) -> &'static str {
         "VICTORY_INPLACE_VIEW" | "VICTORY_VRAM_BUDGET_MB" | "VICTORY_SOFT_VIEWS" | "VICTORY_TEXTURE_NO_WAIT"
         | "VICTORY_TEXTURE_QUALITY" | "VICTORY_WC_NO_BACK" => "memory",
         FRAMEGEN | "VICTORY_MENU_FG_TYPE" | "VICTORY_MOVIE_GATE" | MFG | FORCE_MFG => "framegen",
-        "VICTORY_ADVISOR" | "VICTORY_FPS_LINE" | "VICTORY_FULLSCREEN" => "display",
+        "VICTORY_ADVISOR" | "VICTORY_FPS_LINE" | HUD_SIDE | "VICTORY_FULLSCREEN" => "display",
         v if v == "VICTORY_PANEL" || v.starts_with("VICTORY_PANEL_") => "stats",
         "VICTORY_CONTROLS" | "VICTORY_MOUSE_CAPTURE" | "VICTORY_MNK" | BINDS | "VICTORY_VEHICLE_AUTO_CENTER"
-        | "VICTORY_IME_ENGLISH" => "controls",
+        | "VICTORY_IME_ENGLISH" | "VICTORY_KEY_STICK_MENU" => "controls",
         _ => "advanced",
     }
 }
@@ -322,6 +324,7 @@ const ITEMS: &[Item] = &[
     Item { var: FORCE_MFG, label: "FORCE 3X ON RTX 40 (MOD)", values: UNSET_ON, live: false },
     Item { var: "VICTORY_MENU_FPS", label: "FRAME RATE CAP", values: &[("1000", "NONE"), ("120", "120"), ("60", "60"), ("30", "30 (THE GAME)")], live: false },
     Item { var: "VICTORY_FPS_LINE", label: "FPS AT THE TOP", values: &[("1", "ON"), ("0", "OFF")], live: true },
+    Item { var: HUD_SIDE, label: "FPS AND STATS POSITION", values: &[("left", "TOP LEFT"), ("right", "TOP RIGHT")], live: true },
     Item { var: "VICTORY_PANEL", label: "STATS PANEL (F3)", values: &[("0", "OFF"), ("1", "ON")], live: true },
     // What the stats panel shows, and how much of the game shows through it (panel.rs).
     Item { var: "VICTORY_PANEL_SEE", label: "SEE-THROUGH", values: &[("", "OFF (SOLID)"), ("25", "25%"), ("50", "50%"), ("75", "75%")], live: true },
@@ -341,6 +344,7 @@ const ITEMS: &[Item] = &[
     Item { var: "VICTORY_MNK", label: "MOUSE AND KEYBOARD", values: UNSET_ON, live: false },
     Item { var: BINDS, label: "KEY BINDINGS", values: &[("", "ENTER OPENS")], live: false },
     Item { var: "VICTORY_VEHICLE_AUTO_CENTER", label: "VEHICLE AUTO-CENTER", values: UNSET_ON, live: true },
+    Item { var: "VICTORY_KEY_STICK_MENU", label: "MAP KEY SPEED", values: &[("0.25", "0.25"), ("0.4", "0.4"), ("", "0.5 (DEFAULT)"), ("0.75", "0.75"), ("1", "1 (FULL)")], live: true },
     Item { var: "VICTORY_IME_ENGLISH", label: "ENGLISH KEYBOARD", values: UNSET_ON, live: false },
     // The PC's cards (`adapters`): the list here is only a stand-in.
     Item { var: ADAPTER, label: "GPU", values: &[("", "AUTO")], live: false },
@@ -874,6 +878,16 @@ fn live(item: &Item) -> bool {
 fn fps_line_on() -> &'static AtomicBool {
     static ON: OnceLock<AtomicBool> = OnceLock::new();
     ON.get_or_init(|| AtomicBool::new(std::env::var_os("VICTORY_FPS_LINE").is_none_or(|v| v != "0")))
+}
+
+pub(super) fn hud_right() -> &'static AtomicBool {
+    static ON: OnceLock<AtomicBool> = OnceLock::new();
+    ON.get_or_init(|| AtomicBool::new(std::env::var_os(HUD_SIDE).is_some_and(|v| v == "right")))
+}
+
+pub(super) fn hud_x(right: bool, w: u32, width: u32, margin: u32) -> u32 {
+    let room = width.saturating_sub(w);
+    if right { room.saturating_sub(margin) } else { margin.min(room) }
 }
 
 /// That line: the frames rendered a second and, while frame generation shows more, those shown.
@@ -1878,6 +1892,8 @@ impl Menu {
             // Off (0) or the frames shown for each one rendered, from the next present on.
             "VICTORY_MENU_FRAMEGEN" => crate::streamline::set_framegen(value.parse().unwrap_or(0)),
             "VICTORY_FPS_LINE" => fps_line_on().store(value != "0", Ordering::Relaxed),
+            HUD_SIDE => hud_right().store(value == "right", Ordering::Relaxed),
+            "VICTORY_KEY_STICK_MENU" => crate::set_key_stick_menu(value),
             "VICTORY_PANEL" => super::panel::shown().store(value == "1", Ordering::Relaxed),
             "VICTORY_ADVISOR" => super::panel::advisor_shown().store(value == "1", Ordering::Relaxed),
             SHARPEN => crate::sharpen::set(value),
@@ -2591,7 +2607,7 @@ impl Menu {
         let (x, y, w, h) = if line.is_some() {
             let (w, h) = (drawn.0.min(width), drawn.1.min(height));
             let margin = layout.pill().2;
-            (margin.min(width - w), margin.min(height - h), w, h)
+            (hud_x(hud_right().load(Ordering::Relaxed), w, width, margin), margin.min(height - h), w, h)
         } else {
             layout.placed((width, height))
         };
