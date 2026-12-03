@@ -581,6 +581,9 @@ function Get-GameEnvironment($Settings, $Folders) {
     $envs["REBAR_CACHE_DIR"] = [string]$Folders.CacheDir
     $envs["REBAR_DATA_DIR"] = [string]$Folders.DataDir
     if ([string]$Folders.FidelityFxDir -ne "") { $envs["REBAR_FIDELITYFX_DIR"] = [string]$Folders.FidelityFxDir }
+    # Profile search root: this launcher's folder (rebar.exe's folder is searched too).
+    $launcherDir = Split-Path -Parent $PSScriptRoot
+    if ($launcherDir) { $envs["REBAR_LAUNCHER_DIR"] = [string]$launcherDir }
     $envs
 }
 

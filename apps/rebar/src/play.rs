@@ -357,6 +357,13 @@ const KEPT: &[&str] = &[
     "REBAR_MENU_MOUSE",
     "REBAR_VEHICLE_AUTO_CENTER",
     "REBAR_PROMPTS",
+    // Title profile and the sim step are read at run, not play settings.
+    // Cleared, a profile beside the launcher and `REBAR_MAX_STEP_MS` would not apply.
+    "REBAR_TITLE_PROFILE",
+    "REBAR_TITLE_PROFILE_DIR",
+    "REBAR_PROFILE_ANY_EXE",
+    "REBAR_LAUNCHER_DIR",
+    "REBAR_MAX_STEP_MS",
 ];
 
 /// The switch that turns [`auto_switches`] on (`REBAR_AUTO_SWITCHES=1`, in the settings file or

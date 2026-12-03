@@ -267,8 +267,9 @@ $plainEnv = Get-GameEnvironment $playSet $folders
 Assert-equal $folders.GameDir $plainEnv["REBAR_GAME_DIR"] "REBAR_GAME_DIR is set"
 Assert-equal $folders.CacheDir $plainEnv["REBAR_CACHE_DIR"] "REBAR_CACHE_DIR is set"
 Assert-equal $folders.DataDir $plainEnv["REBAR_DATA_DIR"] "REBAR_DATA_DIR is set"
-$keptOnly = @("REBAR_LOG", "REBAR_GAME_DIR", "REBAR_CACHE_DIR", "REBAR_DATA_DIR", "REBAR_FIDELITYFX_DIR")
+$keptOnly = @("REBAR_LOG", "REBAR_GAME_DIR", "REBAR_CACHE_DIR", "REBAR_DATA_DIR", "REBAR_FIDELITYFX_DIR", "REBAR_LAUNCHER_DIR")
 Assert-equal 0 @($plainEnv.Keys | Where-Object { $_ -clike "REBAR_*" -and $_ -notin $keptOnly }).Count "Get-GameEnvironment emits only KEPT path/log keys"
+Assert-True ($plainEnv.Contains("REBAR_LAUNCHER_DIR") -and (Test-Path -LiteralPath (Join-Path $plainEnv["REBAR_LAUNCHER_DIR"] "Rebar.ps1"))) "REBAR_LAUNCHER_DIR is the launcher folder"
 Assert-False ($plainEnv.Contains("REBAR_BVH_BUILDER")) "BVH is not in env (passed via --set)"
 Assert-False ($plainEnv.Contains("REBAR_THIN")) "play SETTINGS are not in env (passed via play/--set)"
 

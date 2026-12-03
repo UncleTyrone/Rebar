@@ -124,6 +124,27 @@ pub fn title_interval_us(rate: u32, display_120: bool) -> u32 {
     TABLE[usize::from(display_120)][index as usize]
 }
 
+/// The longest step the program's timers take, in seconds, for a profile's
+/// `max_step` group: `REBAR_MAX_STEP_MS` (from 1/15 s to 1 s), 250 ms
+/// without it. A program that takes each step as at most 1/15 s runs slower
+/// than real time below 15 frames a second (at 12, at 80% of its speed);
+/// with 250 ms it keeps its speed down to 4. `None` for `off` (the program's
+/// own limit) or a malformed value (said why).
+pub fn asked_max_step() -> Option<f32> {
+    let spec = std::env::var("REBAR_MAX_STEP_MS").unwrap_or_else(|_| "250".into());
+    let step = parse_max_step(&spec);
+    if step.is_none() && spec.trim() != "off" {
+        eprintln!("Rebar: REBAR_MAX_STEP_MS={spec}: expected milliseconds from 67 to 1000, or off");
+    }
+    step
+}
+
+/// `250` → 0.25 s; `off`, less than 1/15 s or more than a second → `None`.
+pub fn parse_max_step(spec: &str) -> Option<f32> {
+    let ms = spec.trim().parse::<f32>().ok()?;
+    (ms.is_finite() && (1000.0 / 15.0..=1000.0).contains(&ms)).then_some(ms / 1000.0)
+}
+
 /// A read of the setting to change: its offset in the image, what it is,
 /// and the length and BLAKE3 hash (hex) of the bytes there, compared first;
 /// the replacement goes at the start.
@@ -320,6 +341,17 @@ pub unsafe fn apply(base: usize, size: usize, rate: u32, sites: &[Site]) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_longest_step() {
+        assert_eq!(parse_max_step("250"), Some(0.25));
+        assert_eq!(parse_max_step(" 1000 "), Some(1.0));
+        assert_eq!(parse_max_step("67"), Some(0.067));
+        assert_eq!(parse_max_step("66"), None, "below 1/15 s");
+        assert_eq!(parse_max_step("1001"), None);
+        assert_eq!(parse_max_step("off"), None);
+        assert_eq!(parse_max_step("NaN"), None);
+    }
 
     #[test]
     fn intervals_and_rates() {

@@ -1,5 +1,6 @@
-// Ported from foxhound @ 7dbcdcb.
-// Edits: LOCALAPPDATA profiles under rebar\ (Rebar), not foxhound\.
+// Ported from foxhound @ 5e44415 (H2.1).
+// Edits: install dir stays %LOCALAPPDATA%\rebar\profiles. Status lines keep
+// the launcher's `loaded` / `other-version` / `refused` / `not-loaded` words.
 //! Finding and installing the title profile (`docs/title-profile-format.md`),
 //! the same way for every process that needs it: the run, and the shader
 //! commands whose translations it decides (`rebar shaders`, `rebar warm`).
@@ -99,24 +100,33 @@ pub(crate) fn command(action: crate::ProfileAction) -> anyhow::Result<()> {
         crate::ProfileAction::Status { exe } => {
             let (exe, hash) = hashed(&exe)?;
             match rebar_profile::status(exe.parent(), &hash) {
-                rebar_profile::Status::Loaded(dir) => println!("loaded {}", dir.display()),
-                rebar_profile::Status::OtherVersion(dir) => {
-                    println!("other-version {}", dir.display())
+                rebar_profile::Status::Loaded(report) => {
+                    let folder = report
+                        .file
+                        .parent()
+                        .map(|d| d.display().to_string())
+                        .unwrap_or_default();
+                    if report.exe_differs {
+                        println!("loaded {folder} exe=differs");
+                    } else {
+                        println!("loaded {folder}");
+                    }
                 }
-                rebar_profile::Status::Refused(dir, why) => {
-                    println!("refused {}: {why}", dir.display())
+                rebar_profile::Status::Refused(path, why) => {
+                    // `REBAR_PROFILE_ANY_EXE=0` refuses a mismatched executable whole.
+                    if why.contains("not for this one") {
+                        println!("other-version {}", path.display());
+                    } else {
+                        println!("refused {}: {why}", path.display());
+                    }
                 }
-                rebar_profile::Status::NotLoaded => println!("not-loaded"),
+                rebar_profile::Status::NotLoaded(_) => println!("not-loaded"),
             }
         }
         crate::ProfileAction::Install { profile, exe } => {
             let (_, hash) = hashed(&exe)?;
-            let base = std::env::var_os("LOCALAPPDATA")
+            let into = rebar_profile::installed_place(&hash)
                 .ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA is not set"))?;
-            let into = PathBuf::from(base)
-                .join("rebar")
-                .join("profiles")
-                .join(rebar_profile::hex_of(&hash));
             match rebar_profile::install_file(&profile, &hash, &into) {
                 Ok(dir) => println!("loaded {}", dir.display()),
                 Err(rebar_profile::Refused::Image { .. }) => {
@@ -147,13 +157,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(hash_file(&exe).unwrap(), *hash.as_bytes());
+        if std::env::var("REBAR_TITLE_PROFILE")
+            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"))
+        {
+            assert!(profile_for(dir.path()).is_none());
+            return;
+        }
         let found = profile_for(dir.path()).expect("the profile beside the executable");
         assert_eq!(found.image(), hash.as_bytes());
-        // Another executable's bytes: refused, so none.
+        // Another executable's bytes: roles and tables still apply, groups do not
+        // (`REBAR_PROFILE_ANY_EXE=0` refuses the profile whole).
         std::fs::write(&exe, b"other bytes").unwrap();
-        assert!(
-            profile_for(dir.path()).is_none()
-                || std::env::var_os("REBAR_TITLE_PROFILE_DIR").is_some()
-        );
+        let any = std::env::var_os("REBAR_PROFILE_ANY_EXE").is_none_or(|v| v != "0");
+        if any && std::env::var_os("REBAR_TITLE_PROFILE_DIR").is_none() {
+            let again = profile_for(dir.path()).expect("a mismatched profile still applies");
+            if again.exe_differs() {
+                assert!(again.group_names().is_empty());
+            }
+        }
     }
 }

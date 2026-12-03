@@ -6,13 +6,19 @@ This repository holds the engine side only: the reader (`crates/rebar-profile`),
 
 ## Where a profile is looked for
 
-In order, the first that has a `profile.toml` for this executable:
+In order (`REBAR_TITLE_PROFILE=off` looks nowhere):
 
 1. the folder named by `REBAR_TITLE_PROFILE_DIR`;
-2. the folder of the title's executable;
-3. `%LOCALAPPDATA%\foxhound\profiles\<hash>`, where `<hash>` is the BLAKE3 hash of the executable's file in hex.
+2. `%LOCALAPPDATA%\rebar\profiles\<hash>`, where `<hash>` is the BLAKE3 hash of the executable's file in hex: what **Load title profile…** installs, so a profile installed on purpose wins over a stray copy;
+3. `%LOCALAPPDATA%\foxhound\profiles\<hash>` (a Foxhound install of the same hash);
+4. the folder of the title's executable;
+5. the folder of `rebar.exe`;
+6. the launcher's folder (`REBAR_LAUNCHER_DIR`, which the launcher passes);
+7. one level of folders inside 4 to 6 (an archive unpacked as it is, `install\profile.toml`).
 
-A profile found for another executable is passed by, with a line. The launcher's **Load title profile…** button runs `rebar title-profile install <profile.toml> <executable>`: the chosen profile is checked against the executable (another version, or a malformed profile, is refused and nothing is copied), then it and the table files beside it are copied into the third place. `rebar title-profile status <executable>` prints one line (`loaded`, `other-version`, `refused`, `not-loaded`), which the launcher shows; without a profile loaded it greys the options that need one. The shader commands take the executable from `REBAR_TITLE_EXE` (the launcher sets it), else the folder they are given.
+In each folder the engine reads `profile.toml`, then any other `profile*.toml` (a browser's renamed copy such as `profile (1).toml`). Table files are read the same way (`bcpack-tables (1).bin` when the hash matches). The first profile for this executable is used. If there is none, the first profile for another copy is used for its shaders' roles and its tables only; its patch groups and places are not (`exe=differs` on the status line). `REBAR_PROFILE_ANY_EXE=0` refuses that profile whole instead (`other-version`).
+
+The launcher's **Load title profile…** button runs `rebar title-profile install <profile.toml> <executable>`: the chosen profile is checked, then it and its table files are copied into place 2 under the names the profile gives. A `pipelines` table that is missing or does not hash is left out, with a warning; any other table that fails refuses the install and nothing is copied. `rebar title-profile status <executable>` prints one line (`loaded`, `loaded … exe=differs`, `other-version`, `refused`, `not-loaded`), which the launcher shows. The shader commands take the executable from `REBAR_TITLE_EXE` (the launcher sets it), else the folder they are given.
 
 ## The file
 
@@ -73,8 +79,9 @@ A patch's `replace` is a template. Each value is written little-endian, and only
 | `scene_scale` | f32 | the scene's scale of the output |
 | `upscaler_mode` | u8 | the FidelityFX quality mode (0 native AA to 4 ultra performance) |
 | `upscaler_scale` | f32 | that mode's scale |
+| `max_step` | f32 | the longest step the program's timers take, in seconds (`REBAR_MAX_STEP_MS`, 250 ms by default; `off` leaves the title's own 1/15 s cap) |
 
-The engine applies these groups when asked: `native_output` and `scene_scale` for a native output (`REBAR_NATIVE_1440P`, `REBAR_NATIVE_ULTRAWIDE`, `REBAR_RENDER_1080P`), `upscaler_path` for the upscaler route (DLSS, FSR in its place, `REBAR_FSR_PATH`), and `frame_rate` for a frame rate. A group is applied all or nothing: every site's stock bytes are checked first, and nothing is written if one differs or if the group asks for a value the run has not given. A template value the engine does not know refuses that group (not the profile); a width other than the value's own refuses the profile. Without a profile, or without the group, the program keeps its own output, upscaling and frame rate, and the run says so once.
+The engine applies these groups when asked: `native_output` and `scene_scale` for a native output (`REBAR_NATIVE_1440P`, `REBAR_NATIVE_ULTRAWIDE`, `REBAR_RENDER_1080P`), `upscaler_path` for the upscaler route (DLSS, FSR in its place, `REBAR_FSR_PATH`), `frame_rate` for a frame rate, and `max_step` for the game speed at low frame rates (unless `REBAR_MAX_STEP_MS=off`). A group is applied all or nothing: every site's stock bytes are checked first, and nothing is written if one differs or if the group asks for a value the run has not given. A template value the engine does not know refuses that group (not the profile); a width other than the value's own refuses the profile. Without a profile, or without the group, the program keeps its own output, upscaling and frame rate, and the run says so once. A mismatched executable (`exe=differs`) keeps the shaders' roles and tables and drops every patch group, including `max_step`.
 
 A group writes every one of its sites each time it is applied, whatever the values. For some values a site's result can equal what the program already holds there, or a site can redirect a load to a literal holding the same value the stock constant holds. The engine does not skip such sites, because a rule that skips sites for particular values would be logic about one program. The program behaves the same, but its image is not byte for byte what code that skipped those writes made. Profiles are checked against such code by behaviour, not by bytes alone, where this applies.
 

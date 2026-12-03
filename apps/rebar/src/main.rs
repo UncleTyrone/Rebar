@@ -668,10 +668,13 @@ enum Command {
     /// Show the resolved configuration and check it.
     Config,
     /// The title profile for an executable (or its folder): `status` prints
-    /// one line, `loaded <folder>`, `other-version <folder>`, `refused
-    /// <folder>: <why>` or `not-loaded`; `install <profile.toml>` checks the
-    /// chosen profile against the executable and copies it and its tables to
+    /// one line, `loaded <folder>` (and `exe=differs` when another copy's
+    /// roles and tables are used), `other-version <file>` when
+    /// `REBAR_PROFILE_ANY_EXE=0` refuses a mismatched executable, `refused
+    /// <file>: <why>` or `not-loaded`; `install <profile.toml>` checks the
+    /// chosen profile and copies it and its tables to
     /// %LOCALAPPDATA%\rebar\profiles\<hash> (docs/title-profile-format.md).
+    /// A `pipelines` table that is missing or does not hash is left out.
     TitleProfile {
         #[command(subcommand)]
         action: ProfileAction,
