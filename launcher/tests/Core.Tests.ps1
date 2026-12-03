@@ -39,6 +39,7 @@ Assert-equal "1" $team["REBAR_TEX_PARK"] "cardpool-safe texture park gating"
 Assert-equal "1" $team["REBAR_TEX_COMPACT"] "compact texture placements"
 Assert-equal "1" $team["REBAR_POOL_TRIM"] "trim empty texture blocks over target"
 Assert-equal "1" $team["REBAR_SLOT_EVICT_KEPT"] "slot eviction counts as the queue"
+Assert-equal "71883e40620a567a+7168dd781ca7efb9" $team["REBAR_EXACT64"] "play EXACT64_NO_RT (not blanket 1)"
 
 # Per preset: console, ray tracing, its switches. Env is KEPT paths only (play clears the rest).
 $wantPreset = [ordered]@{

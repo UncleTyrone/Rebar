@@ -222,7 +222,9 @@ function Get-PlayDefaults {
         REBAR_HEAP_SYNC = "0"; REBAR_HEAP_SYNC_FIRST = "0"; REBAR_SYNC_IN_PLACE = "1"
         REBAR_SPANS_QUICK = "1"; REBAR_SYNC_FINE = "1"; REBAR_HEAP_SYNC_AT_SUBMIT = "0"
         REBAR_AMBIENT = "0.8"; REBAR_AMBIENT_AIR = "1"; REBAR_BVH_MISS = "1"; REBAR_NAN_SCRUB = "1"
-        REBAR_EARLY_DEPTH = "1"; REBAR_EXACT64 = "1"; REBAR_PIPELINE_BOOK = "1"
+        # Match play.rs EXACT64_NO_RT (two reflection CS). play upgrades to "1" when RT is on;
+        # a hard "1" here would fold TemporalResolve1_Alpha with RT off (glass wash-out).
+        REBAR_EARLY_DEPTH = "1"; REBAR_EXACT64 = "71883e40620a567a+7168dd781ca7efb9"; REBAR_PIPELINE_BOOK = "1"
         # Darner: workers not LOWEST-starved; slow list not 1/4-throttled at world entry.
         REBAR_PIPELINE_LOWEST = "0"; REBAR_PIPELINE_SLOW = "0"; REBAR_PIPELINE_WORKERS = "12"
         REBAR_PIPELINE_COMPUTE_WAIT_MS = "3000"
