@@ -1246,6 +1246,14 @@ fn settings(
                 if framegen { "74" } else { "86" },
             );
             set("VICTORY_FRAMEGEN_ROOM_RESERVE", "1");
+            // On from the start: textures placed while the world loads stop
+            // earlier still, for what comes onto the card after them. Once
+            // that has come it is in DXGI's figure and is not taken off again
+            // (`VICTORY_TEX_PARK_LESS_SETTLE`; Darner d8a3dec / 9c6fe0c).
+            if framegen {
+                set("VICTORY_TEX_PARK_LESS_MB", "2300");
+                set("VICTORY_TEX_PARK_LESS_SETTLE", "1");
+            }
         }
     }
     // AMD FSR 3 frame generation, made ready as DLSS frame generation is: auto, the layer uses
@@ -1270,6 +1278,12 @@ fn settings(
                 if framegen { "74" } else { "86" }.to_owned(),
             );
             s.insert("VICTORY_FRAMEGEN_ROOM_RESERVE".to_owned(), "1".to_owned());
+        }
+        if framegen {
+            s.entry("VICTORY_TEX_PARK_LESS_MB".to_owned())
+                .or_insert_with(|| "2300".to_owned());
+            s.entry("VICTORY_TEX_PARK_LESS_SETTLE".to_owned())
+                .or_insert_with(|| "1".to_owned());
         }
     }
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
@@ -3389,6 +3403,8 @@ VICTORY_MENU_ULTRA=1
             (Some("performance"), Some("6"))
         );
         assert_eq!(get("VICTORY_TEXTURE_ROOM_PERCENT"), Some("74"));
+        assert_eq!(get("VICTORY_TEX_PARK_LESS_MB"), Some("2300"));
+        assert_eq!(get("VICTORY_TEX_PARK_LESS_SETTLE"), Some("1"));
         assert_eq!(get("VICTORY_FRAME_INTERVAL_US"), Some("16667"));
         // a switch with a value is set, an empty one unset; the menu's own choices are not switches
         assert_eq!(

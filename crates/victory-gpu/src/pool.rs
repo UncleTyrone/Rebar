@@ -1312,16 +1312,106 @@ pub(crate) fn park_card_target() -> u64 {
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .filter(|m| *m > 0)
         };
+        // `VICTORY_TEX_PARK_PERCENT`: the park's own share, under the queue's
+        // (`VICTORY_TEXTURE_ROOM_PERCENT`). With frame generation on from the
+        // start the launcher sets it lower so the card is not past its budget
+        // once render targets / FG have taken their part.
         let percent = mb("VICTORY_TEX_PARK_PERCENT")
             .or_else(|| mb("VICTORY_TEXTURE_ROOM_PERCENT"))
             .unwrap_or(90);
+        PARK_LESS.store(
+            mb("VICTORY_TEX_PARK_LESS_MB").unwrap_or(0) << 20,
+            Ordering::Relaxed,
+        );
         (
             mb("VICTORY_VRAM_BUDGET_MB"),
             mb("VICTORY_TEX_PARK_CARD_MB"),
             percent,
         )
     });
-    park_target_with(CARD_BUDGET.load(Ordering::Relaxed), limit, given, percent)
+    // `VICTORY_TEX_PARK_LESS_MB`: what comes onto the card after textures
+    // placed while the world loads, taken off as megabytes. Settled once that
+    // room has come ([`park_less_settle`]).
+    let less = if PARK_LESS_SETTLED.load(Ordering::Relaxed) {
+        0
+    } else {
+        PARK_LESS.load(Ordering::Relaxed)
+    };
+    let budget = CARD_BUDGET.load(Ordering::Relaxed);
+    let target = park_target_with(budget, limit, given, percent);
+    if given.is_some() {
+        return park_target_less_kept(target, less);
+    }
+    let budget = limit.map_or(budget, |mb| {
+        if budget == 0 {
+            mb << 20
+        } else {
+            budget.min(mb << 20)
+        }
+    });
+    park_target_less_on(budget, target, less)
+}
+
+/// Cards of this budget and more ([`park_target_less_on`]): 16 GB ones, not
+/// 12 GB ones where `VICTORY_TEX_PARK_LESS_MB` was measured.
+const PARK_LESS_BIG: u64 = 13 << 30;
+
+/// What frame generation takes of the card for itself, at most (1.5 to 2 GB).
+const FRAMEGEN_ROOM: u64 = 2 << 30;
+
+/// The park's `target` less `less`, without double-counting FG room on big
+/// cards (Darner 9c6fe0c).
+pub(crate) fn park_target_less_on(budget: u64, target: u64, less: u64) -> u64 {
+    let lower = park_target_less_kept(target, less);
+    if less == 0 || budget < PARK_LESS_BIG {
+        return lower;
+    }
+    lower
+        .max(budget.saturating_sub(less + FRAMEGEN_ROOM))
+        .min(target.max(lower))
+}
+
+/// `VICTORY_TEX_PARK_LESS_SETTLE=1`: once the post-load room has come onto the
+/// card, stop taking `LESS_MB` off again (Darner d8a3dec).
+fn park_less_settle_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_TEX_PARK_LESS_SETTLE").is_some_and(|v| v == "1"))
+}
+
+static PARK_LESS_BASE: AtomicU64 = AtomicU64::new(u64::MAX);
+static PARK_LESS_SETTLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static PARK_LESS: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the room taken off has come: the card's other use grew by `less`
+/// since `base`.
+pub(crate) fn park_less_settled(base: u64, other: u64, less: u64) -> bool {
+    less != 0 && base != u64::MAX && other >= base.saturating_add(less)
+}
+
+fn card_texture_blocks() -> u64 {
+    let mut n = 0u64;
+    for pool in [&TEXTURES, &SMALL] {
+        let p = lock(pool);
+        n += p.blocks.iter().flatten().count() as u64;
+    }
+    n
+}
+
+fn park_less_settle(used: u64) {
+    if !park_less_settle_on() || PARK_LESS_SETTLED.load(Ordering::Relaxed) {
+        return;
+    }
+    let less = PARK_LESS.load(Ordering::Relaxed);
+    let other = used.saturating_sub(card_texture_blocks() * BLOCK);
+    let base = PARK_LESS_BASE.fetch_min(other, Ordering::Relaxed).min(other);
+    if park_less_settled(base, other, less) {
+        PARK_LESS_SETTLED.store(true, Ordering::Relaxed);
+        tracing::info!(
+            "texture park: the room kept for what comes after the textures has come ({} MB more on the card besides textures); the target no longer takes it off (VICTORY_TEX_PARK_LESS_SETTLE=1)",
+            (other - base) >> 20
+        );
+    }
 }
 
 /// DXGI local budget from the texture pass's last look ([`park_card_room`]).
@@ -1472,7 +1562,8 @@ fn refresh_park_shared_room(memory: Option<[u64; 4]>) {
 
 /// The texture pass's word on card blocks and shared headroom.
 pub(crate) fn park_card_room(room: bool, memory: Option<[u64; 4]>) {
-    if let Some([budget, _, shared_budget, shared_used]) = memory {
+    if let Some([budget, used, shared_budget, shared_used]) = memory {
+        park_less_settle(used);
         CARD_BUDGET.store(budget, Ordering::Relaxed);
         PC_SHARED[0].store(shared_budget, Ordering::Relaxed);
         PC_SHARED[1].store(shared_used, Ordering::Relaxed);
@@ -2518,6 +2609,18 @@ mod tests {
             12_000 * MB
         );
         assert_eq!(park_target_of(500 * MB, None, None), 1024 * MB);
+        // The room for what comes after the world loads: as measured on 12 GB
+        // cards, and on 16 GB ones no longer counted twice with the share.
+        let (less, gb12, gb16, gb24) = (2300 * MB, 11_200 * MB, 15_227 * MB, 23_500 * MB);
+        let share = |b: u64| b / 100 * 80;
+        assert_eq!(park_target_less_on(gb12, share(gb12), less), share(gb12) - less);
+        assert_eq!(
+            park_target_less_on(gb16, share(gb16), less),
+            gb16 - less - 2048 * MB
+        );
+        assert!(park_target_less_on(gb16, share(gb16), less) > share(gb16) - less);
+        assert_eq!(park_target_less_on(gb24, share(gb24), less), share(gb24));
+        assert_eq!(park_target_less_on(gb16, share(gb16), 0), share(gb16));
         assert_eq!(
             park_target_with(10_800 * MB, None, None, 80),
             10_800 * MB / 100 * 80

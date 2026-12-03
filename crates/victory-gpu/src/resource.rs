@@ -4308,12 +4308,24 @@ pub(crate) fn room_line(budget: u64) -> u64 {
         None
     };
     let framegen_reserve = std::env::var_os("VICTORY_FRAMEGEN_ROOM_RESERVE").is_some();
+    let live = framegen_reserve && framegen_live_room() && crate::streamline::framegen_live();
     room_line_for(
         budget,
         percent,
         framegen_reserve,
         crate::streamline::framegen_available(),
+        live,
     )
+}
+
+/// Whether the frame generation reserve goes once frame generation runs
+/// (`VICTORY_FRAMEGEN_LIVE_ROOM`, on unless 0); see [`room_line_for`].
+#[cfg(windows)]
+fn framegen_live_room() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("VICTORY_FRAMEGEN_LIVE_ROOM").map_or(true, |v| v.trim() != "0")
+    })
 }
 
 /// [`room_line`] less the face headroom: what [`room`] weighs against.
@@ -4337,11 +4349,21 @@ fn room_line_for(
     percent: Option<u64>,
     framegen_reserve: bool,
     framegen_available: bool,
+    framegen_live: bool,
 ) -> u64 {
     if framegen_reserve && !framegen_available {
         return budget / 100 * percent.unwrap_or(80).min(80);
     }
-    percent.map_or_else(|| line_for(budget), |p| budget / 100 * p.clamp(50, 97))
+    let line = percent.map_or_else(|| line_for(budget), |p| budget / 100 * p.clamp(50, 97));
+    // The launcher's reserve with frame generation keeps its room free before
+    // it runs; once it runs, its memory is in the card's use the line is
+    // weighed against, so the room was kept twice. From a 13 GB budget up,
+    // once it runs, the line is the normal one less 512 MB; 12 GB cards are
+    // unchanged (Darner 30dd75d / FRAMEGEN_LIVE_ROOM).
+    if framegen_reserve && framegen_live && budget >= 13 << 30 {
+        return line.max(line_for(budget).saturating_sub(512 << 20));
+    }
+    line
 }
 
 /// The budget less what is left free for the host's own needs that are
@@ -8957,7 +8979,7 @@ mod tests {
         // A 50% texture room setting is supported. The 256 MiB face
         // headroom puts the queue below the minimum percentage for eviction.
         let budget = mb(6910);
-        let line = room_line_for(budget, Some(50), false, false) - mb(256);
+        let line = room_line_for(budget, Some(50), false, false, false) - mb(256);
         let settings = (85, 75, mb(256));
         assert_eq!(
             slot_plan_for_queue(false, budget, line, settings, line, false),
@@ -11072,17 +11094,41 @@ float4 lit() : SV_Target { return 1.0; }
         const MIB: u64 = 1 << 20;
         let budget = 5_221 * MIB;
         assert_eq!(
-            room_line_for(budget, Some(86), true, false),
+            room_line_for(budget, Some(86), true, false, false),
             budget / 100 * 80
         );
         assert_eq!(
-            room_line_for(budget, Some(86), true, true),
+            room_line_for(budget, Some(86), true, true, false),
             budget / 100 * 86
         );
         assert_eq!(
-            room_line_for(budget, Some(86), false, false),
+            room_line_for(budget, Some(86), false, false, false),
             budget / 100 * 86
         );
+    }
+
+    /// Once frame generation runs its memory is in the card's use, so a big
+    /// card's line no longer keeps its room a second time.
+    #[test]
+    fn running_frame_generation_is_not_kept_room_for_twice() {
+        const MIB: u64 = 1 << 20;
+        let big = 14_705 * MIB;
+        assert_eq!(
+            room_line_for(big, Some(80), true, true, false),
+            big / 100 * 80
+        );
+        let small = 11_000 * MIB;
+        assert_eq!(
+            room_line_for(small, Some(80), true, true, true),
+            small / 100 * 80
+        );
+        assert_eq!(
+            room_line_for(big, Some(80), false, true, true),
+            big / 100 * 80
+        );
+        let line = room_line_for(big, Some(80), true, true, true);
+        assert_eq!(line, line_for(big) - 512 * MIB);
+        assert!(line > 12_964 * MIB);
     }
 
     /// The room kept for render targets goes once the world's targets are

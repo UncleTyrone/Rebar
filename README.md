@@ -367,7 +367,7 @@ Script launcher options, Steam, rig launcher:
 
 A tree of other people's work with a little on top.
 
-- **trustno1-coder** / [VIctory-NVIDIA / Darner](https://codeberg.org/TrustNo1-Coder/VIctory-NVIDIA) — play app and settings surface this fork continues.
+- **trustno1** / [VIctory-NVIDIA / Darner](https://git.gtahub.st/trustno1/Darner) — play app and settings surface this fork continues.
 - **[foxhound](https://github.com/readmet3xt-lab/foxhound)** → **[VIctory](https://github.com/Marvisak/VIctory)** and the forks foxhound names (fxceless, 7900XTX, cool_fox, DexNom, Belobug, …).
 - **[lobomfz/VIctory-xmem](https://github.com/lobomfz/VIctory-xmem)** — inspiration for SandBar's cardpool / ReBar model (no code reused).
 - Save-sharing testers: [DueTonight](https://github.com/DueTonight), [mikan123pro](https://github.com/mikan123pro).
