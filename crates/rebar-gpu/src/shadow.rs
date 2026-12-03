@@ -16,7 +16,7 @@
 //! indexed heaps keep what their first use copied.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
@@ -5694,6 +5694,97 @@ pub(crate) fn gpu_ro_check() -> bool {
     *ON.get_or_init(|| std::env::var_os("REBAR_GPU_RO_CHECK").is_some_and(|v| v == "1"))
 }
 
+/// Whether switch `name` is on: unset or anything but `0`.
+fn on_unless_zero(name: &str) -> bool {
+    std::env::var_os(name).is_none_or(|v| v != "0")
+}
+
+/// `REBAR_GPU_RO_GUARD` (on with [`gpu_ro_skip`], `0` turns it off): one declared
+/// range in [`GUARD_EVERY`] that touches read-only memory is kept whole, and
+/// the compare after its submission is looked at as [`gpu_ro_check`] looks
+/// at it. A changed piece wholly inside read-only memory turns the skip off
+/// for the rest of the run ([`gpu_ro_guard_trip`]), with one warning: only a
+/// range kept whole declares such a piece (the skipped ones never do), so a
+/// change there is a shader write into read-only memory. A changed piece that
+/// straddles read-only and writable memory (pieces are 64 KiB) is counted
+/// apart and does not trip it: its writable part may be what changed.
+/// Submissions recorded before a trip keep what they left out: the guard
+/// bounds the loss, it cannot undo it. Read once.
+pub(crate) fn gpu_ro_guard() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| gpu_ro_skip() && on_unless_zero("REBAR_GPU_RO_GUARD"))
+}
+
+/// [`gpu_ro_guard`]: one range in this many is kept whole.
+const GUARD_EVERY: u64 = 64;
+
+/// [`gpu_ro_guard`] found a changed piece in read-only memory: the skip is off
+/// for the rest of the run.
+static GUARD_TRIPPED: AtomicBool = AtomicBool::new(false);
+
+/// Since the start: ranges touching read-only memory seen by [`gpu_ro_guard`],
+/// those of them kept whole, the guard's trips (0 or 1), changed pieces that
+/// straddle read-only and writable memory (not trips), and ranges kept whole
+/// whose compare was looked at (the only ones checked: a range kept whole
+/// that the card did not compare is fetched whole, and nothing looks at it).
+pub(crate) static GUARD_STATS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// [`gpu_ro_guard`]: a range kept whole whose compare was looked at.
+pub(crate) fn gpu_ro_guard_compared() {
+    GUARD_STATS[4].fetch_add(1, Ordering::Relaxed);
+}
+
+/// [`gpu_ro_guard`]: a changed piece that straddles read-only and writable
+/// memory (counted, no trip).
+pub(crate) fn gpu_ro_guard_straddle() {
+    GUARD_STATS[3].fetch_add(1, Ordering::Relaxed);
+}
+
+/// Whether the skip acts now: [`gpu_ro_skip`], and not turned off by
+/// [`gpu_ro_guard`].
+pub(crate) fn gpu_ro_skip_now() -> bool {
+    gpu_ro_skip() && !GUARD_TRIPPED.load(Ordering::Relaxed)
+}
+
+/// Whether the compare after a submission is looked at for changed pieces in
+/// read-only memory: [`gpu_ro_check`], or [`gpu_ro_guard`] until it trips.
+pub(crate) fn gpu_ro_looked_at() -> bool {
+    gpu_ro_check() || gpu_ro_guard() && !GUARD_TRIPPED.load(Ordering::Relaxed)
+}
+
+/// A changed piece in read-only memory was found with [`gpu_ro_guard`] on:
+/// the skip is off for the rest of the run. True the first time (the caller
+/// warns once).
+pub(crate) fn gpu_ro_guard_trip() -> bool {
+    if gpu_ro_check() || !gpu_ro_guard() {
+        return false;
+    }
+    let first = !GUARD_TRIPPED.swap(true, Ordering::Relaxed);
+    if first {
+        GUARD_STATS[2].fetch_add(1, Ordering::Relaxed);
+    }
+    first
+}
+
+/// [`gpu_ro_guard`]'s choice for a declared range that touches read-only
+/// memory: true for one in [`GUARD_EVERY`] (kept whole).
+fn guard_keeps_whole() -> bool {
+    if !gpu_ro_guard() {
+        return false;
+    }
+    let seen = GUARD_STATS[0].fetch_add(1, Ordering::Relaxed);
+    let keep = guard_picks(seen);
+    if keep {
+        GUARD_STATS[1].fetch_add(1, Ordering::Relaxed);
+    }
+    keep
+}
+
+/// Whether the `seen`-th range (from 0) is one [`gpu_ro_guard`] keeps whole.
+fn guard_picks(seen: u64) -> bool {
+    seen.is_multiple_of(GUARD_EVERY)
+}
+
 /// Bytes of shader UAV write declarations clipped away as GPU-read-only since
 /// the last frame-rate line.
 pub(crate) static GPU_RO_LEFT: AtomicU64 = AtomicU64::new(0);
@@ -5806,6 +5897,12 @@ pub(crate) fn overlaps_gpu_readonly(start: u64, len: u64) -> bool {
     let all = GPU_READONLY.read().unwrap_or_else(|e| e.into_inner());
     let i = all.partition_point(|&(_, b)| b <= start);
     all.get(i).is_some_and(|&(a, _)| a < end)
+}
+
+/// Whether all of `[start, start + len)` lies in read-only GPU intervals
+/// ([`gpu_ro_guard`]'s trip: a piece no skipped range declares).
+pub(crate) fn within_gpu_readonly(start: u64, len: u64) -> bool {
+    writable_subranges(start, len).is_some_and(|parts| parts.is_empty())
 }
 
 /// Subtracts GPU-read-only regions from `[start, start + len)`.
@@ -8032,9 +8129,17 @@ impl Shadow {
         if unified_stats() {
             unified_pieces(address, len, false, false, None);
         }
-        if gpu_ro_skip()
-            && let Some(ranges) = writable_subranges(address, len)
-        {
+        // The compare after a card copy is the only place the guard looks.
+        // One overlapping range in 64 is kept whole so a shader write into
+        // read-only memory can turn the skip off (`REBAR_GPU_RO_GUARD`).
+        let comparable = self.card_has_before();
+        let clipped = if gpu_ro_skip_now() {
+            writable_subranges(address, len)
+        } else {
+            None
+        };
+        let keep_whole = clipped.is_some() && comparable && guard_keeps_whole();
+        if let Some(ranges) = clipped.filter(|_| !keep_whole) {
             let kept: u64 = ranges.iter().map(|&(a, b)| b - a).sum();
             let clipped = len - kept;
             GPU_RO_LEFT.fetch_add(clipped, Ordering::Relaxed);
@@ -13766,8 +13871,8 @@ mod write_combined_tests {
 #[cfg(test)]
 mod gpu_readonly_tests {
     use super::{
-        gpu_readonly_freed, overlaps_gpu_readonly, title_memory_gpu_readonly,
-        title_memory_gpu_writable, writable_subranges,
+        gpu_readonly_freed, guard_picks, overlaps_gpu_readonly, title_memory_gpu_readonly,
+        title_memory_gpu_writable, within_gpu_readonly, writable_subranges,
     };
 
     /// Simulates a single placed buffer spanning a GPU-read-only CPU constant
@@ -13800,6 +13905,35 @@ mod gpu_readonly_tests {
 
         gpu_readonly_freed(base, ro_len + rw_len);
         assert_eq!(writable_subranges(base as u64, total), None);
+    }
+
+    /// The guard's trip rule: a piece wholly inside read-only memory is within
+    /// it; one that straddles its edge, or lies beside it, is not. One range
+    /// in 64 is the one kept whole for the compare.
+    #[test]
+    fn only_a_piece_wholly_inside_read_only_memory_is_within_it() {
+        let base = 0x7e40_0000_0000u64;
+        title_memory_gpu_readonly((base + 0x1_0000) as usize, 0x3_0000);
+        assert!(within_gpu_readonly(base + 0x2_0000, 0x1_0000), "inside");
+        assert!(
+            within_gpu_readonly(base + 0x1_0000, 0x3_0000),
+            "the whole interval"
+        );
+        assert!(
+            !within_gpu_readonly(base + 0x8000, 0x1_0000),
+            "straddles the start"
+        );
+        assert!(
+            !within_gpu_readonly(base + 0x3_8000, 0x1_0000),
+            "straddles the end"
+        );
+        assert!(!within_gpu_readonly(base, 0x1_0000), "beside it");
+        assert!(
+            overlaps_gpu_readonly(base + 0x8000, 0x1_0000),
+            "a straddle still overlaps"
+        );
+        gpu_readonly_freed((base + 0x1_0000) as usize, 0x3_0000);
+        assert!(guard_picks(0) && guard_picks(64) && !guard_picks(1) && !guard_picks(63));
     }
 
     /// Middle holes split into two writable ranges, wholly read-only ranges

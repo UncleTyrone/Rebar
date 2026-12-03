@@ -5840,13 +5840,28 @@ impl CardPlan {
 
     /// Verification mode (`REBAR_GPU_RO_CHECK=1`): warns if any compared
     /// 64 KiB piece that changed on the card overlaps a GPU-read-only region.
+    ///
+    /// With `REBAR_GPU_RO_GUARD` (on with the skip): the same look at the
+    /// ranges it kept whole, and a changed piece wholly inside read-only
+    /// memory turns the skip off for the run (`shadow::gpu_ro_guard_trip`,
+    /// one warning). A piece that straddles read-only and writable memory
+    /// is counted and does not trip.
     fn check_gpu_ro(&self, differs: &[u32]) {
-        if !crate::shadow::gpu_ro_check() {
+        if !crate::shadow::gpu_ro_looked_at() {
             return;
         }
+        let checking = crate::shadow::gpu_ro_check();
         static WARNED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         for r in self.ranges.iter().filter(|r| !r.picked && r.compared) {
             let (base, shadow_len) = r.shadow.span();
+            let declared_len = r.declared.1.saturating_sub(r.declared.0) as u64;
+            // With the skip on, a declared span that still touches read-only
+            // memory holds a range the guard kept whole: it is checked here.
+            if !checking
+                && crate::shadow::overlaps_gpu_readonly(r.declared.0 as u64, declared_len)
+            {
+                crate::shadow::gpu_ro_guard_compared();
+            }
             for p in 0..r.span.pieces {
                 if !differs
                     .get((r.at + p) as usize)
@@ -5858,6 +5873,22 @@ impl CardPlan {
                 let at = base + lo as u64;
                 let len = (hi - lo) as u64;
                 if crate::shadow::overlaps_gpu_readonly(at, len) {
+                    if !checking {
+                        if !crate::shadow::within_gpu_readonly(at, len) {
+                            crate::shadow::gpu_ro_guard_straddle();
+                            continue;
+                        }
+                        if crate::shadow::gpu_ro_guard_trip() {
+                            tracing::warn!(
+                                piece = format_args!("{at:#x}..{:#x}", at + len),
+                                declared = format_args!("{:#x}..{:#x}", r.declared.0, r.declared.1),
+                                shadow = format_args!("{base:#x}+{shadow_len:#x}"),
+                                "REBAR_GPU_RO_GUARD: a range kept whole changed in memory with a read-only GPU protection: \
+                                 the skip of such memory is off for the rest of the run"
+                            );
+                        }
+                        return;
+                    }
                     let n = WARNED.fetch_add(1, Ordering::Relaxed) + 1;
                     if n <= 16 || n.is_power_of_two() {
                         tracing::warn!(
@@ -20909,6 +20940,22 @@ impl Meter {
                      {gpu_ro_left:.1} MB declared written in GPU-read-only memory clipped (REBAR_GPU_RO_SKIP)",
                     if rehash_runs() { "on" } else { "off" }
                 );
+            }
+            // `REBAR_GPU_RO_GUARD`, once a minute: that it ran, and whether it tripped.
+            if crate::shadow::gpu_ro_guard() {
+                static AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+                let mut at = AT.lock().unwrap_or_else(|e| e.into_inner());
+                if at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60)) {
+                    *at = Some(std::time::Instant::now());
+                    let [seen, kept, trips, straddles, compared] =
+                        crate::shadow::GUARD_STATS.each_ref().map(|a| a.load(Ordering::Relaxed));
+                    tracing::info!(
+                        "the read-only skip's guard since the start (REBAR_GPU_RO_GUARD): {seen} declared ranges touching read-only \
+                         memory, {kept} of them kept whole, {compared} spans holding them compared (only those are checked), tripped \
+                         {trips} times (the skip is {} now); straddles changed: {straddles} (pieces partly read-only that changed: no trip)",
+                        if trips > 0 { "off" } else { "on" }
+                    );
+                }
             }
         }
         {
