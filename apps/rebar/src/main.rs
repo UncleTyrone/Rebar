@@ -3,6 +3,10 @@
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
 
+// No console window on double-click (embedded launcher). CLI use attaches to
+// the parent console when started from cmd / PowerShell / Terminal.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod caches;
 mod census;
 mod inspect;
@@ -182,6 +186,18 @@ pub(crate) fn on_wine() -> bool {
     unsafe {
         let module = GetModuleHandleW(ntdll.as_ptr());
         !module.is_null() && !GetProcAddress(module, c"wine_get_version".as_ptr().cast()).is_null()
+    }
+}
+
+/// Join the parent process console so CLI output still works with
+/// `windows_subsystem = "windows"` (no console of our own on double-click).
+#[cfg(windows)]
+fn attach_parent_console() {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    // SAFETY: attach only; failure means no parent console (e.g. started by
+    // the GUI launcher) — stdout stays detached, which is fine for play.
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
 }
 
@@ -715,6 +731,19 @@ enum Console {
 }
 
 fn main() -> Result<()> {
+    // Double-click (no args): open the embedded launcher before any console
+    // I/O or game init. Windows subsystem means no blank cmd window.
+    #[cfg(windows)]
+    if std::env::args_os().len() == 1 {
+        rebar_core::renamed::carry_over_with(true);
+        let _ = launcher_ui::run();
+        return Ok(());
+    }
+
+    // Started from a terminal: join that console so println / clap help show up.
+    #[cfg(windows)]
+    attach_parent_console();
+
     let only_looking = std::env::args()
         .skip(1)
         .any(|a| matches!(a.as_str(), "-h" | "--help" | "-V" | "--version" | "help"));
@@ -744,15 +773,6 @@ fn main() -> Result<()> {
         if rebar_hle::modules::audio::capture::child() {
             return Ok(());
         }
-    }
-    // Started with nothing after its name (a double click): open the Rebar
-    // launcher embedded in this exe (WPF/PowerShell assets unpacked under
-    // %LOCALAPPDATA%\rebar\launcher). That window starts `rebar play …`
-    // itself when the player hits Launch; build is always this executable.
-    #[cfg(windows)]
-    if std::env::args_os().len() == 1 {
-        let _ = launcher_ui::run();
-        return Ok(());
     }
     let command_line: Vec<_> = std::env::args_os().collect();
     let mut options = command_line

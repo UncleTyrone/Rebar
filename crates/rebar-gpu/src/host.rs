@@ -144,11 +144,10 @@ fn notice_on_wine() -> bool {
 
 fn no_resizable_bar(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
-    let nvidia_old = n.contains("GTX")
-        || n.contains("RTX 20")
-        || n.contains("TITAN")
-        || n.contains("QUADRO");
-    let amd_old = n.contains("RX 5") || n.contains("RX 4") || n.contains("VEGA") || n.contains("RADEON VII");
+    let nvidia_old =
+        n.contains("GTX") || n.contains("RTX 20") || n.contains("TITAN") || n.contains("QUADRO");
+    let amd_old =
+        n.contains("RX 5") || n.contains("RX 4") || n.contains("VEGA") || n.contains("RADEON VII");
     nvidia_old || amd_old
 }
 
@@ -1513,8 +1512,8 @@ fn bury_shards(shards: &[Mutex<RetirementQueue<Retired>>], finished: u64) {
 mod bury_tests {
     use super::{RETIRED, Retired, RetirementQueue, bury, bury_lag, bury_shards};
     use std::collections::VecDeque;
-    use std::sync::{Arc, Mutex};
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     struct Flag(Arc<AtomicBool>);
     impl Drop for Flag {
@@ -1528,8 +1527,12 @@ mod bury_tests {
         // Exercise the production drain with private shards, not the global
         // queue shared by the other GPU tests.
         let lag = bury_lag();
-        let first = lag.checked_add(110).expect("test retirement threshold overflow");
-        let last = lag.checked_add(120).expect("test cleanup threshold overflow");
+        let first = lag
+            .checked_add(110)
+            .expect("test retirement threshold overflow");
+        let last = lag
+            .checked_add(120)
+            .expect("test cleanup threshold overflow");
         let mut retired = RetirementQueue::new();
         for at in [90, 120, 100, 105, 110] {
             retired.push_back((at, Retired::Any(Box::new(()))));
@@ -1572,7 +1575,14 @@ mod bury_tests {
     #[test]
     fn retirement_queue_preserves_order_and_recovers_fast_path() {
         let mut retired = RetirementQueue::new();
-        for entry in [(120, 'a'), (100, 'b'), (140, 'c'), (110, 'd'), (130, 'e'), (110, 'f')] {
+        for entry in [
+            (120, 'a'),
+            (100, 'b'),
+            (140, 'c'),
+            (110, 'd'),
+            (130, 'e'),
+            (110, 'f'),
+        ] {
             retired.push_back(entry);
         }
         let mut done = Vec::new();

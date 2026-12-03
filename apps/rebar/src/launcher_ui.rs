@@ -98,37 +98,28 @@ fn game_beside(program: &Path) -> Option<PathBuf> {
 pub(crate) fn run() -> Outcome {
     #[cfg(windows)]
     {
-        // Double-click allocates a console for this exe; hide it before the WPF window.
-        hide_own_console();
-
         let Ok(program) = std::env::current_exe() else {
-            show_own_console();
-            eprintln!("Rebar: could not find this program's path.");
-            pause();
+            alert("Rebar: could not find this program's path.");
             return Outcome::Quit;
         };
 
         let Some(home) = home_dir() else {
-            show_own_console();
-            eprintln!("Rebar: LOCALAPPDATA is not set.");
-            pause();
+            alert("Rebar: LOCALAPPDATA is not set.");
             return Outcome::Quit;
         };
         let extract_root = home.join("launcher");
         if let Err(e) = ensure_extracted(&extract_root) {
-            show_own_console();
-            eprintln!("Rebar: could not unpack the built-in launcher: {e}");
-            pause();
+            alert(&format!(
+                "Rebar: could not unpack the built-in launcher:\n{e}"
+            ));
             return Outcome::Quit;
         }
         let script = extract_root.join("Rebar.ps1");
         if !script.is_file() {
-            show_own_console();
-            eprintln!(
-                "Rebar: built-in launcher is missing Rebar.ps1 under {}.",
+            alert(&format!(
+                "Rebar: built-in launcher is missing Rebar.ps1 under\n{}.",
                 extract_root.display()
-            );
-            pause();
+            ));
             return Outcome::Quit;
         }
 
@@ -158,14 +149,11 @@ pub(crate) fn run() -> Outcome {
         match cmd.status() {
             Ok(code) if code.success() => Outcome::Quit,
             Ok(code) => {
-                show_own_console();
-                eprintln!("Rebar launcher exited with {code}.");
+                alert(&format!("Rebar launcher exited with {code}."));
                 Outcome::Quit
             }
             Err(e) => {
-                show_own_console();
-                eprintln!("Rebar launcher could not start: {e}");
-                pause();
+                alert(&format!("Rebar launcher could not start:\n{e}"));
                 Outcome::Quit
             }
         }
@@ -176,32 +164,25 @@ pub(crate) fn run() -> Outcome {
     }
 }
 
-/// Hide the console Windows made for a double-clicked console subsystem exe.
 #[cfg(windows)]
-fn hide_own_console() {
-    set_console_visible(false);
-}
-
-#[cfg(windows)]
-fn show_own_console() {
-    set_console_visible(true);
-}
-
-#[cfg(windows)]
-fn set_console_visible(show: bool) {
-    use windows_sys::Win32::System::Console::GetConsoleWindow;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, ShowWindow};
-    // SAFETY: query + show/hide only; null hwnd is a no-op for ShowWindow.
+fn alert(msg: &str) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    let body: Vec<u16> = std::ffi::OsStr::new(msg)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let title: Vec<u16> = std::ffi::OsStr::new("Rebar")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: null owner; NUL-terminated UTF-16 strings.
     unsafe {
-        let hwnd = GetConsoleWindow();
-        if !hwnd.is_null() {
-            ShowWindow(hwnd, if show { SW_SHOW } else { SW_HIDE });
-        }
+        MessageBoxW(
+            std::ptr::null_mut(),
+            body.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
     }
-}
-
-fn pause() {
-    let _ = Command::new("cmd")
-        .args(["/C", "timeout", "/T", "8"])
-        .status();
 }

@@ -594,10 +594,17 @@ fn instruction_bytes(at: usize) -> Option<String> {
 /// The 32 bytes before `at` and the 16 from it, as hex with `|` at `at`; each part read on its
 /// own, so a page that cannot be read leaves out only its part (`??`). `None` if neither reads.
 fn code_around(at: usize) -> Option<String> {
-    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+    let hex = |b: &[u8]| {
+        b.iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     let mut before = [0u8; 32];
     let mut after = [0u8; 16];
-    let b = at.checked_sub(before.len()).is_some_and(|s| read_memory(s as u64, &mut before));
+    let b = at
+        .checked_sub(before.len())
+        .is_some_and(|s| read_memory(s as u64, &mut before));
     let a = read_memory(at as u64, &mut after);
     if !a && !b {
         return None;
@@ -1770,8 +1777,14 @@ mod tests {
         let at = code.as_ptr() as usize + 32;
         let text = code_around(at).unwrap();
         let (before, after) = text.split_once(" | ").unwrap();
-        assert!(before.starts_with("00 01 02") && before.ends_with("1f"), "{text}");
-        assert!(after.starts_with("20 21") && after.ends_with("2f"), "{text}");
+        assert!(
+            before.starts_with("00 01 02") && before.ends_with("1f"),
+            "{text}"
+        );
+        assert!(
+            after.starts_with("20 21") && after.ends_with("2f"),
+            "{text}"
+        );
         assert_eq!(code_around(0), None);
     }
 
