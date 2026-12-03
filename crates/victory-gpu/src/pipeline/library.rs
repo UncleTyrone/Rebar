@@ -1636,10 +1636,23 @@ fn keep_bytes() -> u64 {
 /// world's. That RTX run used about 2,700.
 const COMPACT_LEAST: usize = 1000;
 
-/// Whether a library of `bytes`, at the end of a run that used `used`
-/// pipelines, is rebuilt from those alone.
-fn compacts(bytes: u64, used: usize, keep: u64) -> bool {
-    keep != 0 && bytes > keep && used >= COMPACT_LEAST
+/// A run shorter than this (`VICTORY_LIBRARY_KEEP_MIN_S`, 600; 0: any)
+/// leaves the library as it is too.
+fn keep_least_ms() -> u64 {
+    static MS: OnceLock<u64> = OnceLock::new();
+    *MS.get_or_init(|| {
+        std::env::var("VICTORY_LIBRARY_KEEP_MIN_S")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(600)
+            * 1000
+    })
+}
+
+/// Whether a library of `bytes`, at the end of a run of `ran_ms` that used
+/// `used` pipelines, is rebuilt from those alone.
+fn compacts(bytes: u64, used: usize, keep: u64, ran_ms: u64, least_ms: u64) -> bool {
+    keep != 0 && bytes > keep && used >= COMPACT_LEAST && ran_ms >= least_ms
 }
 
 /// What [`rebuild`] put in the new library: pipelines kept, names that
@@ -1741,12 +1754,15 @@ fn compact() {
     let _alone = library.saving.write().unwrap_or_else(|e| e.into_inner());
     // SAFETY: a plain query.
     let before = unsafe { library.library.GetSerializedSize() } as u64;
-    if !compacts(before, live.len(), keep_bytes()) {
+    let ran_ms = crate::host::now_ms();
+    if !compacts(before, live.len(), keep_bytes(), ran_ms, keep_least_ms()) {
         if keep_bytes() != 0 && before > keep_bytes() {
             tracing::info!(
                 bytes = before,
                 used = live.len(),
-                "host pipeline library not rebuilt: this run used too few pipelines"
+                ran_s = ran_ms / 1000,
+                least_s = keep_least_ms() / 1000,
+                "host pipeline library not rebuilt: this run used too few pipelines or was shorter than VICTORY_LIBRARY_KEEP_MIN_S"
             );
         }
         return;
@@ -2054,10 +2070,13 @@ mod tests {
     #[test]
     fn only_large_libraries_of_runs_that_reached_the_world_are_rebuilt() {
         let gb = 1u64 << 30;
-        assert!(compacts(5 * gb, 2700, gb));
-        assert!(!compacts(gb / 2, 2700, gb), "small enough");
-        assert!(!compacts(5 * gb, 200, gb), "a run that ended at the menu");
-        assert!(!compacts(5 * gb, 2700, 0), "switched off");
+        let long = 600_001;
+        let short = 100_000;
+        assert!(compacts(5 * gb, 2700, gb, long, 600_000));
+        assert!(!compacts(gb / 2, 2700, gb, long, 600_000), "small enough");
+        assert!(!compacts(5 * gb, 200, gb, long, 600_000), "a run that ended at the menu");
+        assert!(!compacts(5 * gb, 2700, gb, short, 600_000), "too short a run");
+        assert!(!compacts(5 * gb, 2700, 0, long, 600_000), "switched off");
     }
 
     /// A rebuilt library holds what it was given, each name once, and

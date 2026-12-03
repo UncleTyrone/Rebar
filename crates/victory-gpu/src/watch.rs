@@ -3108,6 +3108,35 @@ impl Bits {
 /// it tells of that ([`title_memory_remapped`]) before the title is.
 static PUBLISHED: Bits = Bits::new();
 
+static CLEAN_BITS: Bits = Bits::new();
+static HELD_BITS: Bits = Bits::new();
+
+/// Whether `publish_range` uses lock-free `CLEAN_BITS`/`HELD_BITS` + skips
+/// already-published words and `guard()` uses word-level `absent & !held`
+/// (`VICTORY_FAST_PUBLISH=1`; off until a run checks that no title write is missed).
+fn fast_publish() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_FAST_PUBLISH"))
+}
+
+/// `VICTORY_FAST_GUARD=0` disables the lock-free clean/held fast path in [`guard_parts`].
+#[inline]
+fn fast_guard() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_FAST_GUARD").as_deref() != Some(std::ffi::OsStr::new("0")))
+}
+
+#[inline]
+fn clean_or_held_lockfree(first: usize, last: usize) -> bool {
+    for word in first / 64..last.div_ceil(64) {
+        let mask = in_word(word * 64, first, last);
+        if (CLEAN_BITS.word(word) | HELD_BITS.word(word)) & mask != mask {
+            return false;
+        }
+    }
+    true
+}
+
 /// The blocks read-only by our hand, or about to be: set under the guards'
 /// lock ahead of the protection, cleared under it when the block is open
 /// again. Who finds none set has no guard to open and need not wait for the
@@ -4256,6 +4285,31 @@ pub(crate) fn opened_for_writing(at: usize) {
 /// An asking made blocks in `[first, last)` clean (or confirmed known
 /// placeholder holes) and noted any writes in the journal.
 fn publish_range(first: usize, last: usize) {
+    if fast_publish() {
+        for word in first / 64..last.div_ceil(64) {
+            let mask = in_word(word * 64, first, last);
+            let ok = (CLEAN_BITS.word(word) | HELD_BITS.word(word))
+                & !PUBLISHED.word(word)
+                & !BESIDE.word(word)
+                & !OPENING.word(word)
+                & !TOLD.word(word)
+                & mask;
+            for bit in BitsOf(ok) {
+                let page = word * 64 + bit;
+                if !unsettled(page, page + 1) && !PARTLY.any(page, page + 1) {
+                    PUBLISHED.set(page);
+                    if BESIDE.any(page, page + 1)
+                        || unsettled(page, page + 1)
+                        || PARTLY.any(page, page + 1)
+                        || !(CLEAN_BITS.any(page, page + 1) || HELD_BITS.any(page, page + 1))
+                    {
+                        PUBLISHED.clear(page);
+                    }
+                }
+            }
+        }
+        return;
+    }
     let g = guards();
     for word in first / 64..last.div_ceil(64) {
         let mask = in_word(word * 64, first, last);
@@ -4574,7 +4628,10 @@ fn guards_timed() -> std::sync::MutexGuard<'static, Guards> {
 /// A set of blocks, a bit each: a fault, or a look at a range of thousands of
 /// blocks, is a few words of it and no walk through a tree of every guarded
 /// block there is.
-struct Blocks(BTreeMap<usize, Box<[u64; Blocks::WORDS]>>);
+struct Blocks {
+    pieces: BTreeMap<usize, Box<[u64; Blocks::WORDS]>>,
+    mirror: Option<&'static Bits>,
+}
 
 impl Blocks {
     /// The words of 4 GiB.
@@ -4582,11 +4639,21 @@ impl Blocks {
     const IN_PIECE: usize = Blocks::WORDS * 64;
 
     const fn new() -> Blocks {
-        Blocks(BTreeMap::new())
+        Blocks {
+            pieces: BTreeMap::new(),
+            mirror: None,
+        }
+    }
+
+    const fn new_mirrored(mirror: &'static Bits) -> Blocks {
+        Blocks {
+            pieces: BTreeMap::new(),
+            mirror: Some(mirror),
+        }
     }
 
     fn word(&self, word: usize) -> u64 {
-        self.0
+        self.pieces
             .get(&(word / Blocks::WORDS))
             .map_or(0, |piece| piece[word % Blocks::WORDS])
     }
@@ -4598,24 +4665,41 @@ impl Blocks {
     /// Whether it was not there.
     fn insert(&mut self, block: usize) -> bool {
         let piece = self
-            .0
+            .pieces
             .entry(block / Blocks::IN_PIECE)
             .or_insert_with(|| Box::new([0; Blocks::WORDS]));
         let word = &mut piece[block % Blocks::IN_PIECE / 64];
         let was = *word;
         *word |= 1 << (block % 64);
-        was != *word
+        if was != *word {
+            if let Some(m) = self.mirror {
+                m.set(block);
+            }
+            true
+        } else {
+            false
+        }
     }
 
     /// Whether it was there.
     fn remove(&mut self, block: usize) -> bool {
-        let Some(piece) = self.0.get_mut(&(block / Blocks::IN_PIECE)) else {
+        let Some(piece) = self.pieces.get_mut(&(block / Blocks::IN_PIECE)) else {
             return false;
         };
         let word = &mut piece[block % Blocks::IN_PIECE / 64];
         let was = *word;
         *word &= !(1 << (block % 64));
-        was != *word
+        if was != *word {
+            if let Some(m) = self.mirror {
+                m.clear(block);
+                if !(CLEAN_BITS.any(block, block + 1) || HELD_BITS.any(block, block + 1)) {
+                    PUBLISHED.clear(block);
+                }
+            }
+            true
+        } else {
+            false
+        }
     }
 
     fn insert_all(&mut self, blocks: std::ops::Range<usize>) {
@@ -4638,7 +4722,7 @@ impl Blocks {
             Bound::Unbounded => usize::MAX,
         }
         .max(first);
-        self.0
+        self.pieces
             .range(first / Blocks::IN_PIECE..=last / Blocks::IN_PIECE)
             .flat_map(move |(&piece, words)| {
                 let base = piece * Blocks::IN_PIECE;
@@ -4657,7 +4741,7 @@ impl Blocks {
     }
 
     fn len(&self) -> usize {
-        self.0
+        self.pieces
             .values()
             .flat_map(|piece| piece.iter())
             .map(|word| word.count_ones() as usize)
@@ -4671,7 +4755,7 @@ impl Blocks {
     fn all(&self, first: usize, last: usize) -> bool {
         let mut block = first;
         while block < last {
-            let Some(piece) = self.0.get(&(block / Blocks::IN_PIECE)) else {
+            let Some(piece) = self.pieces.get(&(block / Blocks::IN_PIECE)) else {
                 return false;
             };
             let base = block / Blocks::IN_PIECE * Blocks::IN_PIECE;
@@ -5040,9 +5124,9 @@ impl Guards {
 static GUARDS: Mutex<Guards> = Mutex::new(Guards {
     protected: Blocks::new(),
     soft: Blocks::new(),
-    clean: Blocks::new(),
+    clean: Blocks::new_mirrored(&CLEAN_BITS),
     absent: Blocks::new(),
-    held: Blocks::new(),
+    held: Blocks::new_mirrored(&HELD_BITS),
     foreign: BTreeSet::new(),
     kernel: Vec::new(),
     changing: Vec::new(),
@@ -5361,6 +5445,17 @@ fn guard_parts(start: usize, end: usize) -> Option<Vec<(usize, u16)>> {
     // `VICTORY_GUARD_ASK=1` asks every time, as before.
     static ASK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let (first, last) = (start / BLOCK, end.div_ceil(BLOCK));
+    if fast_publish()
+        && fast_guard()
+        && !unsettled(first, last)
+        && clean_or_held_lockfree(first, last)
+        && !BESIDE.any(first, last)
+        && !PARTLY.any(first, last)
+    {
+        #[cfg(feature = "diagnostics")]
+        tally(3, 1);
+        return Some(Vec::new());
+    }
     let known = !*ASK
         .get_or_init(|| std::env::var_os("VICTORY_GUARD_ASK").is_some_and(|v| v == "1"))
         && (PROTECTED.any(first, first + 1) || {
@@ -5412,11 +5507,21 @@ fn guard_parts(start: usize, end: usize) -> Option<Vec<(usize, u16)>> {
         }
         return Some(written);
     }
-    let unsure: Vec<_> = g
-        .absent
-        .range(first..last)
-        .filter(|block| !g.held.contains(*block))
-        .collect();
+    let unsure: Vec<usize> = if fast_publish() {
+        let mut out = Vec::new();
+        for word in first / 64..last.div_ceil(64) {
+            let bits = (g.absent.word(word) & !g.held.word(word)) & in_word(word * 64, first, last);
+            for bit in BitsOf(bits) {
+                out.push(word * 64 + bit);
+            }
+        }
+        out
+    } else {
+        g.absent
+            .range(first..last)
+            .filter(|block| !g.held.contains(*block))
+            .collect()
+    };
     let mut came: Vec<(usize, bool)> = Vec::new();
     if !unsure.is_empty() {
         drop(g);

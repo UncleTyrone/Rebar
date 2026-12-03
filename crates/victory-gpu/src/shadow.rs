@@ -2680,6 +2680,9 @@ mod card_tests {
 /// - what goes up to a copy in the card's memory is numbered
 ///   ([`card_dirty`]), so that a merge can tell the title's bytes the card
 ///   had not received from bytes the card wrote.
+/// Bytes sends took from title memory ([`Shadow::mirrorless`]); noop until `no_mirror`.
+pub(crate) fn sent_from_title(_bytes: u64) {}
+
 pub(crate) fn relay() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     // On by default (stage 2, `crate::host::relay_exact`); `VICTORY_RELAY=0`
@@ -4985,6 +4988,14 @@ fn land_echo() -> bool {
     crate::toggled!("VICTORY_LAND_ECHO")
 }
 
+/// Whether every page a copy in the card's memory held before and that is
+/// written since is looked at 4 KiB at a time as [`land_echo`] looks at the
+/// pages a landing wrote, and only the 4 KiB that changed go up (on by
+/// default; `VICTORY_TAKE_BLOCKS=0`: the page goes up whole).
+fn take_blocks() -> bool {
+    crate::toggled!("VICTORY_TAKE_BLOCKS")
+}
+
 /// Whether a copy remembers more of the ranges it took whole than the last
 /// one and the longest (`ranged`): a slot each in a small table of its own,
 /// picked by the hash of the range's ends ([`memo_slot`]), so that a range
@@ -6762,7 +6773,7 @@ mod landing_tests {
         // Page 2: the title's too.
         write(2);
         let (from, to) = page(0, 6);
-        copy.take_landed(from, to);
+        copy.take_landed(from, to, false);
         let mut dirty = copy.take_dirty();
         dirty.sort_unstable();
         let part = |a: usize, b: usize| (a * KERNEL_PAGE, b * KERNEL_PAGE);
@@ -6770,13 +6781,13 @@ mod landing_tests {
         assert_eq!(side[2 * KERNEL_PAGE + 9], 8);
         // Looked at: from here on as any other.
         let (from, to) = page(1, 2);
-        copy.take_landed(from, to);
+        copy.take_landed(from, to, false);
         assert_eq!(copy.take_dirty(), [part(1, 2)]);
         // In part: looked at again when the rest is.
         copy.note_landing(3 * KERNEL_PAGE, 3 * KERNEL_PAGE + 1);
         let (from, to) = page(3, 4);
-        copy.take_landed(from, from + 100);
-        copy.take_landed(from, to);
+        copy.take_landed(from, from + 100, false);
+        copy.take_landed(from, to, false);
         assert_eq!(copy.take_dirty(), []);
         drop(room);
     }
@@ -9564,8 +9575,9 @@ impl Shadow {
     /// [`Shadow::take`] of `[from, to)`, which the copy held before and which
     /// is written since: where it may be only the landing that wrote it, the
     /// 4 KiB that title memory and the CPU's side have alike are left as they
-    /// are, and nothing of them is sent ([`land_echo`]).
-    fn take_landed(&self, from: usize, to: usize) -> usize {
+    /// are, and nothing of them is sent ([`land_echo`]). With `all`, every
+    /// page of it is looked at so ([`take_blocks`]).
+    fn take_landed(&self, from: usize, to: usize, all: bool) -> usize {
         thread_local! {
             static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
         }
@@ -9579,13 +9591,14 @@ impl Shadow {
             while at < to {
                 let next = ((at / KERNEL_PAGE + 1) * KERNEL_PAGE).min(to);
                 let page = at / KERNEL_PAGE - first;
-                let noted = bits
+                let landed = bits
                     .get(page / 64)
                     .is_some_and(|word| word >> (page % 64) & 1 != 0);
                 // (A page looked at in part is looked at again.)
-                if noted && next - at == KERNEL_PAGE {
+                if landed && next - at == KERNEL_PAGE {
                     bits[page / 64] &= !(1 << (page % 64));
                 }
+                let noted = landed || all;
                 match runs.last_mut() {
                     Some(last) if last.2 == noted && next - last.0 <= PAGE => last.1 = next,
                     _ => runs.push((at, next, noted)),
@@ -9671,13 +9684,11 @@ impl Shadow {
             .as_ref()
             .filter(|_| self.changes_only.load(Ordering::Relaxed) || send_changed())
         else {
-            if known
-                && self.card.is_some()
-                && self.landing.load(Ordering::Acquire)
-                && land_echo()
-                && !crate::host::upcheck::on()
-            {
-                return self.take_landed(from, to);
+            if known && self.card.is_some() && !crate::host::upcheck::on() {
+                let blocks = take_blocks();
+                if blocks || (self.landing.load(Ordering::Acquire) && land_echo()) {
+                    return self.take_landed(from, to, blocks);
+                }
             }
             return self.copy(from, to);
         };
@@ -10149,6 +10160,20 @@ impl Shadow {
     /// Of a copy in the card's memory: where its CPU side is.
     pub(crate) fn card_data(&self) -> *const u8 {
         self.data
+    }
+
+    /// Until `no_mirror` is ported: copies always keep a CPU mirror for sends.
+    pub(crate) fn mirrorless(&self) -> bool {
+        false
+    }
+
+    /// CPU-side bytes at `[at, at + n)` into `to` ([`Self::mirrorless`]).
+    ///
+    /// # Safety
+    /// The range lies inside the copy and `to` has room for `n` bytes.
+    pub(crate) unsafe fn read_side(&self, at: usize, to: *mut u8, n: usize) {
+        // SAFETY: caller's range and destination.
+        unsafe { std::ptr::copy_nonoverlapping(self.data.add(at).cast_const(), to, n) };
     }
 
     /// Diagnostics: of a copy in the card's memory, what its CPU side holds

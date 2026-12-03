@@ -6661,6 +6661,26 @@ impl HostHeap {
         made
     }
 
+    /// Whether `ListViews` persists across command-list switches within the same
+    /// frame (`VICTORY_LIST_VIEWS_FRAME=1`; off by default until a run checks it, #311).
+    fn list_views_frame() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| crate::switch::on("VICTORY_LIST_VIEWS_FRAME"))
+    }
+
+    /// Whether dynamic-slot CBVs are created directly in the shader-visible heap
+    /// (`VICTORY_DIRECT_DYNAMIC_CBV=1`; off by default, #311).
+    fn direct_dynamic_cbv() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| crate::switch::on("VICTORY_DIRECT_DYNAMIC_CBV"))
+    }
+
+    /// Whether `ListViews` v2 optimizations are enabled (`VICTORY_FAST_LIST_VIEWS=1`; off by default).
+    pub(crate) fn fast_list_views() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| crate::switch::on("VICTORY_FAST_LIST_VIEWS"))
+    }
+
     /// Makes slot `index` (a dynamic one) the view the record `words` names,
     /// from this thread's descriptor of it if the recording `recording` has
     /// made one, else as [`HostHeap::make_at`] does, and keeps that
@@ -6681,7 +6701,14 @@ impl HostHeap {
                 *views = Some(ListViews::new()?);
             }
             let views = views.as_mut()?;
-            if views.recording != recording {
+            if Self::list_views_frame() {
+                let frame = crate::frame::current();
+                if views.recording != recording || views.frame != frame {
+                    views.recording = recording;
+                    views.frame = frame;
+                    views.made.clear();
+                }
+            } else if views.recording != recording {
                 views.recording = recording;
                 views.made.clear();
             }
@@ -6979,6 +7006,9 @@ impl HostHeap {
     /// chunks go back to the pool and are freed past its limit: session n02
     /// lost the device to a page fault in the memory of three freed ones.
     /// `VICTORY_SLOT_HOLDS=0`: only the list holds it, as before.
+    ///
+    /// Dynamic slots (`index >= self.count`) may be written in place instead
+    /// of staging + `CopyDescriptorsSimple(1)` (`VICTORY_DIRECT_DYNAMIC_CBV=1`; off by default, #311).
     pub(crate) fn constant_at(&self, index: u32, buffer: &ID3D12Resource, gpu: u64, size: u32) {
         // SAFETY: a live buffer.
         let buffer_gpu = unsafe { buffer.GetGPUVirtualAddress() };
@@ -14111,6 +14141,7 @@ struct ListView {
 /// copies its descriptor.
 struct ListViews {
     recording: u64,
+    frame: u64,
     heap: ID3D12DescriptorHeap,
     step: usize,
     start: usize,
@@ -14144,6 +14175,7 @@ impl ListViews {
             LIST_VIEW_SLOTS.with(|range| range.set((start, start + Self::SLOTS as usize * step)));
             Some(ListViews {
                 recording: 0,
+                frame: u64::MAX,
                 heap,
                 step,
                 start,

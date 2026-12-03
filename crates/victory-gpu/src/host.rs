@@ -3185,6 +3185,110 @@ struct PreludeJob {
 unsafe impl Send for PreludeJob {}
 unsafe impl Sync for PreludeJob {}
 
+/// Whether prelude recording runs on a dedicated worker thread (`VICTORY_ASYNC_PRELUDES=0` disables).
+fn async_preludes_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_ASYNC_PRELUDES").is_none_or(|v| v != "0"))
+}
+
+struct PreludeWorkerState {
+    pending: Option<Vec<(usize, PreludeJob)>>,
+    done: Option<Vec<Option<ID3D12CommandList>>>,
+}
+
+unsafe impl Send for PreludeWorkerState {}
+
+struct PreludeWorker {
+    state: Mutex<PreludeWorkerState>,
+    wake: std::sync::Condvar,
+    finished: std::sync::Condvar,
+}
+
+fn prelude_worker() -> &'static PreludeWorker {
+    static WORKER: OnceLock<PreludeWorker> = OnceLock::new();
+    WORKER.get_or_init(|| PreludeWorker {
+        state: Mutex::new(PreludeWorkerState {
+            pending: None,
+            done: None,
+        }),
+        wake: std::sync::Condvar::new(),
+        finished: std::sync::Condvar::new(),
+    })
+}
+
+fn prelude_worker_started() -> &'static PreludeWorker {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    let w = prelude_worker();
+    STARTED.get_or_init(|| {
+        std::thread::Builder::new()
+            .name("victory-prelude".into())
+            .spawn(move || {
+                let w = prelude_worker();
+                let mut guard = w.state.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    while guard.pending.is_none() {
+                        guard = w.wake.wait(guard).unwrap_or_else(|e| e.into_inner());
+                    }
+                    let jobs = guard.pending.take().unwrap();
+                    drop(guard);
+                    let res = record_preludes(&jobs);
+                    guard = w.state.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.done = Some(res);
+                    w.finished.notify_one();
+                }
+            })
+            .expect("spawn victory-prelude thread");
+    });
+    w
+}
+
+struct AsyncPreludes {
+    slots: Vec<usize>,
+    joined: bool,
+}
+
+impl AsyncPreludes {
+    fn start(jobs: Vec<(usize, PreludeJob)>, slots: Vec<usize>) -> Self {
+        let w = prelude_worker_started();
+        let mut guard = w.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.done = None;
+        guard.pending = Some(jobs);
+        w.wake.notify_one();
+        Self {
+            slots,
+            joined: false,
+        }
+    }
+
+    fn join(mut self, lists: &mut [Option<ID3D12CommandList>]) {
+        let w = prelude_worker_started();
+        let mut guard = w.state.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.done.is_none() {
+            guard = w.finished.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        let recorded = guard.done.take().unwrap();
+        self.joined = true;
+        drop(guard);
+        for (slot, cmd) in self.slots.iter().copied().zip(recorded) {
+            lists[slot] = cmd;
+        }
+    }
+}
+
+impl Drop for AsyncPreludes {
+    fn drop(&mut self) {
+        if !self.joined {
+            let w = prelude_worker_started();
+            let mut guard = w.state.lock().unwrap_or_else(|e| e.into_inner());
+            while guard.done.is_none() {
+                guard = w.finished.wait(guard).unwrap_or_else(|e| e.into_inner());
+            }
+            let _ = guard.done.take();
+            self.joined = true;
+        }
+    }
+}
+
 struct PreludeSlots(Vec<std::cell::UnsafeCell<Option<ID3D12CommandList>>>);
 
 // SAFETY: each worker writes exclusively to its own index `i`.
@@ -3209,16 +3313,17 @@ fn all_unique_ptrs(ptrs: &[usize]) -> bool {
 }
 
 /// Records all non-empty prelude plans of a submission, in parallel across
-/// `each_under` when there are at least 4 distinct `HostList`s.
+/// `each_under` when there are at least 2 distinct `HostList`s (4 if `VICTORY_ASYNC_PRELUDES=0`).
 fn record_preludes(jobs: &[(usize, PreludeJob)]) -> Vec<Option<ID3D12CommandList>> {
     if jobs.is_empty() {
         return Vec::new();
     }
+    let min_parallel = if async_preludes_on() { 2 } else { 4 };
     let detiles_serial = crate::gpudetile::detiler().is_some()
         && jobs
             .iter()
             .any(|(_, j)| !j.plan.detiles.is_empty() || !j.plan.uploads.is_empty());
-    let parallel = jobs.len() >= 4 && !detiles_serial && {
+    let parallel = jobs.len() >= min_parallel && !detiles_serial && {
         let ptrs: Vec<usize> = jobs.iter().map(|(_, j)| j.list as usize).collect();
         all_unique_ptrs(&ptrs)
     };
@@ -4205,6 +4310,30 @@ fn scratch_shared() -> bool {
 static SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
 static SPARE_SHARED: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
 
+/// Whether pooled [`HostList`] scratch chunks use CPU-mapped card memory when
+/// enabled (`VICTORY_SCRATCH_CARD=1` / `force`; off by default until soak).
+pub(crate) fn scratch_card(host: &Host) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = match std::env::var_os("VICTORY_SCRATCH_CARD") {
+            Some(v) if v == "1" => {
+                host.discrete_nvidia()
+                    && host.mapped_card_memory()
+                    && host.video_memory().is_some_and(|v| v[0] >= 12 << 30)
+            }
+            Some(v) if v == "force" => host.mapped_card_memory(),
+            _ => false,
+        };
+        if on {
+            tracing::info!(
+                budget_mb = host.video_memory().map_or(0, |v| v[0] >> 20),
+                "list scratch in CPU-mapped card memory (VICTORY_SCRATCH_CARD)"
+            );
+        }
+        on
+    })
+}
+
 /// Whether pooled [`HostList`] scratch chunks (`<= SCRATCH_CHUNK`) use CPU
 /// write-back (`L0`) memory: on by default on discrete NVIDIA adapters, or set
 /// via `VICTORY_SCRATCH_WB=1`/`0`.
@@ -4244,11 +4373,12 @@ fn take_spare_wb<T>(
 /// new and as many came back past the bound and were freed (about 1 ms each,
 /// a committed upload buffer).
 fn take_chunk(host: &Host, size: u64, wb: bool) -> Option<(Chunk, u64)> {
-    take_chunk_kind(host, size, wb, false)
+    take_chunk_kind(host, size, wb, false, false)
 }
 
 /// [`take_chunk`], from the shared-memory pool ([`SPARE_SHARED`]) with `shared`.
-fn take_chunk_kind(host: &Host, size: u64, wb: bool, shared: bool) -> Option<(Chunk, u64)> {
+fn take_chunk_kind(host: &Host, size: u64, wb: bool, shared: bool, card_ok: bool) -> Option<(Chunk, u64)> {
+    let _ = card_ok && scratch_card(host);
     let pool = if shared { &SPARE_SHARED } else { &SPARE };
     if scratch_pool() {
         let mut spare = pool.lock().unwrap_or_else(|e| e.into_inner());
@@ -5228,6 +5358,11 @@ struct Deferred {
         (usize, usize, usize),
         std::hash::BuildHasherDefault<AddressHash>,
     >,
+    refreshed_spans: std::collections::HashMap<
+        usize,
+        Vec<(usize, usize)>,
+        std::hash::BuildHasherDefault<AddressHash>,
+    >,
     /// Ranges declared written by shaders since the list last wrote title
     /// memory (host copy, address, bytes): declaring them again would
     /// change nothing.
@@ -5341,6 +5476,7 @@ impl Deferred {
     /// date before them is not any more.
     fn title_written(&mut self) {
         self.refreshed.clear();
+        self.refreshed_spans.clear();
         self.gpu_written.clear();
         self.filled.clear();
         self.constants.clear();
@@ -8545,6 +8681,10 @@ mod lazy;
 mod membench;
 mod menu;
 pub use menu::{settings_pad_capture, settings_pad_key};
+pub(crate) use menu::{
+    followed as followed_link, merged_settings, presets as menu_presets, rows as menu_rows,
+    settings_file, write_whole,
+};
 mod fps;
 mod mark;
 mod overlay;
@@ -12420,31 +12560,59 @@ impl Host {
         // (`crate::arena::mirror`'s `land_backs`).
         let (mut pool_before, pool_after) = arena_uploads::pool_back(self, runs, this_submission);
         crate::arena::mirror::timed(1, timed);
-        let recorded = record_preludes(&pending_preludes);
-        let mut recorded_iter = pending_preludes.into_iter().zip(recorded).peekable();
-        for (run_idx, list) in runs.iter().enumerate() {
-            firsts.push(lists.len());
-            // (Inside the first list's part, so that whatever sends or times
-            // the lists by part sends it with them.)
-            if let Some(copies) = mirror_list.take() {
-                lists.push(Some(copies));
+        let mut async_preludes = if async_preludes_on() && !pending_preludes.is_empty() {
+            let mut prelude_slots = Vec::with_capacity(pending_preludes.len());
+            let mut pend_idx = 0usize;
+            for (run_idx, list) in runs.iter().enumerate() {
+                firsts.push(lists.len());
+                if let Some(copies) = mirror_list.take() {
+                    lists.push(Some(copies));
+                }
+                if let Some(before) = pool_before.take() {
+                    lists.push(Some(before));
+                }
+                if pend_idx < pending_preludes.len() && pending_preludes[pend_idx].0 == run_idx {
+                    prelude_slots.push(lists.len());
+                    lists.push(None);
+                    pend_idx += 1;
+                }
+                lists.push(list.list.cast().ok());
             }
-            if let Some(before) = pool_before.take() {
-                lists.push(Some(before));
+            if let Some(after) = pool_after {
+                lists.push(Some(after));
             }
-            if let Some((_, prelude)) = recorded_iter.next_if(|((idx, _), _)| *idx == run_idx)
-                && let Some(prelude) = prelude
-            {
-                lists.push(Some(prelude));
+            Some(AsyncPreludes::start(pending_preludes, prelude_slots))
+        } else {
+            let recorded = record_preludes(&pending_preludes);
+            let mut recorded_iter = pending_preludes.into_iter().zip(recorded).peekable();
+            for (run_idx, list) in runs.iter().enumerate() {
+                firsts.push(lists.len());
+                // (Inside the first list's part, so that whatever sends or times
+                // the lists by part sends it with them.)
+                if let Some(copies) = mirror_list.take() {
+                    lists.push(Some(copies));
+                }
+                if let Some(before) = pool_before.take() {
+                    lists.push(Some(before));
+                }
+                if let Some((_, prelude)) = recorded_iter.next_if(|((idx, _), _)| *idx == run_idx)
+                    && let Some(prelude) = prelude
+                {
+                    lists.push(Some(prelude));
+                }
+                lists.push(list.list.cast().ok());
             }
-            lists.push(list.list.cast().ok());
-        }
-        if let Some(after) = pool_after {
-            lists.push(Some(after));
-        }
+            if let Some(after) = pool_after {
+                lists.push(Some(after));
+            }
+            None
+        };
         batch.fill();
         next("submit: the last refreshes");
         batch.flush();
+        if let Some(ap) = async_preludes.take() {
+            ap.join(&mut lists);
+        }
         crate::watch::ask_once_end();
         split.part(2);
         next("submit: snapshots");
@@ -13352,6 +13520,38 @@ impl Host {
             })
             .as_ref()
     }
+}
+
+/// Whether `HostList::defer_refresh` skips a refresh whose `[address, address + len)`
+/// is already covered by earlier refreshes of the same copy since the last title copy
+/// (`VICTORY_REFRESH_WITHIN=1`; off until a run checks no refresh is lost: #198).
+fn refresh_within() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_REFRESH_WITHIN"))
+}
+
+/// Checks whether `[start, end)` is already contained in a sorted, non-overlapping
+/// span list; if not, inserts and merges it and returns `false`.
+fn refresh_within_covers_or_insert(spans: &mut Vec<(usize, usize)>, start: usize, end: usize) -> bool {
+    let idx = spans.partition_point(|&(a, _)| a <= start);
+    if idx > 0 && spans[idx - 1].1 >= end {
+        return true;
+    }
+    let mut lo = start;
+    let mut hi = end;
+    let mut merge_from = idx;
+    if idx > 0 && spans[idx - 1].1 >= lo {
+        merge_from = idx - 1;
+        lo = spans[merge_from].0;
+        hi = hi.max(spans[merge_from].1);
+    }
+    let mut merge_to = idx;
+    while merge_to < spans.len() && spans[merge_to].0 <= hi {
+        hi = hi.max(spans[merge_to].1);
+        merge_to += 1;
+    }
+    spans.splice(merge_from..merge_to, std::iter::once((lo, hi)));
+    false
 }
 
 impl HostList {
@@ -15155,12 +15355,21 @@ impl HostList {
         len: usize,
     ) {
         let mut deferred = self.deferred();
-        let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
-        if deferred.refreshed.insert(key) {
-            deferred
-                .copies
-                .push(Step::Refresh(shadow.clone(), address, len));
+        let ptr = std::sync::Arc::as_ptr(shadow) as usize;
+        let key = (ptr, address, len);
+        if !deferred.refreshed.insert(key) {
+            return;
         }
+        if len > 0 && refresh_within() {
+            let end = address.saturating_add(len);
+            let spans = deferred.refreshed_spans.entry(ptr).or_default();
+            if refresh_within_covers_or_insert(spans, address, end) {
+                return;
+            }
+        }
+        deferred
+            .copies
+            .push(Step::Refresh(shadow.clone(), address, len));
     }
 
     /// Shaders of the list write `[address, address + len)` of a buffer's
@@ -15388,7 +15597,8 @@ impl HostList {
             } else {
                 SCRATCH_CHUNK
             };
-            let (chunk, size) = take_chunk_kind(host, size, !shared && scratch_wb(host), shared)?;
+            let (chunk, size) =
+                take_chunk_kind(host, size, !shared && scratch_wb(host), shared, !shared && scratch_card(host))?;
             s.chunks.push((chunk, size));
             s.used = 0;
         }
