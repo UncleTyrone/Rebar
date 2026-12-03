@@ -287,6 +287,8 @@ mod sharpen;
 mod mip_bias;
 #[cfg(windows)]
 mod stall;
+#[cfg(windows)]
+pub mod stream_retire;
 pub mod signature;
 #[cfg(windows)]
 pub mod start_notice;

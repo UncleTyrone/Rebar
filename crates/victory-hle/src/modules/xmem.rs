@@ -839,6 +839,15 @@ fn note_protection(protect: u32, kind: u32, flags: u64, at: usize, size: usize) 
             bytes >> 20
         );
     }
+    if at != 0 && size != 0 && (kind & MEM_COMMIT) != 0 {
+        let class = victory_gpu::stream_retire::PoolClass::from_gdkx(flags as u32, protect);
+        victory_gpu::stream_retire::record_mapped(
+            at,
+            size,
+            class,
+            victory_gpu::stream_retire::next_alloc_id(),
+        );
+    }
 }
 
 /// `MEMORY_BASIC_INFORMATION` (the console's first 0x30 bytes are the
@@ -3517,6 +3526,7 @@ fn change(physical: &mut Physical, mut ops: Vec<Op>) -> bool {
                     count(Soft::Gone, 1);
                     if op.slice.is_none() {
                         physical.holes.insert(op.at, PAGE);
+                        victory_gpu::stream_retire::record_unmapped(op.at, PAGE);
                     }
                     op.own = true;
                     continue;
@@ -3555,10 +3565,17 @@ fn change(physical: &mut Physical, mut ops: Vec<Op>) -> bool {
                     slice.section.handle as usize,
                     (slice.index * PAGE) as u64,
                 );
+                victory_gpu::stream_retire::record_mapped(
+                    op.at,
+                    PAGE,
+                    victory_gpu::stream_retire::PoolClass::GpuPrimary,
+                    victory_gpu::stream_retire::next_alloc_id(),
+                );
                 physical.views.insert(op.at, (PAGE, slice));
             }
             None if op.had && done => {
                 physical.holes.insert(op.at, PAGE);
+                victory_gpu::stream_retire::record_unmapped(op.at, PAGE);
             }
             _ => ok &= done,
         }
@@ -3734,6 +3751,12 @@ fn map_as(physical: &mut Physical, base: usize, len: usize, slice: Slice, quiet:
         len,
         slice.section.handle as usize,
         (slice.index * PAGE) as u64,
+    );
+    victory_gpu::stream_retire::record_mapped(
+        base,
+        len,
+        victory_gpu::stream_retire::PoolClass::GpuPrimary,
+        victory_gpu::stream_retire::next_alloc_id(),
     );
     physical.views.insert(base, (len, slice));
     true
@@ -3955,6 +3978,11 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
             // unmap; its own placeholder is there, and what stays of it
             // stays lazy.
             count(Soft::Gone, 1);
+            let un_from = at.max(base);
+            let un_to = (at + size).min(end);
+            if un_to > un_from {
+                victory_gpu::stream_retire::record_unmapped(un_from, un_to - un_from);
+            }
             if at >= base && at + size <= end {
                 physical.holes.insert(at, size);
             }
@@ -3983,8 +4011,15 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
                 MEM_PRESERVE_PLACEHOLDER,
             )
         });
-        if gone != 0 && at >= base && at + size <= end {
-            physical.holes.insert(at, size);
+        if gone != 0 {
+            let un_from = at.max(base);
+            let un_to = (at + size).min(end);
+            if un_to > un_from {
+                victory_gpu::stream_retire::record_unmapped(un_from, un_to - un_from);
+            }
+            if at >= base && at + size <= end {
+                physical.holes.insert(at, size);
+            }
         }
         if at < base {
             map(physical, at, base - at, slice.clone());
@@ -4357,6 +4392,12 @@ fn map_lazy(
         len,
         slice.section.handle as usize,
         (slice.index * PAGE) as u64,
+    );
+    victory_gpu::stream_retire::record_mapped(
+        base,
+        len,
+        victory_gpu::stream_retire::PoolClass::GpuPrimary,
+        victory_gpu::stream_retire::next_alloc_id(),
     );
     physical.views.insert(base, (len, slice));
     if let Some(who) = who {
@@ -4822,6 +4863,9 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
     }
     // SAFETY: the title's own arguments.
     let ok = unsafe { VirtualFree(address, size, kind) };
+    if ok != 0 && kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) == 0 {
+        victory_gpu::stream_retire::record_unmapped(address as usize, size);
+    }
     if ok != 0
         && kind & MEM_COALESCE_PLACEHOLDERS != 0
         && let Some((page_at, page_size)) = page_aligned_range(address as usize, size)
