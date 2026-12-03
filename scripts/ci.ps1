@@ -1,14 +1,13 @@
 ﻿# SPDX-License-Identifier: GPL-3.0-or-later
 <#
 .SYNOPSIS
-Thin wrapper: GitHub CI steps only. Prefer scripts\verify.ps1 for a full gate.
+Thin wrapper: exact GitHub CI steps (clippy x2 + cargo test).
 
 .DESCRIPTION
-Forwards to verify.ps1 -CiOnly (clippy, clippy --all-features, test --workspace).
+Forwards to verify.ps1 -CiOnly.
 #>
 [CmdletBinding()]
 param(
-    [switch]$SkipTests,
     [switch]$InstallToolchain,
     [int]$Jobs = 0,
     [string]$Log = ''
@@ -16,13 +15,8 @@ param(
 
 $verify = Join-Path $PSScriptRoot 'verify.ps1'
 $forward = @{
+    CiOnly = $true
     FailFast = $true
-}
-if ($SkipTests) {
-    $forward.Quick = $true
-    $forward.SkipFmt = $true
-} else {
-    $forward.CiOnly = $true
 }
 if ($InstallToolchain) { $forward.InstallToolchain = $true }
 if ($Jobs -gt 0) { $forward.Jobs = $Jobs }

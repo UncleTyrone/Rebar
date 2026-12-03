@@ -1,7 +1,7 @@
 ﻿# SPDX-License-Identifier: GPL-3.0-or-later
 <#
 .SYNOPSIS
-Local gate: fmt, policy, and both clippy modes. Stops at Finished `dev` — no test harnesses.
+Local gate: fmt, policy, clippy x2, then cargo test --workspace --locked.
 
 .DESCRIPTION
 Default steps (in order):
@@ -11,38 +11,19 @@ Default steps (in order):
   3. cargo xtask policy
   4. cargo clippy --workspace --all-targets --locked -- -D warnings
   5. cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-
-That matches the GitHub Clippy steps ending at Finished `dev` profile. It does
-not run `cargo test` (no target\debug\deps\*.exe harnesses).
-
-  -Tests    also cargo test --workspace --locked  (GitHub "Tests" step)
-  -CiOnly   clippy x2 + test only (exact GitHub CI job)
-  -Full     -Tests plus release/all-features/doc/diag/rustdoc
-  -Quick    fmt + policy + clippy only (same as default without extras)
-
-.PARAMETER Tests
-Also run cargo test --workspace --locked.
+  6. cargo test  --workspace --locked
 
 .PARAMETER CiOnly
-Only GitHub CI steps: clippy, clippy all-features, test.
-
-.PARAMETER Full
-Tests plus the wider matrix (all-features/release/doc/diag/rustdoc).
+Only clippy x2 + cargo test (exact GitHub CI steps).
 
 .PARAMETER Quick
-Fmt + policy + clippy (same as default).
+Fmt + policy + clippy; skip tests.
 
 .PARAMETER SkipFmt
 Skip rustfmt --check.
 
 .PARAMETER SkipPolicy
 Skip cargo xtask policy.
-
-.PARAMETER IncludeIgnored
-With -Full: also --include-ignored.
-
-.PARAMETER Serial
-Pass -- --test-threads=1 to cargo test.
 
 .PARAMETER FailFast
 Stop on the first failed step.
@@ -58,14 +39,10 @@ Write step headers / OK-FAILED lines to this path (UTF-8).
 #>
 [CmdletBinding()]
 param(
-    [switch]$Tests,
     [switch]$CiOnly,
-    [switch]$Full,
     [switch]$Quick,
     [switch]$SkipFmt,
     [switch]$SkipPolicy,
-    [switch]$IncludeIgnored,
-    [switch]$Serial,
     [switch]$FailFast,
     [switch]$InstallToolchain,
     [ValidateRange(1, 256)]
@@ -77,7 +54,6 @@ $ErrorActionPreference = 'Stop'
 $Repo = Split-Path $PSScriptRoot -Parent
 Set-Location $Repo
 $env:CARGO_TERM_COLOR = 'always'
-$env:CARGO_INCREMENTAL = '0'
 
 $script:Results = [System.Collections.Generic.List[object]]::new()
 $script:LogWriter = $null
@@ -142,26 +118,12 @@ function Invoke-VerifyStep {
 }
 
 function Invoke-Cargo {
-    param(
-        [Parameter(Mandatory)][string[]]$CargoArgs,
-        [string[]]$TestHarnessArgs = @()
-    )
+    param([Parameter(Mandatory)][string[]]$CargoArgs)
     $list = [System.Collections.Generic.List[string]]::new()
     foreach ($a in $CargoArgs) { [void]$list.Add($a) }
     if ($Jobs -gt 0 -and $list.Count -ge 1) {
         $list.Insert(1, '-j')
         $list.Insert(2, "$Jobs")
-    }
-    $harness = [System.Collections.Generic.List[string]]::new()
-    foreach ($a in $TestHarnessArgs) { [void]$harness.Add($a) }
-    if ($Serial -and $CargoArgs.Count -ge 1 -and $CargoArgs[0] -eq 'test') {
-        if (-not ($harness -contains '--test-threads=1') -and -not ($harness -contains '--test-threads')) {
-            if ($harness.Count -eq 0 -or $harness[0] -ne '--') { [void]$harness.Insert(0, '--') }
-            [void]$harness.Add('--test-threads=1')
-        }
-    }
-    if ($harness.Count -gt 0) {
-        foreach ($a in $harness) { [void]$list.Add($a) }
     }
     $argv = $list.ToArray()
     $display = 'cargo ' + ($argv -join ' ')
@@ -175,21 +137,18 @@ function Invoke-Cargo {
 $total = [Diagnostics.Stopwatch]::StartNew()
 Write-Host "verify — $Repo" -ForegroundColor Cyan
 if ($CiOnly) {
-    Write-Host "Mode: CiOnly (clippy x2 + cargo test)."
-} elseif ($Full) {
-    Write-Host "Mode: Full (clippy x2 + tests matrix + builds)."
-} elseif ($Tests) {
-    Write-Host "Mode: default + Tests (cargo test --workspace --locked)."
+    Write-Host "Mode: CiOnly (clippy x2 + cargo test --workspace --locked)."
+} elseif ($Quick) {
+    Write-Host "Mode: Quick (fmt + policy + clippy; no tests)."
 } else {
-    Write-Host "Mode: default (fmt, policy, clippy x2). No cargo test."
+    Write-Host "Mode: default (fmt, policy, clippy x2, cargo test --workspace --locked)."
 }
 
 $doFmt = -not $SkipFmt -and -not $CiOnly
 $doPolicy = -not $SkipPolicy -and -not $CiOnly
 $doClippy = $true
 $doClippyAll = $true
-$doTests = $CiOnly -or $Tests -or $Full
-$doExtra = $Full -and -not $CiOnly
+$doTests = -not $Quick
 
 if ($InstallToolchain) {
     Invoke-VerifyStep -Name 'rustup toolchain install' -Display 'rustup toolchain install' -Action {
@@ -227,59 +186,8 @@ if ($doClippyAll) {
 }
 
 if ($doTests) {
-    Invoke-VerifyStep -Name 'Tests (CI)' -Display 'cargo test --workspace --locked' -Action {
+    Invoke-VerifyStep -Name 'Tests' -Display 'cargo test --workspace --locked' -Action {
         Invoke-Cargo -CargoArgs @('test', '--workspace', '--locked')
-    }
-}
-
-if ($doExtra) {
-    Invoke-VerifyStep -Name 'Tests (all-features, all-targets)' -Display 'cargo test --workspace --all-features --all-targets --locked' -Action {
-        Invoke-Cargo -CargoArgs @(
-            'test', '--workspace', '--all-features', '--all-targets', '--locked'
-        )
-    }
-    Invoke-VerifyStep -Name 'Tests (release)' -Display 'cargo test --workspace --release --locked' -Action {
-        Invoke-Cargo -CargoArgs @('test', '--workspace', '--release', '--locked')
-    }
-    Invoke-VerifyStep -Name 'Tests (release, all-features, all-targets)' -Display 'cargo test --workspace --release --all-features --all-targets --locked' -Action {
-        Invoke-Cargo -CargoArgs @(
-            'test', '--workspace', '--release', '--all-features', '--all-targets', '--locked'
-        )
-    }
-    if ($IncludeIgnored) {
-        Invoke-VerifyStep -Name 'Tests (include-ignored)' -Display 'cargo test --workspace --all-features --all-targets --locked -- --include-ignored' -Action {
-            Invoke-Cargo -CargoArgs @(
-                'test', '--workspace', '--all-features', '--all-targets', '--locked'
-            ) -TestHarnessArgs @('--', '--include-ignored')
-        }
-    }
-    Invoke-VerifyStep -Name 'Doc tests' -Display 'cargo test --doc --workspace --locked' -Action {
-        Invoke-Cargo -CargoArgs @('test', '--doc', '--workspace', '--locked')
-    }
-    Invoke-VerifyStep -Name 'Doc tests (all-features)' -Display 'cargo test --doc --workspace --all-features --locked' -Action {
-        Invoke-Cargo -CargoArgs @(
-            'test', '--doc', '--workspace', '--all-features', '--locked'
-        )
-    }
-    Invoke-VerifyStep -Name 'Release build (workspace)' -Display 'cargo build --release --workspace --locked' -Action {
-        Invoke-Cargo -CargoArgs @('build', '--release', '--workspace', '--locked')
-    }
-    Invoke-VerifyStep -Name 'Diag build (victory + diagnostics)' -Display 'cargo build --profile diag --locked -p victory --features diagnostics' -Action {
-        Invoke-Cargo -CargoArgs @(
-            'build', '--profile', 'diag', '--locked', '-p', 'victory', '--features', 'diagnostics'
-        )
-    }
-    Invoke-VerifyStep -Name 'Rustdoc (-D warnings)' -Display 'cargo doc --workspace --no-deps --document-private-items --locked' -Action {
-        $prev = $env:RUSTDOCFLAGS
-        $env:RUSTDOCFLAGS = '-D warnings'
-        try {
-            Invoke-Cargo -CargoArgs @(
-                'doc', '--workspace', '--no-deps', '--document-private-items', '--locked'
-            )
-        } finally {
-            if ($null -eq $prev) { Remove-Item Env:RUSTDOCFLAGS -ErrorAction SilentlyContinue }
-            else { $env:RUSTDOCFLAGS = $prev }
-        }
     }
 }
 
@@ -295,7 +203,7 @@ $failed = @($script:Results | Where-Object { -not $_.Ok })
 foreach ($r in $script:Results) {
     $mark = if ($r.Ok) { 'OK  ' } else { 'FAIL' }
     $color = if ($r.Ok) { 'Green' } else { 'Red' }
-    Write-Host ("  [{0}] {1,-52} {2,7}s  exit {3}" -f $mark, $r.Name, $r.Seconds, $r.Exit) -ForegroundColor $color
+    Write-Host ("  [{0}] {1,-40} {2,7}s  exit {3}" -f $mark, $r.Name, $r.Seconds, $r.Exit) -ForegroundColor $color
 }
 Write-Host ("Elapsed {0:mm\:ss}  ({1} step(s), {2} failed)" -f $total.Elapsed, $script:Results.Count, $failed.Count)
 if ($Log) { Write-Host "Log: $Log" }
@@ -304,6 +212,8 @@ if ($failed.Count -gt 0) {
     Write-Host ""
     Write-Host "Failed steps:" -ForegroundColor Red
     foreach ($r in $failed) { Write-Host "  - $($r.Name)" -ForegroundColor Red }
+    Write-Host ""
+    Write-Host "  cargo test --workspace --locked" -ForegroundColor Yellow
     exit 1
 }
 
