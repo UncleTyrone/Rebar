@@ -1508,6 +1508,23 @@ pub(crate) fn upscaled_lately() -> Option<(&'static str, [u32; 2], [u32; 2], Opt
     })
 }
 
+/// The render width over the output width of the last DLSS upscaling, as bits
+/// (0: none yet).
+static RENDER_RATIO: AtomicU32 = AtomicU32::new(0);
+
+/// The scene's width over the display's width while DLSS is on: that of the
+/// last upscaling, else the asked mode's scale; `None` without DLSS
+/// (`crate::mip_bias`, read at each sampler made: two atomic loads).
+pub(crate) fn render_ratio() -> Option<f32> {
+    let plan = PLAN.get().filter(|p| p.dlss)?;
+    let last = f32::from_bits(RENDER_RATIO.load(Relaxed));
+    Some(if last > 0.0 {
+        last
+    } else {
+        plan.asked.mode.scale()
+    })
+}
+
 pub fn upscaling() -> bool {
     PLAN.get().is_some_and(|p| p.dlss) || FSR_UP_WANTED.load(Acquire)
 }
@@ -3022,6 +3039,12 @@ fn record_mode(
     }
     let changed = calls.last != Some((mode, camera.render, output));
     calls.last = Some((mode, camera.render, output));
+    if output[0] > 0 {
+        RENDER_RATIO.store(
+            (camera.render[0] as f32 / output[0] as f32).to_bits(),
+            Relaxed,
+        );
+    }
     *LAST_UPSCALE.lock().unwrap_or_else(|e| e.into_inner()) = Some((
         mode,
         camera.render,

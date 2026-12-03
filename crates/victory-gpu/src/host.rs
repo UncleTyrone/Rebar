@@ -8521,6 +8521,7 @@ mod arena_uploads;
 pub(crate) mod aside;
 pub(crate) mod awake;
 pub(crate) mod heap_order;
+mod low_commit;
 #[cfg(test)]
 mod bus;
 pub(crate) mod card_copy;
@@ -19266,6 +19267,8 @@ struct Presenter {
     advisor: panel::Advisor,
     /// The F1 settings menu.
     menu: menu::Menu,
+    /// Windows is almost out of commit ([`low_commit`]): said once a run, after the start's notice.
+    low_commit: low_commit::Watch,
     /// The swap chain lets a frame be shown at once ([`tearing`]): its flags, kept for
     /// ResizeBuffers, which may not change them.
     tearing: bool,
@@ -19366,6 +19369,7 @@ impl Presenter {
         self.advisor.frame();
         self.menu.frame();
         self.meter.frame(self.hwnd, shown.0, retry, frame, call_us);
+        crate::stall::presented();
         showing.end();
     }
 }
@@ -20887,6 +20891,11 @@ impl Host {
             p.fps.draw(self, copy, &back, (width, height), format);
             p.panel.draw(self, copy, &back, (width, height), format);
             p.notice.draw(self, copy, &back, (width, height), format);
+            if !p.notice.showing()
+                && let Some(n) = p.low_commit.due()
+            {
+                n.draw(self, copy, &back, (width, height), format);
+            }
             p.advisor.draw(
                 self,
                 copy,
@@ -21248,6 +21257,7 @@ impl Host {
                 notice: panel::Notice::new(),
                 advisor: panel::Advisor::new(),
                 menu: menu::Menu::new(),
+                low_commit: low_commit::Watch::default(),
                 tearing,
                 presents_tearing: tearing,
                 present_refused: false,

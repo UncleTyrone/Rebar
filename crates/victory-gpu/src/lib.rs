@@ -283,6 +283,10 @@ mod rtcard;
 mod shadow;
 #[cfg(windows)]
 mod sharpen;
+#[cfg(windows)]
+mod mip_bias;
+#[cfg(windows)]
+mod stall;
 pub mod signature;
 #[cfg(windows)]
 pub mod start_notice;
