@@ -331,8 +331,9 @@ fn picked_folder(row: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The Rebar folder in use and the shader cache folder (`REBAR_CACHE_DIR` else `cache` under home).
-fn folders_in_use() -> (std::path::PathBuf, std::path::PathBuf) {
+/// The Rebar folder in use and the cache root selected at startup (including a cache set by
+/// the renderer / pipeline library), if any.
+fn folders_in_use() -> (std::path::PathBuf, Option<std::path::PathBuf>) {
     let set = |name: &str| {
         std::env::var_os(name)
             .filter(|v| !v.is_empty())
@@ -341,8 +342,7 @@ fn folders_in_use() -> (std::path::PathBuf, std::path::PathBuf) {
     let home = set("REBAR_HOME")
         .or_else(|| set("LOCALAPPDATA").map(|b| b.join("rebar")))
         .unwrap_or_default();
-    let cache = set("REBAR_CACHE_DIR").unwrap_or_else(|| home.join("cache"));
-    (home, cache)
+    (home, crate::pipeline::cache_root())
 }
 
 /// A folder as the menu's letters can show it (they have no backslash).
@@ -455,13 +455,20 @@ fn save_folders(picked: &[(&str, String)]) -> io::Result<()> {
         };
         lines.retain(|(k, _)| k != key);
         lines.push(((*key).to_owned(), value.clone()));
-        if !lines.iter().any(|(k, _)| k == from) {
-            let now = if *row == HOME_ROW { &home } else { &cache };
+        let now = if *row == HOME_ROW {
+            Some(&home)
+        } else {
+            cache.as_ref()
+        };
+        if let Some(now) = now
+            && !lines.iter().any(|(k, _)| k == from)
+        {
             lines.push(((*from).to_owned(), now.display().to_string()));
         }
     }
     // A cache in the Rebar folder goes along when that folder moves.
-    if picked.iter().any(|(r, _)| *r == HOME_ROW)
+    if let Some(cache) = cache
+        && picked.iter().any(|(r, _)| *r == HOME_ROW)
         && !lines.iter().any(|(k, _)| k == "MOVE_CACHE_FROM")
     {
         lines.push(("MOVE_CACHE_FROM".to_owned(), cache.display().to_string()));

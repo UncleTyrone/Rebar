@@ -1416,8 +1416,19 @@ pub(crate) fn library_removal_note() -> String {
 /// early, in `dir` (a folder of the cache) across runs.
 #[cfg(windows)]
 pub fn use_pipeline_cache(dir: std::path::PathBuf) {
+    // A title can change the working directory after the cache is configured.
+    let dir = std::path::absolute(&dir).unwrap_or(dir);
     journal::use_dir(dir.with_file_name("pipeline-journal"));
     library::use_pipeline_cache(dir);
+}
+
+/// The configured cache root shared by the pipelines and shaders.
+#[cfg(windows)]
+pub(crate) fn cache_root() -> Option<std::path::PathBuf> {
+    let dir = library::folder()?;
+    dir.parent()
+        .filter(|root| root.is_absolute())
+        .map(std::path::Path::to_path_buf)
 }
 
 #[cfg(windows)]

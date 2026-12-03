@@ -400,8 +400,9 @@ pub(crate) fn region_count() -> usize {
     REGIONS.lock().unwrap_or_else(|e| e.into_inner()).len()
 }
 
-/// The heap and our view of the section run that holds `[at, end)` (64 KiB aligned), opened if
-/// none does, and the title address the run starts at.
+/// The heap that holds the section run under `[at, end)` (64 KiB aligned), opened if none
+/// does; our view of the run it was opened on (none for a whole section, [`section_heap`]); and
+/// the offset of `at` in the heap.
 fn region_for(
     device: &ID3D12Device,
     at: u64,
@@ -413,8 +414,10 @@ fn region_for(
     use crate::residency::NoDirect;
     let mut regions = REGIONS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(r) = regions.iter().find(|r| r.start <= at && end <= r.end) {
-        return Ok((r.heap.clone(), Some(r.view.clone()), r.start));
+        return Ok((r.heap.clone(), Some(r.view.clone()), at - r.start));
     }
+    // The whole run of the title's views, if it is one and small enough to keep open; else only
+    // the part asked for.
     let Some(stretch) = native_stretch(at as usize, (end - at) as usize) else {
         return Err((
             NoDirect::NotOpenable,
@@ -425,6 +428,8 @@ fn region_for(
         ));
     };
     let (first, run_bytes, run_offset) = (stretch.first, stretch.bytes, stretch.offset);
+    // A section made with `SEC_COMMIT`: the whole section is the heap, and `at` is where the run
+    // shows it (the views of a run follow one another in memory and in the section alike).
     if let Some(heap) = section_heap(device, &stretch) {
         return Ok((heap, None, run_offset + (at - first as u64)));
     }
@@ -461,7 +466,7 @@ fn region_for(
         heap: heap.clone(),
         view: view.clone(),
     });
-    Ok((heap, Some(view), area_start))
+    Ok((heap, Some(view), at - area_start))
 }
 
 /// The title shows other pages at `[at, at + len)`: the region heaps there are dropped (what was
