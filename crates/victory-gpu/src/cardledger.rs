@@ -104,6 +104,7 @@ pub(crate) fn target_lines(frame: u64) {
     if !on() || !frame.is_multiple_of(600) {
         return;
     }
+    tracing::info!("{}", crate::pool::ledger_line());
     for line in crate::resource::card_ledger_targets(frame) {
         tracing::info!("{line}");
     }

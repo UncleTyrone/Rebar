@@ -195,7 +195,6 @@ fn kept_after_growth(limit: usize, grew: u64, now: u64, window: u64) -> usize {
 }
 
 /// PC-side pools for diagnostics when cardledger thickens (trim state only for now).
-#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) fn ledger_line() -> String {
     let mut line = String::from("card ledger pools of the PC (cardpool glue):");
     line.push_str(&format!(" trim {}", if trim_on() { "on" } else { "off" }));

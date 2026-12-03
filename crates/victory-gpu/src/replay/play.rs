@@ -592,7 +592,7 @@ impl Player {
             .collect::<std::result::Result<_, _>>()?;
         let mut player = Player {
             folder,
-            worker: Worker::new(&device, &queue)?,
+            worker: Worker::replay(&device, &queue)?,
             device,
             info,
             frequency,
@@ -1506,7 +1506,7 @@ impl Player {
                 .collect();
             let buffer = stagings[k].0.clone();
             // The worker is another part of the player than `copy` uses.
-            let other = Worker::new(&self.device, &self.worker.queue)?;
+            let other = Worker::replay(&self.device, &self.worker.queue)?;
             let mut worker = std::mem::replace(&mut self.worker, other);
             let sent = worker.send(|l| copy(self, l, &list, &buffer));
             self.worker = worker;
