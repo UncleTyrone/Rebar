@@ -4116,6 +4116,29 @@ impl Drop for QueueGuard<'_> {
     }
 }
 
+/// Whether `ListViews` persists across command-list switches within the same
+/// frame (`VICTORY_LIST_VIEWS_FRAME=1`; off by default until a run checks it, #311).
+fn list_views_frame() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_LIST_VIEWS_FRAME"))
+}
+
+/// Whether dynamic-slot CBVs (`index >= self.count`, exclusively owned by the
+/// unsubmitted list) are created directly in the shader-visible heap instead
+/// of staging + `CopyDescriptorsSimple(1)` (`VICTORY_DIRECT_DYNAMIC_CBV=1`; off by default, #311).
+fn direct_dynamic_cbv() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_DIRECT_DYNAMIC_CBV"))
+}
+
+/// Whether `ListViews` v2 optimizations (per-list dynamic slab, direct drop of
+/// landed dynamic slots, frame clear without shadow wipe) are enabled
+/// (`VICTORY_FAST_LIST_VIEWS=1`; off by default until a run checks it, #311).
+pub(crate) fn fast_list_views() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_FAST_LIST_VIEWS"))
+}
+
 impl HostHeap {
     /// The queue of textures picked by index, locked by place `site`
     /// (`super::queue_site`); the lock taken, a wait for it, and how long
@@ -6661,29 +6684,6 @@ impl HostHeap {
         made
     }
 
-    /// Whether `ListViews` persists across command-list switches within the same
-    /// frame (`VICTORY_LIST_VIEWS_FRAME=1`; off by default until a run checks it, #311).
-    fn list_views_frame() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| crate::switch::on("VICTORY_LIST_VIEWS_FRAME"))
-    }
-
-    /// Whether dynamic-slot CBVs are created directly in the shader-visible heap
-    /// (`VICTORY_DIRECT_DYNAMIC_CBV=1`; off by default, #311).
-    /// Kept for F5.7 opt-in wiring; call sites land with the remaining Darner hunks.
-    #[allow(dead_code)]
-    fn direct_dynamic_cbv() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| crate::switch::on("VICTORY_DIRECT_DYNAMIC_CBV"))
-    }
-
-    /// Whether `ListViews` v2 optimizations are enabled (`VICTORY_FAST_LIST_VIEWS=1`; off by default).
-    #[allow(dead_code)]
-    pub(crate) fn fast_list_views() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| crate::switch::on("VICTORY_FAST_LIST_VIEWS"))
-    }
-
     /// Makes slot `index` (a dynamic one) the view the record `words` names,
     /// from this thread's descriptor of it if the recording `recording` has
     /// made one, else as [`HostHeap::make_at`] does, and keeps that
@@ -6704,12 +6704,22 @@ impl HostHeap {
                 *views = Some(ListViews::new()?);
             }
             let views = views.as_mut()?;
-            if Self::list_views_frame() {
+            let fast = fast_list_views();
+            if list_views_frame() {
                 let frame = crate::frame::current();
-                if views.recording != recording || views.frame != frame {
+                let need_clear = if fast {
+                    views.frame != frame || (2 * views.made.len() as u32) >= ListViews::SLOTS
+                } else {
+                    views.recording != recording
+                        || views.frame != frame
+                        || (2 * views.made.len() as u32) >= ListViews::SLOTS
+                };
+                if need_clear {
                     views.recording = recording;
                     views.frame = frame;
                     views.made.clear();
+                } else {
+                    views.recording = recording;
                 }
             } else if views.recording != recording {
                 views.recording = recording;
@@ -6843,9 +6853,14 @@ impl HostHeap {
             std::mem::replace(&mut *slot, resource)
         };
         // A running submission may still read the old resource through
-        // this slot.
+        // this slot — EXCEPT dynamic slots (`index >= self.count`), which are
+        // only returned to the pool after their previous flight has landed.
         if let Some(old) = old {
-            crate::host::retire_resource(old);
+            if fast_list_views() && index >= self.count {
+                drop(old);
+            } else {
+                crate::host::retire_resource(old);
+            }
         }
     }
 
@@ -6865,9 +6880,14 @@ impl HostHeap {
             std::mem::replace(&mut *slot, resource.cloned())
         };
         // A running submission may still read the old resource through
-        // this slot.
+        // this slot — EXCEPT dynamic slots (`index >= self.count`), which are
+        // only returned to the pool after their previous flight has landed.
         if let Some(old) = old {
-            crate::host::retire_resource(old);
+            if fast_list_views() && index >= self.count {
+                drop(old);
+            } else {
+                crate::host::retire_resource(old);
+            }
         }
     }
 
@@ -7036,12 +7056,26 @@ impl HostHeap {
             BufferLocation: gpu,
             SizeInBytes: constant_bytes(size),
         };
-        // SAFETY: a slot of our heap; the memory is the caller's.
+        let direct = direct_dynamic_cbv() && index >= self.count;
+        // SAFETY: a slot of our heap; the memory is the caller's. Dynamic slots
+        // (`index >= self.count`) belong exclusively to this unsubmitted list so
+        // creating in place cannot tear under a concurrent GPU reader.
+        let main_dst = if direct { self.cpu(index) } else { self.at(index) };
         unsafe {
             host.device
-                .CreateConstantBufferView(Some(&desc), self.at(index))
+                .CreateConstantBufferView(Some(&desc), main_dst)
         };
-        self.put(index);
+        if direct {
+            #[cfg(feature = "diagnostics")]
+            if let Some(written) = self.written.get(index as usize) {
+                written.store(
+                    crate::host::coarse_ms() as u32,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+        } else {
+            self.put(index);
+        }
         // A program that reads it as raw bytes reads its twin.
         let twin = self.twin(index).filter(|_| desc.SizeInBytes > 0);
         if let Some(twin) = twin {

@@ -311,6 +311,20 @@ $console = if ($SeriesS) { 'series-s' } else { 'series-x' }
 $settings.VICTORY_MENU_CONSOLE = $console
 $settings.VICTORY_MENU_RES = $Res
 $settings.VICTORY_MENU_DLSS = if ($hasSavedDlss -or $settings.VICTORY_DLSS -eq '1') { $Dlss } else { 'off' }
+# F1's Series S PICTURE SIZE, as victory.exe play does it (play.rs `s_output_switches`): a larger output only
+# with DLSS on, and the saved choice handed back to F1. Left out here, it never reached the game and F1
+# showed 1920x1080 again after a restart. A switch the settings file or -More names wins.
+$sOut = $menu['VICTORY_MENU_S_OUT']
+if ($SeriesS -and $sOut -in '1440', '4k') {
+    if ($settings.VICTORY_DLSS -eq '1') {
+        if (-not $settings.Contains('VICTORY_NATIVE_1440P')) { $settings.VICTORY_NATIVE_1440P = '1' }
+        if ($sOut -eq '4k' -and -not $settings.Contains('VICTORY_NATIVE_SIZE')) { $settings.VICTORY_NATIVE_SIZE = '3840x2160' }
+        $settings.VICTORY_MENU_S_OUT = $sOut
+    } else {
+        Write-Host "PICTURE SIZE $sOut needs DLSS on: the game's 1920x1080 this start"
+        $settings.VICTORY_MENU_S_OUT = ''
+    }
+}
 if ($ForceMfg -and $settings.VICTORY_DLSS -eq '1') {
     $mfgDir = Join-Path $env:LOCALAPPDATA 'victory\mfg-unlocker'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'get-mfg-unlocker.ps1') -To $mfgDir

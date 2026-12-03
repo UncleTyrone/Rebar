@@ -724,6 +724,10 @@ pub(crate) struct State {
     /// The dynamic slots the list holds: title heap, host heap id, first,
     /// count; given back when the list has run, is reset or released.
     dynamic: Vec<(usize, u64, u32, u32)>,
+    /// Active per-list 32-slot dynamic descriptor slab:
+    /// (title heap, host heap id, next slot, remaining slots).
+    /// The slab's full range is already recorded in `dynamic`.
+    dyn_slab: (usize, u64, u32, u32),
     /// Root SRVs bound as one-view tables in this list: (title heap, title
     /// address; 0 for none) → dynamic slot, and the host copy the slot
     /// shows: later draws of the list bring that one up to date, whatever
@@ -801,6 +805,7 @@ impl State {
         // ranges are one slot, and the per-range locks cost several ms a frame (issue 4591).
         crate::descriptor::release_dynamic_batch(&self.dynamic, true);
         self.dynamic.clear();
+        self.dyn_slab = (0, 0, 0, 0);
     }
 
     /// The list's submission has run (submissions are waited for): the
@@ -822,6 +827,7 @@ impl State {
         }
         crate::descriptor::release_dynamic_batch(&self.dynamic, retire_resources);
         self.dynamic.trim();
+        self.dyn_slab = (0, 0, 0, 0);
         for (heap, id, first) in self.shared.drain(..) {
             SharedTables::let_go(heap, id, first, retire_resources);
         }
@@ -2192,6 +2198,7 @@ impl State {
         for (heap, id, first, n) in self.dynamic.drain(..) {
             crate::descriptor::release_dynamic(heap, id, first, n, true);
         }
+        self.dyn_slab = (0, 0, 0, 0);
         for (heap, id, first) in self.shared.drain(..) {
             SharedTables::let_go(heap, id, first, true);
         }
@@ -7079,14 +7086,43 @@ impl State {
                 made.push((slot, first * 32));
                 continue;
             }
-            let Some(first) = host
-                .dynamic(n)
-                .or_else(|| unparked_room(heap_key.0, host, n))
-                .or_else(|| {
-                    crate::host::settle_for_fence();
+            let fast_lv = crate::descriptor::host::fast_list_views();
+            let use_slab = fast_lv && !shared_tables();
+            let mut from_slab = false;
+            let first_opt = if use_slab
+                && self.dyn_slab.0 == heap_key.0
+                && self.dyn_slab.1 == host.id()
+                && self.dyn_slab.3 >= n
+            {
+                let f = self.dyn_slab.2;
+                self.dyn_slab.2 += n;
+                self.dyn_slab.3 -= n;
+                from_slab = true;
+                Some(f)
+            } else if use_slab && n < 32 {
+                const SLAB: u32 = 32;
+                if let Some(slab_first) = host.dynamic(SLAB) {
+                    self.dynamic.push((heap_key.0, host.id(), slab_first, SLAB));
+                    self.dyn_slab = (heap_key.0, host.id(), slab_first + n, SLAB - n);
+                    from_slab = true;
+                    Some(slab_first)
+                } else {
                     host.dynamic(n)
-                })
-            else {
+                        .or_else(|| unparked_room(heap_key.0, host, n))
+                        .or_else(|| {
+                            crate::host::settle_for_fence();
+                            host.dynamic(n)
+                        })
+                }
+            } else {
+                host.dynamic(n)
+                    .or_else(|| unparked_room(heap_key.0, host, n))
+                    .or_else(|| {
+                        crate::host::settle_for_fence();
+                        host.dynamic(n)
+                    })
+            };
+            let Some(first) = first_opt else {
                 // No room, but another list made a table of the same
                 // records this frame at another table: the draw reads that
                 // run, and this table's title slots are marked a table's as
@@ -7182,6 +7218,9 @@ impl State {
             }
             let recording = self.recording;
             let card_table = CARD_TABLE.get();
+            if fast_lv {
+                crate::host::settle();
+            }
             // The whole range: a shader may index past the entries its
             // used-resource list names (descriptor arrays).
             for k in 0..n {
@@ -7345,7 +7384,7 @@ impl State {
             if shared_tables() && !constants {
                 SharedTables::add(heap_key, host.id(), first, n);
                 self.shared.push((heap_key.0, host.id(), first));
-            } else {
+            } else if !from_slab {
                 self.dynamic.push((heap_key.0, host.id(), first, n));
             }
             #[cfg(feature = "diagnostics")]

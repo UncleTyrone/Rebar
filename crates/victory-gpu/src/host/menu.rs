@@ -166,6 +166,12 @@ const FRAMEGEN: &str = "VICTORY_MENU_FRAMEGEN";
 const CONSOLE: &str = "VICTORY_MENU_CONSOLE";
 const X_RES: &str = "VICTORY_MENU_RES";
 const S_RES: &str = "VICTORY_MENU_S_RES";
+/// The Series S picture's size (the output; `S_RES` is the scene's).
+const S_OUT: &str = "VICTORY_MENU_S_OUT";
+/// Shown when 3840x2160 is picked: the one run of it (2026-12-02) peaked at
+/// 5.6 GB of the card's memory, too near an 8 GB card's budget to trust.
+const S_OUT_4K_NOTE: &str =
+    "4K PEAKED NEAR 5.6 GB ON AN 8 GB CARD: ONLY WITH DLSS AND ROOM TO SPARE";
 /// The top row: a whole set of the rows below it at once (`PRESETS`).
 const PRESET: &str = "VICTORY_MENU_PRESET";
 /// Said while a preset is shown that Enter has not applied.
@@ -186,6 +192,7 @@ fn page_of(var: &str) -> &'static str {
     match var {
         X_RES
         | S_RES
+        | S_OUT
         | CONSOLE
         | DLSS
         | RT
@@ -649,6 +656,8 @@ const ITEMS: &[Item] = &[
     Item { var: X_RES, label: "RESOLUTION", values: &[("1440", "2560X1440"), ("1080to1440", "1920X1080 TO 2560X1440"), ("4k", "3840X2160")], live: false },
     Item { var: S_RES, label: "RESOLUTION", values: &[("720", "1280X720 (THE GAME)"), ("626", "1113X626"), ("540", "960X540"), ("360", "640X360 (ARMS FLICKER)")], live: false },
     Item { var: "VICTORY_MENU_CONSOLE", label: "CONSOLE", values: &[("series-x", "SERIES X"), ("series-s", "SERIES S (FASTER)")], live: false },
+    // Series S's picture above 1920x1080 (VICTORY_NATIVE_1440P, VICTORY_NATIVE_SIZE): needs DLSS.
+    Item { var: S_OUT, label: "PICTURE SIZE", values: &[("", "1920X1080 (DEFAULT)"), ("1440", "2560X1440"), ("4k", "3840X2160")], live: false },
     // At the top: what holds the frame rate back, and what helps (panel.rs, `Advisor`; F2).
     Item { var: "VICTORY_ADVISOR", label: "WHAT LIMITS FPS (F2)", values: &[("0", "OFF"), ("1", "ON")], live: true },
     // The launcher's own choices.
@@ -930,6 +939,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "1920X1080, SHOWN AT 2560X1440.",
         ],
         S_RES => ABOUT_S_RES,
+        S_OUT => [
+            "SERIES S OUTPUT ABOVE 1920X1080. NEEDS DLSS ON. THE SCENE",
+            "SIZE STAYS ON THE RESOLUTION ROW; THIS IS ONLY THE WINDOW",
+            "THE UPSCALER FILLS. 4K IS HEAVY ON 8 GB CARDS.",
+        ],
         "VICTORY_DLSS_PRESET" => [
             "THE DLSS MODEL THAT UPSCALES. DEFAULT: THE ONE THE GAME",
             "SHIPS WITH. AUTO: WHAT NVIDIA ADVISES FOR THE DLSS MODE.",
@@ -1789,7 +1803,7 @@ fn value_colour(var: &str, shown: &str) -> Rgb {
         "ON" | "SHOWN" | "2X" | "3X" | "4X" | "5X" | "6X (MOST)" => theme::MINT,
         "OFF" | "HIDDEN" | "NONE" | "0% (OFF)" | "OFF (SOLID)" | "0 OFF" | "1 (OFF)"
         | "NOT SET" => theme::MUTED,
-        _ if matches!(var, PRESET | DLSS | X_RES | S_RES | CONSOLE | BINDS) => theme::CYAN,
+        _ if matches!(var, PRESET | DLSS | X_RES | S_RES | S_OUT | CONSOLE | BINDS) => theme::CYAN,
         _ => theme::TEXT,
     }
 }
@@ -2183,7 +2197,7 @@ impl Menu {
             (if series_s {
                 i.var == X_RES
             } else {
-                i.var == S_RES
+                i.var == S_RES || i.var == S_OUT
             }) || (i.var != PRESET && i.var != PAGE && page_of(i.var) != page)
         })
     }
@@ -2547,6 +2561,9 @@ impl Menu {
         self.note.clear();
         if item.var == FRAMEGEN && !live(item) && !matches!(self.values[i].as_str(), "" | "0") {
             "RESTART REQUIRED TO ENABLE FRAME GENERATION".clone_into(&mut self.note);
+        }
+        if item.var == S_OUT && self.values[i] == "4k" {
+            S_OUT_4K_NOTE.clone_into(&mut self.note);
         }
         self.match_series_s(item.var);
         if PRESET_ROWS.contains(&item.var)
@@ -4472,6 +4489,20 @@ mod tests {
         assert!(!menu.rows().contains(&s));
         "series-s".clone_into(&mut menu.values[console]);
         assert!(menu.rows().contains(&s) && !menu.rows().contains(&x));
+        // PICTURE SIZE: Series S only, shown and hidden as the console changes
+        let out = at(S_OUT);
+        assert!(menu.rows().contains(&out));
+        "1440".clone_into(&mut menu.values[out]);
+        menu.change(out, 1);
+        assert_eq!(
+            (menu.values[out].as_str(), menu.note.as_str()),
+            ("4k", S_OUT_4K_NOTE)
+        );
+        menu.change(out, 1);
+        assert!(menu.note.is_empty());
+        "series-x".clone_into(&mut menu.values[console]);
+        assert!(!menu.rows().contains(&out));
+        "series-s".clone_into(&mut menu.values[console]);
         assert_eq!(menu.step(-1), s);
         let shown = menu.rows();
         assert_eq!(
@@ -5852,7 +5883,9 @@ mod tests {
             let settings = (0..ITEMS.len()).filter(|&i| {
                 i == preset
                     || i == page
-                    || (page_of(ITEMS[i].var) == *name && ITEMS[i].var != S_RES)
+                    || (page_of(ITEMS[i].var) == *name
+                        && ITEMS[i].var != S_RES
+                        && ITEMS[i].var != S_OUT)
             });
             let actions = (0..ACTIONS.len())
                 .filter(|&a| *name == "tools" || a >= CLOSE)
@@ -5894,7 +5927,10 @@ mod tests {
         for (row, &count) in on_a_page.iter().enumerate() {
             let everywhere = row == preset || row == page || row >= ITEMS.len() + CLOSE;
             // (Blank, the console is Series X: the Series S sizes are left out.)
-            let want = if ITEMS.get(row).is_some_and(|i| i.var == S_RES) {
+            let want = if ITEMS
+                .get(row)
+                .is_some_and(|i| i.var == S_RES || i.var == S_OUT)
+            {
                 0
             } else if everywhere {
                 pages
