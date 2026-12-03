@@ -566,10 +566,12 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
-    /// Delete the shaders and pipelines made so far from the cache (the F1
-    /// menu's "CLEAR SHADER CACHE" has the launcher do this before the title
-    /// starts again). The translated title, settings, saves and logs stay;
-    /// shaders are made again as the game goes, or with `preload`.
+    /// Delete this build's shaders and the host pipelines made from the record
+    /// (the F1 menu's "CLEAR SHADER CACHE" has the launcher do this before the
+    /// title starts again). The pipeline record stays (`known-pipelines.bin`,
+    /// `known-shaders.bin`, `early-pipelines*`, `static-samplers.txt`), and so
+    /// do the translated title, settings, saves and logs. Shaders are made
+    /// again as the game goes, or with `preload`.
     #[cfg(windows)]
     ClearShaders,
     /// Play: the title with this fork's settings, as a start with no
@@ -666,10 +668,16 @@ enum Command {
     #[cfg(all(windows, feature = "diagnostics"))]
     Replay(replay::Replay),
     /// List or delete other translators' shader folders in the cache (`rebar caches --delete`).
+    /// With `--start-over`, this build's shaders and the host pipelines made from the record,
+    /// so the next preload makes them again. The pipeline record is kept.
     #[cfg(windows)]
     Caches {
         #[arg(long)]
         delete: bool,
+        /// This build's translated shaders and the host pipelines made from the record
+        /// (the library, which were made, which failed, which were slow). The record is kept.
+        #[arg(long)]
+        start_over: bool,
     },
     /// Show the resolved configuration and check it.
     Config,
@@ -932,7 +940,7 @@ fn main() -> Result<()> {
             threads,
         } => warm::run(jobs, limit, again, used, these, threads),
         #[cfg(windows)]
-        Command::Caches { delete } => caches::run(delete),
+        Command::Caches { delete, start_over } => caches::run(delete, start_over),
         #[cfg(windows)]
         Command::Preload {
             paths,

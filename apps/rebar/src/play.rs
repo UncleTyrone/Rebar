@@ -665,18 +665,15 @@ pub(crate) fn explain_preload() {
     println!();
 }
 
-/// The cache's folders `clear_shaders` deletes: the translated shaders, and the
-/// pipelines made of them with what was written down of them (the pipeline
-/// book, the library, the warm-up's progress). The translated title (`images`)
-/// is left: it is not made of shaders, and making it again takes a while.
-const SHADER_FOLDERS: [&str; 2] = ["shaders", "pipelines"];
-
 /// The F1 menu's "CLEAR SHADER CACHE" (`REBAR_CLEAR_SHADERS=1` at the start
-/// it asks for, #496) and `rebar clear-shaders`: deletes what the title's
-/// shaders were made into so far, so the next start makes them again (as the
-/// game goes, or all at once with a preload). Settings, saves and logs are not
-/// in the cache and stay; the graphics driver's own copies are in its shader
-/// cache, which Windows' Disk Cleanup (DirectX Shader Cache) clears.
+/// it asks for, #496) and `rebar clear-shaders`: deletes this build's shaders
+/// and the host pipelines made from the record, the same set as
+/// `caches --start-over`. The record stays (`known-pipelines.bin`,
+/// `known-shaders.bin`, `early-pipelines*`, `static-samplers.txt`), so a
+/// preload can rebuild host pipelines without a run having to record them
+/// again. Settings, saves, logs and the translated title (`images`) are not
+/// touched. The graphics driver's own copies are in its shader cache, which
+/// Windows' Disk Cleanup (DirectX Shader Cache) clears.
 pub(crate) fn clear_shaders() -> Result<()> {
     let cfg = rebar_core::Config::load()?;
     println!(
@@ -690,7 +687,7 @@ pub(crate) fn clear_shaders() -> Result<()> {
         )
     })?;
     println!(
-        "Shader cache cleared: {:.0} MB freed. Shaders are made again as you play, or all at once with a preload.",
+        "Shader cache cleared: {:.0} MB freed. This build's shaders and host pipelines were deleted; the pipeline record was kept. Shaders are made again as you play, or all at once with a preload.",
         freed as f64 / 1e6
     );
     Ok(())
@@ -704,9 +701,10 @@ const TRANSLATOR_MARK: &str = "translator.txt";
 /// this check) holds nothing this build reads, only disk space; its translated
 /// shaders (`shaders/`) and compiled host pipeline artifacts inside `pipelines/`
 /// are deleted, while the title's translator-independent pipeline book
-/// (`known-pipelines.bin`, `known-shaders.bin`, `early-pipelines.txt`,
-/// `slow-pipelines.txt`, `static-samplers.txt`) stays so `preload` can rebuild
-/// host pipelines for the new translator. The mark then names this build's
+/// (`known-pipelines.bin`, `known-shaders.bin`, `early-pipelines*`,
+/// `static-samplers.txt`) stays so `preload` can rebuild host pipelines for
+/// the new translator. The warm's slow list goes with the host pipelines (it
+/// is written again as they are made). The mark then names this build's
 /// translator. A cache from a build with the same translator is kept. Not done
 /// for a cache folder the caller named (`REBAR_CACHE_DIR`: benches and A/B
 /// runs share one between builds), nor with `REBAR_KEEP_OLD_SHADERS=1`.
@@ -745,48 +743,16 @@ fn clear_stale_in(cache: &Path, id: &str) -> std::io::Result<Option<u64>> {
     Ok(freed)
 }
 
-/// Whether a direct entry in `cache/pipelines` is a translator-dependent host
-/// build artifact rather than part of the title's recorded pipeline book.
-fn is_stale_pipeline_entry(name: &str) -> bool {
-    name == "adapters"
-        || name == "warm-done.txt"
-        || name == "warm-bad.txt"
-        || name.starts_with("host-pipelines.")
-}
-
-/// Deletes translated shaders (`shaders/`) and compiled host pipeline
-/// artifacts in `pipelines/`, keeping the title's translator-independent
-/// pipeline book (`known-*.bin`, `early-pipelines.txt`, `slow-pipelines.txt`,
-/// `static-samplers.txt`). Returns `Some(bytes freed)` if any stale entry was
-/// present and removed.
+/// Deletes this build's shaders and the host pipelines made from the record
+/// ([`crate::caches::prepare_again`]): the same set as `clear-shaders` and
+/// `caches --start-over`. The pipeline book stays. Returns `Some(bytes freed)`
+/// when any of that was present and removed.
 fn clear_stale_artifacts_in(cache: &Path) -> std::io::Result<Option<u64>> {
     let mut removed = false;
     let mut freed = 0u64;
-    let shaders = cache.join("shaders");
-    if shaders.is_dir() {
-        freed += dir_size(&shaders);
-        std::fs::remove_dir_all(&shaders)?;
+    for (path, _) in crate::caches::prepare_again(cache) {
+        freed += remove_cached(&path)?;
         removed = true;
-    }
-    let pipelines = cache.join("pipelines");
-    if pipelines.is_dir() {
-        for entry in std::fs::read_dir(&pipelines)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if !is_stale_pipeline_entry(name) {
-                continue;
-            }
-            let path = entry.path();
-            if entry.file_type()?.is_dir() {
-                freed += dir_size(&path);
-                std::fs::remove_dir_all(&path)?;
-            } else {
-                freed += entry.metadata().map_or(0, |m| m.len());
-                std::fs::remove_file(&path)?;
-            }
-            removed = true;
-        }
     }
     Ok(removed.then_some(freed))
 }
@@ -805,20 +771,43 @@ fn dir_size(dir: &Path) -> u64 {
         .sum()
 }
 
-/// Deletes `SHADER_FOLDERS` in `cache` and returns how many bytes their files
-/// held. A folder that is not there is not an error.
+/// Deletes what [`crate::caches::prepare_again`] names and returns how many
+/// bytes those files held. The pipeline record is not among them. A path that
+/// is not there is not an error.
 fn clear_shaders_in(cache: &Path) -> std::io::Result<u64> {
     let mut freed = 0;
-    for folder in SHADER_FOLDERS {
-        let dir = cache.join(folder);
-        if !dir.is_dir() {
-            continue;
-        }
-        let held = dir_size(&dir);
-        std::fs::remove_dir_all(&dir)?;
-        freed += held;
+    for (path, _) in crate::caches::prepare_again(cache) {
+        freed += remove_cached(&path)?;
     }
     Ok(freed)
+}
+
+/// Bytes in `path`, then the path itself. A link or junction is left in place.
+fn remove_cached(path: &Path) -> std::io::Result<u64> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_type().is_symlink()
+            || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
+            return Ok(0);
+        }
+    }
+    if meta.is_dir() {
+        let held = dir_size(path);
+        std::fs::remove_dir_all(path)?;
+        Ok(held)
+    } else {
+        let held = meta.len();
+        std::fs::remove_file(path)?;
+        Ok(held)
+    }
 }
 
 /// Runs `rebar preload` over the title's folder with this start's settings
@@ -3248,24 +3237,61 @@ mod tests {
     }
 
     #[test]
-    fn clearing_the_shader_cache_leaves_the_translated_title() {
+    fn clearing_the_shader_cache_keeps_the_pipeline_record() {
         let cache =
             std::env::temp_dir().join(format!("rebar-clear-shaders-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cache);
-        for (file, bytes) in [
-            ("shaders/00/a.bin", 3),
-            ("shaders/01/b.bin", 4),
-            ("pipelines/known-pipelines.bin", 5),
-            ("images/title.dll", 7),
-        ] {
+        let put = |file: &str, bytes: usize| {
             let path = cache.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, vec![0u8; bytes]).unwrap();
+        };
+        // This build's shaders and the host pipelines made from the record.
+        // 3+4+6+2+5+1+8+9 = 38. The record, a player's file and the translated
+        // title stay, so a preload can rebuild host pipelines.
+        put("shaders/00/a.bin", 3);
+        put("shaders/01/b.bin", 4);
+        put("pipelines/host-pipelines.bin", 6);
+        put("pipelines/host-pipelines.next", 2);
+        put("pipelines/warm-done.txt", 5);
+        put("pipelines/warm-bad.txt", 1);
+        put("pipelines/slow-pipelines.txt", 8);
+        put("pipelines/adapters/gpu0/host-pipelines.bin", 9);
+        for file in [
+            "pipelines/known-pipelines.bin",
+            "pipelines/known-shaders.bin",
+            "pipelines/early-pipelines.txt",
+            "pipelines/early-pipelines-runs.txt",
+            "pipelines/static-samplers.txt",
+            "pipelines/mine.txt",
+        ] {
+            put(file, 5);
         }
-        assert_eq!(clear_shaders_in(&cache).unwrap(), 12);
+        put("images/title.dll", 7);
+        assert_eq!(clear_shaders_in(&cache).unwrap(), 38);
         assert!(!cache.join("shaders").exists());
-        assert!(!cache.join("pipelines").exists());
-        assert!(cache.join("images/title.dll").is_file());
+        for gone in [
+            "pipelines/host-pipelines.bin",
+            "pipelines/host-pipelines.next",
+            "pipelines/warm-done.txt",
+            "pipelines/warm-bad.txt",
+            "pipelines/slow-pipelines.txt",
+            "pipelines/adapters",
+        ] {
+            assert!(!cache.join(gone).exists(), "{gone} should be deleted");
+        }
+        assert!(cache.join("pipelines").is_dir());
+        for kept in [
+            "pipelines/known-pipelines.bin",
+            "pipelines/known-shaders.bin",
+            "pipelines/early-pipelines.txt",
+            "pipelines/early-pipelines-runs.txt",
+            "pipelines/static-samplers.txt",
+            "pipelines/mine.txt",
+            "images/title.dll",
+        ] {
+            assert!(cache.join(kept).is_file(), "{kept} should be kept");
+        }
         // Again, with nothing left to clear.
         assert_eq!(clear_shaders_in(&cache).unwrap(), 0);
         let _ = std::fs::remove_dir_all(&cache);
@@ -3292,18 +3318,21 @@ mod tests {
         put("pipelines/adapters/gpu0/host-pipelines.bin", 8);
         put("pipelines/warm-done.txt", 5);
         put("pipelines/warm-bad.txt", 1);
+        put("pipelines/slow-pipelines.txt", 9);
         let book = [
             "pipelines/known-pipelines.bin",
             "pipelines/known-shaders.bin",
             "pipelines/early-pipelines.txt",
-            "pipelines/slow-pipelines.txt",
+            "pipelines/early-pipelines-runs.txt",
             "pipelines/static-samplers.txt",
+            "pipelines/mine.txt",
         ];
         for file in book {
             put(file, 9);
         }
         put("images/title.dll", 7);
-        assert_eq!(clear_stale_in(&cache, "new 1").unwrap(), Some(29));
+        // 4+6+2+0+3+8+5+1+9 = 38. slow-pipelines goes with the host pipelines.
+        assert_eq!(clear_stale_in(&cache, "new 1").unwrap(), Some(38));
         assert!(!cache.join("shaders").exists());
         for gone in [
             "pipelines/host-pipelines.bin",
@@ -3313,6 +3342,7 @@ mod tests {
             "pipelines/adapters",
             "pipelines/warm-done.txt",
             "pipelines/warm-bad.txt",
+            "pipelines/slow-pipelines.txt",
         ] {
             assert!(!cache.join(gone).exists(), "{gone} should be deleted");
         }

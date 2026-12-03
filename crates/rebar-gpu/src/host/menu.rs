@@ -4,7 +4,7 @@
 //! reset, close), Esc closes. Preloading saves, ends this run and has the
 //! launcher make every shader before the title starts again
 //! (`REBAR_PRELOAD=1`, `rebar preload`); clearing does the same but has it
-//! delete the shaders and pipelines made so far instead
+//! delete this build's shaders and host pipelines instead (the record stays)
 //! (`REBAR_CLEAR_SHADERS=1`, `rebar clear-shaders`). Both ask for a second
 //! Enter first. While it is
 //! shown the title sees no keyboard (`crate::SETTINGS_MENU_OPEN`, read by the
@@ -73,8 +73,9 @@ const ABOUT_PRELOAD: [&str; 3] = [
     "menu.help.preload.2",
     "menu.help.preload.3",
 ];
-/// The action that deletes the shaders and pipelines made so far (`REBAR_CLEAR_SHADERS=1` at
-/// the start it asks for, `rebar clear-shaders`), and what is said of it while it is picked.
+/// The action that deletes this build's shaders and host pipelines
+/// (`REBAR_CLEAR_SHADERS=1` at the start it asks for, `rebar clear-shaders`).
+/// The pipeline record stays. What is said of it while it is picked.
 const CLEAR: usize = 1;
 // The first start after a clear may draw without parts of the picture (a head, in a
 // test of the same clear on an RTX 4070: pipelines not made yet, as on a fresh
@@ -1374,8 +1375,8 @@ enum Then {
     Play,
     /// Makes every shader first (`REBAR_PRELOAD=1`, for that start alone).
     Preload,
-    /// Deletes the shaders and pipelines made so far first (`REBAR_CLEAR_SHADERS=1`, for that
-    /// start alone).
+    /// Deletes this build's shaders and host pipelines first (`REBAR_CLEAR_SHADERS=1`,
+    /// for that start alone). The pipeline record stays.
     ClearShaders,
 }
 
