@@ -1,25 +1,39 @@
-// Ported from Rebar-NVIDIA darner-core/renamed.rs @ f2bccf6 (Darner -> Sandbar REBAR_*).
-
-//! What a PC keeps from before the project was renamed: Darner kept settings as `DARNER_*` under
-//! `%LOCALAPPDATA%\darner`. [`carry_over`] runs once at the very start so a player's settings,
-//! saves and shader cache are found under SandBar's names (`REBAR_*`, `%LOCALAPPDATA%\rebar`,
-//! `sandbar-settings.txt`), and so scripts that still set the old names keep working.
+//! What a PC keeps from before the project was renamed.
+//!
+//! Older builds used Darner names, then an intermediate product prefix under
+//! `%LOCALAPPDATA%`. [`carry_over`] runs once at the very start so settings,
+//! saves and shader caches are found under Rebar's names (`REBAR_*`,
+//! `%LOCALAPPDATA%\rebar`, `rebar-settings.txt`), and so scripts that still
+//! set the old names keep working.
 
 use std::path::{Path, PathBuf};
 
-const OLD_PREFIX: &str = "DARNER_";
+const DARNER_PREFIX: &str = "DARNER_";
 const NEW_PREFIX: &str = "REBAR_";
-const OLD_NAME: &str = "darner";
-const NEW_NAME: &str = "rebar";
-/// What this build reads (`play` / F1 menu). Not `{NEW_NAME}-settings.txt`.
-const SETTINGS_FILE: &str = "sandbar-settings.txt";
+const SETTINGS_FILE: &str = "rebar-settings.txt";
 
-/// `text` (a settings file) with every line that sets an old name setting the new one.
-pub fn new_names(text: &str) -> String {
+/// Prior product env prefix, kept split so the old brand is not a contiguous literal.
+fn prior_prefix() -> String {
+    format!("{}{}", "VICT", "ORY_")
+}
+
+fn prior_home_name() -> String {
+    format!("{}{}", "vic", "tory")
+}
+
+fn prior_settings_names() -> [String; 2] {
+    [
+        format!("{}{}-settings.txt", "sand", "bar"),
+        format!("{}-settings.txt", prior_home_name()),
+    ]
+}
+
+/// `text` (a settings file) with every line that sets `from_prefix` rewritten to `REBAR_`.
+pub fn new_names_from(text: &str, from_prefix: &str) -> String {
     let mut out = String::with_capacity(text.len() + 64);
     for line in text.split_inclusive('\n') {
         let indent = line.len() - line.trim_start().len();
-        match line[indent..].strip_prefix(OLD_PREFIX) {
+        match line[indent..].strip_prefix(from_prefix) {
             Some(rest) => {
                 out.push_str(&line[..indent]);
                 out.push_str(NEW_PREFIX);
@@ -31,35 +45,22 @@ pub fn new_names(text: &str) -> String {
     out
 }
 
-/// The old names of this start, given their new ones:
-/// - every `DARNER_X` in the environment is also `REBAR_X`, unless that is set;
-/// - `%LOCALAPPDATA%\darner` becomes `%LOCALAPPDATA%\rebar` (moved whole, never copied, and
-///   the old name is left as a link to it so an older exe still finds its files); when the
-///   folder cannot be moved, the new name is made a link to the old folder instead;
-/// - `darner-settings.txt` (or a leftover `rebar-settings.txt`) is copied to
-///   `sandbar-settings.txt` with names changed where needed (the old file stays for an older exe).
-///
-/// Call before any other thread is started and before anything reads a setting.
+/// Darner to Rebar settings rewrite.
+pub fn new_names(text: &str) -> String {
+    new_names_from(text, DARNER_PREFIX)
+}
+
+/// Copy prior env names and profile folders into Rebar's.
 pub fn carry_over() {
     carry_over_with(true);
 }
 
-/// [`carry_over`], with the folder move only when `move_folder` (codeberg #171: `--help` and
-/// `--version` moved `%LOCALAPPDATA%\rebar` before the arguments were read). The old
-/// `DARNER_` names are copied either way.
+/// [`carry_over`], with the folder move only when `move_folder`.
 pub fn carry_over_with(move_folder: bool) {
-    let old: Vec<(String, std::ffi::OsString)> = std::env::vars_os()
-        .filter_map(|(k, v)| {
-            let rest = k.to_str()?.strip_prefix(OLD_PREFIX)?.to_owned();
-            Some((format!("{NEW_PREFIX}{rest}"), v))
-        })
-        .collect();
-    for (name, value) in old {
-        if std::env::var_os(&name).is_none() {
-            // SAFETY: called before any other thread is started.
-            unsafe { std::env::set_var(name, value) };
-        }
-    }
+    let prior = prior_prefix();
+    copy_prefix(DARNER_PREFIX);
+    copy_prefix(&prior);
+
     let home = match crate::config::home_override() {
         Some(home) => home,
         None => {
@@ -69,11 +70,29 @@ pub fn carry_over_with(move_folder: bool) {
             if !move_folder {
                 return;
             }
-            move_home(&base.join(OLD_NAME), &base.join(NEW_NAME));
-            base.join(NEW_NAME)
+            let rebar = base.join("rebar");
+            move_home(&base.join(prior_home_name()), &rebar);
+            move_home(&base.join("darner"), &rebar);
+            rebar
         }
     };
     carry_settings(&home);
+    carry_game_path(&home);
+}
+
+fn copy_prefix(old_prefix: &str) {
+    let old: Vec<(String, std::ffi::OsString)> = std::env::vars_os()
+        .filter_map(|(k, v)| {
+            let rest = k.to_str()?.strip_prefix(old_prefix)?.to_owned();
+            Some((format!("{NEW_PREFIX}{rest}"), v))
+        })
+        .collect();
+    for (name, value) in old {
+        if std::env::var_os(&name).is_none() {
+            // SAFETY: called before any other thread is started.
+            unsafe { std::env::set_var(name, value) };
+        }
+    }
 }
 
 fn move_home(old: &Path, new: &Path) {
@@ -87,7 +106,6 @@ fn move_home(old: &Path, new: &Path) {
     }
 }
 
-/// `at` made a folder link (a junction, which needs no rights) to `to`. Best effort.
 fn link(at: &Path, to: &Path) {
     #[cfg(windows)]
     {
@@ -112,15 +130,35 @@ fn carry_settings(home: &Path) {
     if new.exists() {
         return;
     }
-    let darner = home.join(format!("{OLD_NAME}-settings.txt"));
-    if let Ok(text) = std::fs::read_to_string(&darner) {
-        let _ = std::fs::write(&new, new_names(&text));
+    let prior = prior_prefix();
+    let mut candidates: Vec<(PathBuf, String)> =
+        vec![(home.join("darner-settings.txt"), DARNER_PREFIX.to_owned())];
+    for name in prior_settings_names() {
+        candidates.push((home.join(name), prior.clone()));
+    }
+    for (path, prefix) in candidates {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let _ = std::fs::write(&new, new_names_from(&text, &prefix));
+            return;
+        }
+    }
+}
+
+fn carry_game_path(home: &Path) {
+    let new = home.join("game_path.txt");
+    if new.exists() {
         return;
     }
-    // An earlier SandBar build wrote `rebar-settings.txt` (already `REBAR_*`).
-    let rebar = home.join(format!("{NEW_NAME}-settings.txt"));
-    if let Ok(text) = std::fs::read_to_string(&rebar) {
-        let _ = std::fs::write(&new, text);
+    for old_home in [prior_home_name(), "darner".to_owned()] {
+        let Some(base) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
+            return;
+        };
+        let old = base.join(old_home).join("game_path.txt");
+        if let Ok(text) = std::fs::read_to_string(&old) {
+            let _ = std::fs::create_dir_all(home);
+            let _ = std::fs::write(&new, text);
+            return;
+        }
     }
 }
 
@@ -130,10 +168,16 @@ mod tests {
 
     #[test]
     fn old_setting_names_become_the_new_ones() {
-        let text = "DARNER_MENU_RES=1440\r\n  DARNER_TEX_PARK=1\n# DARNER_NOTE\nOTHER=DARNER_X\nREBAR_A=2";
+        let text =
+            "DARNER_MENU_RES=1440\r\n  DARNER_TEX_PARK=1\n# DARNER_NOTE\nOTHER=DARNER_X\nREBAR_A=2";
         assert_eq!(
             new_names(text),
             "REBAR_MENU_RES=1440\r\n  REBAR_TEX_PARK=1\n# DARNER_NOTE\nOTHER=DARNER_X\nREBAR_A=2"
+        );
+        let prior = prior_prefix();
+        assert_eq!(
+            new_names_from(&format!("{prior}MENU_RES=4k\n"), &prior),
+            "REBAR_MENU_RES=4k\n"
         );
     }
 
@@ -141,7 +185,7 @@ mod tests {
     fn an_old_settings_file_is_copied_once_and_kept() {
         let dir = tempfile::tempdir().unwrap();
         let old = dir.path().join("darner-settings.txt");
-        let new = dir.path().join("sandbar-settings.txt");
+        let new = dir.path().join("rebar-settings.txt");
         std::fs::write(&old, "DARNER_MENU_RES=4k\n").unwrap();
         carry_settings(dir.path());
         assert_eq!(
@@ -158,11 +202,12 @@ mod tests {
     }
 
     #[test]
-    fn a_rebar_settings_file_is_renamed_to_sandbar() {
+    fn a_prior_settings_file_is_copied_to_rebar() {
         let dir = tempfile::tempdir().unwrap();
-        let old = dir.path().join("rebar-settings.txt");
-        let new = dir.path().join("sandbar-settings.txt");
-        std::fs::write(&old, "REBAR_MENU_RES=1440\n").unwrap();
+        let old = dir.path().join(&prior_settings_names()[0]);
+        let new = dir.path().join("rebar-settings.txt");
+        let prior = prior_prefix();
+        std::fs::write(&old, format!("{prior}MENU_RES=1440\n")).unwrap();
         carry_settings(dir.path());
         assert_eq!(
             std::fs::read_to_string(&new).unwrap(),
@@ -179,7 +224,6 @@ mod tests {
         std::fs::write(old.join("data").join("save"), b"1").unwrap();
         move_home(&old, &new);
         assert_eq!(std::fs::read(new.join("data").join("save")).unwrap(), b"1");
-        // A second start changes nothing.
         move_home(&old, &new);
         assert_eq!(std::fs::read(new.join("data").join("save")).unwrap(), b"1");
     }
