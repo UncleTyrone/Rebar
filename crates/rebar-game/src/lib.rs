@@ -24,6 +24,9 @@ pub struct KnownBuild {
     pub required_files: &'static [RequiredFile],
     /// Checked offsets for the keyboard prompt hook.
     pub key_prompts: prompts::HookOffsets,
+    /// Offsets in the mapped image of flag stores that `REBAR_WRITE_SITES=auto`
+    /// makes look first (`rebar_loader::write_sites`).
+    pub write_sites: &'static [u32],
 }
 
 /// A file of the package that the build needs, relative to its folder
@@ -106,6 +109,9 @@ pub const KNOWN_BUILDS: &[KnownBuild] = &[KnownBuild {
         size: 34_411_776,
         without: "the title stops while loading, at its own breakpoint +0x3e42541 (#421)",
     }],
+    // `or byte [r9+9eh], 1` and `or byte [r9+31h], 80h`: "drawn this frame"
+    // flags raised again at nearly every use, in memory the card reads.
+    write_sites: &[0x4e9_d2ae, 0x4e9_d821],
     key_prompts: prompts::HookOffsets {
         movie_address_builder: prompts::PointerOffset(0x62f_3388),
         string_assign: prompts::CodeOffset(0xeb_ba60),

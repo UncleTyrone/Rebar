@@ -447,7 +447,8 @@ fn world_reached(before: u64, drawn: u64) -> bool {
 pub use arena::arena_reserved;
 #[cfg(windows)]
 pub use inplace::{
-    title_memory_freeing, title_memory_section, title_memory_section_gone, title_memory_view,
+    title_memory_freeing, title_memory_section, title_memory_section_committed,
+    title_memory_section_gone, title_memory_view,
 };
 #[cfg(windows)]
 pub use shadow::{

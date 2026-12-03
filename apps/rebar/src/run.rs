@@ -434,7 +434,38 @@ pub fn run(
         );
         asked.mode = mode;
     }
+    let s_output = [native_1440p::width(), native_1440p::height()];
+    let s_larger = asked.series_s && asked.dlss && output_1440p;
+    let mode = if s_larger {
+        asked.mode.for_series_s_output(s_output)
+    } else {
+        asked.mode
+    };
+    if mode != asked.mode {
+        println!(
+            "upscaling      Series S at a {}x{} output: {} instead of {} (a scene of 1280x720 at most)",
+            s_output[0],
+            s_output[1],
+            mode.name(),
+            asked.mode.name()
+        );
+    }
+    let mode_asked = std::mem::replace(&mut asked.mode, mode);
     let available = rebar_hle::streamline::init(&asked);
+    if s_larger && !available.dlss {
+        asked.mode = mode_asked;
+    }
+    if series_s_larger_output_left_out(asked.series_s, output_1440p, available.dlss) {
+        println!(
+            "display        Series S: REBAR_NATIVE_1440P left out: a larger output needs DLSS (without it the scene would be 2560x1440 and the title stops at boot); the game's 1920x1080 stays"
+        );
+        // SAFETY: nothing else runs yet; later readers see these unset.
+        unsafe {
+            for v in ["REBAR_NATIVE_1440P", "REBAR_RENDER_1080P", "REBAR_NATIVE_SIZE"] {
+                std::env::remove_var(v);
+            }
+        }
+    }
     let pc_fsr = execute
         && !available.dlss
         && std::env::var("REBAR_PC_FSR").as_deref() == Ok("1")
@@ -682,21 +713,54 @@ pub fn run(
     } else {
         cfg.cache_subdir("images")?
     };
-    // Room for a full-size scene on Series X (`heap_budget`): the title's
-    // render-target heap and its scene pool made bigger, each in a folder of
-    // its own beside the others.
+    // Room for a full-size scene on Series X, or for a larger output on
+    // Series S (`heap_budget`): the title's render-target heap (both) and its
+    // scene pool (both) made bigger, each in a folder of its own beside the others.
     let series_x = matches!(console, Console::SeriesX);
-    let images = match heap_budget::rt_heap_asked().filter(|_| series_x) {
-        Some(bytes) => match heap_budget::prepare_rt_heap(&mut prepared, bytes) {
+    let rt_heap = if series_x {
+        &heap_budget::SERIES_X
+    } else {
+        &heap_budget::SERIES_S
+    };
+    let s_4k = !series_x && s_larger && available.dlss && s_output == [3840, 2160];
+    if s_4k {
+        println!("display        3840x2160 on Series S is experimental: on a card under 10 GB it may run out of video memory, stutter or crash (one test peaked at 5.6 GB)");
+    }
+    let images = match heap_budget::rt_heap_asked(rt_heap)
+        .or(s_4k.then_some(heap_budget::S_4K_RT_HEAP))
+    {
+        Some(bytes) => match heap_budget::prepare_rt_heap(&mut prepared, rt_heap, bytes) {
             Ok(()) => {
                 println!(
-                    "memory         render-target heap {} MB (stock 2199 MB)",
-                    bytes >> 20
+                    "memory         render-target heap {} MB (stock {} MB)",
+                    bytes >> 20,
+                    rt_heap.stock_heap >> 20
                 );
                 image_folder_with(&images, &format!("rtheap{}", bytes >> 20))?
             }
             Err(e) => {
                 println!("memory         the render-target heap was not made bigger: {e:#}");
+                images
+            }
+        },
+        None => images,
+    };
+    let images = match heap_budget::scene_pool_s_asked()
+        .or(s_4k.then_some(heap_budget::S_4K_SCENE_POOL))
+        .filter(|_| !series_x)
+    {
+        Some(units) => match heap_budget::prepare_scene_pool_s(&mut prepared, units) {
+            Ok(()) => {
+                println!(
+                    "memory         scene pool {} MB (stock 297 MB)",
+                    units / 16
+                );
+                image_folder_with(&images, &format!("scenepool{}", units / 16))?
+            }
+            Err(e) => {
+                println!(
+                    "memory         the scene pool was not made bigger: {e:#}"
+                );
                 images
             }
         },
@@ -867,7 +931,8 @@ pub fn run(
     if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped, and nothing of it has run yet.
-        unsafe { rebar_loader::write_sites::apply_asked(&image_name, image.base(), size) };
+        let known = build.map_or(&[][..], |b| b.write_sites);
+        unsafe { rebar_loader::write_sites::apply_asked(&image_name, image.base(), size, known) };
     }
     // Descriptor heap hooks (REBAR_HEAP_HOOKS=1): every store of the title's
     // into its view heap goes through our view of its pages and notes its
@@ -1610,6 +1675,10 @@ impl LoaderLock {
         }
         result
     }
+}
+
+fn series_s_larger_output_left_out(series_s: bool, output_1440p: bool, dlss_available: bool) -> bool {
+    series_s && output_1440p && !dlss_available
 }
 
 #[cfg(test)]

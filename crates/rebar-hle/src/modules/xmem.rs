@@ -789,6 +789,9 @@ fn virtual_alloc_traced(
         rebar_gpu::title_memory_write_combined(at as usize, size);
     }
     if !at.is_null() {
+        noncoherent_no_back(asked as u64, flags, at as usize, size);
+    }
+    if !at.is_null() {
         // Fresh reservation (null-base or fixed-address): clear any stale
         // GPU-read-only records before applying this reservation's protection.
         if kind & MEM_RESERVE != 0
@@ -814,6 +817,40 @@ fn virtual_alloc_traced(
     }
     note_protection(asked, kind, flags, at as usize, size);
     at
+}
+
+/// `REBAR_NONCOHERENT_NO_BACK=1` (ported from the Scarlett tree, where it is on by default;
+/// `rebar play` may set it): graphics memory (GPU read-only, or written by the GPU but not asked
+/// to be kept coherent with the CPU's caches: no `PAGE_GRAPHICS_COHERENT`, 0x20000, per the
+/// GDK's XMemVirtualAlloc) is treated as write-combined memory is (`REBAR_WC_NO_BACK`): what
+/// shaders write there is not copied back into title memory. On the console the CPU cannot
+/// rely on reading such GPU writes without cache maintenance of its own; the memory where it
+/// does is marked coherent (the 1.16 GB block). Measured there: frame 42.4-43.6 -> 39.6-39.8 ms.
+fn noncoherent_no_back(protect: u64, flags: u64, at: usize, size: usize) {
+    const GRAPHICS: u64 = 0x3;
+    const COHERENT: u64 = 0x2_0000;
+    const GPU_ACCESS: u64 = 0x1000 | 0x2000 | 0x4000 | 0x8000 | 0x1_0000;
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        std::env::var_os("REBAR_NONCOHERENT_NO_BACK").is_some_and(|v| v == "1")
+    });
+    if !on
+        || at == 0
+        || size == 0
+        || flags & GRAPHICS != GRAPHICS
+        || protect & COHERENT != 0
+        || protect & GPU_ACCESS == 0
+    {
+        return;
+    }
+    tracing::info!(
+        at = format_args!("{at:#x}"),
+        mb = size >> 20,
+        protect = format_args!("{protect:#x}"),
+        flags = format_args!("{flags:#x}"),
+        "graphics memory not kept coherent: shader writes are not copied back (REBAR_NONCOHERENT_NO_BACK)"
+    );
+    rebar_gpu::title_memory_write_combined(at, size);
 }
 
 /// What the title asks its memory to be (the console's protection, with the
@@ -1220,6 +1257,15 @@ fn page_file(dir: &Path) -> io::Result<File> {
     ))
 }
 
+/// Whether pagefile sections for physical pages are made with `SEC_COMMIT` on
+/// Windows too (`REBAR_XMEM_SEC_COMMIT=1`; off by default: `SEC_RESERVE`,
+/// each view committed as it is mapped).
+fn sec_commit() -> bool {
+    static ON: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("REBAR_XMEM_SEC_COMMIT").is_some_and(|v| v == "1"));
+    *ON
+}
+
 /// Trace backing-section lifetimes without logging individual page mappings.
 fn trace_sections() -> bool {
     static ON: LazyLock<bool> =
@@ -1272,27 +1318,44 @@ impl Section {
         // Wine already implements a committed pagefile section as a sparse
         // file. On Windows, reserve pagefile-backed sections until mapped.
         // A real file mapping takes neither SEC_COMMIT nor SEC_RESERVE.
-        let flags = if backing.is_some() {
+        let mut flags = if backing.is_some() {
             0
-        } else if on_wine() {
+        } else if on_wine() || sec_commit() {
             SEC_COMMIT
         } else {
             SEC_RESERVE
         };
-        // SAFETY: an unnamed section of our file, or the system pagefile as
-        // before. The File remains owned by this Section on success.
-        let handle = unsafe {
-            CreateFileMappingW(
-                backing
-                    .as_ref()
-                    .map_or(INVALID_HANDLE_VALUE, AsRawHandle::as_raw_handle),
-                std::ptr::null(),
-                PAGE_READWRITE | flags,
-                (size as u64 >> 32) as u32,
-                size as u32,
-                std::ptr::null(),
-            )
+        let make = |flags: u32| {
+            // SAFETY: an unnamed section of our file, or the system pagefile as
+            // before. The File remains owned by this Section on success.
+            unsafe {
+                CreateFileMappingW(
+                    backing
+                        .as_ref()
+                        .map_or(INVALID_HANDLE_VALUE, AsRawHandle::as_raw_handle),
+                    std::ptr::null(),
+                    PAGE_READWRITE | flags,
+                    (size as u64 >> 32) as u32,
+                    size as u32,
+                    std::ptr::null(),
+                )
+            }
         };
+        let mut handle = make(flags);
+        // `REBAR_XMEM_SEC_COMMIT`: over the commit limit, reserved as before.
+        if handle.is_null() && flags == SEC_COMMIT && backing.is_none() && !on_wine() {
+            let error = io::Error::last_os_error();
+            static WARNED: AtomicUsize = AtomicUsize::new(0);
+            if WARNED.fetch_add(1, Ordering::Relaxed) < 8 {
+                tracing::warn!(
+                    bytes = size,
+                    %error,
+                    "a committed section of physical pages refused: reserved instead (REBAR_XMEM_SEC_COMMIT)"
+                );
+            }
+            flags = SEC_RESERVE;
+            handle = make(flags);
+        }
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
@@ -1313,6 +1376,13 @@ impl Section {
     /// backing preserves GPU-visible bytes under Wine.
     fn native_gpu_importable(&self) -> bool {
         self.backing.is_none()
+    }
+
+    /// Made with `SEC_COMMIT` on Windows ([`sec_commit`]): the host may open
+    /// it whole as a heap. (Wine's committed sections are left out: whether
+    /// its layer opens one is not known.)
+    fn whole_committed(&self) -> bool {
+        !self.reserved && self.backing.is_none() && !on_wine()
     }
 
     fn commit_view(&self, base: usize, len: usize) -> bool {
@@ -1765,6 +1835,9 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         size as u64,
         section.native_gpu_importable(),
     );
+    if section.whole_committed() {
+        rebar_gpu::title_memory_section_committed(section.handle as usize);
+    }
     rebar_gpu::procmem::section_made(size as u64);
     let mut table = page_table_mut();
     let Some(first) = table.take(n) else {

@@ -135,6 +135,8 @@ const FWUI_MGR_SET_TARGET: usize = 0x02a2_8820;
 const FWUI_MGR_SET_TARGET_PROLOGUE: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57];
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
+/// Image base for pause probes without installing the look hook (`REBAR_NATIVE_MOUSE=0`).
+static READ_BASE: AtomicUsize = AtomicUsize::new(0);
 static AFTER: AtomicUsize = AtomicUsize::new(0);
 static AUTO_CENTER_AFTER: AtomicUsize = AtomicUsize::new(0);
 static MAP_CAM_AFTER: AtomicUsize = AtomicUsize::new(0);
@@ -1472,6 +1474,45 @@ pub fn is_radial_wheel_active() -> bool {
     false
 }
 
+/// Returns `true` when the F1 settings overlay is open, or when the title is
+/// in the world (`LOCAL_PLAYER != 0`) and on a pause menu or map.
+/// Never returns `true` during boot before a local player exists. Works even when
+/// `REBAR_NATIVE_MOUSE=0`.
+pub fn is_pause_menu_open() -> bool {
+    if rebar_gpu::SETTINGS_MENU_OPEN.load(Ordering::Relaxed) || is_map_active() {
+        return true;
+    }
+    let base = READ_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return false;
+    }
+    // SAFETY: `READ_BASE` is non-zero only after matching the retail prologue.
+    unsafe {
+        if ((base + LOCAL_PLAYER) as *const u64).read_unaligned() == 0 {
+            return false;
+        }
+        if *((base + USER_PAUSE) as *const u8) != 0
+            || *((base + MENU_PAUSE) as *const u8) != 0
+            || *((base + SYS_PAUSE) as *const u8) != 0
+            || ((base + EXTRA_PAUSE) as *const u32).read_unaligned() != 0
+        {
+            return true;
+        }
+        let mgr = ((base + UI_HUD_MGR) as *const u64).read_unaligned();
+        if ptr_ok(mgr) {
+            let entries = ((mgr + 0x20) as *const u64).read_unaligned();
+            let count = ((mgr + 0x28) as *const u16).read_unaligned() as usize;
+            if (1..=4096).contains(&count)
+                && ptr_ok(entries)
+                && hud_comp_visible(base, entries, count, HUD_PAUSE_MENU)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Returns `true` when the F1 settings overlay is open, or when the title is on
 /// a pause menu, map, frontend UI, modal UI, or startup screen before a
 /// local player exists.
@@ -1783,6 +1824,11 @@ pub fn vehicle_seat() -> VehicleSeat {
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet.
 pub unsafe fn install(base: usize) {
+    // SAFETY: caller guarantees `base` is the mapped title image.
+    if bytes(base, LOOK_PULL, LOOK_PULL_PROLOGUE.len()) == LOOK_PULL_PROLOGUE {
+        READ_BASE.store(base, Ordering::Release);
+    }
+    rebar_gpu::frame::set_pause_probe(is_pause_menu_open);
     if !gameinput::native_mouse_enabled() {
         tracing::info!("native mouse aiming disabled (REBAR_NATIVE_MOUSE=0)");
         return;

@@ -93,6 +93,21 @@ impl Mode {
         }
     }
 
+    /// This mode, or the one taken in its place with the Series S profile at
+    /// a larger `output` (`REBAR_NATIVE_1440P=1`): the largest scene not
+    /// above the 1280x720 the title has room for.
+    pub fn for_series_s_output(self, output: [u32; 2]) -> Self {
+        let fits =
+            |mode: Mode| mode.render_size(output).iter().zip([1280, 720]).all(|(&v, most)| v <= most);
+        if fits(self) {
+            return self;
+        }
+        [Mode::Quality, Mode::Balanced, Mode::Performance]
+            .into_iter()
+            .find(|&mode| fits(mode))
+            .unwrap_or(Mode::UltraPerformance)
+    }
+
     /// The render size the title makes of `output` at this scale (it
     /// truncates, as the title's own sizing code does).
     pub fn render_size(self, output: [u32; 2]) -> [u32; 2] {

@@ -473,13 +473,39 @@ trait Source: Send {
     fn rumble(&mut self, slot: usize, low: u16, high: u16);
 }
 
+fn scale_key_sticks(mut pad: PadState, factor: f32, in_menu: bool, scale_right: bool) -> PadState {
+    if !in_menu {
+        return pad;
+    }
+    let f = if factor.is_finite() {
+        factor.clamp(0.1, 1.0)
+    } else {
+        1.0
+    };
+    pad.left_x *= f;
+    pad.left_y *= f;
+    if scale_right {
+        pad.right_x *= f;
+        pad.right_y *= f;
+    }
+    pad
+}
+
+fn scale_key_sticks_live(pad: PadState, scale_right: bool) -> PadState {
+    let factor = rebar_gpu::key_stick_menu();
+    if factor >= 1.0 {
+        return pad;
+    }
+    scale_key_sticks(pad, factor, crate::mousehook::is_menu_or_paused(), scale_right)
+}
+
 fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
     // The legacy sampler recenters the cursor; raw-input aiming owns it in native mode.
     #[cfg(windows)]
     if !native_mouse_enabled()
         && let Some(state) = mnk::sample()
     {
-        return state;
+        return scale_key_sticks_live(state, false);
     }
     let on_key = |vk: u8| -> f32 {
         if keys.iter().any(|k| pad_key(k) == vk) {
@@ -530,15 +556,18 @@ fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
             on(PadControl::LeftStickUp) - on(PadControl::LeftStickDown),
         )
     };
-    PadState {
-        buttons,
-        left_trigger,
-        right_trigger,
-        left_x: on(PadControl::LeftStickRight) - on(PadControl::LeftStickLeft),
-        left_y,
-        right_x: on(PadControl::RightStickRight) - on(PadControl::RightStickLeft),
-        right_y: on(PadControl::RightStickUp) - on(PadControl::RightStickDown),
-    }
+    scale_key_sticks_live(
+        PadState {
+            buttons,
+            left_trigger,
+            right_trigger,
+            left_x: on(PadControl::LeftStickRight) - on(PadControl::LeftStickLeft),
+            left_y,
+            right_x: on(PadControl::RightStickRight) - on(PadControl::RightStickLeft),
+            right_y: on(PadControl::RightStickUp) - on(PadControl::RightStickDown),
+        },
+        true,
+    )
 }
 
 /// Mouse look for a title that reads only the gamepad: the captured mouse's
@@ -2911,6 +2940,23 @@ pub fn adjust_mouse_sensitivity(factor: f32) -> f32 {
     next
 }
 
+/// `REBAR_WHEEL_HOLD=1` (off by default, read once): in the driver seat, right mouse held
+/// across the radial wheel opening keeps the left shoulder pressed, so the wheel stays open
+/// until the button is let go.
+fn wheel_hold() -> bool {
+    rebar_gpu::asked_for!("REBAR_WHEEL_HOLD")
+}
+static WHEEL_HOLD_LATCH: AtomicBool = AtomicBool::new(false);
+
+fn wheel_hold_step(latch: &mut bool, rmb: bool, wheel_active: bool) -> bool {
+    if !rmb {
+        *latch = false;
+    } else if wheel_active {
+        *latch = true;
+    }
+    *latch
+}
+
 fn overlay_mouse_mapping(
     seat: VehicleSeat,
     wheel_active: bool,
@@ -3783,6 +3829,7 @@ mod host {
             scripted_keys: impl FnOnce() -> Vec<u8>,
         ) -> Option<PadState> {
             if pads.iter().flatten().copied().any(pad_active) {
+                rebar_gpu::frame::note_input_activity();
                 let now = clock();
                 if self
                     .last_reset
@@ -4020,8 +4067,17 @@ mod host {
                     let lmb = phys_lmb && !super::SWALLOW_LMB.load(Ordering::Relaxed);
                     let rmb = phys_rmb && !super::SWALLOW_RMB.load(Ordering::Relaxed);
                     let mmb = phys_mmb && !super::SWALLOW_MMB.load(Ordering::Relaxed);
-                    let (buttons, left_trigger, right_trigger) =
+                    let (mut buttons, left_trigger, right_trigger) =
                         super::overlay_mouse_mapping(seat, wheel_active, lmb, rmb, mmb);
+                    if super::wheel_hold() && seat == crate::mousehook::VehicleSeat::Driver {
+                        let mut latch = super::WHEEL_HOLD_LATCH.load(Ordering::Relaxed);
+                        if super::wheel_hold_step(&mut latch, rmb, wheel_active) {
+                            buttons |= super::LEFT_SHOULDER;
+                        }
+                        super::WHEEL_HOLD_LATCH.store(latch, Ordering::Relaxed);
+                    } else {
+                        super::WHEEL_HOLD_LATCH.store(false, Ordering::Relaxed);
+                    }
 
                     let wheel = {
                         let mut ws = super::lock(&super::WHEEL_STATE);

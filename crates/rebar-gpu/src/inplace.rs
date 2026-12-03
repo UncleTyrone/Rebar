@@ -406,16 +406,15 @@ fn region_for(
     device: &ID3D12Device,
     at: u64,
     end: u64,
-) -> Result<(ID3D12Heap, std::sync::Arc<SectionView>, u64), (crate::residency::NoDirect, String)> {
+) -> Result<
+    (ID3D12Heap, Option<std::sync::Arc<SectionView>>, u64),
+    (crate::residency::NoDirect, String),
+> {
     use crate::residency::NoDirect;
     let mut regions = REGIONS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(r) = regions.iter().find(|r| r.start <= at && end <= r.end) {
-        return Ok((r.heap.clone(), r.view.clone(), r.start));
+        return Ok((r.heap.clone(), Some(r.view.clone()), r.start));
     }
-    // The whole run of the title's views, if it is one and small enough to keep open; else only
-    // the part asked for.
-    // The duplicated handle is alive until the mapping is made: it is the exact section
-    // generation the eligibility check was made against.
     let Some(stretch) = native_stretch(at as usize, (end - at) as usize) else {
         return Err((
             NoDirect::NotOpenable,
@@ -426,6 +425,9 @@ fn region_for(
         ));
     };
     let (first, run_bytes, run_offset) = (stretch.first, stretch.bytes, stretch.offset);
+    if let Some(heap) = section_heap(device, &stretch) {
+        return Ok((heap, None, run_offset + (at - first as u64)));
+    }
     let run_section = stretch.section as usize;
     let (area_start, area_bytes, section_offset) = if run_bytes as u64 <= REGION_MOST {
         (first as u64, run_bytes as u64, run_offset)
@@ -459,7 +461,7 @@ fn region_for(
         heap: heap.clone(),
         view: view.clone(),
     });
-    Ok((heap, view, area_start))
+    Ok((heap, Some(view), area_start))
 }
 
 /// The title shows other pages at `[at, at + len)`: the region heaps there are dropped (what was
@@ -482,8 +484,8 @@ fn place_view_part(
     let at = start & !(K64 as u64 - 1);
     let end = (start + len.max(1)).next_multiple_of(K64 as u64);
     let bytes = end - at;
-    let (heap, view, region_start) = region_for(device, at, end)?;
-    let buffer = match place(device, &heap, at - region_start, bytes) {
+    let (heap, keep, offset) = region_for(device, at, end)?;
+    let buffer = match place(device, &heap, offset, bytes) {
         Ok(buffer) => buffer,
         Err(e) => {
             return Err((
@@ -499,7 +501,7 @@ fn place_view_part(
         heap,
         gpu,
         bias: start - at,
-        keep: Some(view),
+        keep,
     })
 }
 
@@ -514,7 +516,9 @@ fn place_view_checked(
     use crate::residency::NoDirect;
     let at = start & !(K64 as u64 - 1);
     let bytes = (start + len.max(1)).next_multiple_of(K64 as u64) - at;
-    if STATS[1].load(Ordering::Relaxed) + STATS[3].load(Ordering::Relaxed) + bytes > most() {
+    if STATS[1].load(Ordering::Relaxed) + STATS[3].load(Ordering::Relaxed) + bytes > most()
+        && !committed_run(at as usize, bytes as usize)
+    {
         STATS[6].fetch_add(1, Ordering::Relaxed);
         crate::residency::direct_refused(bytes, NoDirect::Cap);
         return Err(NoDirect::Cap);
@@ -961,6 +965,9 @@ struct Views {
     /// Our own view of a whole section, by its handle (0: the host gave
     /// none), made when first asked for ([`beside`]) and kept.
     whole: Vec<(usize, usize)>,
+    /// Sections made with `SEC_COMMIT` (handle, generation):
+    /// [`title_memory_section_committed`].
+    committed: Vec<(usize, u64)>,
 }
 
 /// Read by many threads at once (write faults, landings), changed when the
@@ -973,6 +980,7 @@ static VIEWS: std::sync::RwLock<Views> = std::sync::RwLock::new(Views {
     sections: Vec::new(),
     next_generation: 0,
     whole: Vec::new(),
+    committed: Vec::new(),
 });
 
 static VIEWS_MIN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
@@ -1043,15 +1051,79 @@ pub fn title_memory_section(section: usize, bytes: u64, native_importable: bool)
     // A handle's number given out again: keep old views tied to their old
     // generation so they cannot inherit this section's eligibility.
     v.whole.retain(|w| w.0 != section);
+    v.committed.retain(|c| c.0 != section);
     v.next_generation = v.next_generation.wrapping_add(1).max(1);
     let generation = v.next_generation;
     v.sections
         .push((section, bytes, native_importable, generation));
 }
 
+/// The runtime made the section it last told of with [`title_memory_section`]
+/// as `SEC_COMMIT` (`REBAR_XMEM_SEC_COMMIT=1`): every page of it is committed
+/// for as long as it lives, so the host can open the whole section as a heap
+/// (`OpenExistingHeapFromFileMapping`), which locks none of its pages, in
+/// place of a view of ours opened from its address, which locks every page
+/// of the run into the PC's memory ([`REGION_MOST`], [`most`]).
+pub fn title_memory_section_committed(section: usize) {
+    let mut v = views_mut();
+    let Some(generation) = v.sections.iter().find(|s| s.0 == section).map(|s| s.3) else {
+        return;
+    };
+    v.committed.retain(|c| c.0 != section);
+    v.committed.push((section, generation));
+}
+
+/// The heaps opened on whole sections made with `SEC_COMMIT` (handle,
+/// generation, heap): one a section, shared by every buffer placed in it.
+static SECTION_HEAPS: std::sync::Mutex<Vec<(usize, u64, ID3D12Heap)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The host refused to open a section as a heap once: not asked again.
+static SECTION_REFUSED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Whole sections opened as heaps so far ([`section_heap`]).
+static STATS_SECTIONS: AtomicU64 = AtomicU64::new(0);
+
+/// The heap of the whole section `stretch` is a run of, opened if it was not
+/// yet; `None` if the section is not one made with `SEC_COMMIT` or the host
+/// refused it.
+fn section_heap(device: &ID3D12Device, stretch: &NativeStretch) -> Option<ID3D12Heap> {
+    if !stretch.whole_committed || SECTION_REFUSED.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut heaps = SECTION_HEAPS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, heap)) = heaps
+        .iter()
+        .find(|h| h.0 == stretch.handle && h.1 == stretch.generation)
+    {
+        return Some(heap.clone());
+    }
+    match open(device, From::Section(stretch.section as usize)) {
+        Ok(heap) => {
+            heaps.retain(|h| h.0 != stretch.handle);
+            heaps.push((stretch.handle, stretch.generation, heap.clone()));
+            STATS_SECTIONS.fetch_add(1, Ordering::Relaxed);
+            Some(heap)
+        }
+        Err(e) => {
+            SECTION_REFUSED.store(true, Ordering::Relaxed);
+            tracing::warn!(
+                error = %e,
+                "the host does not open a whole section as a heap: views of ours are opened instead (REBAR_XMEM_SEC_COMMIT)"
+            );
+            None
+        }
+    }
+}
+
 /// The runtime lets go of a section, and of its handle: no view the title
 /// sees is of it any more, and [`beside`]'s view goes.
 pub fn title_memory_section_gone(section: usize) {
+    SECTION_HEAPS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|h| h.0 != section);
     crate::alias_rt::section_gone(section);
     // Nothing of ours may outlive the section: the port's regions over it are forgotten here
     // (their views stay mapped only while placed buffers hold them).
@@ -1059,6 +1131,7 @@ pub fn title_memory_section_gone(section: usize) {
     let whole = {
         let mut v = views_mut();
         v.sections.retain(|s| s.0 != section);
+        v.committed.retain(|c| c.0 != section);
         let at = v.whole.iter().position(|w| w.0 == section);
         at.map(|i| v.whole.swap_remove(i).1)
     };
@@ -1503,6 +1576,9 @@ pub(crate) struct NativeStretch {
     pub(crate) bytes: usize,
     pub(crate) section: windows_sys::Win32::Foundation::HANDLE,
     pub(crate) offset: u64,
+    handle: usize,
+    generation: u64,
+    whole_committed: bool,
 }
 
 impl Drop for NativeStretch {
@@ -1539,6 +1615,8 @@ fn importable_stretch_in(v: &Views, at: usize, len: usize) -> Option<(usize, usi
 pub(crate) fn native_stretch(at: usize, len: usize) -> Option<NativeStretch> {
     let v = views();
     let (first, bytes, section, offset) = importable_stretch_in(&v, at, len)?;
+    let generation = v.identities.get(&first).map_or(0, |i| i.generation);
+    let whole_committed = v.committed.contains(&(section, generation));
     // SAFETY: a process pseudo-handle needs no closing.
     let process = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
     let mut duplicate: windows_sys::Win32::Foundation::HANDLE = std::ptr::null_mut();
@@ -1563,7 +1641,20 @@ pub(crate) fn native_stretch(at: usize, len: usize) -> Option<NativeStretch> {
         bytes,
         section: duplicate,
         offset,
+        handle: section,
+        generation,
+        whole_committed,
     })
+}
+
+/// Whether `[at, at + len)` is one run of a section made with `SEC_COMMIT`.
+fn committed_run(at: usize, len: usize) -> bool {
+    let v = views();
+    let Some((first, _, section, _)) = importable_stretch_in(&v, at, len) else {
+        return false;
+    };
+    let generation = v.identities.get(&first).map_or(0, |i| i.generation);
+    v.committed.contains(&(section, generation))
 }
 
 /// Another address of the title memory `[at, at + len)`, if it is a view of
