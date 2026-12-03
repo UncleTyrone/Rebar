@@ -1,31 +1,36 @@
 ﻿# SPDX-License-Identifier: GPL-3.0-or-later
 <#
 .SYNOPSIS
-Local gate matching GitHub CI (plus fmt/policy), with an opt-in fuller matrix.
+Local gate: fmt, policy, and both clippy modes. Stops at Finished `dev` — no test harnesses.
 
 .DESCRIPTION
-Default mode mirrors .github/workflows/ci.yml so a green run means CI's
-clippy + test steps should pass:
+Default steps (in order):
 
   1. rustup toolchain install              (optional: -InstallToolchain)
-  2. cargo fmt --all -- --check            (local only; skip with -CiOnly / -SkipFmt)
-  3. cargo xtask policy                    (local only; skip with -CiOnly / -SkipPolicy)
+  2. cargo fmt --all -- --check
+  3. cargo xtask policy
   4. cargo clippy --workspace --all-targets --locked -- -D warnings
   5. cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-  6. cargo test  --workspace --locked      (= GitHub "Tests" step)
 
-Use -Full for the wider local matrix (all-features tests, release tests,
-doc-tests, workspace release build, diag build, rustdoc).
+That matches the GitHub Clippy steps ending at Finished `dev` profile. It does
+not run `cargo test` (no target\debug\deps\*.exe harnesses).
+
+  -Tests    also cargo test --workspace --locked  (GitHub "Tests" step)
+  -CiOnly   clippy x2 + test only (exact GitHub CI job)
+  -Full     -Tests plus release/all-features/doc/diag/rustdoc
+  -Quick    fmt + policy + clippy only (same as default without extras)
+
+.PARAMETER Tests
+Also run cargo test --workspace --locked.
 
 .PARAMETER CiOnly
-Only the three GitHub CI steps (clippy, clippy all-features, test).
+Only GitHub CI steps: clippy, clippy all-features, test.
 
 .PARAMETER Full
-Also run all-features/all-targets tests, release tests, doc-tests, release
-workspace build, diag victory build, and rustdoc -D warnings.
+Tests plus the wider matrix (all-features/release/doc/diag/rustdoc).
 
 .PARAMETER Quick
-Fmt + policy + both clippy steps; skip tests.
+Fmt + policy + clippy (same as default).
 
 .PARAMETER SkipFmt
 Skip rustfmt --check.
@@ -34,26 +39,26 @@ Skip rustfmt --check.
 Skip cargo xtask policy.
 
 .PARAMETER IncludeIgnored
-With -Full: also cargo test -- --include-ignored.
+With -Full: also --include-ignored.
 
 .PARAMETER Serial
 Pass -- --test-threads=1 to cargo test.
 
 .PARAMETER FailFast
-Stop on the first failed step (default: keep going and print a summary).
+Stop on the first failed step.
 
 .PARAMETER InstallToolchain
-Run `rustup toolchain install` first (CI does this every job).
+Run rustup toolchain install first.
 
 .PARAMETER Jobs
-Pass -j N to cargo (optional).
+Pass -j N to cargo.
 
 .PARAMETER Log
-Write step headers / OK-FAILED lines to this path (UTF-8). Cargo still
-streams live to the console (same as GitHub's log).
+Write step headers / OK-FAILED lines to this path (UTF-8).
 #>
 [CmdletBinding()]
 param(
+    [switch]$Tests,
     [switch]$CiOnly,
     [switch]$Full,
     [switch]$Quick,
@@ -72,7 +77,6 @@ $ErrorActionPreference = 'Stop'
 $Repo = Split-Path $PSScriptRoot -Parent
 Set-Location $Repo
 $env:CARGO_TERM_COLOR = 'always'
-# Match Swatinem/rust-cache on GitHub Actions.
 $env:CARGO_INCREMENTAL = '0'
 
 $script:Results = [System.Collections.Generic.List[object]]::new()
@@ -131,7 +135,7 @@ function Invoke-VerifyStep {
         if ($FailFast) {
             if ($script:LogWriter) { $script:LogWriter.Flush(); $script:LogWriter.Dispose() }
             Write-Host ""
-            Write-Host "Stopping early (-FailFast). Re-run without it to collect every failure." -ForegroundColor Yellow
+            Write-Host "Stopping early (-FailFast)." -ForegroundColor Yellow
             exit $(if ($code -ne 0) { $code } else { 1 })
         }
     }
@@ -163,7 +167,6 @@ function Invoke-Cargo {
     $display = 'cargo ' + ($argv -join ' ')
     Write-Host $display
     Write-Log $display
-    # Live console stream — same Compiling/Running lines GitHub shows.
     & cargo @argv
     if ($null -eq $LASTEXITCODE) { $code = 0 } else { $code = [int]$LASTEXITCODE }
     $script:LastStepExit = $code
@@ -172,15 +175,21 @@ function Invoke-Cargo {
 $total = [Diagnostics.Stopwatch]::StartNew()
 Write-Host "verify — $Repo" -ForegroundColor Cyan
 if ($CiOnly) {
-    Write-Host "Mode: CiOnly (exact GitHub CI steps)."
-} elseif ($Quick) {
-    Write-Host "Mode: Quick (fmt + policy + clippy only)."
+    Write-Host "Mode: CiOnly (clippy x2 + cargo test)."
 } elseif ($Full) {
-    Write-Host "Mode: Full (CI steps + release/all-features/doc/diag/rustdoc)."
+    Write-Host "Mode: Full (clippy x2 + tests matrix + builds)."
+} elseif ($Tests) {
+    Write-Host "Mode: default + Tests (cargo test --workspace --locked)."
 } else {
-    Write-Host "Mode: default (fmt, policy, then exact GitHub CI: clippy x2 + test --workspace --locked)."
+    Write-Host "Mode: default (fmt, policy, clippy x2). No cargo test."
 }
-Write-Host "GitHub CI: clippy, clippy --all-features, cargo test --workspace --locked."
+
+$doFmt = -not $SkipFmt -and -not $CiOnly
+$doPolicy = -not $SkipPolicy -and -not $CiOnly
+$doClippy = $true
+$doClippyAll = $true
+$doTests = $CiOnly -or $Tests -or $Full
+$doExtra = $Full -and -not $CiOnly
 
 if ($InstallToolchain) {
     Invoke-VerifyStep -Name 'rustup toolchain install' -Display 'rustup toolchain install' -Action {
@@ -188,14 +197,6 @@ if ($InstallToolchain) {
         if ($null -eq $LASTEXITCODE) { $script:LastStepExit = 0 } else { $script:LastStepExit = [int]$LASTEXITCODE }
     }
 }
-
-$doFmt = -not $SkipFmt -and -not $CiOnly
-$doPolicy = -not $SkipPolicy -and -not $CiOnly
-$doClippy = $true
-$doClippyAll = $true
-$doTests = -not $Quick
-$doExtra = $Full -and -not $Quick -and -not $CiOnly
-$doIgnored = $doExtra -and $IncludeIgnored
 
 if ($doFmt) {
     Invoke-VerifyStep -Name 'Fmt check' -Display 'cargo fmt --all -- --check' -Action {
@@ -245,7 +246,7 @@ if ($doExtra) {
             'test', '--workspace', '--release', '--all-features', '--all-targets', '--locked'
         )
     }
-    if ($doIgnored) {
+    if ($IncludeIgnored) {
         Invoke-VerifyStep -Name 'Tests (include-ignored)' -Display 'cargo test --workspace --all-features --all-targets --locked -- --include-ignored' -Action {
             Invoke-Cargo -CargoArgs @(
                 'test', '--workspace', '--all-features', '--all-targets', '--locked'
@@ -303,9 +304,6 @@ if ($failed.Count -gt 0) {
     Write-Host ""
     Write-Host "Failed steps:" -ForegroundColor Red
     foreach ($r in $failed) { Write-Host "  - $($r.Name)" -ForegroundColor Red }
-    Write-Host ""
-    Write-Host "Re-run GitHub's test step:" -ForegroundColor Yellow
-    Write-Host "  cargo test --workspace --locked"
     exit 1
 }
 
