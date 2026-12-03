@@ -104,7 +104,7 @@ float4 ps_single(V v) : SV_Target {
 
 /// Moved unchanged from `ambient.rs` (used there under its old name).
 pub(crate) const AMBIENT: &str = r#"
-#define RS "RootConstants(num32BitConstants=14, b0), DescriptorTable(SRV(t0, flags=DESCRIPTORS_VOLATILE)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
+#define RS "RootConstants(num32BitConstants=17, b0), DescriptorTable(SRV(t0, flags=DESCRIPTORS_VOLATILE)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), UAV(u3), UAV(u4)"
 #define CX 64
 #define CY 36
 #define CELLS (CX * CY)
@@ -116,20 +116,43 @@ cbuffer Set : register(b0) {
     float follow; float most; float air; float once;
     uint chroma_scrub;
     float least;
+    // 1: reflections read the depth the diffuse pass kept (`keep_depth`).
+    uint kept;
+    // The room's floor (`REBAR_AMBIENT_FLOOR=<share>[,<least>]`): the least light in a close
+    // view, and its share (0: off).
+    float floor_least; float floor_share;
 };
 Texture2D<float> depth : register(t0);
 // Cells: the light they send out (then, at CELLS, the slow mean), from
 // CELLS + 1 on where they are, from SHARES on the share of the title's own
 // light at each of the 25 places of a cell the keep reads (x; y: written).
 #define SHARES (2 * CELLS + 1)
+// After the shares, the room's floor: the light the room was seen to send out (rgb), and how close
+// the view is now (a: 1 at a metre or less, 0 from three metres).
+#define FLOOR (SHARES + 25 * CELLS)
+// After the floor, how far the view is, as the resolve pass measured it from the scene's depth
+// (`distance`): the mean distance (x), the points nearer than 50 m (y), and 1 once measured (z).
+#define DISTANCE (FLOOR + 1)
 RWStructuredBuffer<float4> cells : register(u1);
+// The floor's counts for the host (memory it reads): frames, frames the floor rose over the room's
+// mean, the floor's luminance and the view's distance (as float bits), frames whose view had too
+// little depth to tell how far it is (the floor held).
+RWStructuredBuffer<uint> stats : register(u4);
 // Three a point: red, green and blue, each a mean and a direction.
 RWStructuredBuffer<float4> points : register(u2);
+// The scene's depth as the diffuse stand-in last read it, a row after a row
+// (`keep_depth`); read too where `kept` says so.
+RWStructuredBuffer<float> depths : register(u3);
 static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 
 // The point seen at a texel, in metres from the eye (x right, y up, z away).
 float3 seen(int2 p, float2 size) {
-    float d = depth.Load(int3(clamp(p, int2(0, 0), int2(size) - 1), 0));
+    int2 q = clamp(p, int2(0, 0), int2(size) - 1);
+    float d = depth.Load(int3(q, 0));
+    // With the depth kept, the nearer of the two: what is drawn before the
+    // miss program runs is where it is now, what is drawn after it (skinned
+    // geometry) where it was a frame ago.
+    if (kept) d = max(d, depths[uint(q.y) * width + uint(q.x)]);
     float z = min(near / max(d, 1e-7), 1000.0);
     float2 ndc = (float2(p) + 0.5) / size * 2.0 - 1.0;
     return float3(ndc.x * tan_y * size.x / size.y * z, -ndc.y * tan_y * z, z);
@@ -162,7 +185,32 @@ void mean() {
     for (uint i = 0; i < CELLS; i++) sum += cells[i].rgb;
     float4 was = cells[CELLS];
     float3 now = sum / CELLS;
-    cells[CELLS] = float4(was.a > 0.0 ? lerp(was.rgb, now, follow) : now, 1.0);
+    float3 slow = was.a > 0.0 ? lerp(was.rgb, now, follow) : now;
+    cells[CELLS] = float4(slow, 1.0);
+    if (floor_share <= 0.0) return;
+    // How far the view is, as the resolve pass last measured it from the scene's depth
+    // (`distance`). This pass has no depth: its table holds the light image, which 0.8.3 read as
+    // depth here, so a close view never read as close. Not measured yet: nothing known (held).
+    float4 measured = cells[DISTANCE];
+    float dist = measured.z > 0.0 ? measured.x : 50.0;
+    uint there = measured.z > 0.0 ? uint(measured.y) : 0;
+    // The room as seen from three metres or more: the floor follows the slow mean, down as well
+    // as up (a dark room, the night: a dark floor). Closer, the view sees too little of the room
+    // to tell its light (a wall fills it): the floor keeps what it had, until a view is open
+    // again, never under the slow mean. A view with depth at under a quarter of the points tells
+    // nothing of how far it is (a close shot whose depth this pass does not see read as all sky,
+    // 50 m, and the floor followed the slow mean down to nothing): the floor and how close the
+    // view was are kept as they were.
+    float4 fl = cells[FLOOR];
+    bool unknown = there < 36 && fl.a >= 0.0 && any(fl.rgb != 0.0);
+    float3 f = unknown ? fl.rgb : fl.a < 0.0 || dist >= 3.0 || all(fl.rgb == 0.0) ? slow : max(fl.rgb, slow);
+    float close = unknown ? fl.a : saturate((3.0 - dist) / 2.0);
+    cells[FLOOR] = float4(f, close);
+    InterlockedAdd(stats[0], 1);
+    if (unknown) InterlockedAdd(stats[4], 1);
+    if (close > 0.0 && dot(f, LUMA) * floor_share > dot(slow, LUMA)) InterlockedAdd(stats[1], 1);
+    stats[2] = asuint(dot(f, LUMA));
+    stats[3] = asuint(dist);
 }
 #endif
 
@@ -173,6 +221,23 @@ void place(uint3 at : SV_DispatchThreadID) {
     float2 size = float2(width, height);
     float3 p = seen(int2((float2(at.xy) + 0.5) * size / float2(CX, CY)), size);
     cells[CELLS + 1 + at.y * CX + at.x] = float4(p, p.z * p.z);
+}
+// How far the view is, for the room's floor (`REBAR_AMBIENT_FLOOR`; the keep pass's `mean` reads
+// it): the mean distance of 16x9 points of the scene's depth (at most 50 m each), and how many of
+// them are nearer than 50 m.
+[RootSignature(RS)]
+[numthreads(1, 1, 1)]
+void distance() {
+    float2 size = float2(width, height);
+    float zsum = 0.0;
+    uint zn = 0, there = 0;
+    for (uint y = 0; y < 9; y++) for (uint x = 0; x < 16; x++) {
+        float z = seen(int2((float2(x, y) + 0.5) * size / float2(16, 9)), size).z;
+        // (The sky and anything past 50 m count as 50 m: far.)
+        if (z > 0.0) { zsum += min(z, 50.0); zn++; }
+        if (z < 50.0) there++;
+    }
+    cells[DISTANCE] = float4(zn > 0 ? zsum / zn : 50.0, float(there), 1.0, 0.0);
 }
 #endif
 
@@ -278,6 +343,8 @@ void reflect_light(uint3 at : SV_DispatchThreadID) {
     float3 found = all + 2.0 * float3(dot(sr.xyz, ray), dot(sg.xyz, ray), dot(sb.xyz, ray)) / sum;
     found = clamp(found, 0.1 * all, 3.0 * all);
     found = lerp(found, cells[CELLS].rgb, 0.2) * level;
+    // Not under the room's floor in a close view (`REBAR_AMBIENT_FLOOR`).
+    if (floor_share > 0.0) found = max(found, cells[FLOOR].rgb * floor_share * saturate(cells[FLOOR].a) * level);
     found = any(isnan(found)) || any(isinf(found)) ? 0.0 : max(found, 0.0);
     float3 was = reflected[at.xy];
     was = any(isnan(was)) || any(isinf(was)) ? 0.0 : max(was, 0.0);
@@ -330,6 +397,19 @@ uint pack(float3 c) {
     if (top * scale >= 511.5) { e = min(e + 1, 31); scale = exp2(float(24 - e)); }
     uint3 m = min(uint3(c * scale + 0.5), 511u);
     return m.r | (m.g << 9) | (m.b << 18) | (uint(e) << 27);
+}
+// The depth kept for the reflections' stand-in. The title's miss program runs
+// while the frame's depth is still being drawn: where geometry drawn later
+// covers a bright background, the depth read then says sky, the estimate
+// leaves those texels alone and they keep the sky's light (reflective parts
+// of it glow white in a dark interior). The diffuse stand-in's
+// program runs when the depth is whole, so the depth it reads is kept for the
+// reflections.
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void keep_depth(uint3 at : SV_DispatchThreadID) {
+    if (at.x >= width || at.y >= height) return;
+    depths[at.y * width + at.x] = depth.Load(int3(at.xy, 0));
 }
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
@@ -389,6 +469,13 @@ void raise(uint3 at : SV_DispatchThreadID) {
     found = all + 1.2 * float3(dot(sr.xyz, n), dot(sg.xyz, n), dot(sb.xyz, n)) / sum;
     found = clamp(found, 0.2 * all, 2.5 * all);
     found = lerp(found, cells[CELLS].rgb, 0.2) * level * open;
+    // Not under the room's floor in a close view (`REBAR_AMBIENT_FLOOR`): a wall that fills the
+    // view sends out what is already dark, and the estimate, taken from the view, would follow it.
+    if (floor_share > 0.0) found = max(found, cells[FLOOR].rgb * floor_share * saturate(cells[FLOOR].a) * level * open);
+    // And not under the least light the switch names (its second value, in the units of
+    // `REBAR_AMBIENT=constant:<x>`, which lit such a close view where the floor did not).
+    if (floor_share > 0.0 && floor_least > 0.0)
+        found = max(found, float3(1.0, 0.98, 0.94) * floor_least * saturate(cells[FLOOR].a) * open);
     found = (isnan(found) || isinf(found)) ? 0.0 : max(found, 0.0);
     float3 was = unpack(light[p]);
     was = (isnan(was) || isinf(was)) ? 0.0 : max(was, 0.0);
@@ -1130,12 +1217,14 @@ void main(uint3 id : SV_DispatchThreadID) {
 
 /// The ambient passes: the `#define` that selects a pass's part of [`AMBIENT`], and its entry.
 #[allow(dead_code)]
-pub(crate) const AMBIENT_PASSES: [(&str, &str); 8] = [
+pub(crate) const AMBIENT_PASSES: [(&str, &str); 10] = [
     ("KEEP", "keep"),
     ("KEEP", "mean"),
     ("PLACE", "place"),
+    ("PLACE", "distance"),
     ("GATHER", "gather"),
     ("RAISE", "raise"),
+    ("RAISE", "keep_depth"),
     ("AIR", "clear_air"),
     ("REFLECT", "reflect_light"),
     ("BOUND", "bound_light"),

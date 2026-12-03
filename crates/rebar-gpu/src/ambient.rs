@@ -62,7 +62,17 @@
 //! the eyes and floors are in, and blue). `REBAR_AMBIENT_SPECULAR` puts in,
 //! right after that program, the same estimate taken along the reflected
 //! direction ([`Role::Miss`]); the screen-space resolve that comes next
-//! still writes what it found over it.
+//! still writes what it found over it. Unset stays off (do not default it on).
+//!
+//! `REBAR_AMBIENT_FLOOR=<share>[,<least>]` (off until set) keeps a close view
+//! from falling under `share` of the light the room was seen to send. How far
+//! the view is comes from the resolve pass's scene depth, not from the keep
+//! pass's light image.
+//!
+//! The miss program reads the frame's depth-stencil by default
+//! (`REBAR_AMBIENT_MISS_DEPTH=usual` uses the program's own depth slot).
+//! The diffuse pass keeps that depth, up to 3840×2160, and the specular
+//! stand-in reads it unless `REBAR_AMBIENT_SPECULAR_KEPT_DEPTH=0`.
 
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
@@ -312,6 +322,22 @@ fn specular() -> Option<Specular> {
     })
 }
 
+/// Whether the reflections' stand-in reads the depth plane of the frame's
+/// depth-stencil target where the frame's table has it, before the place the
+/// miss program names (on unless `REBAR_AMBIENT_MISS_DEPTH=usual`).
+///
+/// In play the program's own place can hold a depth-stencil texture of the
+/// picture's size that nothing in the frame wrote: all zeros, so every point
+/// was "sky", the stand-in changed nothing, and floors, table tops and glass
+/// reflected the sky's light as a white-blue grain. The depth-stencil target's
+/// depth plane is in the same table and holds the picture's depth.
+pub(crate) fn miss_frame_depth() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("REBAR_AMBIENT_MISS_DEPTH").is_ok_and(|v| v.trim() == "usual")
+    })
+}
+
 /// `REBAR_AMBIENT_ONCE=1`: the estimate is one bounce of the light the
 /// title's own lighting put there, not of the stand-in's too.
 ///
@@ -375,34 +401,150 @@ fn shade() -> [f32; 2] {
     })
 }
 
+/// The room's floor for the estimate (`REBAR_AMBIENT_FLOOR=<share>`, e.g. 0.6; off by default):
+/// in a close view (under three metres, fully from one metre) the indirect light is not let under
+/// `share` of the light the room was seen to send out. The estimate is taken from the view: a wall
+/// that fills it sends out what is already dark, and the estimate followed it down within a second
+/// (a close view at a wall turned dark, grainy and blue, its figure black). The floor follows the
+/// room's slow mean while the view is three metres or more deep, down as well as up (a dark room,
+/// the night: a dark floor); closer, it keeps what it had until a view is open again, never under
+/// the slow mean. How far the view is comes from the scene's depth in the resolve pass
+/// (`distance`; 0.8.3 read the keep pass's light image as depth, so a close view never read as
+/// close). A view with too little depth to tell (under a quarter of 144 points nearer than 50 m, or
+/// none measured yet) keeps the floor and how close the view was. A cut straight from a bright place into a close view of a dark one keeps the
+/// bright floor until the view opens.
+///
+/// `REBAR_AMBIENT_FLOOR=<share>,<least>`: in a close view the light is not under `least` either,
+/// in the units of `REBAR_AMBIENT=constant:<x>` (`0.3` lit the close view where the floor alone
+/// did not: its level had fallen with the view's depth misread, 2026-12-02).
+///
+/// Before (2026-12-02): the floor halved in about 8 s in a close view and followed the slow mean
+/// when the view read as all sky: in a close shot it fell from 7.4 to 1.9 in 20 s, then to 0.
+fn floor_set() -> Floor {
+    static SET: OnceLock<Floor> = OnceLock::new();
+    *SET.get_or_init(|| parse_floor(std::env::var("REBAR_AMBIENT_FLOOR").ok().as_deref()))
+}
+
+/// [`floor_set`]: the floor's share of the room's light (0: off) and the least light in a close
+/// view (0: none).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Floor {
+    share: f32,
+    least: f32,
+}
+
+/// [`floor_set`] from the switch's value: a share from 0 (off) to 1, and the least light (0 to 4).
+fn parse_floor(v: Option<&str>) -> Floor {
+    let number = |s: Option<&str>| {
+        s.and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+    };
+    let mut parts = v.unwrap_or("").split(',');
+    let share = number(parts.next()).map_or(0.0, |v| v.min(1.0));
+    let least = if share > 0.0 {
+        number(parts.next()).map_or(0.0, |v| v.min(4.0))
+    } else {
+        0.0
+    };
+    Floor { share, least }
+}
+
+/// The floor's line every 5 s while it is on: frames, those in which it rose over the room's mean
+/// (it lit a close view), its level and the view's distance at the last frame.
+fn floor_line(stats: usize) {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if last.is_some_and(|t| now.duration_since(t).as_secs() < 5) {
+        return;
+    }
+    *last = Some(now);
+    let p = stats as *mut u32;
+    // SAFETY: the mapping of our four words; the card may be writing (a count read early is read
+    // whole the next time).
+    let [frames, rose, level, dist, held] =
+        std::array::from_fn(|k| unsafe { p.add(k).read_volatile() });
+    // SAFETY: as above.
+    unsafe {
+        p.write_volatile(0);
+        p.add(1).write_volatile(0);
+        p.add(4).write_volatile(0);
+    }
+    if frames > 0 {
+        let Floor { share, least } = floor_set();
+        tracing::info!(
+            frames,
+            rose,
+            held,
+            level = f32::from_bits(level),
+            distance_m = f32::from_bits(dist),
+            "ambient floor (REBAR_AMBIENT_FLOOR={share},{least}), last 5 s: in {rose} of {frames} frames it lit a close view; \
+             in {held} the view had too little depth to tell how far it is (the floor held); its level {:.3}, the view {:.1} m deep",
+            f32::from_bits(level),
+            f32::from_bits(dist)
+        );
+    }
+}
+
+/// Whether the reflections' stand-in reads the depth kept by the diffuse one
+/// beside the depth as it is when the miss program runs
+/// (`REBAR_AMBIENT_SPECULAR_KEPT_DEPTH=0`: the frame's own alone, as before).
+fn kept_depth() -> bool {
+    crate::toggled!("REBAR_AMBIENT_SPECULAR_KEPT_DEPTH")
+}
+
+/// The depth kept (`keep_depth`): its size (width in the upper half; 0: none
+/// yet) and the frame it was kept in.
+static DEPTH_KEPT: AtomicU64 = AtomicU64::new(0);
+static DEPTH_KEPT_IN: AtomicU64 = AtomicU64::new(0);
+
 #[allow(dead_code)]
 #[cfg(test)]
 const SOURCE: &str = crate::shader_sources::AMBIENT;
 
 /// The passes' root constants (the `Set` cbuffer of [`SOURCE`]), and the
 /// places in them of the band's top and floor (`most`, `least`).
-const WORDS: usize = 14;
+const WORDS: usize = 17;
 const MOST: usize = 9;
 const LEAST: usize = 13;
+/// Reflections read the depth the diffuse pass kept.
+const KEPT_WORD: usize = 14;
+/// [`Floor::least`] and [`Floor::share`].
+const FLOOR_LEAST: usize = 15;
+const FLOOR_SHARE: usize = 16;
 
 /// Bytes of the cells' buffer and of the points'.
 const CELLS: u64 = 64 * 36;
-const CELL_BYTES: u64 = (2 * CELLS + 1 + 25 * CELLS) * 16;
+/// The last two float4s are the room's floor and the resolve pass's distance.
+const CELL_BYTES: u64 = (2 * CELLS + 1 + 25 * CELLS + 2) * 16;
 const POINT_BYTES: u64 = 160 * 90 * 48;
+/// Bytes of the depth kept: a float a texel, up to 3840x2160 (a larger depth is not kept, and the
+/// reflections read the frame's own alone, as before). 0.8.3 kept up to 2560x1440: renders of
+/// 3440x1440 and 4K went without it.
+const DEPTH_BYTES: u64 = 3840 * 2160 * 4;
+/// Bytes of the floor's counts (five words, and one spare).
+const STATS_BYTES: u64 = 24;
 
 struct Pass {
     root: ID3D12RootSignature,
     keep: ID3D12PipelineState,
     mean: ID3D12PipelineState,
     place: ID3D12PipelineState,
+    distance: ID3D12PipelineState,
     gather: ID3D12PipelineState,
     raise: ID3D12PipelineState,
     air: ID3D12PipelineState,
     reflect: ID3D12PipelineState,
+    keep_depth: ID3D12PipelineState,
     /// `None`: it did not compile (the others stand all the same).
     bound: Option<ID3D12PipelineState>,
     cells: ID3D12Resource,
     points: ID3D12Resource,
+    depths: ID3D12Resource,
+    /// The floor's counts. [`Pass::stats_map`] is the host mapping when the
+    /// card's write can be read; without one the floor stays off.
+    stats: ID3D12Resource,
+    stats_map: Option<usize>,
 }
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Pass {}
@@ -439,10 +581,12 @@ fn make(
     let keep = pipeline("KEEP", s!("keep"))?;
     let mean = pipeline("KEEP", s!("mean"))?;
     let place = pipeline("PLACE", s!("place"))?;
+    let distance = pipeline("PLACE", s!("distance"))?;
     let gather = pipeline("GATHER", s!("gather"))?;
     let raise = pipeline("RAISE", s!("raise"))?;
     let air = pipeline("AIR", s!("clear_air"))?;
     let reflect = pipeline("REFLECT", s!("reflect_light"))?;
+    let keep_depth = pipeline("RAISE", s!("keep_depth"))?;
     let bound = pipeline("BOUND", s!("bound_light"))
         .inspect_err(
             |e| tracing::warn!(error = %e, "no stand-in for reflections without the scene's depth"),
@@ -454,13 +598,18 @@ fn make(
         keep,
         mean,
         place,
+        distance,
         gather,
         raise,
         air,
         reflect,
+        keep_depth,
         bound,
         cells: made(CELL_BYTES)?,
         points: made(POINT_BYTES)?,
+        depths: made(DEPTH_BYTES)?,
+        stats: made(STATS_BYTES)?,
+        stats_map: None,
     })
 }
 
@@ -468,9 +617,18 @@ static PASS: OnceLock<Option<Pass>> = OnceLock::new();
 
 fn build() -> Option<Pass> {
     let host = host()?;
-    make(&host.device, |bytes| host.uav_buffer(bytes))
+    let mut pass = make(&host.device, |bytes| host.uav_buffer(bytes))
         .inspect_err(|e| tracing::warn!(error = %e, "no stand-in for the indirect light"))
-        .ok()
+        .ok()?;
+    // Bound always. One the host reads if it can be made (the floor's line);
+    // else the card's own stays bound and the floor stays off.
+    if let Some((buffer, data)) = host.shared_buffer(STATS_BYTES) {
+        // SAFETY: a fresh mapping of at least that many bytes.
+        unsafe { std::ptr::write_bytes(data, 0, STATS_BYTES as usize) };
+        pass.stats = buffer;
+        pass.stats_map = Some(data as usize);
+    }
+    Some(pass)
 }
 
 /// Whether the passes are made by a thread of ours and left out until they
@@ -714,6 +872,15 @@ struct Said {
     last_frame: AtomicU64,
     /// Bit 0 opaque surfaces, 1 alpha, 2 water, 3 others.
     layers: AtomicU64,
+    /// Of the dispatches followed: those that read the depth kept, and those that did not because
+    /// the kept one is of another size (the last pair of sizes, as width << 32 | height), was kept
+    /// more than two frames before, or the depth kept is off (`REBAR_AMBIENT_SPECULAR_KEPT_DEPTH=0`).
+    kept: AtomicU64,
+    kept_size: AtomicU64,
+    kept_stale: AtomicU64,
+    kept_off: AtomicU64,
+    size_held: AtomicU64,
+    size_asked: AtomicU64,
 }
 
 static SAID_MISS: Said = Said {
@@ -724,7 +891,22 @@ static SAID_MISS: Said = Said {
     bound: AtomicU64::new(0),
     last_frame: AtomicU64::new(u64::MAX),
     layers: AtomicU64::new(0),
+    kept: AtomicU64::new(0),
+    kept_size: AtomicU64::new(0),
+    kept_stale: AtomicU64::new(0),
+    kept_off: AtomicU64::new(0),
+    size_held: AtomicU64::new(0),
+    size_asked: AtomicU64::new(0),
 };
+
+/// A size word (width << 32 | height) as `<width>x<height>`; `-` for none.
+fn size_text(word: u64) -> String {
+    if word == 0 {
+        "-".to_owned()
+    } else {
+        format!("{}x{}", word >> 32, word & 0xffff_ffff)
+    }
+}
 
 /// What came of a dispatch of the miss program, counted for the line.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -789,7 +971,8 @@ pub(crate) fn note_miss(note: MissNote) {
          {} frames, {} dispatches of CS_RayMiss followed (surfaces: {}), each by an estimate along \
          the reflected direction put in right after it (before CS_ResolveScreenSpace); {} of water or the alpha layer \
          and {} before a frame's light was kept left as the title had them; {} without a depth among their tables \
-         given the light around instead, whatever its direction (REBAR_AMBIENT_SPECULAR_BOUND=1: now {})",
+         given the light around instead, whatever its direction (REBAR_AMBIENT_SPECULAR_BOUND=1: now {}); the depth kept read by {} \
+         of those followed (not by {} where it is of another size: kept {}, asked {}; {} kept too long ago; {} with it off)",
         now.duration_since(since).as_secs_f32(),
         s.frames.swap(0, Relaxed),
         s.ran.swap(0, Relaxed),
@@ -802,6 +985,12 @@ pub(crate) fn note_miss(note: MissNote) {
         s.not_ready.swap(0, Relaxed),
         s.bound.swap(0, Relaxed),
         if bound_asked() { "on" } else { "off" },
+        s.kept.swap(0, Relaxed),
+        s.kept_size.swap(0, Relaxed),
+        size_text(s.size_held.load(Relaxed)),
+        size_text(s.size_asked.load(Relaxed)),
+        s.kept_stale.swap(0, Relaxed),
+        s.kept_off.swap(0, Relaxed),
     );
 }
 
@@ -839,12 +1028,14 @@ pub(crate) fn without_depth(list: &HostList, views: &Views) -> bool {
     });
     list.keep(&pass.cells);
     list.keep(&pass.points);
+    list.keep(&pass.depths);
+    list.keep(&pass.stats);
     let gathered = if GATHERED.load(Ordering::Relaxed) {
         1.0f32
     } else {
         0.0
     };
-    let mut words = [0u32; 12];
+    let mut words = [0u32; WORDS];
     for (to, v) in words.iter_mut().zip([share, sky, gathered]) {
         *to = v.to_bits();
     }
@@ -856,11 +1047,13 @@ pub(crate) fn without_depth(list: &HostList, views: &Views) -> bool {
     unsafe {
         uav_barrier(l);
         l.SetComputeRootSignature(&pass.root);
-        l.SetComputeRoot32BitConstants(0, 12, words.as_ptr().cast(), 0);
+        l.SetComputeRoot32BitConstants(0, WORDS as u32, words.as_ptr().cast(), 0);
         l.SetComputeRootDescriptorTable(1, views.image);
         l.SetComputeRootDescriptorTable(2, views.image);
         l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
         l.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
+        l.SetComputeRootUnorderedAccessView(5, pass.depths.GetGPUVirtualAddress());
+        l.SetComputeRootUnorderedAccessView(6, pass.stats.GetGPUVirtualAddress());
         l.SetPipelineState(bound);
         l.Dispatch(views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
         uav_barrier(l);
@@ -906,6 +1099,30 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     }
     list.keep(&pass.cells);
     list.keep(&pass.points);
+    list.keep(&pass.depths);
+    list.keep(&pass.stats);
+    let size_word = u64::from(views.depth_size[0]) << 32 | u64::from(views.depth_size[1]);
+    let frame = crate::frame::current();
+    // The depth kept, if it is of this size and of this frame or the two before.
+    let kept = role == Role::Miss && {
+        let said = &SAID_MISS;
+        let held = DEPTH_KEPT.load(Ordering::Relaxed);
+        if !kept_depth() {
+            said.kept_off.fetch_add(1, Ordering::Relaxed);
+            false
+        } else if held != size_word {
+            said.kept_size.fetch_add(1, Ordering::Relaxed);
+            said.size_held.store(held, Ordering::Relaxed);
+            said.size_asked.store(size_word, Ordering::Relaxed);
+            false
+        } else if frame.wrapping_sub(DEPTH_KEPT_IN.load(Ordering::Relaxed)) > 2 {
+            said.kept_stale.fetch_add(1, Ordering::Relaxed);
+            false
+        } else {
+            said.kept.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+    };
     let [strength, radius] = shade();
     let floats = [level, constant, strength, radius, 0.1, 0.45];
     let mut words = [0u32; WORDS];
@@ -921,6 +1138,18 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[11] = if once() { 1.0f32 } else { 0.0 }.to_bits();
     words[12] = u32::from(chroma_scrub());
     words[LEAST] = least.to_bits();
+    words[KEPT_WORD] = u32::from(kept);
+    // Off without memory the host reads its counts from.
+    let Floor { share: floor, least: floor_least } = if pass.stats_map.is_some() {
+        floor_set()
+    } else {
+        Floor {
+            share: 0.0,
+            least: 0.0,
+        }
+    };
+    words[FLOOR_LEAST] = floor_least.to_bits();
+    words[FLOOR_SHARE] = floor.to_bits();
     let l = &list.list;
     // SAFETY: an open list with the heap of the views set; the title's
     // program has just used both views, so their textures are in the states
@@ -933,6 +1162,8 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
         l.SetComputeRootDescriptorTable(2, views.image);
         l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
         l.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
+        l.SetComputeRootUnorderedAccessView(5, pass.depths.GetGPUVirtualAddress());
+        l.SetComputeRootUnorderedAccessView(6, pass.stats.GetGPUVirtualAddress());
         let run = |pso: &ID3D12PipelineState, x, y, z| {
             l.SetPipelineState(pso);
             l.Dispatch(x, y, z);
@@ -943,6 +1174,11 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                 run(&pass.keep, 8, 9, 1);
                 run(&pass.mean, 1, 1, 1);
                 KEPT.store(true, Ordering::Relaxed);
+                if floor > 0.0
+                    && let Some(data) = pass.stats_map
+                {
+                    floor_line(data);
+                }
             }
             Role::Air => run(
                 &pass.air,
@@ -956,12 +1192,28 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                     run(&pass.gather, 20, 45, 1);
                     GATHERED.store(true, Ordering::Relaxed);
                 }
+                // How far the view is, from the scene's depth, for the floor's next `mean`.
+                if floor > 0.0 {
+                    run(&pass.distance, 1, 1, 1);
+                }
                 run(
                     &pass.raise,
                     views.size[0].div_ceil(8),
                     views.size[1].div_ceil(8),
                     1,
                 );
+                if u64::from(views.depth_size[0]) * u64::from(views.depth_size[1]) * 4
+                    <= DEPTH_BYTES
+                {
+                    run(
+                        &pass.keep_depth,
+                        views.depth_size[0].div_ceil(8),
+                        views.depth_size[1].div_ceil(8),
+                        1,
+                    );
+                    DEPTH_KEPT.store(size_word, Ordering::Relaxed);
+                    DEPTH_KEPT_IN.store(frame, Ordering::Relaxed);
+                }
             }
             Role::Miss => {
                 // The points afresh, from this frame's depth: the diffuse
@@ -993,8 +1245,10 @@ mod tests {
             ("KEEP", s!("keep")),
             ("KEEP", s!("mean")),
             ("PLACE", s!("place")),
+            ("PLACE", s!("distance")),
             ("GATHER", s!("gather")),
             ("RAISE", s!("raise")),
+            ("RAISE", s!("keep_depth")),
             ("AIR", s!("clear_air")),
             ("REFLECT", s!("reflect_light")),
             ("BOUND", s!("bound_light")),
@@ -1251,6 +1505,30 @@ mod tests {
                 sky: 0.0
             })
         );
+    }
+
+    #[test]
+    fn the_floor_switch_is_a_share_or_off() {
+        let f = |share, least| Floor { share, least };
+        assert_eq!(parse_floor(None), f(0.0, 0.0));
+        assert_eq!(parse_floor(Some("0.6")), f(0.6, 0.0));
+        assert_eq!(parse_floor(Some(" 0 ")), f(0.0, 0.0));
+        assert_eq!(parse_floor(Some("off")), f(0.0, 0.0));
+        assert_eq!(parse_floor(Some("2")), f(1.0, 0.0));
+        // The least light in a close view: only with the floor on, at most 4.
+        assert_eq!(parse_floor(Some("0.6,0.3")), f(0.6, 0.3));
+        assert_eq!(parse_floor(Some("0.6, 9")), f(0.6, 4.0));
+        assert_eq!(parse_floor(Some("0,0.3")), f(0.0, 0.0));
+        assert_eq!(parse_floor(Some("0.6,x")), f(0.6, 0.0));
+    }
+
+    #[test]
+    fn kept_depth_covers_4k() {
+        assert_eq!(DEPTH_BYTES, 3840 * 2160 * 4);
+        assert!(u64::from(2560) * 1440 * 4 <= DEPTH_BYTES);
+        assert!(u64::from(3440) * 1440 * 4 <= DEPTH_BYTES);
+        assert!(u64::from(3840) * 2160 * 4 <= DEPTH_BYTES);
+        assert!(u64::from(3840) * 2160 * 4 + 4 > DEPTH_BYTES);
     }
 
     #[test]
@@ -1744,6 +2022,16 @@ mod tests {
                             D3D12_RESOURCE_STATE_COPY_DEST,
                             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                         ),
+                        transition(
+                            &pass.depths,
+                            D3D12_RESOURCE_STATE_COMMON,
+                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        ),
+                        transition(
+                            &pass.stats,
+                            D3D12_RESOURCE_STATE_COMMON,
+                            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        ),
                     ],
                 );
                 harness.submit_and_wait();
@@ -1767,7 +2055,8 @@ mod tests {
                         )],
                     );
 
-                    // RS: RootConstants(14, b0), SRV(t0)=depth, UAV(u0)=light, UAV(u1)=cells, UAV(u2)=points.
+                    // RS: RootConstants(WORDS, b0), SRV(t0)=depth, UAV(u0)=light, UAV(u1)=cells,
+                    // UAV(u2)=points, UAV(u3)=kept depth, UAV(u4)=floor counts. Floor and kept stay 0.
                     let mut words = [0u32; WORDS];
                     words[0] = 1.0f32.to_bits(); // level
                     words[1] = 0.0f32.to_bits(); // constant
@@ -1792,6 +2081,8 @@ mod tests {
                     list.SetComputeRootDescriptorTable(2, gpu1);
                     list.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
                     list.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
+                    list.SetComputeRootUnorderedAccessView(5, pass.depths.GetGPUVirtualAddress());
+                    list.SetComputeRootUnorderedAccessView(6, pass.stats.GetGPUVirtualAddress());
                     list.Dispatch(2, 1, 1);
 
                     crate::barstat::rb(
