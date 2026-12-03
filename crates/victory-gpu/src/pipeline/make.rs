@@ -2665,16 +2665,31 @@ mod tests {
     /// gets the same pending pipeline; one not on the list gets its own.
     #[test]
     fn a_pipeline_made_ready_is_the_one_the_title_gets() {
-        let graphics = || None;
-        let first = adopt(Pending::new(Vec::new(), graphics()));
-        let again = adopt(Pending::new(Vec::new(), graphics()));
+        // Unique key: `Pending::new(Vec::new(), …)` shares one hash with many
+        // parallel tests that call `note_used` / `adopt`, which flaked the
+        // "each its own" assert under the full suite.
+        const KEY: &str = "a_pipeline_made_ready_is_the_one_the_title_gets";
+        let pending = || {
+            let mut p = Pending::new(Vec::new(), None);
+            p.key = KEY.to_owned();
+            p
+        };
+        super::super::library::forget_used(KEY);
+        {
+            let mut map = PREFETCHED.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(m) = map.as_mut() {
+                m.remove(KEY);
+            }
+        }
+        let first = adopt(pending());
+        let again = adopt(pending());
         assert!(
             !Arc::ptr_eq(&first, &again),
             "not on the early list: each its own"
         );
-        super::super::library::note_used(&first.key);
-        let ready = adopt(Pending::new(Vec::new(), graphics()));
-        let title = adopt(Pending::new(Vec::new(), graphics()));
+        super::super::library::note_used(KEY);
+        let ready = adopt(pending());
+        let title = adopt(pending());
         assert!(
             Arc::ptr_eq(&ready, &title),
             "on the early list: one for its key"

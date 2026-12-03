@@ -2018,6 +2018,15 @@ pub(crate) fn note_used(key: &str) -> bool {
     true
 }
 
+/// Test-only: drop `key` from the early list so an isolated adopt/note_used
+/// sequence is not polluted by a prior run in this process.
+#[cfg(test)]
+pub(crate) fn forget_used(key: &str) {
+    if let Some(set) = used().as_mut() {
+        set.remove(key);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

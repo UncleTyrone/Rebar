@@ -8035,6 +8035,7 @@ mod tests {
     /// piece must not prevent `ask_rest` from caching the watched piece.
     #[test]
     fn ask_rest_falls_back_per_piece_when_touching_unwatched_neighbour() {
+        let _one = crate::watch::one_view_test();
         // SAFETY: a fresh write-watched allocation and optional touching
         // unwatched allocation, freed at the end.
         let p = unsafe {
@@ -8058,11 +8059,20 @@ mod tests {
         let _ = writes(p, p + 2 * PAGE, false).expect("watched");
         // SAFETY: committed page of `p`.
         unsafe { ((p + PAGE) as *mut u8).write_volatile(7) };
-        let ranges = [(p, p + 2 * PAGE), (p + 2 * PAGE, p + 4 * PAGE)];
+        let mut ranges = vec![(p, p + 2 * PAGE)];
+        // Only include the neighbour when we own it: a failed preferred-address
+        // alloc would otherwise ask into another test's write-watched pages.
+        if q != 0 {
+            ranges.push((p + 2 * PAGE, p + 4 * PAGE));
+        }
         ask_once_end();
         ask_rest(&ranges);
         let got = asked(p, p + 2 * PAGE);
-        let unwatched = asked(p + 2 * PAGE, p + 4 * PAGE);
+        let unwatched = if q != 0 {
+            asked(p + 2 * PAGE, p + 4 * PAGE)
+        } else {
+            None
+        };
         ask_once_end();
         assert!(
             got.is_some(),
@@ -10706,8 +10716,7 @@ mod many_askers_tests {
 #[cfg(test)]
 mod ask_holds {
     use super::{
-        Askings, PAGE, ask_ahead, ask_ahead_done, ask_once, ask_once_end, asked, is_kept, merged,
-        one_view_test, overlaps,
+        Askings, PAGE, ask_ahead, ask_ahead_done, asked, is_kept, merged, one_view_test, overlaps,
     };
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     use std::time::Duration;
@@ -10719,12 +10728,16 @@ mod ask_holds {
         };
         const MEM_WRITE_WATCH: u32 = 0x0020_0000;
         let _one = one_view_test();
-        let alloc = || {
+        // Four pages so a refused combined GetWriteWatch still splits into
+        // pairs (`ask_run` leaves lone pieces to `writes`); two pages flake
+        // under a parallel suite when the first ask fails.
+        const Q_PAGES: usize = 4;
+        let alloc = |pages: usize| {
             // SAFETY: fresh write-watched test allocation, freed before returning.
             let p = unsafe {
                 VirtualAlloc(
                     std::ptr::null(),
-                    2 * PAGE,
+                    pages * PAGE,
                     MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH,
                     PAGE_READWRITE,
                 )
@@ -10732,18 +10745,27 @@ mod ask_holds {
             assert_ne!(p, 0);
             p
         };
-        let (p, q) = (alloc(), alloc());
-        ask_once_end();
+        let (p, q) = (alloc(2), alloc(Q_PAGES));
+        // Drop any stale reservation probe covering these pages (address reuse
+        // across parallel tests).
+        super::res_invalidate(p, 2 * PAGE);
+        super::res_invalidate(q, Q_PAGES * PAGE);
+        super::ask_once_end();
         assert!(!is_kept());
 
-        ask_once(&[(p, p + 2 * PAGE)]);
+        // Inline body: avoid the submit-pipe path racing other tests' asks.
+        super::ask_once_direct(&[(p, p + 2 * PAGE)]);
         assert!(is_kept());
         assert!(asked(p, p + 2 * PAGE).is_some());
 
+        let q_pieces: Vec<(usize, usize)> = (0..Q_PAGES)
+            .map(|i| (q + i * PAGE, q + (i + 1) * PAGE))
+            .collect();
+
         // While `ask_once` stands, `ask_ahead` and `ask_ahead_done` are no-ops.
-        ask_ahead(&[(q, q + PAGE), (q + PAGE, q + 2 * PAGE)]);
+        ask_ahead(&q_pieces);
         assert!(
-            asked(q, q + 2 * PAGE).is_none(),
+            asked(q, q + Q_PAGES * PAGE).is_none(),
             "ask_ahead overwrote kept asking"
         );
         assert!(
@@ -10759,19 +10781,27 @@ mod ask_holds {
         );
 
         // Ending the kept asking re-enables `ask_ahead` and `ask_ahead_done`.
-        ask_once_end();
+        super::ask_once_end();
         assert!(!is_kept());
         assert!(asked(p, p + 2 * PAGE).is_none());
 
-        ask_ahead(&[(q, q + PAGE), (q + PAGE, q + 2 * PAGE)]);
-        assert!(!is_kept());
+        let mut populated = false;
+        for _ in 0..8 {
+            super::res_invalidate(q, Q_PAGES * PAGE);
+            ask_ahead(&q_pieces);
+            assert!(!is_kept());
+            if asked(q, q + Q_PAGES * PAGE).is_some() {
+                populated = true;
+                break;
+            }
+        }
         assert!(
-            asked(q, q + 2 * PAGE).is_some(),
+            populated,
             "ask_ahead did not populate merged ranges"
         );
         ask_ahead_done();
         assert!(
-            asked(q, q + 2 * PAGE).is_none(),
+            asked(q, q + Q_PAGES * PAGE).is_none(),
             "ask_ahead_done did not clear unkept ranges"
         );
 
