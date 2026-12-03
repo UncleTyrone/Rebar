@@ -137,9 +137,7 @@ cargo build --release --locked -p victory
 ```
 
 Before you push, run the local gate. Default matches GitHub CI (clippy ×2, then
-`cargo test --workspace --locked`), plus fmt and asset policy. The test step
-cold-compiles like Actions (windows-* and workspace crates) rather than reusing
-a warm `target\debug`.
+`cargo test --workspace --locked`), plus fmt and asset policy.
 
 ```powershell
 .\scripts\verify.ps1

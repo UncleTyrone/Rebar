@@ -226,15 +226,7 @@ if ($doClippyAll) {
 }
 
 if ($doTests) {
-    # Exact GitHub "Tests" step. Wipe warm debug/test artifacts first so cargo
-    # Compiles windows-* / workspace crates like Actions (the screenshots), instead
-    # of skipping straight to Running target\debug\deps\*.exe from a stale cache.
     Invoke-VerifyStep -Name 'Tests (CI)' -Display 'cargo test --workspace --locked' -Action {
-        if (Test-Path 'target\debug') {
-            Write-Host 'Removing target\debug (cold compile like GitHub CI Tests)'
-            Write-Log 'Removing target\debug (cold compile like GitHub CI Tests)'
-            Remove-Item -Recurse -Force 'target\debug'
-        }
         Invoke-Cargo -CargoArgs @('test', '--workspace', '--locked')
     }
 }
