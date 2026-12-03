@@ -231,19 +231,18 @@ pub(crate) fn psv(p: &Psv) -> Vec<u8> {
         }
     }
     // Names of arbitrary semantics (system values use ""), then indices.
+    // Validator 1.6/1.7 writes one string per element in order, repeats included
+    // (same rule as [`signature`]); sharing identical names fails
+    // "Pipeline State Validation" against Windows SDK `dxil.dll` 1.7.
     let mut strings = vec![0u8];
     let mut indices: Vec<u32> = Vec::new();
     let mut elements = Vec::new();
     for e in p.inputs.iter().chain(p.outputs).chain(p.prims) {
         let name = if e.kind == 0 {
-            let needle: Vec<u8> = e.name.bytes().chain([0]).collect();
-            match find(&strings, &needle) {
-                Some(at) => at,
-                None => {
-                    strings.extend(&needle);
-                    strings.len() - needle.len()
-                }
-            }
+            let at = strings.len();
+            strings.extend(e.name.bytes());
+            strings.push(0);
+            at
         } else {
             0
         };
@@ -300,10 +299,6 @@ pub(crate) fn psv(p: &Psv) -> Vec<u8> {
         }
     }
     out
-}
-
-fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle)
 }
 
 /// The container: parts in order, hashed.
@@ -727,6 +722,48 @@ mod tests {
         super::super::signature_interpolation(&ps_psv, &mut recovered_in, true).unwrap();
         let mode_of = |kind: u8| recovered_in.iter().find(|e| e.kind == kind).unwrap().interp;
         assert_eq!((mode_of(0), mode_of(13), mode_of(3)), (1, 1, 5));
+    }
+
+    /// Repeated arbitrary names each get their own string-table entry (validator 1.6/1.7).
+    #[test]
+    fn psv_writes_one_string_per_arbitrary_element() {
+        let a = SigElement {
+            name: "TEXCOORD".into(),
+            index: 0,
+            kind: 0,
+            comp: 9,
+            interp: 2,
+            row: Some(0),
+            col: 0,
+            cols: 4,
+            usage: 0xF,
+            half: false,
+        };
+        let b = SigElement {
+            index: 1,
+            row: Some(1),
+            ..a.clone()
+        };
+        let psv = psv(&Psv {
+            stage: 1,
+            flag: false,
+            inputs: &[],
+            outputs: &[a, b],
+            prims: &[],
+            mesh: None,
+            geometry: None,
+            bindings: &[],
+            threads: [0; 3],
+            wave_size: None,
+        });
+        // Two distinct TEXCOORD\0 entries (not one shared mid-table offset).
+        let needle = b"TEXCOORD\0";
+        let hits: Vec<_> = psv.windows(needle.len()).filter(|w| *w == needle).collect();
+        assert_eq!(
+            hits.len(),
+            2,
+            "PSV0 string table should list TEXCOORD twice"
+        );
     }
 
     #[test]
