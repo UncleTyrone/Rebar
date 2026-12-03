@@ -458,7 +458,8 @@ pub use shadow::{
 pub use watch::{
     Remapping, SoftViews, bink_frame_written, kernel_writing, soft_view_guards,
     stream_written as stream_memory_written, title_memory_allocated, title_memory_by_range,
-    title_memory_freed, title_memory_made_real, title_memory_notes_gathered, title_memory_reading,
+    title_memory_freed, title_memory_freed_gathered, title_memory_made_real,
+    title_memory_notes_gathered, title_memory_reading,
     title_memory_reading_of, title_memory_reading_of_now, title_memory_remapped,
     title_memory_remapping, title_memory_remapping_of, title_memory_splitting,
     title_memory_unmapping, title_memory_written, title_placeholder_reserved, use_lazy_views,

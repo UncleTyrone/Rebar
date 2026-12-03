@@ -117,6 +117,35 @@ pub(crate) fn active() -> bool {
     requested() && manager().is_some()
 }
 
+/// Ray tracing as the F1 menu shows it while the game runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Off,
+    Software,
+    Hardware,
+}
+
+impl Mode {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Off => "OFF",
+            Self::Software => "SOFTWARE",
+            Self::Hardware => "HARDWARE",
+        }
+    }
+}
+
+/// The running mode for the F1 and F3 overlays, once the host device exists.
+pub(crate) fn active_mode() -> Mode {
+    if active() {
+        Mode::Hardware
+    } else if std::env::var_os("REBAR_BVH_BUILDER").is_some_and(|v| v == "1") {
+        Mode::Software
+    } else {
+        Mode::Off
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Xbox GDK / D3D12 DXR ABI structs (verified against XboxBvhBuilder.dll)
 // ---------------------------------------------------------------------------
@@ -1965,10 +1994,10 @@ impl<T> MeshletCache<T> {
         retired
     }
 
-    fn forget(&mut self, lo: u64, hi: u64) -> Vec<T> {
+    fn forget(&mut self, gone: impl Fn(u64) -> bool) -> Vec<T> {
         self.generation = self.generation.wrapping_add(1);
         self.entries
-            .extract_if(|&(va, ..), _| lo <= va && va < hi)
+            .extract_if(|&(va, ..), _| gone(va))
             .map(|(_, entry)| {
                 self.bytes -= entry.bytes;
                 entry.value
@@ -5116,38 +5145,82 @@ pub(crate) fn tlas_for_descriptor(console_tlas_va: u64) -> Option<(u64, ID3D12Re
 /// Evicts any host acceleration structures keyed inside `[at, at + len)` when
 /// the title frees or unmaps that memory.
 pub(crate) fn title_memory_freed(at: usize, len: usize) {
-    if len == 0 || !requested() {
+    title_memory_freed_many(&[(at as u64, len as u64)]);
+}
+
+/// Whether a page-mapping copy's unmapped ranges reach [`title_memory_freed_many`]
+/// once at its end (`REBAR_HW_RT_FREED_GATHERED`, on unless `0`) rather
+/// than a page at a time. Each call walks every table here (11,000-13,000
+/// structures and as many decoded index buffers after a few minutes of
+/// driving) under their write locks: a page at a time that was 97% of the
+/// title's page-mapping copies, about 80 us a page, calls of 400-7,000
+/// pages taking 20-105 ms on the title's thread (the frame waits for it),
+/// and more the longer the drive, as the tables grow.
+pub(crate) fn freed_gathered() -> bool {
+    crate::toggled!("REBAR_HW_RT_FREED_GATHERED")
+}
+
+/// `ranges` (`(address, length)`, in any order) joined, in order.
+fn joined_spans(ranges: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut spans: Vec<(u64, u64)> = ranges
+        .iter()
+        .filter(|r| r.1 != 0)
+        .map(|&(at, len)| (at, at.saturating_add(len)))
+        .collect();
+    spans.sort_unstable();
+    let mut joined: Vec<(u64, u64)> = Vec::with_capacity(spans.len());
+    for (lo, hi) in spans {
+        match joined.last_mut() {
+            Some(last) if lo <= last.1 => last.1 = last.1.max(hi),
+            _ => joined.push((lo, hi)),
+        }
+    }
+    joined
+}
+
+/// Whether `va` is inside one of `spans` (joined, in order).
+fn in_spans(spans: &[(u64, u64)], va: u64) -> bool {
+    let i = spans.partition_point(|s| s.1 <= va);
+    spans.get(i).is_some_and(|s| s.0 <= va)
+}
+
+/// [`title_memory_freed`] of many ranges: each table walked once for all.
+pub(crate) fn title_memory_freed_many(ranges: &[(u64, u64)]) {
+    if !requested() {
+        return;
+    }
+    let spans = joined_spans(ranges);
+    if spans.is_empty() {
         return;
     }
     let Some(mgr) = manager() else { return };
-    let lo = at as u64;
-    let hi = lo.saturating_add(len as u64);
+    let gone = |va: u64| in_spans(&spans, va);
     let mut map = mgr.as_map.write().unwrap_or_else(|e| e.into_inner());
     let before = map.len();
-    map.retain(|&va, _| !(lo <= va && va < hi));
+    map.retain(|&va, _| !gone(va));
     let mut removed = before - map.len();
     drop(map);
-    mgr.hide(|va| lo <= va && va < hi);
+    mgr.hide(gone);
     // Requests waiting for a structure there go with it.
     removed += mgr
         .queue
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .waiting
-        .retain(|va| !(lo <= va && va < hi));
+        .retain(|va| !gone(va));
     // Nor are those evicted built again.
     mgr.lru
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .forget(|va| lo <= va && va < hi);
+        .forget(gone);
     let stale = {
         let mut ibs = mgr.decoded_ibs.write().unwrap_or_else(|e| e.into_inner());
-        ibs.forget(lo, hi)
+        ibs.forget(gone)
     };
     drop(stale);
     {
         let mut vibs = mgr.validated_ibs.write().unwrap_or_else(|e| e.into_inner());
-        vibs.retain(|&(ib_va, ..), _| !(lo <= ib_va && ib_va < hi));
+        vibs.retain(|&(ib_va, ..), _| !gone(ib_va));
     }
     if removed > 0 {
         mgr.as_map_version.fetch_add(1, Ordering::Release);
@@ -5157,7 +5230,10 @@ pub(crate) fn title_memory_freed(at: usize, len: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Backlog, BlasJob, Budget, Caps, Remap, chunks, remap_lookup, table_entries};
+    use super::{
+        Backlog, BlasJob, Budget, Caps, Remap, chunks, in_spans, joined_spans, remap_lookup,
+        table_entries,
+    };
     use super::{
         FAR_BITS, LEASE_MIN, LEASE_SPARE, LeasePool, NAN_BITS, SANITIZE_HLSL, lift_class,
         sane_position, sane_triangle,
@@ -5170,6 +5246,27 @@ mod tests {
         bytes: 100,
         refits: 3,
     };
+
+    /// The ranges a page-mapping copy unmapped, joined once: what is
+    /// inside one of them and only that is gone, as a page at a time.
+    #[test]
+    fn freed_ranges_joined_name_what_each_alone_names() {
+        let ranges = [
+            (0x3000, 0x1000),
+            (0x1000, 0x1000),
+            (0x2000, 0x1000),
+            (0x9000, 0x2000),
+            (0x5000, 0),
+            (0x9800, 0x100),
+        ];
+        let spans = joined_spans(&ranges);
+        assert_eq!(spans, vec![(0x1000, 0x4000), (0x9000, 0xb000)]);
+        for va in (0..0xc000u64).step_by(0x80) {
+            let alone = ranges.iter().any(|&(at, len)| at <= va && va < at + len);
+            assert_eq!(in_spans(&spans, va), alone, "{va:#x}");
+        }
+        assert!(joined_spans(&[(0x1000, 0)]).is_empty());
+    }
 
     /// #3706: every size the title is told, at prebuild and after a build,
     /// is a multiple of 256, so what the title places after a structure
@@ -5432,7 +5529,7 @@ mod tests {
         let key = (64, 3, 3, false);
         let generation = cache.generation;
         assert!(cache.insert(key, 1, allocation, 1, generation).is_empty());
-        assert_eq!(cache.forget(64, 128), [1]);
+        assert_eq!(cache.forget(|va| (64..128).contains(&va)), [1]);
         assert_eq!(cache.bytes, 0);
         assert_eq!(cache.insert(key, 2, allocation, 2, generation), [2]);
         assert_eq!(
