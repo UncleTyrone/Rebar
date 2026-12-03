@@ -10798,10 +10798,7 @@ mod ask_holds {
                 break;
             }
         }
-        assert!(
-            populated,
-            "ask_ahead did not populate merged ranges"
-        );
+        assert!(populated, "ask_ahead did not populate merged ranges");
         ask_ahead_done();
         assert!(
             asked(q, q + Q_PAGES * PAGE).is_none(),

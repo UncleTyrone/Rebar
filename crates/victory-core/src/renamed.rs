@@ -1,9 +1,9 @@
 // Ported from VIctory-NVIDIA darner-core/renamed.rs @ f2bccf6 (Darner -> Sandbar VICTORY_*).
 
-//! What a PC keeps from before the project was renamed: until v2026.12.01 the program was
-//! `victory.exe`, its settings began `VICTORY_` and its folder was `%LOCALAPPDATA%\victory`.
-//! [`carry_over`] runs once at the very start so a player's settings, saves and shader cache
-//! are found under the new names, and so scripts that still set the old names keep working.
+//! What a PC keeps from before the project was renamed: Darner kept settings as `DARNER_*` under
+//! `%LOCALAPPDATA%\darner`. [`carry_over`] runs once at the very start so a player's settings,
+//! saves and shader cache are found under SandBar's names (`VICTORY_*`, `%LOCALAPPDATA%\victory`,
+//! `sandbar-settings.txt`), and so scripts that still set the old names keep working.
 
 use std::path::{Path, PathBuf};
 
@@ -11,6 +11,8 @@ const OLD_PREFIX: &str = "DARNER_";
 const NEW_PREFIX: &str = "VICTORY_";
 const OLD_NAME: &str = "darner";
 const NEW_NAME: &str = "victory";
+/// What this build reads (`play` / F1 menu). Not `{NEW_NAME}-settings.txt`.
+const SETTINGS_FILE: &str = "sandbar-settings.txt";
 
 /// `text` (a settings file) with every line that sets an old name setting the new one.
 pub fn new_names(text: &str) -> String {
@@ -30,12 +32,12 @@ pub fn new_names(text: &str) -> String {
 }
 
 /// The old names of this start, given their new ones:
-/// - every `VICTORY_X` in the environment is also `DARNER_X`, unless that is set;
-/// - `%LOCALAPPDATA%\victory` becomes `%LOCALAPPDATA%\darner` (moved whole, never copied, and
+/// - every `DARNER_X` in the environment is also `VICTORY_X`, unless that is set;
+/// - `%LOCALAPPDATA%\darner` becomes `%LOCALAPPDATA%\victory` (moved whole, never copied, and
 ///   the old name is left as a link to it so an older exe still finds its files); when the
 ///   folder cannot be moved, the new name is made a link to the old folder instead;
-/// - `darner-settings.txt` is copied to `victory-settings.txt` with its names changed (the
-///   old file stays for an older exe).
+/// - `darner-settings.txt` (or a leftover `victory-settings.txt`) is copied to
+///   `sandbar-settings.txt` with names changed where needed (the old file stays for an older exe).
 ///
 /// Call before any other thread is started and before anything reads a setting.
 pub fn carry_over() {
@@ -44,7 +46,7 @@ pub fn carry_over() {
 
 /// [`carry_over`], with the folder move only when `move_folder` (codeberg #171: `--help` and
 /// `--version` moved `%LOCALAPPDATA%\victory` before the arguments were read). The old
-/// `VICTORY_` names are copied either way.
+/// `DARNER_` names are copied either way.
 pub fn carry_over_with(move_folder: bool) {
     let old: Vec<(String, std::ffi::OsString)> = std::env::vars_os()
         .filter_map(|(k, v)| {
@@ -106,13 +108,19 @@ fn link(at: &Path, to: &Path) {
 }
 
 fn carry_settings(home: &Path) {
-    let old = home.join(format!("{OLD_NAME}-settings.txt"));
-    let new = home.join(format!("{NEW_NAME}-settings.txt"));
+    let new = home.join(SETTINGS_FILE);
     if new.exists() {
         return;
     }
-    if let Ok(text) = std::fs::read_to_string(&old) {
+    let darner = home.join(format!("{OLD_NAME}-settings.txt"));
+    if let Ok(text) = std::fs::read_to_string(&darner) {
         let _ = std::fs::write(&new, new_names(&text));
+        return;
+    }
+    // An earlier SandBar build wrote `victory-settings.txt` (already `VICTORY_*`).
+    let victory = home.join(format!("{NEW_NAME}-settings.txt"));
+    if let Ok(text) = std::fs::read_to_string(&victory) {
+        let _ = std::fs::write(&new, text);
     }
 }
 
@@ -133,7 +141,7 @@ mod tests {
     fn an_old_settings_file_is_copied_once_and_kept() {
         let dir = tempfile::tempdir().unwrap();
         let old = dir.path().join("darner-settings.txt");
-        let new = dir.path().join("victory-settings.txt");
+        let new = dir.path().join("sandbar-settings.txt");
         std::fs::write(&old, "DARNER_MENU_RES=4k\n").unwrap();
         carry_settings(dir.path());
         assert_eq!(
@@ -147,6 +155,20 @@ mod tests {
             std::fs::read_to_string(&new).unwrap(),
             "VICTORY_MENU_RES=1440\n"
         );
+    }
+
+    #[test]
+    fn a_victory_settings_file_is_renamed_to_sandbar() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("victory-settings.txt");
+        let new = dir.path().join("sandbar-settings.txt");
+        std::fs::write(&old, "VICTORY_MENU_RES=1440\n").unwrap();
+        carry_settings(dir.path());
+        assert_eq!(
+            std::fs::read_to_string(&new).unwrap(),
+            "VICTORY_MENU_RES=1440\n"
+        );
+        assert!(old.is_file());
     }
 
     #[test]

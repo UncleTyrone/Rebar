@@ -102,8 +102,15 @@ pub mod heap_hooks;
 mod heap_marks;
 #[cfg(windows)]
 mod host;
+/// Host HDR display luminance `[min, max, max_full_frame]` in nits when `VICTORY_HDR=1`.
+#[cfg(windows)]
+pub use host::hdr_display_info;
 #[cfg(windows)]
 pub use host::{settings_pad_capture, settings_pad_key};
+#[cfg(not(windows))]
+pub fn hdr_display_info() -> Option<[f32; 3]> {
+    None
+}
 /// Controller access to the in-process settings menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsPadMode {

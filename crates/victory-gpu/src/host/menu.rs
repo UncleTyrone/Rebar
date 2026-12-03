@@ -63,7 +63,7 @@ const ROWS: usize = 20;
 #[cfg(test)]
 const LINES: u32 = ROWS as u32 + 9;
 /// The box's title.
-const TITLE: &str = "VICTORY-NVIDIA SETTINGS";
+const TITLE: &str = "SANDBAR SETTINGS";
 /// The action that preloads shaders, and what is said of it while it is picked.
 const PRELOAD: usize = 0;
 const ABOUT_PRELOAD: [&str; 3] = [
@@ -208,7 +208,8 @@ fn page_of(var: &str) -> &'static str {
         | "VICTORY_TEXTURE_QUALITY"
         | "VICTORY_WC_NO_BACK" => "memory",
         FRAMEGEN | "VICTORY_MENU_FG_TYPE" | "VICTORY_MOVIE_GATE" | MFG | FORCE_MFG => "framegen",
-        "VICTORY_ADVISOR" | "VICTORY_FPS_LINE" | HUD_SIDE | "VICTORY_FULLSCREEN" => "display",
+        "VICTORY_ADVISOR" | "VICTORY_FPS_LINE" | HUD_SIDE | "VICTORY_FULLSCREEN"
+        | "VICTORY_HDR" => "display",
         v if v == "VICTORY_PANEL" || v.starts_with("VICTORY_PANEL_") => "stats",
         "VICTORY_CONTROLS"
         | "VICTORY_MOUSE_CAPTURE"
@@ -217,6 +218,7 @@ fn page_of(var: &str) -> &'static str {
         | "VICTORY_VEHICLE_AUTO_CENTER"
         | "VICTORY_IME_ENGLISH"
         | "VICTORY_KEY_STICK_MENU" => "controls",
+        HOME_ROW | CACHE_ROW => "tools",
         _ => "advanced",
     }
 }
@@ -254,12 +256,226 @@ struct Item {
 impl Item {
     /// Its values: [`ADAPTER`]'s are the PC's cards, found at the first look.
     fn values(&self) -> &'static [(&'static str, &'static str)] {
-        if self.var == ADAPTER {
-            adapters()
-        } else {
-            self.values
+        match self.var {
+            ADAPTER => adapters(),
+            HOME_ROW => folder_choices(false),
+            CACHE_ROW => folder_choices(true),
+            _ => self.values,
         }
     }
+}
+
+/// The Victory folder (settings, saves, logs, downloads; `VICTORY_HOME`) and the shader cache
+/// folder (`VICTORY_CACHE_DIR`) picked here. They are kept in `%LOCALAPPDATA%\victory\folders.txt`,
+/// not in the settings file (which lives in the Victory folder); the next start puts them in use
+/// and moves the old folders' files (`victory_core::folders`).
+const HOME_ROW: &str = "VICTORY_MENU_HOME";
+const CACHE_ROW: &str = "VICTORY_MENU_CACHE_DIR";
+/// The file and its keys (`victory_core::folders`).
+const FOLDERS_FILE: &str = "folders.txt";
+const FOLDER_KEYS: [(&str, &str, &str); 2] = [
+    (HOME_ROW, "VICTORY_HOME", "MOVE_HOME_FROM"),
+    (CACHE_ROW, "VICTORY_CACHE_DIR", "MOVE_CACHE_FROM"),
+];
+
+fn folders_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(|b| {
+            std::path::PathBuf::from(b)
+                .join("victory")
+                .join(FOLDERS_FILE)
+        })
+}
+
+/// The file's `KEY=value` lines, the last of a key kept.
+fn folder_lines() -> Vec<(String, String)> {
+    let text = folders_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .unwrap_or_default();
+    let mut all: Vec<(String, String)> = Vec::new();
+    for (k, v) in text
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+    {
+        let (k, v) = (k.trim().to_owned(), v.trim().to_owned());
+        all.retain(|(old, _)| *old != k);
+        all.push((k, v));
+    }
+    all
+}
+
+/// The folder the file names for a row, empty for the default.
+fn picked_folder(row: &str) -> String {
+    let Some((_, key, _)) = FOLDER_KEYS.iter().find(|(r, _, _)| *r == row) else {
+        return String::new();
+    };
+    folder_lines()
+        .into_iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v)
+        .unwrap_or_default()
+}
+
+/// The folders this run uses: `VICTORY_HOME` (else `%LOCALAPPDATA%\victory`), and
+/// `VICTORY_CACHE_DIR` (else the Victory folder's `cache`).
+fn folders_in_use() -> (std::path::PathBuf, std::path::PathBuf) {
+    let set = |name: &str| {
+        std::env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+    };
+    let home = set("VICTORY_HOME")
+        .or_else(|| set("LOCALAPPDATA").map(|b| b.join("victory")))
+        .unwrap_or_default();
+    let cache = set("VICTORY_CACHE_DIR").unwrap_or_else(|| home.join("cache"));
+    (home, cache)
+}
+
+/// A folder as the menu's letters can show it (they have no backslash).
+fn shown_folder(path: &str) -> String {
+    path.replace('\\', "/")
+        .chars()
+        .map(|c| {
+            if c.is_ascii() {
+                c.to_ascii_uppercase()
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
+
+/// The choices of a folder row: the default, then a folder on each fixed drive with its free
+/// space (`X:\victory`, or `X:\victory-cache` for the cache), and the picked one if it is none
+/// of those.
+fn folder_choices(cache: bool) -> &'static [(&'static str, &'static str)] {
+    static HOME: std::sync::OnceLock<&'static [(&'static str, &'static str)]> =
+        std::sync::OnceLock::new();
+    static CACHE: std::sync::OnceLock<&'static [(&'static str, &'static str)]> =
+        std::sync::OnceLock::new();
+    (if cache { &CACHE } else { &HOME }).get_or_init(|| {
+        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        let mut all: Vec<(&'static str, &'static str)> = vec![(
+            "",
+            if cache {
+                "IN THE VICTORY FOLDER"
+            } else {
+                "DEFAULT (APPDATA ON C:)"
+            },
+        )];
+        for (letter, free_gb) in fixed_drives() {
+            let path = if cache {
+                format!("{letter}:\\victory-cache")
+            } else {
+                format!("{letter}:\\victory")
+            };
+            let shown = format!("{} ({free_gb} GB FREE)", shown_folder(&path));
+            all.push((leak(path), leak(shown)));
+        }
+        let picked = picked_folder(if cache { CACHE_ROW } else { HOME_ROW });
+        if !picked.is_empty() && !all.iter().any(|(v, _)| v.eq_ignore_ascii_case(&picked)) {
+            let shown = shown_folder(&picked);
+            all.push((leak(picked), leak(shown)));
+        }
+        Box::leak(all.into_boxed_slice())
+    })
+}
+
+/// The PC's fixed drives (no USB sticks, network or CD drives) and their free space in GB.
+#[cfg(windows)]
+fn fixed_drives() -> Vec<(char, u64)> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
+    };
+    const DRIVE_FIXED: u32 = 3;
+    // SAFETY: no arguments.
+    let mask = unsafe { GetLogicalDrives() };
+    let mut all = Vec::new();
+    for i in 0..26u8 {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let letter = (b'A' + i) as char;
+        let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain([0]).collect();
+        // SAFETY: a NUL-terminated root path of ours.
+        if unsafe { GetDriveTypeW(root.as_ptr()) } != DRIVE_FIXED {
+            continue;
+        }
+        let mut free = 0u64;
+        // SAFETY: as above; one out value of ours, the others may be null.
+        if unsafe {
+            GetDiskFreeSpaceExW(
+                root.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            continue;
+        }
+        all.push((letter, free >> 30));
+    }
+    all
+}
+
+#[cfg(not(windows))]
+fn fixed_drives() -> Vec<(char, u64)> {
+    Vec::new()
+}
+
+/// Writes the picked folders, and the ones this run uses for the next start to move from (an
+/// earlier pick's, when no start has moved it yet, is kept).
+fn save_folders(picked: &[(&str, String)]) -> io::Result<()> {
+    let Some(file) = folders_file() else {
+        return Err(io::Error::other("no %LOCALAPPDATA%"));
+    };
+    let mut lines = folder_lines();
+    let (home, cache) = folders_in_use();
+    for (row, value) in picked {
+        let Some((_, key, from)) = FOLDER_KEYS.iter().find(|(r, _, _)| r == row) else {
+            continue;
+        };
+        lines.retain(|(k, _)| k != key);
+        lines.push(((*key).to_owned(), value.clone()));
+        if !lines.iter().any(|(k, _)| k == from) {
+            let now = if *row == HOME_ROW { &home } else { &cache };
+            lines.push(((*from).to_owned(), now.display().to_string()));
+        }
+    }
+    // A cache in the Victory folder goes along when that folder moves.
+    if picked.iter().any(|(r, _)| *r == HOME_ROW)
+        && !lines.iter().any(|(k, _)| k == "MOVE_CACHE_FROM")
+    {
+        lines.push(("MOVE_CACHE_FROM".to_owned(), cache.display().to_string()));
+    }
+    let mut text = String::from("# The folders picked in F1 (TOOLS). Empty: the default.\r\n");
+    for (k, v) in &lines {
+        text.push_str(&format!("{k}={v}\r\n"));
+    }
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    write_whole(&file, text.as_bytes())
+}
+
+/// `bytes` as the whole of `path`: written and synced beside it, then put in its place, so the
+/// file is the old one or the new one. (`std::fs::write` empties it first: a full disk left it
+/// empty.)
+fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut pending = tempfile::NamedTempFile::new_in(dir)?;
+    pending.write_all(bytes)?;
+    pending.as_file().sync_all()?;
+    pending
+        .persist(path)
+        .map(|_| ())
+        .map_err(|error| error.error)
 }
 
 /// The card the game runs on (`VICTORY_ADAPTER`, a part of its name; empty: the one the monitor
@@ -333,6 +549,55 @@ const ABOUT_SHADOW_LIFT: [&str; 3] = [
     "0% IS OFF, 100% IS THE MAXIMUM GRAY LIFT.",
     "APPLIES LIVE AND SAVES WITHOUT RESTARTING.",
 ];
+
+/// What the HDR row says about this display, and in which colour; none when
+/// Windows did not say (the row's own lines then).
+fn about_hdr(display: super::hdr::DisplayHdr) -> Option<([&'static str; 3], Rgb)> {
+    use super::hdr::DisplayHdr;
+    Some(match display {
+        DisplayHdr::On(nits) => {
+            static LINES: std::sync::Mutex<Vec<(u32, &'static str)>> =
+                std::sync::Mutex::new(Vec::new());
+            let mut lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
+            let first = match lines.iter().find(|(n, _)| *n == nits) {
+                Some((_, line)) => *line,
+                None => {
+                    let line: &'static str = Box::leak(
+                        format!("THIS DISPLAY: HDR IS ON IN WINDOWS, PEAK {nits} NITS.")
+                            .into_boxed_str(),
+                    );
+                    lines.push((nits, line));
+                    line
+                }
+            };
+            (
+                [
+                    first,
+                    "ON: THE GAME RENDERS HDR FOR IT. OFF: SDR, AS BEFORE.",
+                    "",
+                ],
+                theme::CYAN,
+            )
+        }
+        DisplayHdr::Off => (
+            [
+                "THIS DISPLAY CAN DO HDR, BUT HDR IS OFF IN WINDOWS.",
+                "TURN IT ON (WIN+ALT+B, OR SETTINGS > DISPLAY > HDR),",
+                "ELSE THE GAME RENDERS SDR, WHAT THIS ROW SAYS.",
+            ],
+            theme::AMBER,
+        ),
+        DisplayHdr::Unable => (
+            [
+                "THIS DISPLAY CANNOT DO HDR: THE GAME RENDERS SDR,",
+                "WHAT THIS ROW SAYS.",
+                "",
+            ],
+            theme::AMBER,
+        ),
+        DisplayHdr::Unknown => return None,
+    })
+}
 
 /// The rows a preset sets. Water light and the two passes left out stay as the defaults
 /// have them in every preset: turned on they show dark blocks underwater (#739) and smears.
@@ -408,6 +673,7 @@ const ITEMS: &[Item] = &[
     Item { var: "VICTORY_PANEL_GRAPHS", label: "GRAPHS", values: SHOWN_HIDDEN, live: true },
     Item { var: "VICTORY_PANEL_COST", label: "WHAT THE PANEL COSTS", values: UNSET_ON, live: true },
     Item { var: "VICTORY_FULLSCREEN", label: "FULLSCREEN (NO BORDER)", values: UNSET_ON, live: false },
+    Item { var: "VICTORY_HDR", label: "HDR (TURN ON WINDOWS HDR)", values: UNSET_ON, live: false },
     Item { var: "VICTORY_CONTROLS", label: "CONTROLS", values: &[("", "AUTO"), ("keyboard", "KEYBOARD"), ("gamepad", "GAMEPAD"), ("dualsense", "DUALSENSE (NATIVE)")], live: false },
     Item { var: "VICTORY_MOUSE_CAPTURE", label: "MOUSE CAPTURE", values: UNSET_ON, live: false },
     // Keys and sensitivity in bindings.ini in %LOCALAPPDATA%\victory (apps\victory\src\play.rs).
@@ -461,6 +727,9 @@ const ITEMS: &[Item] = &[
     Item { var: "VICTORY_THIN", label: "THIN LISTS", values: ON_UNSET, live: false },
     Item { var: "VICTORY_JOIN_PARTS", label: "JOIN PARTS", values: &[("8", "8"), ("", "1 (OFF)")], live: false },
     Item { var: "VICTORY_ASYNC_SUBMIT", label: "ASYNC SUBMIT (FRAME GEN WITHOUT THIN)", values: UNSET_ON, live: false },
+    // TOOLS: where our files are kept (`folder_choices`).
+    Item { var: HOME_ROW, label: "VICTORY FOLDER", values: &[("", "DEFAULT (APPDATA ON C:)")], live: false },
+    Item { var: CACHE_ROW, label: "SHADER CACHE FOLDER", values: &[("", "IN THE VICTORY FOLDER")], live: false },
 ];
 /// What the highlighted line does, in the three lines under the list (the more particular
 /// notes, such as [`ABOUT_NO_DLSS`], go first). Every setting has one
@@ -592,6 +861,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "OFF: A NORMAL WINDOW YOU CAN MOVE AND RESIZE.",
             "",
         ],
+        "VICTORY_HDR" => [
+            "ON: THE GAME RENDERS HDR FOR YOUR SCREEN'S BRIGHTNESS.",
+            "TURN ON HDR IN WINDOWS FIRST. OFF: SDR, AS BEFORE.",
+            "",
+        ],
         "VICTORY_CONTROLS" => [
             "AUTO: CONTROLLER PROMPTS, KEYBOARD ONES WHEN MOUSE AND",
             "KEYBOARD IS ON. GAMEPAD, DUALSENSE: CONTROLLERS ONLY.",
@@ -621,6 +895,16 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "ON: AN ENGLISH KEYBOARD LAYOUT IS USED IN THE GAME",
             "WINDOW, SO ANOTHER LANGUAGE INPUT DOES NOT TAKE THE KEYS.",
             "",
+        ],
+        HOME_ROW => [
+            "WHERE SETTINGS, SAVES, LOGS AND DOWNLOADS ARE KEPT. THE",
+            "NEXT START COPIES THEM OVER AND MOVES THE SHADER CACHE.",
+            "A VICTORY_HOME SET IN WINDOWS WINS OVER THIS.",
+        ],
+        CACHE_ROW => [
+            "WHERE TRANSLATED SHADERS AND PIPELINES ARE KEPT (SEVERAL",
+            "GB). THE NEXT START MOVES THE CACHE THERE. A",
+            "VICTORY_CACHE_DIR SET IN WINDOWS WINS OVER THIS.",
         ],
         ADAPTER => [
             "WHICH GRAPHICS CARD RUNS THE GAME, ON A PC WITH MORE",
@@ -1823,6 +2107,8 @@ impl Menu {
                 let v = get(i.var);
                 if i.var == "VICTORY_VEHICLE_AUTO_CENTER" && v != "1" {
                     String::new()
+                } else if i.var == HOME_ROW || i.var == CACHE_ROW {
+                    picked_folder(i.var)
                 } else if i.var == PAGE && v.is_empty() {
                     // Never saved: every start opens on the first page, shown by its name.
                     "picture".to_owned()
@@ -2059,6 +2345,10 @@ impl Menu {
             .is_some_and(|i| i.var == "VICTORY_SHADOW_LIFT")
         {
             (ABOUT_SHADOW_LIFT, theme::CYAN)
+        } else if ITEMS.get(self.at).is_some_and(|i| i.var == "VICTORY_HDR")
+            && let Some(about) = about_hdr(super::hdr::display_hdr())
+        {
+            about
         } else if ITEMS.get(self.at).is_some_and(|i| i.var == DLSS)
             && !matches!(self.values[self.at].as_str(), "" | "off")
             && !streamline_configured
@@ -2390,7 +2680,11 @@ impl Menu {
             .filter(|(k, _)| k.starts_with("VICTORY_"))
             .collect();
         for (i, item) in ITEMS.iter().enumerate() {
-            if self.values[i] == self.started[i] || item.var == PAGE {
+            if self.values[i] == self.started[i]
+                || item.var == PAGE
+                || item.var == HOME_ROW
+                || item.var == CACHE_ROW
+            {
                 continue;
             }
             kept.retain(|(k, _)| k != item.var);
@@ -2411,22 +2705,33 @@ impl Menu {
         for (k, v) in &kept {
             text.push_str(&format!("{k}={v}\r\n"));
         }
-        let dir = path
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        std::fs::create_dir_all(dir)?;
-        // Publish only after the complete settings file has been written.
-        let mut pending = tempfile::NamedTempFile::new_in(dir)?;
-        pending.write_all(text.as_bytes())?;
-        pending.as_file().sync_all()?;
-        pending
-            .persist(path)
-            .map(|_| ())
-            .map_err(|error| error.error)
+        if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            std::fs::create_dir_all(dir)?;
+        }
+        write_whole(path, text.as_bytes())
     }
 
     fn save_to(&mut self, path: &Path) -> bool {
+        let folders: Vec<(&str, String)> = ITEMS
+            .iter()
+            .enumerate()
+            .filter(|(i, item)| {
+                (item.var == HOME_ROW || item.var == CACHE_ROW)
+                    && self.values[*i] != self.started[*i]
+            })
+            .map(|(i, item)| (item.var, self.values[i].clone()))
+            .collect();
+        if !folders.is_empty() {
+            if let Err(e) = save_folders(&folders) {
+                tracing::warn!(error = %e, "settings menu: folders not saved");
+                self.note = "COULD NOT SAVE THE FOLDERS".to_owned();
+                return false;
+            }
+            tracing::info!(
+                ?folders,
+                "settings menu: folders picked; the next start moves them"
+            );
+        }
         match self.write_settings(path) {
             Ok(()) => {
                 tracing::info!(path = %path.display(), "settings menu: saved");
@@ -3501,6 +3806,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_hdr_row_says_what_the_display_can_do() {
+        use super::super::hdr::DisplayHdr;
+        use super::{COLUMNS, about_hdr};
+        for display in [
+            DisplayHdr::On(400),
+            DisplayHdr::On(10000),
+            DisplayHdr::Off,
+            DisplayHdr::Unable,
+        ] {
+            let (lines, _) = about_hdr(display).expect("a line for a display Windows told about");
+            for line in lines {
+                assert!(
+                    line.chars().count() <= COLUMNS as usize && drawable(line),
+                    "{line}"
+                );
+            }
+        }
+        assert_eq!(
+            about_hdr(DisplayHdr::On(400)).unwrap().0[0],
+            "THIS DISPLAY: HDR IS ON IN WINDOWS, PEAK 400 NITS."
+        );
+        assert!(about_hdr(DisplayHdr::Unknown).is_none());
+    }
+
     fn settings_test_menu() -> Menu {
         let started = vec![String::new(); ITEMS.len()];
         let mut values = started.clone();
@@ -3896,8 +4226,9 @@ mod tests {
                 } else if at < ITEMS.len() && ITEMS[at].var == "VICTORY_SHADOW_LIFT" {
                     assert_eq!(about, ABOUT_SHADOW_LIFT);
                 } else if at < ITEMS.len() {
-                    // DLSS and FRAME GENERATION may show their own notes instead.
-                    if !matches!(ITEMS[at].var, DLSS | FRAMEGEN) {
+                    // DLSS and FRAME GENERATION may show their own notes instead, HDR
+                    // its display's.
+                    if !matches!(ITEMS[at].var, DLSS | FRAMEGEN | "VICTORY_HDR") {
                         assert_eq!(about, about_item(ITEMS[at].var));
                     }
                 } else if at == ITEMS.len() + SAVE_RESTART {

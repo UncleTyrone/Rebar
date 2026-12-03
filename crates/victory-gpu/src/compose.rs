@@ -58,10 +58,11 @@ impl Placement {
 }
 
 /// Root constants: each plane's source and place (8 each), whether there
-/// is a second plane, then the shadow lift.
-const CONSTANTS: u32 = 18;
+/// is a second plane, the shadow lift, whether the output is HDR10 (PQ),
+/// then the interface's paper white.
+const CONSTANTS: u32 = 20;
 
-const SOURCE: &str = crate::shader_sources::COMPOSE;
+pub(crate) const SOURCE: &str = crate::shader_sources::COMPOSE;
 
 /// Whether the composer's clamp keeps a NaN from coming out black
 /// (`VICTORY_COMPOSE_NAN=0`: plain `saturate`, as before).
@@ -203,6 +204,9 @@ impl Composer {
         }
         constants[16] = u32::from(overlay.is_some());
         constants[17] = shadow_lift().to_bits();
+        constants[18] =
+            u32::from(self.format == DXGI_FORMAT_R10G10B10A2_UNORM && crate::host::hdr_active());
+        constants[19] = crate::host::paper_white().to_bits();
         while self.views.len() <= slot {
             let heap = unsafe {
                 host.device

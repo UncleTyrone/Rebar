@@ -8,6 +8,8 @@ mod census;
 mod inspect;
 #[cfg(windows)]
 mod play;
+#[cfg(windows)]
+mod preload_ui;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
 mod run;
@@ -582,6 +584,11 @@ enum Command {
     #[cfg(windows)]
     #[command(hide = true)]
     ShaderModel,
+    /// Print play mode's default switches, `NAME=VALUE` a line: what the script launcher
+    /// starts the game with before its options, the F1 menu's choices and `-More`.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    PlayDefaults,
     /// Print whether the card the game runs on runs DXR 1.1, as hardware ray tracing needs
     /// (`play` asks it in a process of its own, as for the shader model).
     #[cfg(windows)]
@@ -728,37 +735,44 @@ fn main() -> Result<()> {
         let preload =
             options.preload || std::env::var_os("VICTORY_PRELOAD").is_some_and(|v| v == "1");
         let clear = std::env::var_os("VICTORY_CLEAR_SHADERS").is_some_and(|v| v == "1");
-        let named_cache = std::env::var_os("VICTORY_CACHE_DIR").is_some();
-        let done = play::prepare(options).and_then(|ready| {
-            // Shaders of an earlier translator are never read again: deleted (and the preload makes them).
-            play::clear_stale_shaders(named_cache);
-            // Not clearing is said and the start goes on: the game makes what it finds missing.
-            if clear && let Err(e) = play::clear_shaders() {
-                println!("The shader cache was not cleared: {e:#}. Starting the game.");
-            }
-            // An explicit request also runs when the automatic preload already completed.
-            // (After the clearing above: a cache left without made pipelines is preloaded as well, #4176.)
-            let mark = play::preload_needed(&ready);
-            if preload || mark.is_some() {
-                play::preload(&ready.exe, mark.as_deref());
-            }
-            victory_core::logging::init("info");
-            victory_hle::memory_model::say();
-            // F1's MFG UNLOCKER: the mod, before the layer makes its device or loads Streamline.
-            play::load_mfg();
-            // Other mods, each in its own place: after MFG's slot, before the title runs.
-            play::load_mods();
-            let console = if ready.series_s {
-                Console::SeriesS
-            } else {
-                Console::SeriesX
-            };
-            run::run(&ready.exe, Unimplemented::Trap, false, true, console)
-        });
+        let named_cache = victory_core::folders::cache_named();
+        let own_console = play::console_is_ours();
+        let done = play::one_at_a_time()
+            .and_then(|()| play::prepare(options))
+            .inspect_err(play::record_startup_error)
+            .and_then(|ready| {
+                // Shaders of an earlier translator are never read again: deleted (and the preload makes them).
+                play::clear_stale_shaders(named_cache);
+                // Not clearing is said and the start goes on: the game makes what it finds missing.
+                if clear && let Err(e) = play::clear_shaders() {
+                    println!("The shader cache was not cleared: {e:#}. Starting the game.");
+                }
+                // An explicit request also runs when the automatic preload already completed.
+                // (After the clearing above: a cache left without made pipelines is preloaded as well, #4176.)
+                let mark = play::preload_needed(&ready);
+                if preload || mark.is_some() {
+                    play::preload(&ready.exe, mark.as_deref());
+                }
+                victory_core::logging::init("info");
+                victory_hle::memory_model::say();
+                // F1's MFG UNLOCKER: the mod, before the layer makes its device or loads Streamline.
+                play::load_mfg();
+                // Other mods, each in its own place: after MFG's slot, before the title runs.
+                play::load_mods();
+                let console = if ready.series_s {
+                    Console::SeriesS
+                } else {
+                    Console::SeriesX
+                };
+                // Every question is asked and answered: the console goes out of the way.
+                play::minimise_console(own_console);
+                run::run(&ready.exe, Unimplemented::Trap, false, true, console)
+            });
         if let Err(e) = &done
             && bare
         {
             eprintln!("Error: {e:#}");
+            play::restore_console();
             play::hold_window();
         }
         return done;
@@ -906,6 +920,11 @@ fn main() -> Result<()> {
                 Some((major, minor)) => println!("{major}.{minor}"),
                 None => println!("none"),
             }
+            Ok(())
+        }
+        #[cfg(windows)]
+        Command::PlayDefaults => {
+            play::print_defaults();
             Ok(())
         }
         #[cfg(windows)]

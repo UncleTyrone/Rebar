@@ -55,6 +55,13 @@ const FSR_FILES: [&str; 2] = [
 
 /// The settings the title is started with (`scripts\play-nvidia.ps1` has
 /// the same, with what each is for).
+///
+/// Baseline: upstream Sandbar play defaults ⊕ foxhound (`TEXSPK_PASS_MS` /
+/// `PASSES_HOT` / `HELPER_PRIORITY`) ⊕ this fork's cardpool stack
+/// (`CARD_POOLS`, `HEAP_HOOKS`, `POOL_MIRROR*`, `POOL_COHERENT*`, …).
+/// Not imported from Darner (permanent GPU SKIP / fights cardpool):
+/// `PAGE_BUFFERS`, `HEAP_TWIN`, `TEX_PARK`, `CBV_ALIGN`, `ASK_JOIN_COST`,
+/// `DLSS_WINDOW_HOLD`, Darner `LEAVE_OUT` hashes, selective `EXACT64`.
 const SETTINGS: &[(&str, &str)] = &[
     // Submission and copy machinery
     ("VICTORY_THIN", "1"),
@@ -269,6 +276,9 @@ const SETTINGS: &[(&str, &str)] = &[
 /// passed over for the one with the most memory.
 const KEPT: &[&str] = &[
     "VICTORY_HOME",
+    // (Said by `victory_core::folders::apply`: these two came from F1's picks, not from Windows.)
+    "VICTORY_HOME_PICKED",
+    "VICTORY_CACHE_DIR_PICKED",
     "VICTORY_ADAPTER",
     "VICTORY_CONFIG",
     "VICTORY_GAME_DIR",
@@ -393,6 +403,14 @@ pub(crate) struct Play {
     /// F1 menu's "PRELOAD SHADERS" does): a while, maybe long.
     #[arg(long)]
     pub(crate) preload: bool,
+}
+
+/// Play mode's default switches, `NAME=VALUE` a line ([`SETTINGS`]): `victory play-defaults`,
+/// read by the script launcher so its starts and `victory play`'s cannot drift apart.
+pub(crate) fn print_defaults() {
+    for (name, value) in SETTINGS {
+        println!("{name}={value}");
+    }
 }
 
 /// What a preload is, said before it begins.
@@ -576,14 +594,24 @@ fn clear_shaders_in(cache: &Path) -> std::io::Result<u64> {
 pub(crate) fn preload(exe: &Path, warmup_mark: Option<&Path>) {
     let folder = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let began = std::time::Instant::now();
-    let done = std::env::current_exe().and_then(|program| {
-        std::process::Command::new(program)
-            .arg("preload")
-            .arg(&folder)
-            // Its own lines in this window; the start's log is the title's.
-            .env_remove("VICTORY_LOG_FILE")
-            .status()
-    });
+    // In a window of its own (`preload_ui`): how far it is, and a button to play now.
+    let done = match std::env::current_exe()
+        .map(|program| crate::preload_ui::run(&program, &folder))
+    {
+        Ok(crate::preload_ui::Outcome::Finished(done)) => done,
+        Ok(crate::preload_ui::Outcome::PlayNow) => {
+            println!(
+                "The preload was stopped to play after {:.1} min; what it made is kept, and the next preload goes on from there. Starting the game.",
+                began.elapsed().as_secs_f64() / 60.0
+            );
+            return;
+        }
+        Ok(crate::preload_ui::Outcome::Quit) => {
+            println!("The preload was stopped; what it made is kept. Not starting the game.");
+            std::process::exit(0);
+        }
+        Err(e) => Err(e),
+    };
     finish_preload(done, warmup_mark, began.elapsed().as_secs_f64() / 60.0);
 }
 
@@ -643,6 +671,80 @@ fn home() -> Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .context("no %LOCALAPPDATA% to keep settings and logs in")?;
     Ok(PathBuf::from(base).join("victory"))
+}
+
+/// Only one `victory play` at a time for a Victory folder: a second start would share the saves
+/// under the first. The first start holds a named mutex for its folder; another is refused with
+/// a line saying so. A restart (F1's, or the title starting itself again) waits for the run
+/// before it to end, a minute at most.
+#[cfg(windows)]
+pub(crate) fn one_at_a_time() -> Result<()> {
+    let restart = std::env::var_os("VICTORY_MENU_PLAY").is_some()
+        || std::env::var_os("VICTORY_RELAUNCHED_FROM").is_some();
+    let held = one_at_a_time_in(&home()?, restart)?;
+    // Held for the life of the process.
+    std::mem::forget(held);
+    Ok(())
+}
+
+/// The mutex of `home`'s runs, held (or refused, or waited for with `restart`).
+#[cfg(windows)]
+fn one_at_a_time_in(home: &Path, restart: bool) -> Result<Option<OwnedMutex>> {
+    use std::hash::{Hash, Hasher};
+    use windows_sys::Win32::Foundation::{
+        ERROR_ALREADY_EXISTS, GetLastError, WAIT_ABANDONED, WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    home.to_string_lossy().to_lowercase().hash(&mut hasher);
+    let name: Vec<u16> = format!("Local\\victory-play-{:016x}", hasher.finish())
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    // SAFETY: a NUL-terminated name.
+    let (mutex, existed) = unsafe {
+        let m = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
+        (m, GetLastError() == ERROR_ALREADY_EXISTS)
+    };
+    if mutex.is_null() {
+        return Ok(None);
+    }
+    let mutex = OwnedMutex(mutex);
+    if !existed {
+        return Ok(Some(mutex));
+    }
+    if !restart {
+        anyhow::bail!(
+            "the game is already running from this Victory folder ({}). Close it first; a second one would share its saves and shader cache",
+            home.display()
+        );
+    }
+    // SAFETY: our own handle.
+    let waited = unsafe { WaitForSingleObject(mutex.0, 60_000) };
+    if waited != WAIT_OBJECT_0 && waited != WAIT_ABANDONED {
+        println!("The run before this restart has not ended after a minute; starting anyway.");
+    }
+    Ok(Some(mutex))
+}
+
+/// A mutex handle of ours, closed when dropped (which lets it go).
+#[cfg(windows)]
+struct OwnedMutex(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for OwnedMutex {
+    fn drop(&mut self) {
+        // SAFETY: our own handle; releasing one not owned fails harmlessly.
+        unsafe {
+            windows_sys::Win32::System::Threading::ReleaseMutex(self.0);
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn one_at_a_time() -> Result<()> {
+    Ok(())
 }
 
 /// `victory pads`: the pad settings `sandbar-settings.txt` holds (`VICTORY_PAD_BUTTONS`,
@@ -772,6 +874,7 @@ const SAFE_START_LEAVES_OUT: &[&str] = &[
     "VICTORY_VRAM_BUDGET_MB",
     "VICTORY_TEXTURE_QUALITY",
     "VICTORY_FULLSCREEN",
+    "VICTORY_HDR",
 ];
 
 /// Whether a Shift key is held as the program starts.
@@ -784,6 +887,206 @@ fn safe_start() -> bool {
     }
     #[cfg(not(windows))]
     {
+        false
+    }
+}
+
+/// The version of the settings file this build writes (`SETTINGS_VERSION_KEY`).
+const SETTINGS_VERSION: u32 = 2;
+/// A `VICTORY_MENU_` name: kept in the file by the menu, never a switch of the run.
+const SETTINGS_VERSION_KEY: &str = "VICTORY_MENU_SETTINGS_VERSION";
+/// The player's own choices, which the one-time question never offers to remove: the
+/// picture (resolution, DLSS, ray tracing, frame generation, preset, texture quality, the
+/// video memory limit), the look (ambient light rows), controls and the stats panel. Every
+/// other `VICTORY_...` line in the file is an engine switch: set by hand from the list of
+/// switches, saved by an older menu's advanced rows, or left by an older build. Those are
+/// what the question offers to remove, so the build's own defaults (the ones tested) apply.
+fn players_own(key: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "VICTORY_MENU_",
+        "VICTORY_PANEL",
+        "VICTORY_MNK",
+        "VICTORY_MOUSE_",
+        "VICTORY_WHEEL_",
+        "VICTORY_MAP_DRAG_",
+        "VICTORY_PAD_",
+    ];
+    const NAMES: &[&str] = &[
+        "VICTORY_ADAPTER",
+        "VICTORY_ADVISOR",
+        "VICTORY_FPS_LINE",
+        "VICTORY_HUD_SIDE",
+        "VICTORY_FULLSCREEN",
+        "VICTORY_CONTROLS",
+        "VICTORY_NATIVE_MOUSE",
+        "VICTORY_VEHICLE_AUTO_CENTER",
+        "VICTORY_IME_ENGLISH",
+        "VICTORY_PROMPTS",
+        "VICTORY_GENERIC_PADS",
+        "VICTORY_DUALSENSE",
+        "VICTORY_DLSS_PRESET",
+        "VICTORY_MOVIE_GATE",
+        "VICTORY_MFG_UNLOCKER",
+        "VICTORY_FORCE_MFG_RTX40",
+        "VICTORY_TEXTURE_QUALITY",
+        "VICTORY_VRAM_BUDGET_MB",
+        "VICTORY_AMBIENT",
+        "VICTORY_AMBIENT_SPECULAR",
+        "VICTORY_AMBIENT_AIR",
+        "VICTORY_WATER_LIGHT",
+        "VICTORY_SHADOW_LIFT",
+        "VICTORY_PROBE_NEUTRAL",
+        // (Saved by F1 rows too: the v2 question took them away, codeberg #80.)
+        "VICTORY_TEARING",
+        "VICTORY_SHARPEN",
+        "VICTORY_KEY_STICK_MENU",
+        "VICTORY_SHOW_CONSOLE",
+    ];
+    PREFIXES.iter().any(|p| key.starts_with(p)) || NAMES.contains(&key)
+}
+
+/// What a settings file of `text` becomes for this build, and the lines taken
+/// out: `None` when it is of this version already (or newer). Every other
+/// line stays as it is, in its place; the version line goes last.
+fn migrated(text: &str) -> Option<(String, Vec<String>)> {
+    let key_of = |l: &str| l.split_once('=').map(|(k, _)| k.trim().to_owned());
+    let version = text
+        .lines()
+        .filter_map(|l| l.split_once('='))
+        .filter(|(k, _)| k.trim() == SETTINGS_VERSION_KEY)
+        .filter_map(|(_, v)| v.trim().parse::<u32>().ok())
+        .next_back()
+        .unwrap_or(0);
+    if version >= SETTINGS_VERSION {
+        return None;
+    }
+    let (mut kept, mut gone) = (String::new(), Vec::new());
+    for line in text.lines() {
+        match key_of(line) {
+            Some(k) if k == SETTINGS_VERSION_KEY => {}
+            Some(k) if k.starts_with("VICTORY_") && !players_own(&k) => {
+                gone.push(line.trim().to_owned())
+            }
+            _ => {
+                kept.push_str(line);
+                kept.push_str("\r\n");
+            }
+        }
+    }
+    kept.push_str(&format!("{SETTINGS_VERSION_KEY}={SETTINGS_VERSION}\r\n"));
+    Some((kept, gone))
+}
+
+/// `text` as the whole of `file` (the settings file), written beside it and then put in its
+/// place, a link followed as the F1 menu does: `std::fs::write` empties the file first, and a
+/// full disk left it empty, every F1 choice gone.
+fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
+    let target = if std::fs::symlink_metadata(file).is_ok_and(|e| e.is_symlink()) {
+        std::fs::canonicalize(file)?
+    } else {
+        file.to_owned()
+    };
+    let dir = target
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut pending = tempfile::NamedTempFile::new_in(dir)?;
+    pending.write_all(text.as_bytes())?;
+    pending.as_file().sync_all()?;
+    pending.persist(&target).map(|_| ()).map_err(|e| e.error)
+}
+
+/// Brings the settings file up to this build's version, once: the switches of
+/// file that are not the player's own choices ([`players_own`]) are taken out, if the
+/// player says yes ([`ask_reset`]), so the build's defaults apply, the file as it was kept beside it
+/// (`sandbar-settings.txt.before-v2`). What to tell the player. A file that
+/// cannot be read or written is left alone.
+fn migrate_settings(file: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Vec::new();
+    };
+    let Some((new, gone)) = migrated(&text) else {
+        return Vec::new();
+    };
+    // The player decides: asked once, with the lines named. "No" keeps every
+    // line and only notes the version, so the question does not come again.
+    if !gone.is_empty() && !ask_reset(&gone) {
+        let mut same = text.clone();
+        if !same.is_empty() && !same.ends_with('\n') {
+            same.push_str("\r\n");
+        }
+        same.push_str(&format!("{SETTINGS_VERSION_KEY}={SETTINGS_VERSION}\r\n"));
+        let _ = write_whole(file, &same);
+        return vec![
+            "Settings kept as they are (the recommended defaults of this version were declined)."
+                .to_owned(),
+        ];
+    }
+    if !gone.is_empty() {
+        let backup =
+            file.with_file_name(format!("sandbar-settings.txt.before-v{SETTINGS_VERSION}"));
+        if !backup.exists() && std::fs::write(&backup, &text).is_err() {
+            return Vec::new();
+        }
+    }
+    if write_whole(file, &new).is_err() {
+        return Vec::new();
+    }
+    if gone.is_empty() {
+        return Vec::new();
+    }
+    let mut said = vec![format!(
+        "Settings updated for this version: {} engine switch line(s) were removed so the tested defaults apply (your file as it was: sandbar-settings.txt.before-v{SETTINGS_VERSION}):",
+        gone.len()
+    )];
+    said.extend(gone.iter().map(|l| format!("  {l}")));
+    said
+}
+
+/// Asks the player whether the lines of `gone` may be taken out of the
+/// settings file for this version's recommended defaults: a Yes/No box (a
+/// start by double click or from a launcher has no console to answer in).
+/// No box could be shown: no.
+fn ask_reset(gone: &[String]) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_YESNO, MessageBoxW,
+        };
+        let mut text = String::from(
+            "This version of SandBar changes how textures and video memory are handled, and its built-in engine settings are the ones tested to work best with it.\n\nYour settings file has engine switches from an earlier version, or set by hand, that would override them:\n\n",
+        );
+        for line in gone.iter().take(24) {
+            text.push_str("    ");
+            text.push_str(line);
+            text.push('\n');
+        }
+        if gone.len() > 24 {
+            text.push_str(&format!("    ... and {} more\n", gone.len() - 24));
+        }
+        text.push_str(
+            "\nRecommended: remove these lines so the tested defaults apply. Your picture, texture quality, video memory limit, frame generation, controls and stats panel choices are kept, and your file as it was is saved as sandbar-settings.txt.before-v2.\n\nYes: use the recommended settings.\nNo: keep my lines as they are.\n\nYou are asked this once.",
+        );
+        let wide = |t: &str| {
+            t.encode_utf16()
+                .chain(std::iter::once(0))
+                .collect::<Vec<u16>>()
+        };
+        let (text, caption) = (wide(&text), wide("SandBar: recommended settings"));
+        // SAFETY: both strings are NUL-terminated and live through the call; no owner window.
+        let answer = unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                caption.as_ptr(),
+                MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND,
+            )
+        };
+        answer == IDYES
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = gone;
         false
     }
 }
@@ -1331,7 +1634,7 @@ fn offer_mfg(card: &str, menu_file: &Path) -> bool {
         text.push_str("\r\n");
     }
     text.push_str("VICTORY_MFG_UNLOCKER=1\r\n");
-    if let Err(e) = std::fs::write(menu_file, text) {
+    if let Err(e) = write_whole(menu_file, &text) {
         println!("Could not save the choice ({e}); on for this start only.");
     }
     true
@@ -1954,6 +2257,9 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     let home = home()?;
     std::fs::create_dir_all(&home).with_context(|| format!("creating {}", home.display()))?;
     let menu_file = home.join("sandbar-settings.txt");
+    for line in migrate_settings(&menu_file) {
+        println!("{line}");
+    }
     let mut menu = parse_menu(&std::fs::read_to_string(&menu_file).unwrap_or_default());
     // Safe start: Shift held while starting leaves the saved picture choices out of this
     // start (the file is not changed), so a choice the PC cannot run (4K with hardware
@@ -2254,6 +2560,76 @@ fn leftovers(names: impl Iterator<Item = String>) -> Vec<String> {
     names.filter(|k| stale_switch(k)).collect()
 }
 
+/// Preparation can fail before the tracing subscriber has a log file.
+/// Keep that error where a player can find it after the console closes.
+pub(crate) fn record_startup_error(error: &anyhow::Error) {
+    let write = || -> Result<PathBuf> {
+        let log = log_file(&home()?.join("logs"))?;
+        let version = env!("CARGO_PKG_VERSION");
+        std::fs::write(
+            &log,
+            format!("# version={version}\nError preparing to play: {error:#}\n"),
+        )
+        .with_context(|| format!("writing {}", log.display()))?;
+        Ok(log)
+    };
+    match write() {
+        Ok(log) => eprintln!("Log: {}", log.display()),
+        Err(log_error) => eprintln!("Could not save the play log: {log_error:#}"),
+    }
+}
+
+/// Whether the console window is this start's own: no other process is in it (a double
+/// click made it), or the F1 menu's restart made it (`VICTORY_MENU_PLAY` is set there, with
+/// its PowerShell in the console too). Started from a console someone is typing in, it is
+/// theirs. Asked before the settings clear the `VICTORY_...` variables.
+pub(crate) fn console_is_ours() -> bool {
+    use windows_sys::Win32::System::Console::GetConsoleProcessList;
+    let mut ids = [0u32; 4];
+    // SAFETY: the list has the room it says.
+    let count = unsafe { GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) };
+    count == 1 || std::env::var_os("VICTORY_MENU_PLAY").is_some()
+}
+
+/// The window the console is shown in: Windows Terminal's (the console's own window is
+/// hidden and owned by it), or the old console's own.
+fn console_window() -> Option<windows_sys::Win32::Foundation::HWND> {
+    use windows_sys::Win32::System::Console::GetConsoleWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor};
+    // SAFETY: plain queries of windows.
+    unsafe {
+        let console = GetConsoleWindow();
+        if console.is_null() {
+            return None;
+        }
+        let top = GetAncestor(console, GA_ROOTOWNER);
+        Some(if top.is_null() { console } else { top })
+    }
+}
+
+/// The console window goes to the taskbar once the game is about to start: its lines are
+/// for reports, not for watching (they are all in the log file too). Only a console that is
+/// this start's own (`ours`, [`console_is_ours`]); `VICTORY_SHOW_CONSOLE=1` leaves it open.
+pub(crate) fn minimise_console(ours: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWMINNOACTIVE, ShowWindow};
+    if !ours || std::env::var_os("VICTORY_SHOW_CONSOLE").is_some_and(|v| v == "1") {
+        return;
+    }
+    if let Some(window) = console_window() {
+        // SAFETY: a window handle just asked for.
+        unsafe { ShowWindow(window, SW_SHOWMINNOACTIVE) };
+    }
+}
+
+/// The console window back on the screen, for an error to be read.
+pub(crate) fn restore_console() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindow};
+    if let Some(window) = console_window() {
+        // SAFETY: a window handle just asked for.
+        unsafe { ShowWindow(window, SW_RESTORE) };
+    }
+}
+
 /// After a start that went wrong in a window of its own (a double click):
 /// the text stays until a key is pressed.
 pub(crate) fn hold_window() {
@@ -2443,6 +2819,48 @@ mod tests {
         assert!(warmup_mark(dir.path(), &program).is_none());
     }
 
+    #[test]
+    fn an_older_settings_file_loses_its_engine_switches_once() {
+        let old = "# Saved\r\nVICTORY_MENU_RES=1440\r\nVICTORY_ALIAS_TARGETS=0\r\nVICTORY_TEX_PARK=\r\nVICTORY_AMBIENT=0.8\r\nVICTORY_RELAY=2\r\nVICTORY_TEXTURE_QUALITY=half\r\nVICTORY_PANEL_SEE=25\r\n";
+        let (new, gone) = migrated(old).unwrap();
+        assert_eq!(
+            new,
+            "# Saved\r\nVICTORY_MENU_RES=1440\r\nVICTORY_AMBIENT=0.8\r\nVICTORY_TEXTURE_QUALITY=half\r\nVICTORY_PANEL_SEE=25\r\nVICTORY_MENU_SETTINGS_VERSION=2\r\n"
+        );
+        assert_eq!(
+            gone,
+            [
+                "VICTORY_ALIAS_TARGETS=0",
+                "VICTORY_TEX_PARK=",
+                "VICTORY_RELAY=2"
+            ]
+        );
+        assert!(migrated(&new).is_none());
+        // Set by hand again afterwards: the player's line stays.
+        assert!(migrated(&format!("{new}VICTORY_ALIAS_TARGETS=0\r\n")).is_none());
+        // A file of version 1 (the test build's question) is asked once more: the rule is wider now.
+        let (again, more) = migrated(
+            "VICTORY_MENU_SETTINGS_VERSION=1\r\nVICTORY_THIN=1\r\nVICTORY_MENU_RT=off\r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            (again.as_str(), more),
+            (
+                "VICTORY_MENU_RT=off\r\nVICTORY_MENU_SETTINGS_VERSION=2\r\n",
+                vec!["VICTORY_THIN=1".to_owned()]
+            )
+        );
+        // Nothing to take out: only the version is added.
+        let (plain, none) = migrated("VICTORY_MENU_RES=1440\r\n").unwrap();
+        assert_eq!(
+            (plain.as_str(), none.len()),
+            (
+                "VICTORY_MENU_RES=1440\r\nVICTORY_MENU_SETTINGS_VERSION=2\r\n",
+                0
+            )
+        );
+    }
+
     /// The default bindings are written where there is no file, and a file that is there is
     /// kept as it is, whatever it holds: also an empty one, and a folder of that name.
     #[test]
@@ -2610,7 +3028,9 @@ mod tests {
         for name in [
             "VICTORY_HOME",
             "VICTORY_Home",
+            "VICTORY_HOME_PICKED",
             "VICTORY_CACHE_DIR",
+            "VICTORY_CACHE_DIR_PICKED",
             "VICTORY_DATA_DIR",
         ] {
             assert!(!stale_switch(name), "{name}");
@@ -3273,6 +3693,8 @@ VICTORY_MENU_S_RES=360
     fn paths_and_the_named_card_are_kept() {
         for k in [
             "VICTORY_HOME",
+            "VICTORY_HOME_PICKED",
+            "VICTORY_CACHE_DIR_PICKED",
             "VICTORY_ADAPTER",
             "VICTORY_CACHE_DIR",
             "VICTORY_DATA_DIR",

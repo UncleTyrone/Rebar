@@ -330,14 +330,14 @@ mod tests {
         std::fs::create_dir_all(old.join("data/saves")).unwrap();
         std::fs::create_dir_all(old.join("cache/shaders")).unwrap();
         std::fs::create_dir_all(old.join("logs")).unwrap();
-        std::fs::write(old.join("victory-settings.txt"), "old").unwrap();
+        std::fs::write(old.join("sandbar-settings.txt"), "old").unwrap();
         std::fs::write(old.join("data/saves/1.sav"), "save").unwrap();
         std::fs::write(old.join("cache/shaders/a.bin"), "shader").unwrap();
         std::fs::create_dir_all(&new).unwrap();
-        std::fs::write(new.join("victory-settings.txt"), "new").unwrap();
+        std::fs::write(new.join("sandbar-settings.txt"), "new").unwrap();
         copy_home(&old, &new).unwrap();
         assert_eq!(
-            std::fs::read_to_string(new.join("victory-settings.txt")).unwrap(),
+            std::fs::read_to_string(new.join("sandbar-settings.txt")).unwrap(),
             "new"
         );
         assert_eq!(

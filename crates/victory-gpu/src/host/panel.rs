@@ -679,6 +679,9 @@ struct Numbers {
     /// The size the scene is drawn at under DLSS, and the size shown.
     scene: Option<[u32; 2]>,
     output: [u32; 2],
+    /// The display's peak in nits while the swap chain shows an HDR colour
+    /// space (`HDR` and the nits after the output size).
+    hdr: Option<u32>,
     upscaler: StatRow,
     framegen: StatRow,
     /// Which ray tracing runs, and whether any does.
@@ -730,7 +733,11 @@ fn rows(n: &Numbers, parts: Parts) -> Vec<StatRow> {
         if let Some(scene) = n.scene {
             group.push(metric("SCENE", size(scene), theme::TEXT));
         }
-        group.push(metric("OUTPUT", size(n.output), theme::TEXT));
+        let output = match n.hdr {
+            Some(nits) => format!("{}  HDR {nits} NITS", size(n.output)),
+            None => size(n.output),
+        };
+        group.push(metric("OUTPUT", output, theme::TEXT));
         group.push(n.upscaler.clone());
         group.push(n.framegen.clone());
         let (rays, on) = n.rays;
@@ -921,6 +928,9 @@ fn numbers(
         build: env!("VICTORY_BUILD").to_owned(),
         scene: dlss.map(|(_, scene, ..)| scene),
         output: dlss.map_or([output.0, output.1], |(_, _, out, _)| out),
+        hdr: crate::host::hdr_display_info()
+            .filter(|_| super::hdr_active())
+            .map(|[_, max, _]| max.round() as u32),
         upscaler: upscaler(dlss.map(|(mode, _, _, preset)| (mode, preset))),
         framegen: generated(1e3 / ms.max(0.001), crate::streamline::framegen_reading()),
         rays,
@@ -2421,6 +2431,7 @@ mod tests {
             build: "v2026.11.30.01-123-and-more-than-fits".to_owned(),
             scene: Some([3840, 2160]),
             output: [7680, 4320],
+            hdr: Some(400),
             upscaler: upscaler(Some(("ultra performance", Some('M')))),
             framegen: generated(999.9, crate::streamline::FramegenReading::Dlss(Some(6))),
             rays: ("HARDWARE (DXR)", true),
@@ -2525,6 +2536,7 @@ mod tests {
             &Numbers {
                 scene: None,
                 output: [1920, 1080],
+                hdr: None,
                 ..fullest()
             },
             Parts {
@@ -2533,6 +2545,21 @@ mod tests {
             },
         );
         assert_eq!(label_and_value(&plain[0]), ("OUTPUT", "1920X1080"));
+        let hdr = rows(
+            &Numbers {
+                scene: None,
+                output: [1920, 1080],
+                ..fullest()
+            },
+            Parts {
+                picture: true,
+                ..NONE
+            },
+        );
+        assert_eq!(
+            label_and_value(&hdr[0]),
+            ("OUTPUT", "1920X1080  HDR 400 NITS")
+        );
         // What is wrong shows in the warning colours.
         let colour = |rows: &[StatRow], name: &str| {
             rows.iter().find_map(|r| {
