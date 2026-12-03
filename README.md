@@ -136,12 +136,17 @@ cargo build --release --locked -p victory
 .\target\release\victory.exe play 'D:\Games\MyDump\game_scarlett_master.exe'
 ```
 
-Before you push, run the same checks as GitHub CI (clippy, clippy with
-`--all-features`, then `cargo test --workspace`):
+Before you push, run the full local gate (fmt, both clippy modes, default and
+all-features tests, release `victory` build, doc-tests). It is stricter than
+GitHub CI so failures show up here first:
 
 ```powershell
-.\scripts\ci.ps1
+.\scripts\verify.ps1
 ```
+
+Exact GitHub CI steps only: `.\scripts\verify.ps1 -CiOnly` (or `.\scripts\ci.ps1`).
+Quick clippy loop: `.\scripts\verify.ps1 -Quick`. Keep going past failures by
+default; pass `-FailFast` to stop on the first.
 
 The script launcher, its options, Steam and data folders:
 [docs/launcher.md](docs/launcher.md).
