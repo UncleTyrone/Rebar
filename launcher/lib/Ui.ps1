@@ -622,7 +622,6 @@ function New-RebarWindow {
         [string]$LegacyFoldersPath = "",
         [string]$KnownGoodPath = "",
         [string]$BundleDir = "",
-        [string]$CreditsPath = "",
         [scriptblock]$D3d12Probe = $null,
         [switch]$Headless
     )
@@ -633,7 +632,6 @@ function New-RebarWindow {
     }
     if ($KnownGoodPath -eq "") { $KnownGoodPath = Get-KnownGoodPath $AppRoot }
     if ($BundleDir -eq "") { $BundleDir = [Environment]::GetFolderPath("Desktop") }
-    if ($CreditsPath -eq "") { $CreditsPath = [IO.Path]::Combine($AppRoot, "credits.md") }
     $uiDir = [IO.Path]::Combine($AppRoot, "ui")
     $themePath = [IO.Path]::Combine($uiDir, "Theme.xaml")
     $animate = (Test-UiAnimations) -and -not $Headless
@@ -653,8 +651,7 @@ function New-RebarWindow {
         DialogAnswers = (New-Object System.Collections.Generic.Queue[string]); DialogLog = (New-Object System.Collections.Generic.List[object])
         Opened = (New-Object System.Collections.Generic.List[string]); Errors = (New-Object System.Collections.Generic.List[string])
         StatusLog = (New-Object System.Collections.Generic.List[string])
-        Credits = @(Read-RebarCredits $CreditsPath); CreditIndex = 0; CreditNext = 0
-        RunTimer = $null; PollTimer = $null; CreditTimer = $null; Ready = $false
+        RunTimer = $null; PollTimer = $null; Ready = $false
     }
     $script:RebarApp = $app
 
@@ -729,7 +726,6 @@ function New-RebarWindow {
 
     Connect-RebarHandlers $app
     Set-PlayView $app
-    Set-CreditsView $app
     Set-SettingsView $app
     Set-SwitchGrid $app
     Update-BuildList $app
@@ -758,9 +754,6 @@ function New-RebarWindow {
     $app.PollTimer = New-Object System.Windows.Threading.DispatcherTimer
     $app.PollTimer.Interval = [TimeSpan]::FromMilliseconds(200)
     Add-UiHandler $app.PollTimer "Tick" "Invoke-UiPollTick"
-    $app.CreditTimer = New-Object System.Windows.Threading.DispatcherTimer
-    $app.CreditTimer.Interval = [TimeSpan]::FromSeconds(6)
-    Add-UiHandler $app.CreditTimer "Tick" "Invoke-UiCreditTick"
     $app.Ready = $true
     $app
 }
@@ -786,7 +779,7 @@ function Show-RebarWindow {
     $app = New-RebarWindow -AppRoot $AppRoot
     try { [void]$app.Window.ShowDialog() }
     finally {
-        $app.RunTimer.Stop(); $app.PollTimer.Stop(); $app.CreditTimer.Stop()
+        $app.RunTimer.Stop(); $app.PollTimer.Stop()
         Stop-UiJobs $app
         # A preload still open in its console: rebar.lock goes with this window (a run's goes
         # in Complete-Run, which closing the window always reaches).
@@ -900,7 +893,6 @@ function Invoke-UiWindowLoaded($App, $Control, $Info) {
     }
     $App.RunTimer.Start()
     $App.PollTimer.Start()
-    Start-CreditRotation $App
     if ($App.OfferLegacyRoot -ne "") { Request-LegacyRoot $App }
     if ($App.Notes.Count -gt 0) {
         [void](Show-RebarDialog -Title "Saved settings reset" -Kind "warn" -Message "Some saved values were invalid and reset to defaults. Review them in Settings." -Details ($App.Notes -join "`r`n"))
@@ -959,9 +951,7 @@ function Invoke-UiWindowClosing($App, $Control, $Info) {
 }
 
 function Invoke-UiWindowClosed($App, $Control, $Info) {
-    # Closing was not cancelled: the credits stop rotating with the window.
-    if ($null -ne $App.CreditTimer) { $App.CreditTimer.Stop() }
-    if ($App.El.ContainsKey("CreditText")) { $App.El.CreditText.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null) }
+    # Closing was not cancelled.
 }
 
 function Invoke-UiWindowStateChanged($App, $Control, $Info) {

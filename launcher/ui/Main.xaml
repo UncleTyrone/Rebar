@@ -105,7 +105,7 @@
             <TextBlock Text="Play" FontFamily="{StaticResource DisplayFont}" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource Text}"/>
           </Border>
 
-          <!-- Compressed translucent 3-column bottom-third control dock + rolling credits -->
+          <!-- Compressed translucent 3-column bottom-third control dock -->
           <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <StackPanel>
               <Grid>
@@ -330,17 +330,6 @@
                 </HeaderedContentControl>
               </Grid>
 
-              <!-- Rolling credits strip (one entry from credits.md at a time; collapsed when empty) -->
-              <Border x:Name="CreditsStrip" Style="{StaticResource PlayWell}" Margin="0,8,0,0" Padding="10,6" Visibility="Collapsed">
-                <Grid>
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                  </Grid.ColumnDefinitions>
-                  <TextBlock Grid.Column="0" Style="{StaticResource Label}" Text="CREDITS" Margin="0,0,12,0" VerticalAlignment="Center"/>
-                  <TextBlock x:Name="CreditText" Grid.Column="1" Style="{StaticResource Caption}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"><Run x:Name="CreditQuote" FontStyle="Italic" Foreground="{StaticResource Text}"/><Run x:Name="CreditName" Foreground="{StaticResource Pink}"/></TextBlock>
-                </Grid>
-              </Border>
             </StackPanel>
           </ScrollViewer>
         </Grid>
@@ -976,7 +965,7 @@
             </StackPanel>
           </Button>
         </Grid>
-        <TextBlock x:Name="StatusRight" Grid.Column="1" FontSize="11.5" Foreground="{StaticResource Dim}" Text="Rebar 1.1.0"/>
+        <TextBlock x:Name="StatusRight" Grid.Column="1" FontSize="11.5" Foreground="{StaticResource Dim}" Text="Rebar"/>
       </Grid>
     </Border>
 

@@ -3,8 +3,47 @@
 # or the registry.
 
 function Get-RebarVersion {
-    # The launcher version. The disclaimer is shown again whenever this changes.
-    "1.1.0"
+    # Same number as rebar.exe (`CARGO_PKG_VERSION` / workspace package). Disclaimer
+    # shows again whenever this changes. Prefer the stamp written into the embedded
+    # launcher; fall back to the repo Cargo.toml when running from source.
+    $roots = New-Object System.Collections.Generic.List[string]
+    $here = $null
+    try {
+        $file = $MyInvocation.MyCommand.ScriptBlock.File
+        if ($file) { $here = Split-Path -Parent $file }
+    } catch { }
+    if (-not $here) {
+        try {
+            $cmd = Get-Command Get-RebarVersion -CommandType Function -ErrorAction Stop
+            if ($cmd.ScriptBlock.File) { $here = Split-Path -Parent $cmd.ScriptBlock.File }
+        } catch { }
+    }
+    if ($here) {
+        [void]$roots.Add((Split-Path -Parent $here)) # launcher\
+        [void]$roots.Add($here) # launcher\lib
+    }
+    if ($PSScriptRoot) { [void]$roots.Add($PSScriptRoot) }
+    if ((Test-Path variable:script:RebarApp) -and $script:RebarApp -and $script:RebarApp.ContainsKey("AppRoot") -and [string]$script:RebarApp.AppRoot -ne "") {
+        [void]$roots.Add([string]$script:RebarApp.AppRoot)
+    }
+    foreach ($root in $roots) {
+        $stamp = [IO.Path]::Combine($root, "EMBED_STAMP.txt")
+        if ([IO.File]::Exists($stamp)) {
+            $v = ([IO.File]::ReadAllText($stamp)).Trim()
+            if ($v -match '^\d+\.\d+(\.\d+)?') { return $Matches[0] }
+        }
+        foreach ($cargo in @(
+            [IO.Path]::GetFullPath([IO.Path]::Combine($root, "..\Cargo.toml")),
+            [IO.Path]::Combine($root, "Cargo.toml")
+        )) {
+            if (-not [IO.File]::Exists($cargo)) { continue }
+            $text = [IO.File]::ReadAllText($cargo)
+            $m = [regex]::Match($text, '(?ms)\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"')
+            if (-not $m.Success) { $m = [regex]::Match($text, '(?m)^version\s*=\s*"([^"]+)"') }
+            if ($m.Success) { return $m.Groups[1].Value }
+        }
+    }
+    "0.0.0"
 }
 
 function Get-GameExeName { "game_scarlett_master.exe" }

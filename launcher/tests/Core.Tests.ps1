@@ -273,4 +273,5 @@ Assert-False ($plainEnv.Contains("REBAR_BVH_BUILDER")) "BVH is not in env (passe
 Assert-False ($plainEnv.Contains("REBAR_THIN")) "play SETTINGS are not in env (passed via play/--set)"
 
 Assert-True ((Get-RebarVersion) -match '^\d+\.\d+\.\d+') "the launcher version is a version string"
+Assert-equal "0.3.2" (Get-RebarVersion) "launcher version matches workspace Cargo.toml"
 

@@ -20,9 +20,10 @@ $theme = [IO.Path]::Combine($appRoot, "ui\Theme.xaml")
 
 $main = ConvertFrom-RebarXaml -Path ([IO.Path]::Combine($appRoot, "ui\Main.xaml")) -ThemePath $theme
 Assert-True ($main.Root -is [System.Windows.Window]) "Main.xaml loads as a Window"
-foreach ($name in "Root", "PlayBgLayer", "PlayBgRect", "CreditsStrip", "CreditText", "CreditQuote", "CreditName", "Launch", "Stop", "BuildPicker", "ContainPill", "RayTracing", "ResolutionPicker", "ResolutionNote", "PresetPicker", "CheckRows", "RunsList", "SwitchGrid", "Folder_Root", "DisclaimerHost", "D3d12Status", "D3d12Dot", "D3d12Text", "PlayKeepLogs", "CheckBrowseGame", "PreloadBrowseGame", "AdvancedFoldersExpander", "ShaderStatus", "ShaderDot", "ShaderText", "WarmupHost", "WarmupBuild", "WarmupStep", "WarmupBar", "WarmupDetail", "WarmupElapsed", "WarmupCancel", "LogsDirBox", "LogsDirBrowse", "LogsDirSave", "LogsDirStatus") {
+foreach ($name in "Root", "PlayBgLayer", "PlayBgRect", "Launch", "Stop", "BuildPicker", "ContainPill", "RayTracing", "ResolutionPicker", "ResolutionNote", "PresetPicker", "CheckRows", "RunsList", "SwitchGrid", "Folder_Root", "DisclaimerHost", "D3d12Status", "D3d12Dot", "D3d12Text", "PlayKeepLogs", "CheckBrowseGame", "PreloadBrowseGame", "AdvancedFoldersExpander", "ShaderStatus", "ShaderDot", "ShaderText", "WarmupHost", "WarmupBuild", "WarmupStep", "WarmupBar", "WarmupDetail", "WarmupElapsed", "WarmupCancel", "LogsDirBox", "LogsDirBrowse", "LogsDirSave", "LogsDirStatus") {
     Assert-True ($main.Names.ContainsKey($name)) "Main.xaml has $name"
 }
+Assert-False ($main.Names.ContainsKey("CreditsStrip")) "Main.xaml has no credits strip"
 Assert-True ([IO.File]::Exists([IO.Path]::Combine($appRoot, "ui\play-background.jpg"))) "ui\play-background.jpg exists"
 $disc = ConvertFrom-RebarXaml -Path ([IO.Path]::Combine($appRoot, "ui\Disclaimer.xaml")) -ThemePath $theme
 Assert-True ($disc.Names.ContainsKey("DisclaimerAccept") -and $disc.Names.ContainsKey("DisclaimerCard")) "Disclaimer.xaml loads with its card and button"
@@ -788,8 +789,7 @@ try {
     Show-Page $v2App "Play"
     Assert-Equal "Visible" ([string]$v2App.El.PlayBgLayer.Visibility) "PlayBgLayer returns to Visible on Play page"
 
-    # 10. Rolling credits strip on Play
-    Assert-Equal 12 @($v2App.Credits).Count "shipped credits.md loads all 12 team entries"
+    # 10. Auto hash-check when a game folder is set
     $autoGameDir = [IO.Path]::Combine($v2Work, "AutoCheckGame")
     [void][IO.Directory]::CreateDirectory($autoGameDir)
     [IO.File]::WriteAllText([IO.Path]::Combine($autoGameDir, "game_scarlett_master.exe"), "demo")
@@ -805,62 +805,11 @@ try {
     }
     Assert-True ($null -eq $v2App.CheckJob -and $null -ne $v2App.CheckResult) "Set-AppGameDir -AutoCheck runs hash check immediately"
     Assert-False (Test-ShouldAutoCheckGameFiles $v2App) "Test-ShouldAutoCheckGameFiles is false once hash check has run"
-    Assert-Equal "Visible" ([string]$v2App.El.CreditsStrip.Visibility) "credits strip is visible with shipped credits"
-    Assert-Equal '"Not quite my tempo..."' $v2App.El.CreditQuote.Text "first shipped quote is shown"
-    Assert-Equal " - hash" $v2App.El.CreditName.Text "first shipped credit name is shown"
-    $creditsFile = [IO.Path]::Combine($v2Work, "credits-test.md")
-    [IO.File]::WriteAllText($creditsFile, "# Credits`r`n`r`n- **Test Person A**: First test quote.`r`n- **Test Person B**: Second test quote.`r`n* **Test Person C**: Third test quote.`r`n", (New-Object System.Text.UTF8Encoding $false))
-    $v2App.Credits = @(Read-RebarCredits $creditsFile)
-    Set-CreditsView $v2App
-    Assert-Equal "Visible" ([string]$v2App.El.CreditsStrip.Visibility) "with test credits the strip shows"
-    Assert-Equal '"First test quote."' $v2App.El.CreditQuote.Text "with the first quote"
-    Assert-Equal " - Test Person A" $v2App.El.CreditName.Text "and its name"
-    Assert-Equal '"First test quote." - Test Person A' ([string]$v2App.El.CreditsStrip.ToolTip) "the tooltip holds the whole line"
-    Invoke-UiCreditTick $v2App $null $null
-    Assert-Equal " - Test Person B" $v2App.El.CreditName.Text "a tick shows the next credit"
-    Step-Credit $v2App
-    Assert-Equal " - Test Person C" $v2App.El.CreditName.Text "then the third"
-    Step-Credit $v2App
-    Assert-Equal " - Test Person A" $v2App.El.CreditName.Text "after the last it wraps to the first"
-    $v2App.Animate = $true
-    Step-Credit $v2App
-    Assert-Equal " - Test Person A" $v2App.El.CreditName.Text "with animations on the line first fades out and stays until the fade ends"
-    Invoke-UiCreditFadedOut $v2App $null $null
-    Assert-Equal " - Test Person B" $v2App.El.CreditName.Text "the fade-out's end swaps in the next credit"
-    $v2App.El.CreditText.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
-    $v2App.Animate = $false
-    Start-CreditRotation $v2App
-    Assert-True $v2App.CreditTimer.IsEnabled "with two or more credits they rotate"
-    Assert-Equal ([TimeSpan]::FromSeconds(6)) $v2App.CreditTimer.Interval "every 6 seconds"
-    Invoke-UiWindowClosed $v2App $null $null
-    Assert-False $v2App.CreditTimer.IsEnabled "closing the window stops the rotation"
-    $v2App.Credits = @(Read-RebarCredits ([IO.Path]::Combine($v2Work, "no such credits.md")))
-    Set-CreditsView $v2App
-    Assert-Equal "Collapsed" ([string]$v2App.El.CreditsStrip.Visibility) "a missing credits file hides the strip"
-    [IO.File]::WriteAllText($creditsFile, "- **Solo Person**: The only quote.", (New-Object System.Text.UTF8Encoding $false))
-    $v2App.Credits = @(Read-RebarCredits $creditsFile)
-    Set-CreditsView $v2App
-    Start-CreditRotation $v2App
-    Assert-False $v2App.CreditTimer.IsEnabled "a single credit stays without rotating"
-    Step-Credit $v2App
-    Assert-Equal " - Solo Person" $v2App.El.CreditName.Text "and a tick leaves it as it is"
 } finally {
     Stop-UiJobs $v2App
 }
 
-# -CreditsPath reaches the strip when the window is built.
-$builtCredits = [IO.Path]::Combine($v2Work, "built-credits.md")
-[IO.File]::WriteAllText($builtCredits, "- **Built Person**: Read while building.`n- **Other Person**: Second.", (New-Object System.Text.UTF8Encoding $false))
-$credited = $null
-try { $credited = New-RebarWindow -AppRoot $appRoot -FoldersPath $v2FoldersPath -KnownGoodPath $statusKnownGood -BundleDir $bundleDir -CreditsPath $builtCredits -D3d12Probe $d3dOkProbe -Headless }
-catch { Assert-True $false "a window with a credits file builds (threw: $($_.Exception.Message))" }
-if ($null -ne $credited) {
-    Assert-Equal 2 @($credited.Credits).Count "the window reads the credits file it is given"
-    Assert-True ($credited.El.CreditsStrip.Visibility -eq "Visible" -and $credited.El.CreditName.Text -eq " - Built Person") "and shows its first entry"
-    Assert-False $credited.CreditTimer.IsEnabled "a headless window starts no rotation"
-    Stop-UiJobs $credited
-}
-
+# ---------------------------------------------------------------- a firewall that cannot be read
 # ---------------------------------------------------------------- a firewall that cannot be read
 
 # The COM firewall object fails (its service stopped): the window must still be built, show why,
