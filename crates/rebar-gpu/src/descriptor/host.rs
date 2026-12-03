@@ -355,6 +355,9 @@ pub(crate) struct HostHeap {
     spanned: Slots,
     /// Last remap processed by this heap. The lock also serializes its passes.
     remap_cursor: Mutex<u64>,
+    /// Slots the texture pass beside the lists left for a list to upload
+    /// (`REBAR_HEAP_TEXTURES_ASIDE`). Empty unless that pass is on.
+    pub(crate) handed: Mutex<crate::host::aside::Handed>,
     /// Hardware ray tracing (`REBAR_HW_RT=1`): the title's slots holding a
     /// ray-tracing structure's view, by the console structure's address, so
     /// [`HostHeap::refresh_tlas`] points them at the host structure when it
@@ -2275,6 +2278,12 @@ impl TextureQueue {
         Some(&self.entries[pos as usize])
     }
 
+    /// Whether slot `index` is here as `write` and due at `frame`.
+    fn due_as(&self, index: u32, write: u64, frame: u64) -> bool {
+        self.entry(index)
+            .is_some_and(|e| e.write == write && e.due <= frame)
+    }
+
     fn contains(&self, index: u32) -> bool {
         if let Some(buckets) = &self.due_buckets {
             buckets.contains(index)
@@ -4025,6 +4034,7 @@ impl HostHeap {
             },
             spanned: Slots::new((count + extra) as usize),
             remap_cursor: Mutex::new(REMAPPED.lock().unwrap_or_else(|e| e.into_inner()).latest),
+            handed: Mutex::default(),
             has_tlas_slots: std::sync::atomic::AtomicBool::new(false),
             tlas_slots: Mutex::default(),
         };
@@ -4631,6 +4641,13 @@ impl HostHeap {
     /// See [`TextureQueue::checked`].
     pub(crate) fn texture_slot_checked(&self, index: u32) -> Option<(u64, u64, u64, u8, u64)> {
         self.queue(super::queue_site::TELL).checked(index)
+    }
+
+    /// Whether title slot `index` is in the queue as `write` and due at
+    /// `frame`: nothing has served it since it was handed out so.
+    pub(crate) fn texture_slot_due_as(&self, index: u32, write: u64, frame: u64) -> bool {
+        self.queue(super::queue_site::TELL)
+            .due_as(index, write, frame)
     }
 
     /// Nothing to upload at title slot `index` now (its memory is not

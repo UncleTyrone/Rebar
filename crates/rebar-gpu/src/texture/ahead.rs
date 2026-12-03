@@ -379,6 +379,56 @@ pub(crate) fn drain() -> usize {
     waiting
 }
 
+/// Whether [`take`] turns down every texture now for the bytes on their way.
+pub(crate) fn busy() -> bool {
+    let most = if crate::residency::limited_host_ram() {
+        32 << 20
+    } else {
+        MOST
+    };
+    BYTES.load(Relaxed) >= most
+}
+
+/// Waits until [`busy`] is not, or until `until`, or until a list wants the
+/// texture pass (`crate::host::aside::TEXTURE_PASS_WANTED`: the pass beside
+/// the lists must not keep it waiting); whether it is not busy.
+pub(crate) fn wait_room(until: std::time::Instant) -> bool {
+    let mut way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
+    while busy() {
+        let now = std::time::Instant::now();
+        if now >= until
+            || crate::host::aside::TEXTURE_PASS_WANTED.load(std::sync::atomic::Ordering::SeqCst) > 0
+        {
+            return false;
+        }
+        let wait = (until - now).min(std::time::Duration::from_millis(5));
+        way = LANDED
+            .wait_timeout(way, wait)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+    true
+}
+
+/// Waits until every upload on its way has finished and its callbacks have
+/// been queued, or until `until`; whether they have. Rebar drops a job from
+/// [`ON_THEIR_WAY`] only after those callbacks, so the in-flight list is the
+/// idle signal (Foxhound's separate outstanding counter is the same wait).
+pub(crate) fn wait_idle(until: std::time::Instant) -> bool {
+    let mut way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
+    while !way.is_empty() {
+        let now = std::time::Instant::now();
+        if now >= until {
+            return false;
+        }
+        way = LANDED
+            .wait_timeout(way, until - now)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+    true
+}
+
 /// A list is about to record an upload into `copy`: one on its way here runs
 /// first, and no other is taken after it.
 pub(crate) fn listed(copy: &HostTexture) {

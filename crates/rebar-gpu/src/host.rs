@@ -17465,6 +17465,35 @@ fn split_line(frames: f64) {
         h[2],
         aside::WAITED.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames,
     );
+    {
+        let per_frame =
+            |n: &std::sync::atomic::AtomicU64| n.swap(0, Ordering::Relaxed) as f64 / frames;
+        let t: Vec<f64> = crate::draw::TEXTURE_PASS_NS
+            .iter()
+            .map(|n| per_frame(n) / 1e6)
+            .collect();
+        let (ahead, handed) = (
+            per_frame(&crate::draw::AHEAD_SLOTS),
+            per_frame(&crate::draw::HANDED_BACK),
+        );
+        if t.iter().sum::<f64>() > 0.0 {
+            tracing::info!(
+                "the texture pass per frame (REBAR_HEAP_TEXTURES_ASIDE={}): {:.1} ms on its thread beside the lists, {:.1} ms on the lists' threads ({:.1} of them the slots handed back to them); {:.1} slots given to the uploads ahead, {:.1} handed back to the lists ({} waiting there)",
+                if crate::draw::textures_aside() { "on" } else { "off" },
+                t[0],
+                t[1] + t[2],
+                t[2],
+                ahead,
+                handed,
+                crate::descriptor::with_view_heap(|h| h
+                    .handed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .len())
+                .unwrap_or(0),
+            );
+        }
+    }
     let r: Vec<f64> = AMONG
         .iter()
         .map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames)
