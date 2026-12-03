@@ -1505,6 +1505,7 @@ mod journal;
 /// run used, `library::finish`).
 #[cfg(windows)]
 pub fn save_pipeline_cache() {
+    journal::ending();
     refused::summary(true);
     library::finish();
 }
