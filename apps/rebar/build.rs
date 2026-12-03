@@ -28,8 +28,14 @@ fn main() -> io::Result<()> {
 
     let mut hashed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
 
-    // Top-level script + license/credits.
-    for name in ["Rebar.ps1", "LICENSE", "credits.md"] {
+    // Top-level scripts the UI elevates or ships beside Rebar.ps1, plus license/credits.
+    for name in [
+        "Rebar.ps1",
+        "Set-RebarContainment.ps1",
+        "Install-Rebar.ps1",
+        "LICENSE",
+        "credits.md",
+    ] {
         let from = launcher_src.join(name);
         if from.is_file() {
             let bytes = fs::read(&from)?;
