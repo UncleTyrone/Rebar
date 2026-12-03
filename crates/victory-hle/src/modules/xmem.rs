@@ -282,6 +282,91 @@ fn largest_free_gap(lowest: usize, highest: usize) -> (usize, usize) {
     (best, runs)
 }
 
+/// The eight largest allocations (by allocation base) inside
+/// `[lowest, highest)`, as "base+MB kind", kind being private, mapped or
+/// image memory, for the log when the title's reservation does not fit.
+fn window_occupants(lowest: usize, highest: usize) -> Vec<String> {
+    const MEM_FREE: u32 = 0x1_0000;
+    let mut by_base: BTreeMap<usize, (usize, u32)> = BTreeMap::new();
+    let mut at = lowest;
+    while at < highest {
+        // SAFETY: plain data, filled by the call.
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is an out-parameter of the right size.
+        let n = unsafe {
+            VirtualQueryEx(GetCurrentProcess(), at as *const c_void, &mut info, size_of::<MEMORY_BASIC_INFORMATION>())
+        };
+        if n == 0 || info.RegionSize == 0 {
+            break;
+        }
+        if info.State != MEM_FREE {
+            let entry = by_base.entry(info.AllocationBase as usize).or_insert((0, info.Type));
+            entry.0 += info.RegionSize;
+        }
+        at = (info.BaseAddress as usize).saturating_add(info.RegionSize);
+    }
+    let mut all: Vec<(usize, usize, u32)> = by_base.into_iter().map(|(b, (s, t))| (b, s, t)).collect();
+    all.sort_by_key(|a| std::cmp::Reverse(a.1));
+    all.into_iter()
+        .take(8)
+        .map(|(base, size, kind)| {
+            let kind = match kind {
+                0x2_0000 => "private",
+                0x4_0000 => "mapped",
+                0x100_0000 => "image",
+                _ => "other",
+            };
+            format!("{base:#x}+{} {kind}", size >> 20)
+        })
+        .collect()
+}
+
+/// File names of the modules (DLLs) mapped inside `[lowest, highest)`.
+/// Programs that inject DLLs into every process (overlays, desktop tweakers,
+/// GPU tools) can land inside the title's window and split it so that the
+/// title's large reservations no longer fit (a Fluxer report, 2026-12-02:
+/// Windhawk and its mods plus an OSD DLL; largest free run 6,143 MB for a
+/// 6,236 MB reservation, then 1,863 MB for 2,414 MB).
+fn modules_in_window(lowest: usize, highest: usize) -> Vec<String> {
+    const MEM_IMAGE: u32 = 0x100_0000;
+    let mut names: Vec<String> = Vec::new();
+    let mut at = lowest;
+    while at < highest {
+        // SAFETY: plain data, filled by the call.
+        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is an out-parameter of the right size.
+        let n = unsafe {
+            VirtualQueryEx(GetCurrentProcess(), at as *const c_void, &mut info, size_of::<MEMORY_BASIC_INFORMATION>())
+        };
+        if n == 0 || info.RegionSize == 0 {
+            break;
+        }
+        if info.Type == MEM_IMAGE {
+            let mut buf = [0u16; 520];
+            // SAFETY: the allocation base of an image region is its module
+            // handle; `buf` is writable for its length.
+            let len = unsafe {
+                windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW(
+                    info.AllocationBase as _,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                )
+            } as usize;
+            if len > 0 {
+                let name = String::from_utf16_lossy(&buf[..len]);
+                // The title's own image and ours belong there.
+                let file = name.rsplit(['\\', '/']).next().unwrap_or(&name).to_ascii_lowercase();
+                let ours = file.starts_with("victory");
+                if !ours && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        at = (info.BaseAddress as usize).saturating_add(info.RegionSize);
+    }
+    names
+}
+
 /// Whether the title's reservations in its window are placed at an address
 /// our own walk of the window found ([`victory_gpu::window::reserve`]), not
 /// by the system's search (`VICTORY_XMEM_OWN_SEARCH=0`: the system's, as
@@ -540,6 +625,22 @@ fn virtual_alloc_traced(
             at = format_args!("{at:p}"),
             "XMemVirtualAlloc: no room at first in the title's window"
         );
+        static NAMED: std::sync::Once = std::sync::Once::new();
+        NAMED.call_once(|| {
+            tracing::warn!(
+                largest = window_occupants(lowest, highest).join(", "),
+                "XMemVirtualAlloc: the largest things in the title's window (base+size MB kind)"
+            );
+            let modules = modules_in_window(lowest, highest);
+            if !modules.is_empty() {
+                tracing::warn!(
+                    modules = modules.join(", "),
+                    "XMemVirtualAlloc: DLLs are loaded inside the title's window and split it; \
+                     programs that inject into every process (overlays, desktop tweakers such as Windhawk, \
+                     GPU tools' on-screen displays) do this: exclude victory.exe in them or close them"
+                );
+            }
+        });
     }
     if at.is_null() && watch_placement {
         // Keep the title's placement usable if the host refuses to watch it.
@@ -1297,6 +1398,10 @@ impl Pages {
         REUSING.call_once(|| {
             tracing::info!("page numbers reach the title's 21 bits: freed ones given again");
         });
+        // From here on numbers come from the free runs only: those never
+        // given, from `next_page` up, count as free there, and a later
+        // `take` that fit in order gave one of them a second time.
+        self.next_page = PAGE_LIMIT;
         let mut used: Vec<usize> = self.pages.keys().copied().collect();
         used.sort_unstable();
         free_run(used, len)
@@ -2781,7 +2886,9 @@ fn map_aliases_by_page(pages: &[(usize, Option<usize>)]) -> bool {
     // will be then.
     {
         let _busy = Busy::begin();
-        let _changing = victory_gpu::title_memory_remapping();
+        // Read-only pre-check: taking `title_memory_remapping()` (`ALL`) here
+        // would stall every concurrent range-locked GPU reader across the whole
+        // address space even though no page mapping changes until the loop below.
         let physical = physical();
         if let Some(from) = missing_source(pages, |page| physical.slice_at(page).is_some()) {
             tracing::warn!(from = format_args!("{from:#x}"), "a page-mapping copy from a page that is not mapped: nothing changed");
