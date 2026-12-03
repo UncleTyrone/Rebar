@@ -266,14 +266,20 @@ fn make() -> Option<Meter> {
     let device = &host.device;
     let mut heap: Option<ID3D12QueryHeap> = None;
     let mut back: Option<ID3D12Resource> = None;
-    let readback = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+    let readback = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_READBACK,
+        ..Default::default()
+    };
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
         Width: u64::from(pairs()) * 16,
         Height: 1,
         DepthOrArraySize: 1,
         MipLevels: 1,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         ..Default::default()
     };
@@ -281,12 +287,23 @@ fn make() -> Option<Meter> {
     unsafe {
         device
             .CreateQueryHeap(
-                &D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: pairs() * 2, NodeMask: 0 },
+                &D3D12_QUERY_HEAP_DESC {
+                    Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+                    Count: pairs() * 2,
+                    NodeMask: 0,
+                },
                 &mut heap,
             )
             .ok()?;
         device
-            .CreateCommittedResource(&readback, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut back)
+            .CreateCommittedResource(
+                &readback,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                None,
+                &mut back,
+            )
             .ok()?;
         let (heap, back) = (heap?, back?);
         let mut mapped = std::ptr::null_mut();
@@ -334,14 +351,20 @@ fn make() -> Option<Meter> {
 fn make_stats(device: &ID3D12Device) -> Option<(ID3D12QueryHeap, ID3D12Resource, usize)> {
     let mut heap: Option<ID3D12QueryHeap> = None;
     let mut back: Option<ID3D12Resource> = None;
-    let readback = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+    let readback = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_READBACK,
+        ..Default::default()
+    };
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
         Width: u64::from(pairs()) * STATS_BYTES,
         Height: 1,
         DepthOrArraySize: 1,
         MipLevels: 1,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         ..Default::default()
     };
@@ -349,12 +372,23 @@ fn make_stats(device: &ID3D12Device) -> Option<(ID3D12QueryHeap, ID3D12Resource,
     unsafe {
         device
             .CreateQueryHeap(
-                &D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_PIPELINE_STATISTICS, Count: pairs(), NodeMask: 0 },
+                &D3D12_QUERY_HEAP_DESC {
+                    Type: D3D12_QUERY_HEAP_TYPE_PIPELINE_STATISTICS,
+                    Count: pairs(),
+                    NodeMask: 0,
+                },
                 &mut heap,
             )
             .ok()?;
         device
-            .CreateCommittedResource(&readback, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut back)
+            .CreateCommittedResource(
+                &readback,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                None,
+                &mut back,
+            )
             .ok()?;
         let (heap, back) = (heap?, back?);
         let mut mapped = std::ptr::null_mut();
@@ -404,7 +438,12 @@ pub(crate) fn begin(list: &ID3D12GraphicsCommandList, kind: Kind) -> Span {
     }
     let pair = m.next;
     m.next = (m.next + 1) % pairs();
-    m.pending.push_back((pair, kind, std::time::Instant::now(), crate::queue::presented()));
+    m.pending.push_back((
+        pair,
+        kind,
+        std::time::Instant::now(),
+        crate::queue::presented(),
+    ));
     // SAFETY: an open list and our query heap.
     unsafe { list.EndQuery(&m.heap, D3D12_QUERY_TYPE_TIMESTAMP, pair * 2) };
     Span(pair)
@@ -424,7 +463,14 @@ pub(crate) fn end(list: &ID3D12GraphicsCommandList, span: Span) {
     // own sixteen bytes of it.
     unsafe {
         list.EndQuery(&m.heap, D3D12_QUERY_TYPE_TIMESTAMP, span.0 * 2 + 1);
-        list.ResolveQueryData(&m.heap, D3D12_QUERY_TYPE_TIMESTAMP, span.0 * 2, 2, &m.back, u64::from(span.0) * 16);
+        list.ResolveQueryData(
+            &m.heap,
+            D3D12_QUERY_TYPE_TIMESTAMP,
+            span.0 * 2,
+            2,
+            &m.back,
+            u64::from(span.0) * 16,
+        );
     }
 }
 
@@ -434,7 +480,9 @@ pub(crate) fn end(list: &ID3D12GraphicsCommandList, span: Span) {
 /// 600 frames with the title's program names ([`pipeline_report`]).
 pub(crate) fn pipelines() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| on() && std::env::var_os("REBAR_CARD_METER_PIPELINES").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| {
+        on() && std::env::var_os("REBAR_CARD_METER_PIPELINES").is_some_and(|v| v == "1")
+    })
 }
 
 /// The pipeline `name` is bound on `list` here: the first timestamp of a
@@ -564,21 +612,34 @@ pub(crate) fn name_shader(hash: &str, bytes: &[u8]) {
 /// A pipeline's name (`[compute <hash>]`, `[vertex <hash>, pixel <hash>]`,
 /// `[mesh <hash>, pixel <hash>]`) as its programs' names: the compute or
 /// pixel program's first (the lead), then the others'.
-fn named_pipeline(pipeline: &str, programs: &std::collections::HashMap<String, String>) -> (String, String) {
+fn named_pipeline(
+    pipeline: &str,
+    programs: &std::collections::HashMap<String, String>,
+) -> (String, String) {
     let mut lead = None;
     let mut rest = Vec::new();
     for part in pipeline.trim_matches(|c| c == '[' || c == ']').split(", ") {
-        let Some((stage, hash)) = part.split_once(' ') else { continue };
+        let Some((stage, hash)) = part.split_once(' ') else {
+            continue;
+        };
         let hash = hash.trim_end_matches("-mask");
-        let name = programs.get(hash).cloned().unwrap_or_else(|| "?".to_owned());
+        let name = programs
+            .get(hash)
+            .cloned()
+            .unwrap_or_else(|| "?".to_owned());
         if stage == "compute" || stage == "pixel" {
             lead = Some(name);
         } else {
             rest.push(name);
         }
     }
-    let lead = lead.or_else(|| rest.first().cloned()).unwrap_or_else(|| "?".to_owned());
-    let all = std::iter::once(lead.clone()).chain(rest.into_iter().filter(|r| *r != lead)).collect::<Vec<_>>().join(" + ");
+    let lead = lead
+        .or_else(|| rest.first().cloned())
+        .unwrap_or_else(|| "?".to_owned());
+    let all = std::iter::once(lead.clone())
+        .chain(rest.into_iter().filter(|r| *r != lead))
+        .collect::<Vec<_>>()
+        .join(" + ");
     (lead, all)
 }
 
@@ -589,7 +650,11 @@ fn named_pipeline(pipeline: &str, programs: &std::collections::HashMap<String, S
 /// then the same summed by the lead program's name (a pass of many
 /// pipelines of one program, such as material variants), the 40 largest.
 fn pipeline_report(table: std::collections::HashMap<String, (u64, u64, u64)>, frames: f64) {
-    let programs = PROGRAMS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+    let programs = PROGRAMS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default();
     let mut rows: Vec<(String, (u64, u64, u64))> = table.into_iter().collect();
     rows.sort_by_key(|&(_, (_, us, _))| std::cmp::Reverse(us));
     let all: u64 = rows.iter().map(|&(_, (_, us, _))| us).sum();
@@ -603,7 +668,8 @@ fn pipeline_report(table: std::collections::HashMap<String, (u64, u64, u64)>, fr
         cmds as f64 / frames,
         DROPPED.load(Relaxed)
     );
-    let mut by_program: std::collections::HashMap<String, (u64, u64, u64, usize)> = Default::default();
+    let mut by_program: std::collections::HashMap<String, (u64, u64, u64, usize)> =
+        Default::default();
     for (rank, (pipeline, (n, us, c))) in rows.iter().enumerate() {
         let (lead, names) = named_pipeline(pipeline, &programs);
         let e = by_program.entry(lead).or_default();
@@ -653,7 +719,11 @@ fn pixels_by_program(
 /// 40 programs with the most pixel shader invocations.
 fn pixel_report(table: std::collections::HashMap<String, (u64, u64)>, frames: f64) {
     const SCREEN: f64 = 2560.0 * 1440.0;
-    let programs = PROGRAMS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+    let programs = PROGRAMS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default();
     let rows = pixels_by_program(table, &programs);
     let all: u64 = rows.iter().map(|(_, (ps, _))| ps).sum();
     tracing::info!(
@@ -678,7 +748,11 @@ fn pixel_report(table: std::collections::HashMap<String, (u64, u64)>, frames: f6
 /// passes the card's time goes to, in a run like any other (the timing run
 /// that names every command sends each list alone and needs the
 /// device-removed notes).
-pub(crate) fn end_named(list: &ID3D12GraphicsCommandList, span: Span, names: &std::collections::BTreeSet<String>) {
+pub(crate) fn end_named(
+    list: &ID3D12GraphicsCommandList,
+    span: Span,
+    names: &std::collections::BTreeSet<String>,
+) {
     if span.0 == u32::MAX {
         return;
     }
@@ -729,11 +803,19 @@ fn report(t: &Times) {
     );
     for (i, name) in PASS_NAMES.iter().enumerate() {
         let (us, n) = t.pass[i];
-        tracing::info!("  card times: title's lists, {name}: {:6.2} ms a frame in {:6.1} lists", ms(us), n as f64 / frames);
+        tracing::info!(
+            "  card times: title's lists, {name}: {:6.2} ms a frame in {:6.1} lists",
+            ms(us),
+            n as f64 / frames
+        );
     }
     for (i, name) in OWN_NAMES.iter().enumerate() {
         let (us, n) = t.own[i];
-        tracing::info!("  card times: {name}: {:6.2} ms a frame in {:6.1}", ms(us), n as f64 / frames);
+        tracing::info!(
+            "  card times: {name}: {:6.2} ms a frame in {:6.1}",
+            ms(us),
+            n as f64 / frames
+        );
     }
 }
 
@@ -853,7 +935,10 @@ pub(crate) fn collect() {
             }
         }
     }
-    let upto = m.pending.front().map_or_else(crate::queue::presented, |&(.., present)| present);
+    let upto = m
+        .pending
+        .front()
+        .map_or_else(crate::queue::presented, |&(.., present)| present);
     READ_UPTO.store(upto, Relaxed);
     if timing {
         let (busy, spanned) = union_ticks(&mut spans);
@@ -880,7 +965,11 @@ pub(crate) fn collect() {
             table.len()
         );
         for (name, (n, us)) in table.into_iter().take(24) {
-            tracing::info!("  card {:6.2} ms a frame in {:5.1} lists: {name}", us as f64 / 1e3 / frames, n as f64 / frames);
+            tracing::info!(
+                "  card {:6.2} ms a frame in {:5.1} lists: {name}",
+                us as f64 / 1e3 / frames,
+                n as f64 / frames
+            );
         }
         m.frames = 0;
     }
@@ -908,7 +997,10 @@ mod tests {
     #[test]
     fn a_program_is_named_as_the_title_wrapped_it() {
         let mut bytes = b"\0junk\0CS_ShadowRenderTiledCascades_1a2b3c4d_Wrapped\0more".to_vec();
-        assert_eq!(program_name(&bytes).as_deref(), Some("CS_ShadowRenderTiledCascades"));
+        assert_eq!(
+            program_name(&bytes).as_deref(),
+            Some("CS_ShadowRenderTiledCascades")
+        );
         bytes = b"x PS_HeatHaze_Wrapped".to_vec();
         assert_eq!(program_name(&bytes).as_deref(), Some("PS_HeatHaze"));
         assert_eq!(program_name(b"no name here"), None);
@@ -920,9 +1012,15 @@ mod tests {
         .into();
         assert_eq!(
             named_pipeline("[mesh aa, pixel bb-mask]", &programs),
-            ("PS_DeferredTextured".to_string(), "PS_DeferredTextured + MS_VS_TransformD".to_string())
+            (
+                "PS_DeferredTextured".to_string(),
+                "PS_DeferredTextured + MS_VS_TransformD".to_string()
+            )
         );
-        assert_eq!(named_pipeline("[compute cc]", &programs), ("CS_SkyView".to_string(), "CS_SkyView".to_string()));
+        assert_eq!(
+            named_pipeline("[compute cc]", &programs),
+            ("CS_SkyView".to_string(), "CS_SkyView".to_string())
+        );
         assert_eq!(named_pipeline("[vertex dd]", &programs).0, "?");
     }
 
@@ -942,9 +1040,17 @@ mod tests {
         .into();
         assert_eq!(
             pixels_by_program(table, &programs),
-            vec![("PS_DeferredTextured".to_string(), (150, 15)), ("PS_AlphaPrepass".to_string(), (120, 7))]
+            vec![
+                ("PS_DeferredTextured".to_string(), (150, 15)),
+                ("PS_AlphaPrepass".to_string(), (120, 7))
+            ]
         );
-        let s = D3D12_QUERY_DATA_PIPELINE_STATISTICS { PSInvocations: 9, CPrimitives: 4, CInvocations: 6, ..Default::default() };
+        let s = D3D12_QUERY_DATA_PIPELINE_STATISTICS {
+            PSInvocations: 9,
+            CPrimitives: 4,
+            CInvocations: 6,
+            ..Default::default()
+        };
         assert_eq!(pixel_counts(&s), (9, 4));
         assert_eq!(STATS_BYTES, 88);
     }
@@ -957,7 +1063,10 @@ mod tests {
         assert_eq!(name_of(&names), "1 pipeline: compute CS_Blur");
         names.insert("mesh VS_A, pixel PS_B".to_string());
         names.insert("a".repeat(100));
-        assert_eq!(name_of(&names), format!("3 pipelines: {} / compute CS_Blur", "a".repeat(60)));
+        assert_eq!(
+            name_of(&names),
+            format!("3 pipelines: {} / compute CS_Blur", "a".repeat(60))
+        );
     }
 
     #[test]
@@ -966,9 +1075,21 @@ mod tests {
         assert_eq!(pass_class(&set(&[])), 4);
         assert_eq!(pass_class(&set(&["[compute 3b47]", "[compute 9146]"])), 0);
         assert_eq!(pass_class(&set(&["[vertex 1d7b, pixel 2b4c]"])), 1);
-        assert_eq!(pass_class(&set(&["[mesh 090e, pixel 823f]", "[vertex 1d7b, pixel 2b4c]"])), 2);
-        assert_eq!(pass_class(&set(&["[compute 5c62]", "[mesh 04b9, pixel 1af4]"])), 3);
-        assert_eq!(pass_class(&set(&["[compute 5c62]", "[vertex 1d7b, pixel 2b4c]"])), 3);
+        assert_eq!(
+            pass_class(&set(&[
+                "[mesh 090e, pixel 823f]",
+                "[vertex 1d7b, pixel 2b4c]"
+            ])),
+            2
+        );
+        assert_eq!(
+            pass_class(&set(&["[compute 5c62]", "[mesh 04b9, pixel 1af4]"])),
+            3
+        );
+        assert_eq!(
+            pass_class(&set(&["[compute 5c62]", "[vertex 1d7b, pixel 2b4c]"])),
+            3
+        );
     }
 
     #[test]

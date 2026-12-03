@@ -831,9 +831,8 @@ fn noncoherent_no_back(protect: u64, flags: u64, at: usize, size: usize) {
     const COHERENT: u64 = 0x2_0000;
     const GPU_ACCESS: u64 = 0x1000 | 0x2000 | 0x4000 | 0x8000 | 0x1_0000;
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let on = *ON.get_or_init(|| {
-        std::env::var_os("REBAR_NONCOHERENT_NO_BACK").is_some_and(|v| v == "1")
-    });
+    let on =
+        *ON.get_or_init(|| std::env::var_os("REBAR_NONCOHERENT_NO_BACK").is_some_and(|v| v == "1"));
     if !on
         || at == 0
         || size == 0

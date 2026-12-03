@@ -7022,7 +7022,11 @@ impl Drop for FreedGathered {
         let freed = FREED.with(|f| {
             let mut f = f.borrow_mut();
             f.0 -= 1;
-            if f.0 == 0 { std::mem::take(&mut f.1) } else { Vec::new() }
+            if f.0 == 0 {
+                std::mem::take(&mut f.1)
+            } else {
+                Vec::new()
+            }
         });
         if !freed.is_empty() {
             crate::hwrt::title_memory_freed_many(&freed);

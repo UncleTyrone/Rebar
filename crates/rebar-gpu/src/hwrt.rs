@@ -4174,7 +4174,9 @@ impl HwRtManager {
         // A build deferred past the frame the title recorded it in takes the
         // transform as it was then ([`OwnedGeometry::Triangles::tx_copy`]);
         // `REBAR_HW_RT_TX_COPY=0`: the title's memory at build time, as before.
-        let deferred_tx = (tx_copy_on() && crate::frame::current() != asked).then_some(tx_copy).flatten();
+        let deferred_tx = (tx_copy_on() && crate::frame::current() != asked)
+            .then_some(tx_copy)
+            .flatten();
         let host_tx = if let Some(words) = deferred_tx {
             let tx_off = align_stage(stage);
             for w in words {

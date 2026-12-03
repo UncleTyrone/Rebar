@@ -354,7 +354,9 @@ impl CardCpu {
                 let failed = unsafe { DiscardVirtualMemory(data.cast(), size) } != 0;
                 if failed {
                     // SAFETY: as above; MEM_RESET leaves the range committed.
-                    unsafe { VirtualAlloc(data.cast_const().cast(), size, MEM_RESET, PAGE_READWRITE) };
+                    unsafe {
+                        VirtualAlloc(data.cast_const().cast(), size, MEM_RESET, PAGE_READWRITE)
+                    };
                 }
             }
             Self::File { .. } => {
@@ -2824,8 +2826,9 @@ pub(crate) fn mirror_line() {
     }
     let mb = |b: u64| b >> 20;
     let [private, file, off] = mirror_bytes();
-    let [releases, released, revivals, revived] =
-        NO_MIRROR_STATS.each_ref().map(|s| s.load(Ordering::Relaxed));
+    let [releases, released, revivals, revived] = NO_MIRROR_STATS
+        .each_ref()
+        .map(|s| s.load(Ordering::Relaxed));
     let sent = NO_MIRROR_SENT.swap(0, Ordering::Relaxed);
     let frames = frame.saturating_sub(last).max(1) as f64;
     tracing::info!(
@@ -10422,9 +10425,10 @@ impl Shadow {
         no_mirror()
             && self.place.is_none()
             && !self.mapped
-            && self.card.as_ref().is_some_and(|c| {
-                c.staging.droppable().is_some() && c.arena == Arena::No
-            })
+            && self
+                .card
+                .as_ref()
+                .is_some_and(|c| c.staging.droppable().is_some() && c.arena == Arena::No)
             && crate::host::own_sends()
             && !crate::host::upcheck::on()
             && !send_changed()

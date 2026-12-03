@@ -327,7 +327,10 @@ pub unsafe fn apply_asked(name: &str, base: usize, size: usize, known: &[u32]) {
         list
     };
     if list.is_empty() {
-        tracing::info!(image = name, "REBAR_WRITE_SITES=auto: no places known for this build");
+        tracing::info!(
+            image = name,
+            "REBAR_WRITE_SITES=auto: no places known for this build"
+        );
         return;
     }
     // SAFETY: by the caller.

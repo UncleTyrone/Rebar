@@ -461,7 +461,11 @@ pub fn run(
         );
         // SAFETY: nothing else runs yet; later readers see these unset.
         unsafe {
-            for v in ["REBAR_NATIVE_1440P", "REBAR_RENDER_1080P", "REBAR_NATIVE_SIZE"] {
+            for v in [
+                "REBAR_NATIVE_1440P",
+                "REBAR_RENDER_1080P",
+                "REBAR_NATIVE_SIZE",
+            ] {
                 std::env::remove_var(v);
             }
         }
@@ -724,43 +728,39 @@ pub fn run(
     };
     let s_4k = !series_x && s_larger && available.dlss && s_output == [3840, 2160];
     if s_4k {
-        println!("display        3840x2160 on Series S is experimental: on a card under 10 GB it may run out of video memory, stutter or crash (one test peaked at 5.6 GB)");
+        println!(
+            "display        3840x2160 on Series S is experimental: on a card under 10 GB it may run out of video memory, stutter or crash (one test peaked at 5.6 GB)"
+        );
     }
-    let images = match heap_budget::rt_heap_asked(rt_heap)
-        .or(s_4k.then_some(heap_budget::S_4K_RT_HEAP))
-    {
-        Some(bytes) => match heap_budget::prepare_rt_heap(&mut prepared, rt_heap, bytes) {
-            Ok(()) => {
-                println!(
-                    "memory         render-target heap {} MB (stock {} MB)",
-                    bytes >> 20,
-                    rt_heap.stock_heap >> 20
-                );
-                image_folder_with(&images, &format!("rtheap{}", bytes >> 20))?
-            }
-            Err(e) => {
-                println!("memory         the render-target heap was not made bigger: {e:#}");
-                images
-            }
-        },
-        None => images,
-    };
+    let images =
+        match heap_budget::rt_heap_asked(rt_heap).or(s_4k.then_some(heap_budget::S_4K_RT_HEAP)) {
+            Some(bytes) => match heap_budget::prepare_rt_heap(&mut prepared, rt_heap, bytes) {
+                Ok(()) => {
+                    println!(
+                        "memory         render-target heap {} MB (stock {} MB)",
+                        bytes >> 20,
+                        rt_heap.stock_heap >> 20
+                    );
+                    image_folder_with(&images, &format!("rtheap{}", bytes >> 20))?
+                }
+                Err(e) => {
+                    println!("memory         the render-target heap was not made bigger: {e:#}");
+                    images
+                }
+            },
+            None => images,
+        };
     let images = match heap_budget::scene_pool_s_asked()
         .or(s_4k.then_some(heap_budget::S_4K_SCENE_POOL))
         .filter(|_| !series_x)
     {
         Some(units) => match heap_budget::prepare_scene_pool_s(&mut prepared, units) {
             Ok(()) => {
-                println!(
-                    "memory         scene pool {} MB (stock 297 MB)",
-                    units / 16
-                );
+                println!("memory         scene pool {} MB (stock 297 MB)", units / 16);
                 image_folder_with(&images, &format!("scenepool{}", units / 16))?
             }
             Err(e) => {
-                println!(
-                    "memory         the scene pool was not made bigger: {e:#}"
-                );
+                println!("memory         the scene pool was not made bigger: {e:#}");
                 images
             }
         },
@@ -1677,7 +1677,11 @@ impl LoaderLock {
     }
 }
 
-fn series_s_larger_output_left_out(series_s: bool, output_1440p: bool, dlss_available: bool) -> bool {
+fn series_s_larger_output_left_out(
+    series_s: bool,
+    output_1440p: bool,
+    dlss_available: bool,
+) -> bool {
     series_s && output_1440p && !dlss_available
 }
 

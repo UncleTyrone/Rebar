@@ -3928,10 +3928,8 @@ impl HostHeap {
             .then(|| {
                 // Header, one address per fitted title slot, and a null sentinel.
                 let bytes = VIEW_ADDRESSES_OFFSET + (u64::from(count) + 2) * 8;
-                let (buffer, data, wb) = host.upload_buffer_maybe_wb(
-                    bytes,
-                    strides_wb(|| crate::host::scratch_wb(host)),
-                )?;
+                let (buffer, data, wb) = host
+                    .upload_buffer_maybe_wb(bytes, strides_wb(|| crate::host::scratch_wb(host)))?;
                 // SAFETY: the buffer's whole mapping; a live buffer.
                 let gpu = unsafe {
                     std::ptr::write_bytes(data, 0, bytes as usize);

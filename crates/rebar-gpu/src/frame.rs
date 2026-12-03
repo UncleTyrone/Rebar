@@ -713,7 +713,10 @@ mod pause_idle {
                         break;
                     }
                     let slice = (deadline - now).min(Duration::from_millis(50));
-                    let (guard, _) = g.wake.wait_timeout(s, slice).unwrap_or_else(|e| e.into_inner());
+                    let (guard, _) = g
+                        .wake
+                        .wait_timeout(s, slice)
+                        .unwrap_or_else(|e| e.into_inner());
                     s = guard;
                     if !s.active {
                         return;

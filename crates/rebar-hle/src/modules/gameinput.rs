@@ -496,7 +496,12 @@ fn scale_key_sticks_live(pad: PadState, scale_right: bool) -> PadState {
     if factor >= 1.0 {
         return pad;
     }
-    scale_key_sticks(pad, factor, crate::mousehook::is_menu_or_paused(), scale_right)
+    scale_key_sticks(
+        pad,
+        factor,
+        crate::mousehook::is_menu_or_paused(),
+        scale_right,
+    )
 }
 
 fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {

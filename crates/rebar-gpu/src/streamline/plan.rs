@@ -97,8 +97,12 @@ impl Mode {
     /// a larger `output` (`REBAR_NATIVE_1440P=1`): the largest scene not
     /// above the 1280x720 the title has room for.
     pub fn for_series_s_output(self, output: [u32; 2]) -> Self {
-        let fits =
-            |mode: Mode| mode.render_size(output).iter().zip([1280, 720]).all(|(&v, most)| v <= most);
+        let fits = |mode: Mode| {
+            mode.render_size(output)
+                .iter()
+                .zip([1280, 720])
+                .all(|(&v, most)| v <= most)
+        };
         if fits(self) {
             return self;
         }

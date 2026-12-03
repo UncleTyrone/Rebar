@@ -20,14 +20,17 @@ use windows::Win32::Media::Audio::{
     AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
     ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
     IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
-    IAudioCaptureClient, IAudioClient, IAudioRenderClient, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
-    VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVE_FORMAT_PCM, WAVEFORMATEX,
+    IAudioCaptureClient, IAudioClient, IAudioRenderClient,
+    PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+    WAVE_FORMAT_PCM, WAVEFORMATEX,
 };
 use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
-use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+};
 use windows::Win32::System::Threading::{
-    GetCurrentThread, OpenProcess, PROCESS_SYNCHRONIZE, SetThreadPriority, Sleep, THREAD_PRIORITY_HIGHEST,
-    WaitForSingleObject,
+    GetCurrentThread, OpenProcess, PROCESS_SYNCHRONIZE, SetThreadPriority, Sleep,
+    THREAD_PRIORITY_HIGHEST, WaitForSingleObject,
 };
 use windows::core::{HRESULT, IUnknown, Interface, Ref, implement};
 
@@ -145,8 +148,7 @@ fn play_tone() -> Result<(), Box<dyn std::error::Error>> {
             let free = size.saturating_sub(padding);
             if free > 0 {
                 let buf = render.GetBuffer(free)?;
-                let samples =
-                    std::slice::from_raw_parts_mut(buf.cast::<i16>(), free as usize * 2);
+                let samples = std::slice::from_raw_parts_mut(buf.cast::<i16>(), free as usize * 2);
                 for pair in samples.chunks_mut(2) {
                     let value = (phase.sin() * 8000.0) as i16;
                     phase += step;

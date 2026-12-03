@@ -1079,8 +1079,7 @@ static SECTION_HEAPS: std::sync::Mutex<Vec<(usize, u64, ID3D12Heap)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// The host refused to open a section as a heap once: not asked again.
-static SECTION_REFUSED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static SECTION_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whole sections opened as heaps so far ([`section_heap`]).
 static STATS_SECTIONS: AtomicU64 = AtomicU64::new(0);

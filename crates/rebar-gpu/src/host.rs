@@ -12181,7 +12181,12 @@ impl Host {
         // thread resets landed lists and buries retired objects on every landing
         // poke ([`late_helper`]), keeping command-allocator resets off the
         // submitting thread when possible.
-        if !helper_handles_landing(apart, relay(), LATE_HELPER_UP.load(Ordering::Acquire), async_land()) {
+        if !helper_handles_landing(
+            apart,
+            relay(),
+            LATE_HELPER_UP.load(Ordering::Acquire),
+            async_land(),
+        ) {
             let _landing = crate::timeline::span("landed lists reset and given back");
             land();
             bury(FINISHED.load(Ordering::Acquire));
@@ -14545,7 +14550,11 @@ impl HostList {
         // list otherwise keeps for its whole life (`REBAR_INDIRECT_GIVE_BACK=1`):
         // the next clamp of any list takes one from the pool again.
         if indirect_give_back()
-            && let Some(args) = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner()).take()
+            && let Some(args) = self
+                .indirect_args
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
         {
             uav_pool::retire_uavs(vec![args]);
         }
@@ -17968,9 +17977,16 @@ impl Batch {
 
     /// Whether `staging` is still to be refreshed in this submission (and
     /// notes it refreshed, covering `[start, start + len)`).
-    fn texture_due_range<T>(&mut self, staging: &std::sync::Arc<T>, start: usize, len: usize) -> bool {
+    fn texture_due_range<T>(
+        &mut self,
+        staging: &std::sync::Arc<T>,
+        start: usize,
+        len: usize,
+    ) -> bool {
         let key = std::sync::Arc::as_ptr(staging) as *const () as usize;
-        self.textures.insert(key, (start, start.saturating_add(len))).is_none()
+        self.textures
+            .insert(key, (start, start.saturating_add(len)))
+            .is_none()
     }
 
     fn texture_due<T>(&mut self, staging: &std::sync::Arc<T>) -> bool {
@@ -18006,7 +18022,8 @@ impl Batch {
             self.last_ahead = (0, 0, 0);
         }
         if !self.textures.is_empty() {
-            self.textures.retain(|_, &mut (from, to)| !overlaps(from, to));
+            self.textures
+                .retain(|_, &mut (from, to)| !overlaps(from, to));
         }
     }
 
@@ -18053,7 +18070,13 @@ impl Batch {
         later.extend(self.refreshes.extract_if(.., |(shadow, _, _)| {
             let (start, bytes) = shadow.span();
             let start = start as usize;
-            !written_over(start, start.saturating_add(bytes as usize), dst, end, aliases)
+            !written_over(
+                start,
+                start.saturating_add(bytes as usize),
+                dst,
+                end,
+                aliases,
+            )
         }));
         SCOPED[1].fetch_add(self.refreshes.len() as u64, Ordering::Relaxed);
         SCOPED[2].fetch_add(later.len() as u64, Ordering::Relaxed);
@@ -18061,7 +18084,8 @@ impl Batch {
         self.refreshes.append(&mut later);
         self.later = later;
         for (at, (shadow, _, _)) in self.refreshes.iter().enumerate() {
-            self.index.insert(std::sync::Arc::as_ptr(shadow) as usize, at);
+            self.index
+                .insert(std::sync::Arc::as_ptr(shadow) as usize, at);
         }
     }
 
@@ -18607,7 +18631,8 @@ fn scoped_writes() -> bool {
     crate::toggled!("REBAR_SCOPED_WRITES")
 }
 
-static SCOPED: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+static SCOPED: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
 
 fn scoped_line(frames: f64) {
     let n: [f64; 8] = std::array::from_fn(|i| SCOPED[i].swap(0, Ordering::Relaxed) as f64 / frames);
@@ -21485,8 +21510,13 @@ impl Host {
             let resized = retry.attempt(Instant::now(), || {
                 // SAFETY: no back buffer is held; every submission was waited for.
                 unsafe {
-                    p.swap_chain
-                        .ResizeBuffers(buffers, width, height, format, chain_flags(p.tearing))
+                    p.swap_chain.ResizeBuffers(
+                        buffers,
+                        width,
+                        height,
+                        format,
+                        chain_flags(p.tearing),
+                    )
                 }
             })?;
             match resized {
