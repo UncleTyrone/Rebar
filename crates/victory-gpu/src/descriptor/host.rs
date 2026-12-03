@@ -2867,6 +2867,8 @@ impl Drop for QueueFlusher<'_> {
 /// looks that found their memory not there, with the frames since their
 /// write (in all, and the most). ([`TextureQueue::note_served`].)
 pub(crate) static SERVED: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+pub(crate) static SERVED_TAKEN: [std::sync::atomic::AtomicU64; 6] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 6];
 
 /// Whether `view` is of a texture the title may fill itself: a texture it
 /// placed in memory, or a texture object.

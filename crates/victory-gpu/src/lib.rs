@@ -24,6 +24,7 @@ mod alias_rt;
 #[cfg(windows)]
 mod barstat;
 mod ambient;
+mod bench;
 #[cfg(windows)]
 mod mirror;
 #[cfg(all(windows, feature = "diagnostics"))]

@@ -3210,6 +3210,13 @@ pub(crate) fn object_texture_bytes(this: This) -> Option<u64> {
 /// or 2.5 GiB when the DXGI budget is at most 8 GiB. Past the budget the system
 /// moves the card's memory into the PC's,
 /// which ended runs 20 and 24.
+/// What [`room`] weighed against its line at its last asking (bytes plus one).
+#[cfg(windows)]
+pub(crate) static ROOM_WEIGHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// [`room`]'s last asking for the benchmark record: time shifted, answer in low bit.
+#[cfg(windows)]
+pub(crate) static ROOM_ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[cfg(windows)]
 pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
@@ -3219,10 +3226,19 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
     // count as none: `crate::tiles`.)
     let filled = KINDS[1].load(Relaxed) + crate::tiles::given_total();
     if let Some(limit) = limit {
-        return filled < limit;
+        let answer = filled < limit;
+        if crate::bench::on() {
+            ROOM_WEIGHED.store(0, Relaxed);
+            ROOM_ASKED.store(((crate::host::now_ms() + 1) << 1) | u64::from(answer), Relaxed);
+        }
+        return answer;
     }
     let floor = texture_floor_bytes(memory.map(|[budget, ..]| budget));
     if filled < floor {
+        if crate::bench::on() {
+            ROOM_WEIGHED.store(0, Relaxed);
+            ROOM_ASKED.store(((crate::host::now_ms() + 1) << 1) | 1, Relaxed);
+        }
         return true;
     }
     match memory {
@@ -3236,7 +3252,8 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
             // line. The 72% setting is unchanged; this only reserves headroom
             // inside it.
             let line = room_line(budget).saturating_sub(face_headroom_bytes());
-            let credited = queue_use(memory, used) < line;
+            let weighed = queue_use(memory, used);
+            let credited = weighed < line;
             // The card's memory in use as the system counts it, with what
             // lies free in texture blocks (`VICTORY_ROOM_REAL`, on by default;
             // `=0` as before). Ported from readmet3xt-lab/foxhound commit
@@ -3259,11 +3276,27 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
                         "room for textures by what lies free in texture blocks alone: the card's memory in use is at its budget (VICTORY_ROOM_REAL, on unless =0, says no room then)"
                     );
                 }
-                return room_allowed(credited, budget, used, on);
+                let answer = room_allowed(credited, budget, used, on);
+                if crate::bench::on() {
+                    ROOM_WEIGHED.store(weighed.saturating_add(1), Relaxed);
+                    ROOM_ASKED.store(((crate::host::now_ms() + 1) << 1) | u64::from(answer), Relaxed);
+                }
+                return answer;
+            }
+            if crate::bench::on() {
+                ROOM_WEIGHED.store(weighed.saturating_add(1), Relaxed);
+                ROOM_ASKED.store(((crate::host::now_ms() + 1) << 1) | u64::from(credited), Relaxed);
             }
             credited
         }
-        None => filled < WITHOUT_BUDGET,
+        None => {
+            let answer = filled < WITHOUT_BUDGET;
+            if crate::bench::on() {
+                ROOM_WEIGHED.store(0, Relaxed);
+                ROOM_ASKED.store(((crate::host::now_ms() + 1) << 1) | u64::from(answer), Relaxed);
+            }
+            answer
+        }
     }
 }
 
@@ -3803,6 +3836,15 @@ pub(crate) fn room_line(budget: u64) -> u64 {
     };
     let framegen_reserve = std::env::var_os("VICTORY_FRAMEGEN_ROOM_RESERVE").is_some();
     room_line_for(budget, percent, framegen_reserve, crate::streamline::framegen_available())
+}
+
+/// The line [`room`] weighs against for the benchmark record.
+#[cfg(windows)]
+pub(crate) fn bench_texture_line(budget: u64) -> Option<u64> {
+    if texture_budget_limit().is_some() {
+        return None;
+    }
+    Some(room_line(budget).saturating_sub(face_headroom_bytes()))
 }
 
 #[cfg(any(windows, test))]

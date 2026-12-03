@@ -1461,7 +1461,11 @@ pub(crate) static HEAP_TEXTURES_TABLED: AtomicU64 = AtomicU64::new(0);
 /// (`TextureQueue::census`): slots in it, due, waiting for their memory,
 /// uploaded in part, the frames the oldest due one has waited, and those
 /// uploaded whole that wait for a look again.
-pub(crate) static HEAP_TEXTURES_QUEUE: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+pub(crate) static HEAP_TEXTURES_QUEUE: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+/// Pace frame of the pass whose census filled [`HEAP_TEXTURES_QUEUE`], plus one.
+pub(crate) static HEAP_TEXTURES_CENSUS_PACE: AtomicU64 = AtomicU64::new(0);
+/// The bindless texture pass, for the benchmark record (nanoseconds, passes).
+pub(crate) static TEX_PASS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// Since the start: looks at a slot uploaded in part that found no more of
 /// its memory mapped; uploads of textures not all mapped; and of those,
 /// the ones whose first page was not there (asked by the first page alone,
@@ -4441,8 +4445,11 @@ impl State {
             }
         }
         HEAP_TEXTURES_WAITING.store(census[0], Ordering::Relaxed);
-        for (count, now) in HEAP_TEXTURES_QUEUE.iter().zip(census) {
+        for (count, now) in HEAP_TEXTURES_QUEUE.iter().zip(census.iter().copied().chain(std::iter::repeat(0)).take(9)) {
             count.store(now, Ordering::Relaxed);
+        }
+        if crate::bench::on() {
+            HEAP_TEXTURES_CENSUS_PACE.store(frame.wrapping_add(1), Ordering::Release);
         }
         // Where the card's memory is, and what the due slots would need
         // (`VICTORY_CARD_ACCOUNTING=1`; a line when the card first has no
@@ -5166,6 +5173,11 @@ impl State {
         let took = began.elapsed().as_nanos() as u64;
         HEAP_TEXTURE_NANOS[4].fetch_add(took, Ordering::Relaxed);
         HEAP_TEXTURE_PASSES[3 + kind].fetch_add(took, Ordering::Relaxed);
+        let before_loop = began.duration_since(entered).as_nanos() as u64;
+        if crate::bench::on() {
+            TEX_PASS[0].fetch_add(before_loop.saturating_add(took), Ordering::Relaxed);
+            TEX_PASS[1].fetch_add(1, Ordering::Relaxed);
+        }
         if frame_pass && texspk_pass_ms().is_some() {
             PASS_FRAME_NANOS.fetch_add(took, Ordering::Relaxed);
         }
