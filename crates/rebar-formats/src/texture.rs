@@ -176,6 +176,18 @@ pub struct Mip {
     pub tail: Option<Tail>,
 }
 
+/// Elements of one subresource, half-open on each axis: mip `mip` of array
+/// slice `slice` (0 for a 3D texture, whose depth slices are `z`). What
+/// [`Layout::touched`] finds and [`Layout::detile_rect`] copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub mip: u32,
+    pub slice: u32,
+    pub x: [u32; 2],
+    pub y: [u32; 2],
+    pub z: [u32; 2],
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tail {
     pub offset: u32,
@@ -1191,6 +1203,179 @@ impl Layout {
         depth_pitch: usize,
     ) -> Result<(), Error> {
         self.walk::<true>(tiled, linear, mip, slice, row_pitch, depth_pitch)
+    }
+
+    /// The element rectangles that hold any byte of `ranges` (byte ranges of
+    /// the texture's memory, sorted and not overlapping), every mip and
+    /// subresource: each touched swizzle block's elements (consecutive blocks
+    /// of a block row as one rectangle), a touched row of a linear layout, and
+    /// for a touched mip-tail block every mip of the tail whole. A rectangle
+    /// may cover more than the bytes changed, never less. `None` for layouts
+    /// that are not addressed here or are addressed as one XOR pattern (the
+    /// caller detiles whole).
+    pub fn touched(&self, ranges: &[(u64, u64)]) -> Option<Vec<Rect>> {
+        if self.xor.is_some() || !self.addressable() || self.desc.samples != 1 {
+            return None;
+        }
+        let hit = |a: u64, b: u64| {
+            let i = ranges.partition_point(|&(_, end)| end <= a);
+            i < ranges.len() && ranges[i].0 < b
+        };
+        let tex3d = self.desc.dimension == Dimension::Tex3d;
+        let linear = self.desc.swizzle == Swizzle::LINEAR;
+        let [bw, bh, bd] = self.block;
+        let align = self.alignment;
+        let n = u64::from(self.desc.element_bytes);
+        let mut out = Vec::new();
+        for (mip, m) in self.mips.iter().enumerate() {
+            let mip = mip as u32;
+            let (subresources, depth) = if tex3d {
+                (1, m.depth)
+            } else {
+                (self.slices, 1)
+            };
+            for slice in 0..subresources {
+                // (`z` of [`Layout::offset`]: the array slice, or the depth slice.)
+                let at = |x: u32, y: u32, z: u32| self.offset(mip, x, y, if tex3d { z } else { slice });
+                let whole = |z0: u32, z1: u32| Rect {
+                    mip,
+                    slice,
+                    x: [0, m.width],
+                    y: [0, m.height],
+                    z: [z0, z1],
+                };
+                if m.tail.is_some() {
+                    for z in 0..depth {
+                        let base = at(0, 0, z).ok()? & !(align - 1);
+                        if hit(base, base + align) {
+                            out.push(whole(z, z + 1));
+                        }
+                    }
+                    continue;
+                }
+                if linear {
+                    for z in 0..depth {
+                        for y in 0..m.height {
+                            let a = at(0, y, z).ok()?;
+                            if hit(a, a + u64::from(m.width) * n) {
+                                out.push(Rect {
+                                    mip,
+                                    slice,
+                                    x: [0, m.width],
+                                    y: [y, y + 1],
+                                    z: [z, z + 1],
+                                });
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let step = if self.thick { bd.max(1) } else { 1 };
+                let mut z = 0;
+                while z < depth {
+                    let z1 = (z + step).min(depth);
+                    for by in 0..m.height.div_ceil(bh) {
+                        let y = [by * bh, ((by + 1) * bh).min(m.height)];
+                        let mut run: Option<u32> = None;
+                        let blocks = m.width.div_ceil(bw);
+                        for bx in 0..=blocks {
+                            let touched = bx < blocks && {
+                                let base = at(bx * bw, by * bh, z).ok()? & !(align - 1);
+                                hit(base, base + align)
+                            };
+                            match (touched, run) {
+                                (true, None) => run = Some(bx),
+                                (false, Some(first)) => {
+                                    out.push(Rect {
+                                        mip,
+                                        slice,
+                                        x: [first * bw, (bx * bw).min(m.width)],
+                                        y,
+                                        z: [z, z1],
+                                    });
+                                    run = None;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    z = z1;
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// [`Layout::detile`] of the elements of `rect` alone, into the same
+    /// places of the same linear rows (`linear`, `row_pitch`, `depth_pitch`
+    /// as there, for the rectangle's subresource). Only the bytes of
+    /// `tiled` that hold those elements are read.
+    pub fn detile_rect(
+        &self,
+        tiled: &[u8],
+        rect: &Rect,
+        linear: &mut [u8],
+        row_pitch: usize,
+        depth_pitch: usize,
+    ) -> Result<(), Error> {
+        let m = self.mips.get(rect.mip as usize).ok_or(Error::Invalid)?;
+        if self.xor.is_some() || !self.addressable() {
+            return Err(Error::Unsupported);
+        }
+        let tex3d = self.desc.dimension == Dimension::Tex3d;
+        let depth = if tex3d { m.depth } else { 1 };
+        let [x, y, z] = [rect.x, rect.y, rect.z];
+        let inside = x[0] < x[1]
+            && x[1] <= m.width
+            && y[0] < y[1]
+            && y[1] <= m.height
+            && z[0] < z[1]
+            && z[1] <= depth;
+        if !inside || (tex3d && rect.slice != 0) || (!tex3d && rect.slice >= self.slices) {
+            return Err(Error::Invalid);
+        }
+        let n = self.desc.element_bytes as usize;
+        let lin = self.desc.swizzle == Swizzle::LINEAR;
+        // The runs of one row of the rectangle: (tiled column, linear column, bytes).
+        let mut runs: Vec<(usize, usize, usize)> = Vec::new();
+        if lin {
+            runs.push((
+                x[0] as usize * n,
+                x[0] as usize * n,
+                (x[1] - x[0]) as usize * n,
+            ));
+        } else {
+            for col in x[0]..x[1] {
+                let (t, l) = (self.column(m, col) as usize, col as usize * n);
+                match runs.last_mut() {
+                    Some(run) if run.0 + run.2 == t && run.1 + run.2 == l => run.2 += n,
+                    _ => runs.push((t, l, n)),
+                }
+            }
+        }
+        for zz in z[0]..z[1] {
+            let (s, inner) = if tex3d { self.split(zz) } else { (rect.slice, 0) };
+            let base = u64::from(s) * self.slice_size + m.offset;
+            let plane = if tex3d { zz as usize * depth_pitch } else { 0 };
+            for yy in y[0]..y[1] {
+                let tiled_row = if lin {
+                    (base + u64::from(yy) * u64::from(m.pitch) * n as u64) as usize
+                } else {
+                    (base + self.row(m, yy, inner)) as usize
+                };
+                let linear_row = plane + yy as usize * row_pitch;
+                for &(t, l, len) in &runs {
+                    let from = tiled
+                        .get(tiled_row + t..tiled_row + t + len)
+                        .ok_or(Error::TooSmall)?;
+                    linear
+                        .get_mut(linear_row + l..linear_row + l + len)
+                        .ok_or(Error::TooSmall)?
+                        .copy_from_slice(from);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The reverse of [`Layout::detile`]: linear rows into tiled memory.
