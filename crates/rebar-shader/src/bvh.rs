@@ -66,7 +66,7 @@
 //! the console rounds, which of two boxes entered at the same distance it
 //! returns first, and what it returns for a ray exactly through an edge
 //! (here: a hit in both triangles of the edge) or for kinds 6 and 7 (here:
-//! all ones, `[u32::MAX; 4]`, as the hardware returns).
+//! all ones when the builder is on, otherwise a triangle miss; [`user_node`]).
 
 /// The result dword for a box the ray misses, or a child that is not there.
 pub const NONE: u32 = 0xffff_ffff;
@@ -127,11 +127,41 @@ pub fn intersect(words: &[u32; 28], kind: u32, ray: &Ray, sort: bool) -> [u32; 4
         4 => boxes(&children(words), &boxes16(words), ray, sort),
         5 => boxes(&children(words), &boxes32(words), ray, sort),
         k @ 0..=3 => triangle(&triangle_vertices(words, k), ray).map(f32::to_bits),
-        // An instance or a procedural node: the hardware answers -1 in all
-        // four dwords (AMD GPURT IntersectCommon.hlsl: "User defined node.
-        // HW returns -1"); the traversal handles the node itself.
-        _ => [u32::MAX; 4],
+        _ => user_node(),
     }
+}
+
+/// What the instruction returns for an instance or a procedural node (kinds 6 and 7): all ones in
+/// the four dwords, as the hardware answers (AMD GPURT IntersectCommon.hlsl: "User defined node.
+/// HW returns -1"); a traversal tells such a node by that answer and handles it itself (an
+/// instance: the ray goes into the object's own structure). Only with the builder on
+/// (`REBAR_BVH_BUILDER=1`); otherwise, and with `REBAR_USER_NODE=miss`, a triangle miss, as before.
+/// Part of the translation (the shader cache keys on both).
+pub fn user_node() -> [u32; 4] {
+    static ANSWER: std::sync::OnceLock<[u32; 4]> = std::sync::OnceLock::new();
+    *ANSWER.get_or_init(|| {
+        user_node_for(
+            std::env::var_os("REBAR_BVH_BUILDER").is_some_and(|v| v == "1"),
+            std::env::var("REBAR_USER_NODE").is_ok_and(|v| v.trim() == "miss"),
+        )
+    })
+}
+
+/// [`user_node`] with the builder on or off (`built`) and `REBAR_USER_NODE=miss` (`miss`). Only
+/// with the builder on: without it the structures a walk reads are not built, and a node read from
+/// that memory answered as an instance would send the walk on through pointers read from it,
+/// perhaps without end; a miss ends the walk there.
+pub fn user_node_for(built: bool, miss: bool) -> [u32; 4] {
+    if built && !miss {
+        [u32::MAX; 4]
+    } else {
+        MISS.map(f32::to_bits)
+    }
+}
+
+/// Whether [`user_node`] is a triangle miss. In the shader cache key.
+pub fn user_node_is_miss() -> bool {
+    user_node()[0] != u32::MAX
 }
 
 /// A box node's four child pointers.
@@ -681,8 +711,12 @@ pub(crate) mod tests {
         let node = triangles(&TRIANGLE, 9);
         let ray = Ray::new([0.0; 3], [0.0, 0.0, 1.0], 100.0);
         for k in [6, 7] {
-            assert_eq!(intersect(&node, k, &ray, true), [u32::MAX; 4]);
+            assert_eq!(intersect(&node, k, &ray, true), user_node());
         }
+        // All ones with the builder on; a miss without it, or when asked.
+        assert_eq!(user_node_for(true, false), [u32::MAX; 4]);
+        assert_eq!(user_node_for(false, false), MISS.map(f32::to_bits));
+        assert_eq!(user_node_for(true, true), MISS.map(f32::to_bits));
     }
 
     #[test]

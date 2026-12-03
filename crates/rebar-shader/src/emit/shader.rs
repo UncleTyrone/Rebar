@@ -44,6 +44,14 @@ pub const VIEW_SIGNED: u32 = 1 << 30;
 /// Dwords of the [`SLOT_STRIDES`] buffer: heap indices are clamped to it.
 pub const SLOT_STRIDES_COUNT: u32 = 1 << 21;
 
+/// Whether shaders that pick a buffer from the view heap by a computed index and decode its
+/// address are given the heap's view addresses (on by default; `REBAR_HEAP_VIEW_ADDRESSES=0`:
+/// those programs refused, as before). Part of the translation: the shader cache keys on it.
+pub fn heap_view_addresses() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_HEAP_VIEW_ADDRESSES").is_none_or(|v| v != "0"))
+}
+
 /// Title memory by address (`resource::MEMORY`): console code reads and
 /// writes through raw 40-bit addresses it takes from root constants,
 /// descriptors and other memory (the ray-tracing structure builder and the
@@ -930,6 +938,14 @@ impl Shader {
         }
         let ud_size = (self.user_data * 4).next_multiple_of(16);
         self.fix_user_data_size(ud_size);
+        // Atomic subtractions as loops, on the hosts that need them
+        // (`atomic_sub_loops`): here, which every translation passes, before
+        // the flags are read from the module (no feature comes or goes with
+        // the loops). `ds_sub_u32` is already a loop; this rewrites a
+        // leftover `atomicrmw` subtract or an add of a negation.
+        if super::atomic_sub_loops() {
+            self.m.atomic_subtracts();
+        }
         // The clean-up, before anything is declared about the code: a
         // feature whose last use it removed must not be declared (the
         // validator compares the flags with what the code uses).

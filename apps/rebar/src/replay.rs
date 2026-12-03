@@ -496,6 +496,9 @@ fn retranslate(
         .unwrap_or(64);
     rebar_shader::emit::set_host_max_wave(wave);
     rebar_shader::emit::set_host_rdna(std::env::var_os("REBAR_HOST_RDNA").is_none_or(|v| v != "0"));
+    rebar_shader::emit::set_host_nvidia(
+        std::env::var_os("REBAR_HOST_NVIDIA").is_some_and(|v| v == "1"),
+    );
     rebar_shader::emit::set_view_heap_limit(view_limit);
     rebar_shader::emit::set_raw_views(raw_views);
     let all: Vec<_> = wanted.iter().collect();

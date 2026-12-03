@@ -145,7 +145,7 @@ use crate::{ShaderError, io, ir, resource, structure};
 pub use bitcode::census;
 pub use lower::{
     host_settings, lds_clamped, lds_clamped_mesh, sampled_marks_on, set_host_max_wave,
-    set_host_rdna, with_pixel_mask, with_program,
+    set_host_nvidia, set_host_rdna, with_pixel_mask, with_program,
 };
 pub use rect::rect_list_gs;
 pub use sampler::StaticSampler;
@@ -158,6 +158,37 @@ pub use shader::{
     USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, constants_raw,
     kind_site, program_key, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
 };
+
+/// Whether atomic subtractions are written as compare-exchange loops
+/// (`bitcode::Module::atomic_subtracts`, in `Shader::finish`, which every
+/// translation ends in): `atomicrmw sub`, and `atomicrmw add` of a value
+/// written as a negation (the console's `ds_sub_u32`, and `ds_add_u32` of a
+/// value the program negated; DXIL has `atomicrmw` on group-shared memory
+/// only). NVIDIA's compiler refuses the pipeline of a program with either as
+/// out of memory (`E_OUTOFMEMORY`), and its dispatch is then left out for the
+/// rest of the run. `ds_sub_u32` is already lowered as a loop; the pass still
+/// rewrites a negated add.
+///
+/// On an NVIDIA host ([`set_host_nvidia`]: the runtime says so when it makes
+/// its device, which every translation of the runtime waits for, and the
+/// tools as they are told), unless `REBAR_ATOMIC_SUB_LOOP=0`; on no other
+/// host unless `REBAR_ATOMIC_SUB_LOOP=1`. So it reaches every way a program
+/// is translated as the host's vendor does, with or without a shader cache.
+/// Part of the translation: the shader cache keys on it ([`host_settings`]).
+pub fn atomic_sub_loops() -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| match std::env::var("REBAR_ATOMIC_SUB_LOOP").as_deref() {
+        Ok("1") => Some(true),
+        Ok("0") => Some(false),
+        _ => None,
+    });
+    asked.unwrap_or_else(lower::host_is_nvidia)
+}
+
+/// [`atomic_sub_loops`] with the override and the vendor given. Pure, for testing.
+pub fn atomic_sub_asked(asked: Option<bool>, nvidia: bool) -> bool {
+    asked.unwrap_or(nvidia)
+}
 
 /// The loop limit without an override: 2^20.
 pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
@@ -564,6 +595,65 @@ pub mod rdna {
     /// `v_fract_f32`: the host's Frc as it is.
     pub const FRACT: u32 = 8;
     pub const ALL: u32 = 15;
+    /// With [`LEGACY`], +0 where a factor is 0 (as the hardware's zero), and
+    /// the product as it rounds elsewhere: no plain product of bounded
+    /// factors (only [`super::host_float`]).
+    pub const ZERO_SIGN: u32 = 16;
+}
+
+/// On an NVIDIA host ([`set_host_nvidia`]): which of [`rdna`]'s forms are written all the
+/// same, each kept only where it gives the console's result to the bit on the
+/// card; the legacy product then asks its factors whether one is 0 even where
+/// they are bounded ([`rdna::ZERO_SIGN`]), so its zeros are the hardware's.
+/// Never [`rdna::FRACT`] (hosts that give 1.0). `REBAR_HOST_FLOAT`: a set of
+/// those bits; unset: [`HOST_FLOAT_DEFAULT`] (all four), `0` none (as before).
+///
+/// Measured on a 12 GB RTX card (one recorded drive, replayed turn by
+/// turn): in two of four replays the title's pipelines took 50.7 -> 40.3 and
+/// 44.4 -> 36.5 ms with all four bits.
+///
+/// Part of the translation: the shader cache keys on it ([`host_settings`]).
+pub fn host_float() -> u32 {
+    static BITS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BITS.get_or_init(|| {
+        let value = std::env::var("REBAR_HOST_FLOAT").ok();
+        parse_set(value.as_deref(), HOST_FLOAT_DEFAULT, HOST_FLOAT_ALL)
+    })
+}
+
+/// What [`host_float`] may hold.
+pub const HOST_FLOAT_ALL: u32 = rdna::MAX_MIN | rdna::LEGACY | rdna::MED3 | rdna::ZERO_SIGN;
+/// [`host_float`] when unset.
+pub const HOST_FLOAT_DEFAULT: u32 = HOST_FLOAT_ALL;
+
+/// [`host_float`] for `value` (`None`: the default). Pure, for testing.
+pub fn host_float_bits(value: Option<&str>) -> u32 {
+    parse_set(value, HOST_FLOAT_DEFAULT, HOST_FLOAT_ALL)
+}
+
+#[cfg(test)]
+mod h4_switches {
+    use super::*;
+
+    #[test]
+    fn host_float_defaults_to_all_four_bits() {
+        assert_eq!(
+            host_float_bits(None),
+            rdna::MAX_MIN | rdna::LEGACY | rdna::MED3 | rdna::ZERO_SIGN
+        );
+        assert_eq!(host_float_bits(None), HOST_FLOAT_ALL);
+        assert_eq!(HOST_FLOAT_ALL & rdna::FRACT, 0);
+        assert_eq!(host_float_bits(Some("0")), 0);
+        assert_eq!(host_float_bits(Some("1")), rdna::MAX_MIN);
+    }
+
+    #[test]
+    fn atomic_sub_loops_follow_the_nvidia_host() {
+        assert!(atomic_sub_asked(None, true));
+        assert!(!atomic_sub_asked(None, false));
+        assert!(!atomic_sub_asked(Some(false), true));
+        assert!(atomic_sub_asked(Some(true), false));
+    }
 }
 
 /// A switch's set of bits; `unset` when it is unset or unreadable. Pure, for
@@ -604,6 +694,7 @@ pub fn translation_fingerprint() -> Vec<u8> {
     }
     out.extend_from_slice(&lower::host_max_wave().to_le_bytes());
     out.extend_from_slice(&lower::host_rdna().to_le_bytes());
+    out.extend_from_slice(&lower::translation_flags().to_le_bytes());
     out.extend_from_slice(&shader::view_heap_limit().to_le_bytes());
     out.extend_from_slice(&shader::raw_views().to_le_bytes());
     out.extend_from_slice(&loop_limit().to_le_bytes());
@@ -704,7 +795,38 @@ pub struct UserData {
 /// with that on for every program, 8,551 pixel programs of the title that
 /// already translated came out changed (an extra evaluation in each), for
 /// the sake of 9 that did not translate.
+/// What the last translation on this thread did that the host says in its log ([`take_notes`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Notes {
+    /// Full-width typed buffer stores at a scalar or built offset, stored where it is 0
+    /// (`REBAR_TYPED_STORE_BASE=0`: refused).
+    pub typed_stores_at_base: u32,
+}
+
+thread_local! {
+    static NOTES: std::cell::Cell<Notes> = const {
+        std::cell::Cell::new(Notes {
+            typed_stores_at_base: 0,
+        })
+    };
+}
+
+/// What the last [`translate`] on this thread did that the host logs ([`Notes`]); default afterwards.
+pub fn take_notes() -> Notes {
+    NOTES.with(std::cell::Cell::take)
+}
+
+/// Adds to this thread's [`Notes`].
+pub(crate) fn note(f: impl FnOnce(&mut Notes)) {
+    NOTES.with(|n| {
+        let mut notes = n.get();
+        f(&mut notes);
+        n.set(notes);
+    });
+}
+
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
+    NOTES.with(|n| n.set(Notes::default()));
     // (the key its pair meetings note a run-out by, SLOT_PAIR_MISSES; and whether
     // REBAR_WAVE_PAIR_NOT keeps the program out of the pair form)
     lower::pair::PROGRAM_KEY.set(program_key(container));

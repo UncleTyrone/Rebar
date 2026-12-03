@@ -1072,15 +1072,30 @@ pub fn sampled_marks_on() -> bool {
 }
 
 /// What the translator was told of the host, for a cache's key: the widest
-/// wave, the view heap's limit, where the raw twins of its views start, and
-/// what it writes for the console's own hardware.
-pub fn host_settings() -> [u32; 4] {
+/// wave, the view heap's limit, where the raw twins of its views start, what
+/// it writes for the console's own hardware (or the NVIDIA host-float bits),
+/// and the effective H4 switches ([`translation_flags`], including whether
+/// atomic subtractions are loops).
+pub fn host_settings() -> [u32; 5] {
     [
         host_max_wave(),
         super::shader::view_heap_limit(),
         super::shader::raw_views(),
         host_rdna(),
+        translation_flags(),
     ]
+}
+
+/// The H4 switches as they apply on this host, one bit each, for [`host_settings`].
+pub(super) fn translation_flags() -> u32 {
+    u32::from(super::atomic_sub_loops())
+        | (u32::from(null_view()) << 1)
+        | (u32::from(typed_store_base_on()) << 2)
+        | (u32::from(super::shader::heap_view_addresses()) << 3)
+        | (u32::from(int_native()) << 4)
+        | (u32::from(amd_dims_apart()) << 5)
+        | (u32::from(amd_fold_bits()) << 6)
+        | (u32::from(crate::bvh::user_node_is_miss()) << 7)
 }
 
 static HOST_RDNA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1089,6 +1104,68 @@ static HOST_RDNA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// ([`super::rdna_float`]).
 pub fn set_host_rdna(on: bool) {
     HOST_RDNA.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+static HOST_NVIDIA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the translator that the host's shaders run on NVIDIA hardware
+/// ([`super::host_float`], [`super::atomic_sub_loops`]).
+pub fn set_host_nvidia(on: bool) {
+    HOST_NVIDIA.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the host's shaders run on NVIDIA hardware ([`set_host_nvidia`]).
+pub(super) fn host_is_nvidia() -> bool {
+    HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the host's shaders run on AMD hardware ([`HOST_RDNA`]).
+pub(super) fn host_is_amd() -> bool {
+    HOST_RDNA.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// On an AMD host, whether the optimizer keeps each size query apart (`bitcode::opt`): AMD's
+/// compiler (RDNA4) crashed making some pipelines with one serving another's uses. On unless
+/// `REBAR_AMD_DIMS_APART=0` (merged as on other hosts). Part of the translation: the shader
+/// cache keys on it.
+pub(super) fn amd_dims_apart() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    host_is_amd()
+        && *ON.get_or_init(|| std::env::var_os("REBAR_AMD_DIMS_APART").is_none_or(|v| v != "0"))
+}
+
+/// On an AMD host, whether a bit count or bit reversal of a constant is folded by the translator
+/// ([`Lower::bits`]): AMD's compiler (RDNA4) folded a reversal of a constant's bit count wrongly.
+/// On unless `REBAR_AMD_FOLD_BITS=0`. Part of the translation: the shader cache keys on it.
+pub(super) fn amd_fold_bits() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    host_is_amd()
+        && *ON.get_or_init(|| std::env::var_os("REBAR_AMD_FOLD_BITS").is_none_or(|v| v != "0"))
+}
+
+/// Whether the words synthesized for an image's descriptor tell a null view (all 0) from a bound
+/// one (a format mark in dword 1), as the title's own test of dword 1 expects (on;
+/// `REBAR_NULL_VIEW=0`: dword 1 holds the width's two lowest bits alone, as before). Part of
+/// the translation: the shader cache keys on it.
+fn null_view() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_NULL_VIEW").is_none_or(|v| v != "0"))
+}
+
+/// Whether integer bit-field extracts and min/max/med3 lower to DXIL's native operations (on by
+/// default; `REBAR_INT_NATIVE=0`: a compare and a select, and the bit-field extract by shifts, as
+/// before). Part of the translation: the shader cache keys on it.
+fn int_native() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_INT_NATIVE").is_none_or(|v| v != "0"))
+}
+
+/// Full-width typed buffer stores at a scalar or built offset are stored only where that offset
+/// is 0 (`REBAR_TYPED_STORE_BASE=0`: refused, as in 0.8.3). Part of the translation: the shader
+/// cache keys on it.
+fn typed_store_base_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_TYPED_STORE_BASE").is_none_or(|v| v != "0"))
 }
 
 #[cfg(test)]
@@ -1105,6 +1182,8 @@ pub(super) fn host_rdna() -> u32 {
     }
     if HOST_RDNA.load(std::sync::atomic::Ordering::Relaxed) {
         super::rdna_float()
+    } else if HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed) {
+        super::host_float()
     } else {
         0
     }
@@ -4892,8 +4971,8 @@ impl<'a> Lower<'a> {
     /// `0 × anything = 0`, as in D3D9.
     fn legacy_mul(&mut self, a: V, b: V) -> V {
         let c = self.cur;
-        if host_rdna() & super::rdna::LEGACY != 0 {
-            let m = self.s.m.bin(c, Bin::Mul, a, b);
+        let bits = host_rdna();
+        if bits & super::rdna::LEGACY != 0 {
             let zero = self.s.m.f32(0);
             // A product is not 0 only where one factor is 0 and the other an
             // infinity or no number: never of a value with itself, nor of two
@@ -4904,12 +4983,23 @@ impl<'a> Lower<'a> {
             );
             let not_zero =
                 |l: &Self, x: V| l.s.m.float_k(x).is_some_and(|k| k != 0.0 && k.is_finite());
-            if a == b || fa && fb || not_zero(self, a) || not_zero(self, b) {
-                return m;
+            if a == b {
+                // Never -0.
+                return self.s.m.bin(c, Bin::Mul, a, b);
             }
+            // With the hardware's zero kept, +0 exactly where a factor is 0:
+            // asked of the factors, not of the product (a product of two
+            // numbers that are not 0 may round to -0, and stays -0).
+            let exact = bits & super::rdna::ZERO_SIGN != 0;
+            if !exact && (fa && fb || not_zero(self, a) || not_zero(self, b)) {
+                return self.s.m.bin(c, Bin::Mul, a, b);
+            }
+            let m = self.s.m.bin(c, Bin::Mul, a, b);
             let asked = match (fa, fb) {
-                (true, _) => a,
-                (_, true) => b,
+                _ if exact && not_zero(self, a) => b,
+                _ if exact && not_zero(self, b) => a,
+                (true, _) if !exact => a,
+                (_, true) if !exact => b,
                 _ => {
                     let (a, b) = (self.unary(6, a), self.unary(6, b));
                     self.binary(36, a, b)
@@ -4934,6 +5024,32 @@ impl<'a> Lower<'a> {
         let bz = self.s.m.cmp(c, pred::OEQ, b, zero);
         let z = self.s.m.bin(c, Bin::Or, az, bz);
         self.s.m.select(c, z, zero, m)
+    }
+
+    /// A bit reversal (`code` 30) or a bit count (31) of the 32-bit `a`. On an AMD host one of a
+    /// constant is folded here: AMD's compiler (RDNA4) folds a reversal of a constant's bit count
+    /// wrongly (`Bfrev(Countbits(K))` as `Bfrev(n) | n`), so it never sees that pattern. Other
+    /// hosts emit it as before, so their translations stay.
+    fn bits(&mut self, c: usize, code: u32, a: V) -> V {
+        if amd_fold_bits()
+            && let Some(x) = self.s.m.int_value(a)
+        {
+            let x = x as u32;
+            return self.s.m.i32(if code == 30 {
+                x.reverse_bits()
+            } else {
+                x.count_ones()
+            });
+        }
+        let (name, i32t) = (
+            if code == 30 {
+                "unary.i32"
+            } else {
+                "unaryBits.i32"
+            },
+            self.s.t.i32,
+        );
+        self.s.op(c, name, Attr::ReadNone, i32t, code, &[a])
     }
 
     // ---- lane booleans ----
@@ -12302,8 +12418,20 @@ impl<'a> Lower<'a> {
             }
             "v_bfe_u32" | "v_bfe_i32" => {
                 let (a, off, w) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
-                let w = m31(self, w);
-                self.bfe(a, off, w, name == "v_bfe_i32")
+                if int_native() {
+                    let op = if name == "v_bfe_i32" { 51 } else { 52 };
+                    self.s.op(
+                        c,
+                        "tertiary.i32",
+                        Attr::ReadNone,
+                        self.s.t.i32,
+                        op,
+                        &[w, off, a],
+                    )
+                } else {
+                    let w = m31(self, w);
+                    self.bfe(a, off, w, name == "v_bfe_i32")
+                }
             }
             "v_bfi_b32" => {
                 let (m, a, b) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
@@ -12315,14 +12443,26 @@ impl<'a> Lower<'a> {
             }
             "v_max_i32" | "v_min_i32" | "v_max_u32" | "v_min_u32" => {
                 let (a, b) = (s(self, 0)?, s(self, 1)?);
-                let p = match name {
-                    "v_max_i32" => pred::SGT,
-                    "v_min_i32" => pred::SLT,
-                    "v_max_u32" => pred::IUGT,
-                    _ => pred::IULT,
-                };
-                let t = self.s.m.cmp(c, p, a, b);
-                self.s.m.select(c, t, a, b)
+                if int_native() {
+                    let op = match name {
+                        "v_max_i32" => 37,
+                        "v_min_i32" => 38,
+                        "v_max_u32" => 39,
+                        _ => 40,
+                    };
+                    self.s
+                        .op(c, "binary.i32", Attr::ReadNone, self.s.t.i32, op, &[a, b])
+                } else {
+                    // As before: a compare and a select (`REBAR_INT_NATIVE=0`).
+                    let p = match name {
+                        "v_max_i32" => pred::SGT,
+                        "v_min_i32" => pred::SLT,
+                        "v_max_u32" => pred::IUGT,
+                        _ => pred::IULT,
+                    };
+                    let t = self.s.m.cmp(c, p, a, b);
+                    self.s.m.select(c, t, a, b)
+                }
             }
             "v_mul_hi_u32" | "v_mul_hi_i32" => {
                 let (a, b) = (s(self, 0)?, s(self, 1)?);
@@ -12351,14 +12491,11 @@ impl<'a> Lower<'a> {
             }
             "v_bfrev_b32" => {
                 let a = s(self, 0)?;
-                self.s
-                    .op(c, "unary.i32", Attr::ReadNone, self.s.t.i32, 30, &[a])
+                self.bits(c, 30, a)
             }
             "v_bcnt_u32_b32" => {
                 let (a, b) = (s(self, 0)?, s(self, 1)?);
-                let n = self
-                    .s
-                    .op(c, "unaryBits.i32", Attr::ReadNone, self.s.t.i32, 31, &[a]);
+                let n = self.bits(c, 31, a);
                 self.s.m.bin(c, Bin::Add, n, b)
             }
             "v_mad_u32_u24" | "v_mad_i32_i24" => {
@@ -12437,29 +12574,36 @@ impl<'a> Lower<'a> {
             | "v_med3_u32" => {
                 let (a, b, d) = (s(self, 0)?, s(self, 1)?, s(self, 2)?);
                 let signed = name.ends_with("i32");
-                let (lt, gt) = if signed {
-                    (pred::SLT, pred::SGT)
-                } else {
-                    (pred::IULT, pred::IUGT)
-                };
-                let pick = |l: &mut Self, p, x, y| {
-                    let t = l.s.m.cmp(c, p, x, y);
-                    l.s.m.select(c, t, x, y)
+                let (min_op, max_op) = if signed { (38, 37) } else { (40, 39) };
+                let native = int_native();
+                let pick = |l: &mut Self, op, x, y| {
+                    if !native {
+                        // As before: a compare and a select (`REBAR_INT_NATIVE=0`).
+                        let p = match op {
+                            38 => pred::SLT,
+                            37 => pred::SGT,
+                            40 => pred::IULT,
+                            _ => pred::IUGT,
+                        };
+                        let t = l.s.m.cmp(c, p, x, y);
+                        return l.s.m.select(c, t, x, y);
+                    }
+                    l.s.op(c, "binary.i32", Attr::ReadNone, l.s.t.i32, op, &[x, y])
                 };
                 match &name[2..6] {
                     "min3" => {
-                        let t = pick(self, lt, a, b);
-                        pick(self, lt, t, d)
+                        let t = pick(self, min_op, a, b);
+                        pick(self, min_op, t, d)
                     }
                     "max3" => {
-                        let t = pick(self, gt, a, b);
-                        pick(self, gt, t, d)
+                        let t = pick(self, max_op, a, b);
+                        pick(self, max_op, t, d)
                     }
                     _ => {
-                        let lo = pick(self, lt, a, b);
-                        let hi = pick(self, gt, a, b);
-                        let t = pick(self, lt, hi, d);
-                        pick(self, gt, lo, t)
+                        let lo = pick(self, min_op, a, b);
+                        let hi = pick(self, max_op, a, b);
+                        let t = pick(self, min_op, hi, d);
+                        pick(self, max_op, lo, t)
                     }
                 }
             }
@@ -14390,10 +14534,11 @@ impl<'a> Lower<'a> {
             let o = vaddr(self, u8::from(*idxen))?;
             off = self.s.m.bin(c, Bin::Add, off, o);
         }
-        if !matches!(
+        let has_soffset = !matches!(
             soffset,
             Operand::Scalar { code: NULL, .. } | Operand::Const(128)
-        ) {
+        );
+        if has_soffset {
             let so = self.operand(inst, soffset)?;
             off = self.s.m.bin(c, Bin::Add, off, so);
         }
@@ -14407,6 +14552,7 @@ impl<'a> Lower<'a> {
         // byte offset is made from it.
         let asked = index;
         let (base, extra) = self.built_offset(src)?;
+        let has_base_off = has_soffset || base != 0 || extra.is_some();
         if base != 0 {
             let b = self.s.m.i32(base);
             off = self.s.m.bin(c, Bin::Add, off, b);
@@ -14414,6 +14560,9 @@ impl<'a> Lower<'a> {
         if let Some(x) = extra {
             off = self.s.m.bin(c, Bin::Add, off, x);
         }
+        // The offset so far: with no vector offset and no constant one, the scalar register's and
+        // the built base's alone (a full-width typed store's guard below).
+        let base_only = off;
         // A buffer the program picks from the view heap by an index it
         // computes: no used-resource entry gives its stride, the host's
         // table by heap slot does; the access becomes a raw one at the
@@ -14702,17 +14851,15 @@ impl<'a> Lower<'a> {
                 }
                 vals = wide;
             }
-            // Typed stores only at element 0 of the descriptor: a static
-            // offset, offen, or nonzero soffset would be a byte address the
-            // typed DXIL path cannot express.
-            let typed_at_offset = *offen
-                || *offset != 0
-                || !matches!(
-                    soffset,
-                    Operand::Scalar { code: NULL, .. } | Operand::Const(128)
-                );
+            // A full-width typed store whose offset comes from a scalar register or the
+            // descriptor's built base alone: 0.8.2 translated it and left that offset out (another
+            // element was written where it was not 0), 0.8.3 refused the whole program. Translated
+            // again, and stored only where that offset is 0 at run time.
+            // (`REBAR_TYPED_STORE_BASE=0`: refused, as in 0.8.3.)
+            // A partial typed store still cannot express a byte address.
+            let vector_off = *offen || *offset != 0;
             if typed && count < 4 {
-                if typed_at_offset {
+                if vector_off || has_base_off {
                     return Err("a typed buffer store at an offset");
                 }
                 let h = self.handle(site, src, false, (10 | u, 0x409))?;
@@ -14720,9 +14867,25 @@ impl<'a> Lower<'a> {
                 return self
                     .partial_typed_buffer_store(site, src, u, h, element, &vals, count, guard);
             }
+            let base_guard = typed
+                && has_base_off
+                && !vector_off
+                && self.root_address(src).is_none()
+                && typed_store_base_on();
+            let guard = if base_guard {
+                super::note(|n| n.typed_stores_at_base += 1);
+                let zero = self.s.m.i32(0);
+                let at_start = self.s.m.cmp(c, pred::EQ, base_only, zero);
+                Some(match guard {
+                    Some(g) => self.s.m.bin(c, Bin::And, g, at_start),
+                    None => at_start,
+                })
+            } else {
+                guard
+            };
             let mut args = Vec::new();
             let (op, name) = if typed {
-                if typed_at_offset {
+                if vector_off || (has_base_off && !base_guard) {
                     return Err("a typed buffer store at an offset");
                 }
                 args.push(self.handle(site, src, false, (10 | u, 0x409))?);

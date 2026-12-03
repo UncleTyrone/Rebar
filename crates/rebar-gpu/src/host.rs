@@ -2812,6 +2812,15 @@ fn create() -> anyhow::Result<Host> {
             rebar_shader::emit::set_host_rdna(
                 forced || amd && o1.WaveLaneCountMin == 32 && o1.WaveLaneCountMax == 64,
             );
+            // Which the vendor decides for every translation from here on (the shader cache
+            // keys on it): NVIDIA's compiler refuses atomic subtractions on group memory,
+            // and keeps the host float forms.
+            rebar_shader::emit::set_host_nvidia(crate::indirect::nvidia(&device));
+            if rebar_shader::emit::atomic_sub_loops() {
+                tracing::info!(
+                    "atomic subtractions on group memory are compare-exchange loops (REBAR_ATOMIC_SUB_LOOP=0: not)"
+                );
+            }
         }
         // Every translated shader is SM 6.6: below it each pipeline is refused (E_INVALIDARG),
         // and the title falls over within seconds (Windows 10's own D3D12, 2026-11-27).

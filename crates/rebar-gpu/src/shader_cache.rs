@@ -73,7 +73,7 @@ pub(crate) fn counts() -> (u64, u64) {
 /// `REBAR_HDR_CLAMP=0`, `REBAR_SAMPLED_MARKS=1` or `REBAR_DEFRAG=0` still
 /// were. The other switches the translator reads are in the key another way or
 /// change no translation: the tests check each of them.
-const KEYED: [&str; 60] = [
+const KEYED: [&str; 69] = [
     "REBAR_EXACT64",
     "REBAR_WAVE_WIDE",
     "REBAR_WATER_VOLUME_PORTALS",
@@ -134,6 +134,15 @@ const KEYED: [&str; 60] = [
     "REBAR_GUARD_LIVENESS",
     "REBAR_LDS_BATCH",
     "REBAR_PAIR_FIRST",
+    "REBAR_ATOMIC_SUB_LOOP",
+    "REBAR_NULL_VIEW",
+    "REBAR_TYPED_STORE_BASE",
+    "REBAR_HEAP_VIEW_ADDRESSES",
+    "REBAR_HOST_FLOAT",
+    "REBAR_INT_NATIVE",
+    "REBAR_AMD_DIMS_APART",
+    "REBAR_AMD_FOLD_BITS",
+    "REBAR_USER_NODE",
 ];
 
 /// What identifies a translation beside its container: the translator
@@ -423,6 +432,14 @@ fn shader_variant_as(
                     accesses = emit::lds_clamped(),
                     mesh = emit::lds_clamped_mesh(),
                     "LDS bounds kept"
+                );
+            }
+            let notes = emit::take_notes();
+            if notes.typed_stores_at_base > 0 {
+                tracing::info!(
+                    shader = %&hash[..16],
+                    stores = notes.typed_stores_at_base,
+                    "typed buffer stores at a scalar or built offset, made where that offset is 0 (REBAR_TYPED_STORE_BASE=0 refuses the program)"
                 );
             }
             out
@@ -1109,12 +1126,12 @@ mod tests {
             default_key, disabled,
             "default is off and matches REBAR_BVH_NO_HIT=0"
         );
-        assert_eq!(
+        assert_ne!(
             default_key, builder_on,
-            "default shares key with REBAR_BVH_BUILDER=1"
+            "REBAR_BVH_BUILDER=1 answers instance and procedural nodes as hardware -1"
         );
         assert_eq!(
-            default_key, builder_overrides_no_hit,
+            builder_on, builder_overrides_no_hit,
             "REBAR_BVH_BUILDER=1 disables REBAR_BVH_NO_HIT=1"
         );
         assert_eq!(
@@ -1270,9 +1287,9 @@ mod tests {
             "a builder that is off changes nothing"
         );
         assert_ne!(miss, neither);
-        assert_eq!(
+        assert_ne!(
             neither, builder_alone,
-            "without the switch the builder changes no translation"
+            "REBAR_BVH_BUILDER=1 answers instance and procedural nodes as hardware -1 (REBAR_USER_NODE=miss forces a miss)"
         );
     }
 }

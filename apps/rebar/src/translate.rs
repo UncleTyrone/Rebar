@@ -310,6 +310,10 @@ pub fn run(
     rebar_shader::emit::set_host_rdna(
         std::env::var_os("REBAR_HOST_RDNA").is_some_and(|v| v == "1"),
     );
+    // `REBAR_HOST_NVIDIA=1`: as for an NVIDIA card (`REBAR_HOST_FLOAT`, atomic-sub loops).
+    rebar_shader::emit::set_host_nvidia(
+        std::env::var_os("REBAR_HOST_NVIDIA").is_some_and(|v| v == "1"),
+    );
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;

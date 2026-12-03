@@ -1616,6 +1616,16 @@ impl Module {
             }
             Op::Select(c, t, f) => Key::Select(*c, *t, *f),
             Op::Extract(a, n) => Key::Extract(*a, *n),
+            // A size query stays where the lowering put it on an AMD host: AMD's D3D12 compiler
+            // (RDNA4) crashes making the pipeline of some compute programs when one
+            // `getDimensions` serves the uses of another below it. Other hosts merge them as
+            // before, so their translations stay.
+            Op::Call(f, _)
+                if crate::emit::lower::amd_dims_apart()
+                    && self.funcs[*f as usize].name == "dx.op.getDimensions" =>
+            {
+                return None;
+            }
             Op::Call(f, args) => Key::Call(*f, args.clone()),
             Op::Gep(ty, p, idx) => Key::Gep(*ty, *p, idx.clone()),
             Op::Load(p) => Key::Load(*p),

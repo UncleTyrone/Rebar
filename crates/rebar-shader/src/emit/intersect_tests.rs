@@ -750,11 +750,12 @@ fn only_active_nodes_with_bounds_or_vertices_report_missing_pages() {
                     },
                 )
                 .expect("dispatch with unmapped pages");
+            let user = bvh::user_node();
             let results = [
                 [bvh::NONE; 4],
                 bvh::MISS.map(f32::to_bits),
-                [u32::MAX; 4],
-                [u32::MAX; 4],
+                user,
+                user,
                 BEFORE,
             ];
             for (lane, want) in results.iter().enumerate() {

@@ -143,6 +143,13 @@ struct Ray {
     inverse: [V; 3],
 }
 
+/// Whether the title's ray-tracing structures are built (`REBAR_BVH_BUILDER=1`): the walk is
+/// the title's then. Part of the translation: the shader cache keys on it.
+pub(in crate::emit) fn structures_built() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_BVH_BUILDER").is_some_and(|v| v == "1"))
+}
+
 /// `REBAR_BVH_MISS=1`: the node test misses every node. While the title's
 /// structure builder is off its structures are never built, and a walk of
 /// what lies in their memory brings back garbage light (purple/magenta on
@@ -366,11 +373,12 @@ impl<'a> Lower<'a> {
         self.s.m.terminate(triangle_end, Term::Br(join));
         self.cur = join;
         // Kinds 6 and 7 (an instance, a procedural primitive): the hardware
-        // returns 0xFFFFFFFF in all four dwords (AMD GPURT
-        // IntersectCommon.hlsl: "User defined node. HW returns -1"); a
-        // traversal tells such a node by that answer and handles it itself
-        // (an instance: the ray goes into the object's structure).
-        let other = [u32::MAX; 4].map(|v| self.s.m.i32(v));
+        // returns 0xFFFFFFFF in all four dwords when the builder is on (AMD
+        // GPURT IntersectCommon.hlsl: "User defined node. HW returns -1");
+        // otherwise a triangle miss, so a walk over unbuilt node memory cannot
+        // chase garbage pointers (`bvh::user_node`, `REBAR_USER_NODE=miss`
+        // forces the miss).
+        let other = crate::bvh::user_node().map(|v| self.s.m.i32(v));
         let i32t = self.s.t.i32;
         let mut results = Vec::with_capacity(4);
         for k in 0..4 {
