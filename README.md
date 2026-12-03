@@ -102,6 +102,9 @@ your card and frame rate. Details: [docs/memory.md](docs/memory.md#measured-resu
   of Windows ended it (#6, #17). Fixed in 0.3.1: DLSS's CUDA no longer takes
   52 GB of the game's address space, and a full address space is refused at once
   instead of searched without end.
+- Card pools could fail to place when another allocation landed behind the heap
+  while it was made. Fixed in 0.3.2: the reservation's range is held for the
+  try, and a range taken while held is looked for again above it.
 - Some faces may still load gray at times (likely video memory on a 10 GB card).
   Faces that stayed frozen in their rest pose (#8, #9, #11) move again since 0.3.0.
 - Smeared reflections, and indoor reflections that show only the sky for a moment
