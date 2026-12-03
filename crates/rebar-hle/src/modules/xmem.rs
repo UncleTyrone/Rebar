@@ -1779,6 +1779,145 @@ fn page_table_mut() -> RwLockWriteGuard<'static, Pages> {
     PAGES.write().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether the title's physical pages are a temporary file's on Windows
+/// (`REBAR_FILE_PHYSICAL=1`; off unless set) instead of the pagefile's.
+///
+/// A pagefile-backed section is charged to commit as its pages are committed.
+/// A file's pages are not. The file is temporary and deleted when the section
+/// closes. Under Wine this stays off: a sparse file's length would fault on
+/// first touch, and Wine already has [`use_page_files`]. The section is not
+/// GPU-importable ([`Section::native_gpu_importable`]).
+fn file_physical() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| {
+        let asked = std::env::var_os("REBAR_FILE_PHYSICAL").is_some_and(|v| v == "1");
+        if !file_physical_enabled(asked, on_wine()) {
+            if asked {
+                tracing::warn!(
+                    "REBAR_FILE_PHYSICAL is not used under Wine: sparse files there, the pagefile otherwise"
+                );
+            }
+            return false;
+        }
+        remove_left_over_files();
+        tracing::info!(
+            dir = %file_physical_dir().display(),
+            "the title's physical pages are a temporary file's (REBAR_FILE_PHYSICAL=1)"
+        );
+        true
+    });
+    *ON
+}
+
+/// [`file_physical`]: asked, and not under Wine.
+fn file_physical_enabled(asked: bool, wine: bool) -> bool {
+    asked && !wine
+}
+
+/// Files of [`file_physical`] left by a run that ended without closing them.
+fn remove_left_over_files() {
+    let Ok(entries) = std::fs::read_dir(file_physical_dir()) else {
+        return;
+    };
+    let own = format!("physical-{}-", std::process::id());
+    let (mut removed, mut bytes) = (0u32, 0u64);
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_leftover_physical(&name, &own) {
+            continue;
+        }
+        let size = entry.metadata().map_or(0, |m| m.len());
+        if std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+            bytes += size;
+        }
+    }
+    if removed > 0 {
+        tracing::info!(
+            files = removed,
+            mb = bytes >> 20,
+            "files of physical pages left by an earlier run removed (REBAR_FILE_PHYSICAL)"
+        );
+    }
+}
+
+fn is_leftover_physical(name: &str, own: &str) -> bool {
+    name.starts_with("physical-") && name.ends_with(".bin") && !name.starts_with(own)
+}
+
+/// Where the files of [`file_physical`] go.
+fn file_physical_dir() -> PathBuf {
+    std::env::var_os("REBAR_FILE_PHYSICAL_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("LOCALAPPDATA")
+                .map(|base| PathBuf::from(base).join("rebar").join("physical"))
+        })
+        .or_else(|| std::env::var_os("TEMP").map(PathBuf::from))
+        .unwrap_or_default()
+}
+
+/// A temporary file for one Windows physical-page section. Not sparse: the
+/// length is real, and a failure here falls back to the pagefile.
+fn temporary_physical_file(dir: &Path, size: u64) -> io::Result<File> {
+    const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x0000_0100;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!(
+        "physical-{}-{}.bin",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .attributes(FILE_ATTRIBUTE_TEMPORARY)
+        .share_mode(FILE_SHARE_DELETE)
+        .open(&path)?;
+    file.set_len(size)?;
+    Ok(file)
+}
+
+/// A section of `size` bytes backed by [`temporary_physical_file`]. `Err`
+/// leaves the caller on the pagefile.
+fn windows_file_section(size: usize, pages: usize) -> io::Result<Section> {
+    let file = temporary_physical_file(&file_physical_dir(), size as u64)?;
+    Section::from_file(file, size, pages)
+}
+
+impl Section {
+    /// Maps `file` as the section. The file is not GPU-importable.
+    fn from_file(file: File, size: usize, pages: usize) -> io::Result<Self> {
+        // SAFETY: a file of ours, open while the section lives. No
+        // SEC_COMMIT / SEC_RESERVE: those are for the pagefile.
+        let handle = unsafe {
+            CreateFileMappingW(
+                file.as_raw_handle(),
+                std::ptr::null(),
+                PAGE_READWRITE,
+                (size as u64 >> 32) as u32,
+                size as u32,
+                std::ptr::null(),
+            )
+        };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            handle,
+            pages,
+            backing: Some(file),
+            reserved: false,
+            window: OnceLock::new(),
+            committed: (0..pages.div_ceil(64))
+                .map(|_| std::sync::atomic::AtomicU64::new(0))
+                .collect(),
+        })
+    }
+}
+
 /// `count` is in and out (pages wanted, pages given); all or nothing here.
 pub extern "system" fn XMemAllocatePhysicalPages(
     flags: u64,
@@ -1800,18 +1939,49 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         .then(|| PAGE_FILES.get())
         .flatten()
         .map(PathBuf::as_path);
-    let section = match Section::new(size, n, dir) {
+    // Wine sparse files stay fail-closed. On Windows, `REBAR_FILE_PHYSICAL=1`
+    // tries a temporary file and falls back to the pagefile if that fails.
+    let mut windows_file = false;
+    let made = if dir.is_none() && file_physical() {
+        match windows_file_section(size, n) {
+            Ok(section) => {
+                windows_file = true;
+                Ok(section)
+            }
+            Err(error) => {
+                tracing::warn!(
+                    mb = size >> 20,
+                    %error,
+                    "no file for physical pages: the pagefile's (REBAR_FILE_PHYSICAL)"
+                );
+                Section::new(size, n, None)
+            }
+        }
+    } else {
+        Section::new(size, n, dir)
+    };
+    let section = match made {
         Ok(section) => Arc::new(section),
         Err(error) => {
             tracing::warn!(n, file_backed = dir.is_some(), %error, "XMemAllocatePhysicalPages failed");
-            // Requested file backing is fail-closed: never retry this large
-            // allocation against the pagefile and consume the host's RAM.
+            // Requested Wine file backing is fail-closed: never retry this
+            // large allocation against the pagefile. A Windows temporary-file
+            // failure already fell back above.
             // SAFETY: checked non-null.
             unsafe { count.write(0) };
             return 0;
         }
     };
-    if dir.is_some() {
+    if windows_file {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            tracing::info!(
+                pages = n,
+                bytes = size,
+                "XMem physical pages backed by a temporary file (REBAR_FILE_PHYSICAL=1; not GPU-importable)"
+            );
+        });
+    } else if dir.is_some() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             tracing::info!(
@@ -5785,6 +5955,29 @@ mod tests {
 
     fn files_in(dir: &Path) -> usize {
         std::fs::read_dir(dir).unwrap().count()
+    }
+
+    #[test]
+    fn windows_file_physical_is_opt_in_and_not_for_wine() {
+        assert!(!file_physical_enabled(false, false));
+        assert!(file_physical_enabled(true, false));
+        assert!(!file_physical_enabled(true, true));
+        assert!(!file_physical_enabled(false, true));
+        let own = "physical-9-";
+        assert!(is_leftover_physical("physical-4-1.bin", own));
+        assert!(!is_leftover_physical("physical-9-1.bin", own));
+        assert!(!is_leftover_physical("rebar-pages-4-1.tmp", own));
+    }
+
+    #[test]
+    fn a_windows_physical_file_is_not_gpu_importable() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = temporary_physical_file(dir.path(), PAGE as u64).unwrap();
+        let section = Section::from_file(file, PAGE, 1).unwrap();
+        assert!(!section.native_gpu_importable());
+        assert!(!section.reserved);
+        drop(section);
+        assert_eq!(files_in(dir.path()), 0);
     }
 
     #[test]
