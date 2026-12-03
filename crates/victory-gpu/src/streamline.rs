@@ -3176,6 +3176,97 @@ unsafe impl Send for HudlessTextures {}
 
 static HUD_TEXTURES: Mutex<Option<HudlessTextures>> = Mutex::new(None);
 
+/// The interface plane scaled to the back buffer for frame generation's UI
+/// tag (native 1440p keeps a 3840x2160 interface target; tagging that at
+/// 2560x1440 warps the top of the picture). Ping-pong of two render targets.
+struct ScaledUiTextures {
+    size: [u32; 2],
+    format: i32,
+    textures: [ID3D12Resource; 2],
+    /// State each texture was left in after the last present that used it.
+    states: [u32; 2],
+    next: u32,
+}
+
+// SAFETY: as above.
+unsafe impl Send for ScaledUiTextures {}
+
+static SCALED_UI: Mutex<Option<ScaledUiTextures>> = Mutex::new(None);
+
+/// Scaled interface noted by the present list for [`present_begins`].
+static SCALED_UI_READY: Mutex<Option<(ID3D12Resource, u32)>> = Mutex::new(None);
+
+/// A render target of the back buffer's size for a scaled draw of the
+/// interface plane when that plane's size differs (native 1440p). Returns
+/// the texture and the state it is in now (render target after creation,
+/// else whatever [`note_scaled_interface`] left).
+pub(crate) fn scaled_interface_target(
+    device: &ID3D12Device,
+    size: [u32; 2],
+    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+) -> Option<(ID3D12Resource, u32)> {
+    let mut guard = lock(&SCALED_UI);
+    if guard
+        .as_ref()
+        .is_none_or(|t| t.size != size || t.format != format.0)
+    {
+        let rt = D3D12_RESOURCE_STATE_RENDER_TARGET.0 as u32;
+        let make = || {
+            texture(
+                device,
+                size,
+                format,
+                D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                rt,
+            )
+        };
+        match (make(), make()) {
+            (Ok(a), Ok(b)) => {
+                *guard = Some(ScaledUiTextures {
+                    size,
+                    format: format.0,
+                    textures: [a, b],
+                    states: [rt, rt],
+                    next: 0,
+                });
+            }
+            (Err(e), _) | (_, Err(e)) => {
+                once!(
+                    warn,
+                    error = %e,
+                    size = ?size,
+                    format = format.0,
+                    "DLSS Frame Generation: no texture to scale the interface plane to the back buffer"
+                );
+                return None;
+            }
+        }
+    }
+    let slot = guard.as_mut()?;
+    let i = (slot.next as usize) % 2;
+    slot.next = slot.next.wrapping_add(1);
+    Some((slot.textures[i].clone(), slot.states[i]))
+}
+
+/// The present list finished a scaled draw of the interface into `texture`
+/// (state Streamline should see at Present). [`present_begins`] takes it.
+pub(crate) fn note_scaled_interface(texture: ID3D12Resource, state: u32) {
+    let raw = texture.as_raw() as usize;
+    if let Some(slot) = lock(&SCALED_UI).as_mut() {
+        for (i, t) in slot.textures.iter().enumerate() {
+            if t.as_raw() as usize == raw {
+                slot.states[i] = state;
+                break;
+            }
+        }
+    }
+    *lock(&SCALED_UI_READY) = Some((texture, state));
+}
+
+fn take_scaled_interface() -> Option<(ID3D12Resource, u32)> {
+    lock(&SCALED_UI_READY).take()
+}
+
 // Since the last line about it (every ten seconds): copies recorded, presents
 // tagged with one, presents with frame generation on that had none, composite
 // draws, those after a copy in their list, draws of other pipelines into a
@@ -3403,9 +3494,18 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         );
         return None;
     }
+    // Native 1440p may still pass a 3840x2160 interface plane; tagging that
+    // at the back buffer's size warps the top of generated frames. A scaled
+    // copy (when the present list made one) is preferred; else the size
+    // check below skips the UI tag.
+    let scaled_ui = take_scaled_interface();
+    let overlay = scaled_ui
+        .as_ref()
+        .map(|(t, s)| (t, *s))
+        .or(planes.overlay);
     // Where the interface is no plane of its own (Series X): the copy of
     // this texture taken in front of the title's interface composite.
-    let hudless = if planes.overlay.is_none() && hudless_wanted() {
+    let hudless = if overlay.is_none() && hudless_wanted() {
         hudless_for(planes.base.0)
     } else {
         None
@@ -3489,18 +3589,32 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         ];
         // Two planes: the scene is the colour without the interface, the
         // interface plane its colour and alpha (premultiplied, as `compose`
-        // blends it).
-        if let Some((over, over_state)) = planes.overlay {
+        // blends it). The interface must be the back buffer's size: a
+        // 3840x2160 plane tagged at 2560x1440 (native 1440p) warps the top
+        // of generated frames; the present list scales it first when needed.
+        if let Some((over, over_state)) = overlay {
+            // SAFETY: a live texture.
+            let over_desc = unsafe { over.GetDesc() };
+            let over_size = [over_desc.Width as u32, over_desc.Height];
             resources.push((
                 abi::Resource::texture(planes.base.0.as_raw(), planes.base.1),
                 abi::BUFFER_HUDLESS_COLOR,
                 planes.size,
             ));
-            resources.push((
-                abi::Resource::texture(over.as_raw(), over_state),
-                abi::BUFFER_UI_COLOR_AND_ALPHA,
-                planes.size,
-            ));
+            if over_size == planes.size {
+                resources.push((
+                    abi::Resource::texture(over.as_raw(), over_state),
+                    abi::BUFFER_UI_COLOR_AND_ALPHA,
+                    planes.size,
+                ));
+            } else {
+                once!(
+                    warn,
+                    interface = ?over_size,
+                    back_buffer = ?planes.size,
+                    "DLSS Frame Generation: interface plane is not the back buffer's size; UI not tagged (avoids warping the top of generated frames). Scene plane still tagged as colour without the interface"
+                );
+            }
         } else if let Some(copy) = &hudless {
             // One plane with the interface drawn into it: the copy taken in
             // front of the interface composite (ours, always a copy's
@@ -3549,8 +3663,9 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
             render = ?camera.render,
             output = ?camera.output,
             back_buffer = ?planes.size,
-            interface_plane = planes.overlay.is_some(),
+            interface_plane = overlay.is_some(),
             interface_free_copy = hudless.is_some(),
+            interface_scaled = scaled_ui.is_some(),
             depth_state = format_args!("{:#x}", resources[0].0.state),
             motion_state = format_args!("{:#x}", resources[1].0.state),
             near = constants.camera_near,
@@ -3623,17 +3738,38 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
     }
     let on = on && wanted != 0;
     let times = if on { wanted } else { 0 };
-    if on != calls.framegen_on || times != calls.framegen_times {
+    // RTX 50 / NGX override path: menu asks 2x (`num_frames_to_generate=1`) but
+    // `num_frames_actually_presented` stays at 6 (`generate_max=5`) — often when
+    // `sl.dlss_g` loaded from ProgramData\NVIDIA\NGX\...\sl_dlss_g_override_* first,
+    // or DRS forces eDynamic. Re-assert eOn + the asked count until it matches.
+    let last_shown = FG_PER.load(Relaxed);
+    let overrun = on
+        && times >= 2
+        && last_shown != FG_AWAITING_SAMPLE
+        && last_shown != FG_DISABLED
+        && last_shown > u64::from(times);
+    if overrun {
+        once!(
+            warn,
+            shown = last_shown,
+            asked = times,
+            "DLSS Frame Generation showed more frames per present than asked (e.g. 6x while 2x is set); re-asserting. If this keeps happening, turn off NVIDIA App DLSS Override for this program (Graphics > program > DLSS Override), and prefer the game's Streamline folder over NGX sl_dlss_g_override"
+        );
+    }
+    if on != calls.framegen_on || times != calls.framegen_times || overrun {
         let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });
         // `VICTORY_FRAMEGEN_X=2..6`: frames shown for each one rendered (2 unless set), no more
         // than this card and driver generate (the state says how many: 5 on an RTX 50).
         // The state is asked with the options the switch sets: the back buffers and the
         // picture's size, which the driver takes into what it says it generates.
+        // Always eOn (not eAuto/eDynamic): those ignore num_frames_to_generate and can
+        // ramp to generate_max to chase the display rate.
         options.num_back_buffers = crate::host::BUFFERS;
         options.num_frames_to_generate = wanted.max(2) - 1;
         options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
         options.color_width = planes.size[0];
         options.color_height = planes.size[1];
+        options.dynamic_target_frame_rate = 0.0;
         let (generated, clamped_from) = dlssg_generated_frames(on, wanted, || {
             functions.dlssg_get_state.map_or(1, |get_state| {
                 let mut state = abi::DlssgState::default();
@@ -3658,14 +3794,17 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         options.on_error_callback = Some(present_error);
         // SAFETY: filled options for viewport 0, on the presenting thread.
         let code = unsafe { set_options(&viewport, &options) };
-        tracing::info!(
-            frame,
-            on,
-            times = if on { generated + 1 } else { 0 },
-            code,
-            result = abi::result_name(code),
-            "DLSS Frame Generation switched"
-        );
+        if !overrun || code != abi::RESULT_OK {
+            tracing::info!(
+                frame,
+                on,
+                times = if on { generated + 1 } else { 0 },
+                overrun,
+                code,
+                result = abi::result_name(code),
+                "DLSS Frame Generation switched"
+            );
+        }
         // 39, "warning: out of VRAM": the options are set all the same, with the card's memory
         // past its budget. Taken as set: asked again at every present (1,828 times in one
         // run, after the menu's 3X on a full 12 GB card) it showed no generated frame at all.
@@ -3677,7 +3816,8 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         }
         if code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM {
             calls.framegen_on = on;
-            // What was asked (the driver may give fewer): not set again until that changes.
+            // What was asked (the driver may give fewer): not set again until that changes
+            // or an overrun re-assert is needed.
             calls.framegen_times = times;
             FG_PER.store(if on { FG_AWAITING_SAMPLE } else { FG_DISABLED }, Relaxed);
         }
