@@ -196,7 +196,8 @@ fn high_vram_usage() -> (bool, bool) {
 }
 
 fn maybe_window_trim() {
-    if allocator_trim().is_none() {
+    // (`VICTORY_POOL_TRIM` trims on the same window: `crate::pool::trim_on`.)
+    if allocator_trim().is_none() && !crate::pool::trim_on() {
         return;
     }
     static LAST: AtomicU64 = AtomicU64::new(0);

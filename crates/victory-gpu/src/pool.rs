@@ -57,24 +57,34 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
     let (staging_limit, buffers_limit) = host_spares(limit, pressure, host_low, critical);
     STAGING_SPARES.store(staging_limit, Ordering::Relaxed);
     BUFFER_SPARES.store(buffers_limit, Ordering::Relaxed);
+    // `VICTORY_POOL_TRIM`: no empty texture block is kept while the card is
+    // over its target; the textures waiting for room get its bytes. So too
+    // with `VICTORY_TEXTURE_QUALITY` below full: the blocks its smaller
+    // copies empty are given back, not kept as spares.
+    let texture_trim = trim_on() || quality_trim();
+    // So too with `VICTORY_TEX_PARK=1` over the park's own target: texture
+    // blocks shut to new copies then and go as they empty (cardpool glue: no
+    // parked CUSTOM heaps yet; trim rule still applies on card blocks).
+    let park_trim = park_on() && card_over(memory, park_card_target());
+    let texture_limit = if texture_trim && card_over_target(memory) || park_trim {
+        0
+    } else {
+        texture_limit
+    };
+    if texture_trim || park_trim {
+        SPARES.store(texture_limit, Ordering::Relaxed);
+    }
     let tick = now();
     // A full pool can become idle while another subsystem needs the VRAM.
     // A busy allocator observes the new limit on its next allocation or tick.
+    // (A pool passed by is counted on the sweep's thread's line,
+    // `crate::host::sweeper`.)
     for textures in [&TEXTURES, &SMALL] {
-        match textures.try_lock() {
-            Ok(mut pool) => pool.reclaim(tick, texture_limit, true),
-            Err(_) => crate::host::sweeper::skipped(),
-        }
+        reclaim_outside_lock(textures, tick, texture_limit);
     }
-    match STAGING.try_lock() {
-        Ok(mut pool) => pool.reclaim(tick, staging_limit, true),
-        Err(_) => crate::host::sweeper::skipped(),
-    }
+    reclaim_outside_lock(&STAGING, tick, trimmed(staging_limit, &STAGING, tick));
     for buffers in [&UPLOADS, &SHARED] {
-        match buffers.try_lock() {
-            Ok(mut pool) => pool.reclaim(tick, buffers_limit, true),
-            Err(_) => crate::host::sweeper::skipped(),
-        }
+        reclaim_outside_lock(buffers, tick, trimmed(buffers_limit, buffers, tick));
     }
     if stats_on() {
         static ASKED: AtomicU64 = AtomicU64::new(0);
@@ -82,6 +92,114 @@ pub(crate) fn room(memory: Option<[u64; 4]>) {
             stats();
         }
     }
+}
+
+/// Whether empty texture blocks go while the card is over its target for
+/// `VICTORY_TEXTURE_QUALITY` below full ([`room`]).
+#[cfg(windows)]
+fn quality_trim() -> bool {
+    crate::resource::quality::mode() != crate::resource::quality::Quality::Full
+}
+
+#[cfg(not(windows))]
+fn quality_trim() -> bool {
+    false
+}
+
+fn reclaim_outside_lock<B: Clone>(pool: &Mutex<Pool<B>>, tick: u64, limit: usize) {
+    match pool.try_lock() {
+        Ok(mut pool) => {
+            // Release work happens inside `reclaim`; the lock is dropped before
+            // returning so other threads are not blocked on the driver.
+            pool.reclaim(tick, limit, true);
+        }
+        Err(_) => crate::host::sweeper::skipped(),
+    }
+}
+
+// Pools that only grew give memory back (`VICTORY_POOL_TRIM=1`; off by default).
+
+/// Whether the PC-side pools cut [`TRIM_BLOCK`] blocks instead of [`BLOCK`] ones and keep
+/// their empty ones only while they grew lately ([`trimmed`]), and no empty
+/// texture block is kept while the card is over its target ([`card_over_target`]).
+pub(crate) fn trim_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("VICTORY_POOL_TRIM");
+        if on {
+            tracing::info!(
+                block_mb = TRIM_BLOCK >> 20,
+                idle_ms = trim_ms(),
+                card_target_mb = card_target() >> 20,
+                "pools give memory back: staging and buffer blocks of 16 MiB, their empty ones kept only while they grew lately, no \
+                 empty texture block over the card's target (VICTORY_POOL_TRIM=1)"
+            );
+        }
+        on
+    })
+}
+
+const TRIM_BLOCK: u64 = 16 << 20;
+
+fn host_block() -> u64 {
+    if trim_on() { TRIM_BLOCK } else { BLOCK }
+}
+
+fn trim_ms() -> u64 {
+    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        std::env::var("VICTORY_POOL_TRIM_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(10)
+            .saturating_mul(1000)
+    })
+}
+
+fn card_target() -> u64 {
+    static BYTES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *BYTES.get_or_init(|| {
+        std::env::var("VICTORY_POOL_TRIM_CARD_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(10_000)
+            << 20
+    })
+}
+
+fn card_over_target(memory: Option<[u64; 4]>) -> bool {
+    memory.is_some_and(|[_, used, ..]| used > card_target())
+}
+
+/// Whether the card's use is over `target` ([`park_card_target`]).
+pub(crate) fn card_over(memory: Option<[u64; 4]>, target: u64) -> bool {
+    memory.is_some_and(|[_, used, ..]| used > target)
+}
+
+fn trimmed<B>(limit: usize, pool: &Mutex<Pool<B>>, now: u64) -> usize {
+    if !trim_on() {
+        return limit;
+    }
+    let Ok(pool) = pool.try_lock() else {
+        return limit;
+    };
+    kept_after_growth(limit, pool.grew, now, trim_ms())
+}
+
+fn kept_after_growth(limit: usize, grew: u64, now: u64, window: u64) -> usize {
+    if now.saturating_sub(grew) < window {
+        limit
+    } else {
+        limit.min(1)
+    }
+}
+
+/// PC-side pools for diagnostics when cardledger thickens (trim state only for now).
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+pub(crate) fn ledger_line() -> String {
+    let mut line = String::from("card ledger pools of the PC (cardpool glue):");
+    line.push_str(&format!(" trim {}", if trim_on() { "on" } else { "off" }));
+    line
 }
 
 /// Caps empty texture blocks by the DXGI budget only with VICTORY_SPARE_SCALE=1.
@@ -380,6 +498,9 @@ struct Pool<B> {
     /// Blocks being made ahead by a thread outside the lock ([`take_from`]),
     /// counted as empty ones so that no two threads make the same one.
     making_ahead: usize,
+    /// When a block was last added (ms, [`now`]): with [`trim_on`] its empty
+    /// blocks are kept a while after ([`trimmed`]).
+    grew: u64,
 }
 
 impl<B: Clone> Pool<B> {
@@ -388,7 +509,17 @@ impl<B: Clone> Pool<B> {
     }
 
     const fn with_budget(most: usize, budget: &'static AtomicUsize) -> Pool<B> {
-        Pool { blocks: Vec::new(), free_bytes: 0, resting: VecDeque::new(), spare: 0, most, budget, retry_growth_at: 0, making_ahead: 0 }
+        Pool {
+            blocks: Vec::new(),
+            free_bytes: 0,
+            resting: VecDeque::new(),
+            spare: 0,
+            most,
+            budget,
+            retry_growth_at: 0,
+            making_ahead: 0,
+            grew: 0,
+        }
     }
 
     /// A piece of `len` bytes and the memory it lies in, and whether that
@@ -536,8 +667,10 @@ impl<B: Clone> Pool<B> {
                 self.blocks.len() - 1
             }
         };
-        self.blocks[i] = Some(Block { memory, free: Ranges::new(size), size, used_to: 0, made, since: crate::host::now_ms(), held: 0 });
+        let since = crate::host::now_ms();
+        self.blocks[i] = Some(Block { memory, free: Ranges::new(size), size, used_to: 0, made, since, held: 0 });
         self.free_bytes += size;
+        self.grew = since;
         i
     }
 
@@ -1223,8 +1356,14 @@ impl StagingGrowth {
         mut make: impl FnMut(u64) -> windows::core::Result<T>,
     ) -> Result<(T, u64), (u64, windows::core::Error)> {
         let minimum = bytes.next_multiple_of(64 << 10);
-        let mut size = if now >= self.retry_full_at {
+        // ([`trim_on`]: blocks of 16 MiB, or what the piece needs up to [`BLOCK`].)
+        let full = if trim_on() {
+            host_block().max(minimum.next_power_of_two()).min(BLOCK)
+        } else {
             BLOCK
+        };
+        let mut size = if now >= self.retry_full_at {
+            full
         } else if self.preferred >= minimum {
             self.preferred
         } else {
