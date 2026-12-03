@@ -128,12 +128,11 @@ function Invoke-VerifyStep {
     if ($Display) { Write-Log $Display }
 
     $stepSw = [Diagnostics.Stopwatch]::StartNew()
-    $code = 0
+    $script:LastStepExit = 0
     try {
-        & $Action
-        if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
-            $code = $LASTEXITCODE
-        }
+        # Discard Action pipeline output so cargo stdout cannot become the "exit code".
+        $null = & $Action
+        $code = [int]$script:LastStepExit
     } catch {
         Write-Host $_ -ForegroundColor Red
         Write-Log $_.ToString()
@@ -159,11 +158,14 @@ function Invoke-VerifyStep {
             if ($script:LogWriter) { $script:LogWriter.Flush(); $script:LogWriter.Dispose() }
             Write-Host ""
             Write-Host "Stopping early (-FailFast). Re-run without it to collect every failure." -ForegroundColor Yellow
-            exit $code
+            exit $(if ($code -ne 0) { $code } else { 1 })
         }
     }
 }
 
+# Runs cargo, prints/logs its output, and returns only an [int] exit code.
+# Capturing 2>&1 avoids PowerShell treating cargo stdout as the function result
+# (which previously made FAILED lines print "exit Diff in ...").
 function Invoke-Cargo {
     param(
         [Parameter(Mandatory)][string[]]$CargoArgs,
@@ -191,9 +193,13 @@ function Invoke-Cargo {
     $display = 'cargo ' + ($argv -join ' ')
     Write-Host $display
     Write-Log $display
+
+    # Run cargo attached to this console so progress streams live and
+    # $LASTEXITCODE is cargo's real status (piping 2>&1 breaks both under
+    # $ErrorActionPreference=Stop and on Windows PowerShell pipelines).
     & cargo @argv
-    if ($null -eq $LASTEXITCODE) { return 0 }
-    return $LASTEXITCODE
+    if ($null -eq $LASTEXITCODE) { $code = 0 } else { $code = [int]$LASTEXITCODE }
+    $script:LastStepExit = $code
 }
 
 $total = [Diagnostics.Stopwatch]::StartNew()
@@ -212,6 +218,7 @@ Write-Host "GitHub CI subset: clippy, clippy --all-features, test --workspace."
 if ($InstallToolchain) {
     Invoke-VerifyStep -Name 'rustup toolchain install' -Display 'rustup toolchain install' -Action {
         & rustup toolchain install
+        if ($null -eq $LASTEXITCODE) { $script:LastStepExit = 0 } else { $script:LastStepExit = [int]$LASTEXITCODE }
     }
 }
 
@@ -232,106 +239,93 @@ $doIgnored = -not $Quick -and -not $CiOnly -and $IncludeIgnored
 
 if ($doFmt) {
     Invoke-VerifyStep -Name 'Fmt check' -Display 'cargo fmt --all -- --check' -Action {
-        $code = Invoke-Cargo -CargoArgs @('fmt', '--all', '--', '--check')
-        if ($code -ne 0) { $global:LASTEXITCODE = $code }
+        [void](Invoke-Cargo -CargoArgs @('fmt', '--all', '--', '--check'))
     }
 }
 
 if ($doPolicy) {
     Invoke-VerifyStep -Name 'Asset policy' -Display 'cargo xtask policy' -Action {
-        $code = Invoke-Cargo -CargoArgs @('xtask', 'policy')
-        if ($code -ne 0) { $global:LASTEXITCODE = $code }
+        [void](Invoke-Cargo -CargoArgs @('xtask', 'policy'))
     }
 }
 
 if ($doClippy) {
     Invoke-VerifyStep -Name 'Clippy' -Display 'cargo clippy --workspace --all-targets --locked -- -D warnings' -Action {
-        $code = Invoke-Cargo -CargoArgs @(
+        [void](Invoke-Cargo -CargoArgs @(
             'clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings'
-        )
-        if ($code -ne 0) { $global:LASTEXITCODE = $code }
+        ))
     }
 }
 
 if ($doClippyAll) {
     Invoke-VerifyStep -Name 'Clippy, all-features' -Display 'cargo clippy --workspace --all-targets --all-features --locked -- -D warnings' -Action {
-        $code = Invoke-Cargo -CargoArgs @(
+        [void](Invoke-Cargo -CargoArgs @(
             'clippy', '--workspace', '--all-targets', '--all-features', '--locked', '--', '-D', 'warnings'
-        )
-        if ($code -ne 0) { $global:LASTEXITCODE = $code }
+        ))
     }
 }
 
 if ($doTests) {
     Invoke-VerifyStep -Name 'Tests (CI / debug)' -Display 'cargo test --workspace --locked' -Action {
-        $code = Invoke-Cargo -CargoArgs @('test', '--workspace', '--locked')
-        if ($code -ne 0) { $global:LASTEXITCODE = $code }
+        [void](Invoke-Cargo -CargoArgs @('test', '--workspace', '--locked'))
     }
 }
 
 if ($doTestsAll) {
     Invoke-VerifyStep -Name 'Tests (debug, all-features, all-targets)' -Display 'cargo test --workspace --all-features --all-targets --locked' -Action {
-        $code = Invoke-Cargo -CargoArgs @(
+        [void](Invoke-Cargo -CargoArgs @(
             'test', '--workspace', '--all-features', '--all-targets', '--locked'
-        )
-        if ($code -ne 0) { $global:LASTEXITCODE = $code }
+        ))
     }
 }
 
 if ($doTestsRelease) {
     Invoke-VerifyStep -Name 'Tests (release)' -Display 'cargo test --workspace --release --locked' -Action {
-        $code = Invoke-Cargo -CargoArgs @('test', '--workspace', '--release', '--locked')
-        if ($code -ne 0) { $global:LASTEXITCODE = $code }
+        [void](Invoke-Cargo -CargoArgs @('test', '--workspace', '--release', '--locked'))
     }
 }
 
 if ($doTestsReleaseAll) {
     Invoke-VerifyStep -Name 'Tests (release, all-features, all-targets)' -Display 'cargo test --workspace --release --all-features --all-targets --locked' -Action {
-        $code = Invoke-Cargo -CargoArgs @(
+        [void](Invoke-Cargo -CargoArgs @(
             'test', '--workspace', '--release', '--all-features', '--all-targets', '--locked'
-        )
-        if ($code -ne 0) { $global:LASTEXITCODE = $code }
+        ))
     }
 }
 
 if ($doIgnored) {
     Invoke-VerifyStep -Name 'Tests (include-ignored)' -Display 'cargo test --workspace --all-features --all-targets --locked -- --include-ignored' -Action {
-        $code = Invoke-Cargo -CargoArgs @(
+        [void](Invoke-Cargo -CargoArgs @(
             'test', '--workspace', '--all-features', '--all-targets', '--locked'
-        ) -TestHarnessArgs @('--', '--include-ignored')
-        if ($code -ne 0) { $global:LASTEXITCODE = $code }
+        ) -TestHarnessArgs @('--', '--include-ignored'))
     }
 }
 
 if ($doDoc) {
     Invoke-VerifyStep -Name 'Doc tests' -Display 'cargo test --doc --workspace --locked' -Action {
-        $code = Invoke-Cargo -CargoArgs @('test', '--doc', '--workspace', '--locked')
-        if ($code -ne 0) { $global:LASTEXITCODE = $code }
+        [void](Invoke-Cargo -CargoArgs @('test', '--doc', '--workspace', '--locked'))
     }
 }
 
 if ($doDocAll) {
     Invoke-VerifyStep -Name 'Doc tests (all-features)' -Display 'cargo test --doc --workspace --all-features --locked' -Action {
-        $code = Invoke-Cargo -CargoArgs @(
+        [void](Invoke-Cargo -CargoArgs @(
             'test', '--doc', '--workspace', '--all-features', '--locked'
-        )
-        if ($code -ne 0) { $global:LASTEXITCODE = $code }
+        ))
     }
 }
 
 if ($doReleaseBuild) {
     Invoke-VerifyStep -Name 'Release build (workspace)' -Display 'cargo build --release --workspace --locked' -Action {
-        $code = Invoke-Cargo -CargoArgs @('build', '--release', '--workspace', '--locked')
-        if ($code -ne 0) { $global:LASTEXITCODE = $code }
+        [void](Invoke-Cargo -CargoArgs @('build', '--release', '--workspace', '--locked'))
     }
 }
 
 if ($doDiag) {
     Invoke-VerifyStep -Name 'Diag build (victory + diagnostics)' -Display 'cargo build --profile diag --locked -p victory --features diagnostics' -Action {
-        $code = Invoke-Cargo -CargoArgs @(
+        [void](Invoke-Cargo -CargoArgs @(
             'build', '--profile', 'diag', '--locked', '-p', 'victory', '--features', 'diagnostics'
-        )
-        if ($code -ne 0) { $global:LASTEXITCODE = $code }
+        ))
     }
 }
 
@@ -340,14 +334,13 @@ if ($doDocBuild) {
         $prev = $env:RUSTDOCFLAGS
         $env:RUSTDOCFLAGS = '-D warnings'
         try {
-            $code = Invoke-Cargo -CargoArgs @(
+            [void](Invoke-Cargo -CargoArgs @(
                 'doc', '--workspace', '--no-deps', '--document-private-items', '--locked'
-            )
+            ))
         } finally {
             if ($null -eq $prev) { Remove-Item Env:RUSTDOCFLAGS -ErrorAction SilentlyContinue }
             else { $env:RUSTDOCFLAGS = $prev }
         }
-        if ($code -ne 0) { $global:LASTEXITCODE = $code }
     }
 }
 

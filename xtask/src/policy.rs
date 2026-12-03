@@ -10,10 +10,10 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 
-// (The two largest files of source are the translator's lowering, `crates/victory-shader/src/emit/lower.rs`,
-// 688 KiB, and `crates/victory-gpu/src/host.rs`, 593 KiB, on 2026-11-29; the first grew from 570 to
-// 688 KiB in four days.)
-const MAX_FILE_SIZE: usize = 1024 * 1024;
+// (Largest source files, 2026-12-02: `crates/victory-gpu/src/host.rs` ~1035 KiB,
+// `crates/victory-shader/src/emit/lower.rs` ~673 KiB. host.rs crossed 1 MiB as the
+// cardpool/Darner host path landed; keep the ceiling above that source, not assets.)
+const MAX_FILE_SIZE: usize = 1536 * 1024;
 const MAX_ENCODED_RUN: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[

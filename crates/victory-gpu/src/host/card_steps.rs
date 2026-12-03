@@ -4378,13 +4378,8 @@ void main() {
                         }
                         more.list
                             .CopyBufferRegion(&uav_shadow.buffer, 0x18, &patch, 0, 0x10);
-                        more.list.CopyBufferRegion(
-                            &uav_shadow.buffer,
-                            0x50,
-                            &patch,
-                            0x40,
-                            0x10,
-                        );
+                        more.list
+                            .CopyBufferRegion(&uav_shadow.buffer, 0x50, &patch, 0x40, 0x10);
                         more.list.ResourceBarrier(&[transition(
                             &uav_shadow.buffer,
                             D3D12_RESOURCE_STATE_COPY_DEST,
