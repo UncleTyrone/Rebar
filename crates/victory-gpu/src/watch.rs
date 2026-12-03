@@ -9633,13 +9633,27 @@ mod tests {
         writes(two, two + BLOCK, true).expect("a view");
         let (before, _) = writes(two, two + BLOCK, true).expect("a view");
         assert!(published(two, two + BLOCK));
+        // Pin the LANDED frame window around the note. Parallel suite work
+        // advances `frame::current` (GPU presents, etc.); `landed_lately(..., 1)`
+        // then ages the note out and flakes on CI.
+        let frame_lo = crate::frame::current();
         landed_beside(&[one / 4096 + 3], &[(one + 3 * 4096, 16)]);
+        let frame_hi = crate::frame::current();
         let (_, told) = writes(two, two + BLOCK, true).expect("a view");
         assert!(
             told.iter().any(|w| w.0 == two / PAGE && w.1 > before),
             "{told:?} after {before}"
         );
-        assert!(landed_lately(two + 3 * 4096, 16, 1) && !landed_lately(two + 4 * 4096, 16, 1));
+        let page3 = (two + 3 * 4096) / 4096;
+        let page4 = (two + 4 * 4096) / 4096;
+        assert!(
+            LANDED.since(page3, frame_lo, frame_hi),
+            "page+3 should be landed in frames {frame_lo}..={frame_hi}"
+        );
+        assert!(
+            !LANDED.since(page4, frame_lo, frame_hi),
+            "page+4 should not be landed in frames {frame_lo}..={frame_hi}"
+        );
         drop_views(section, &[one, two], BLOCK);
     }
 
