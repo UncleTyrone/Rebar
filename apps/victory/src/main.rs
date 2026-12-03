@@ -3,6 +3,7 @@
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
 
+mod caches;
 mod census;
 mod inspect;
 #[cfg(windows)]
@@ -549,6 +550,12 @@ enum Command {
     /// docs/replay.md).
     #[cfg(all(windows, feature = "diagnostics"))]
     Replay(replay::Replay),
+    /// List or delete other translators' shader folders in the cache (`victory caches --delete`).
+    #[cfg(windows)]
+    Caches {
+        #[arg(long)]
+        delete: bool,
+    },
     /// Show the resolved configuration and check it.
     Config,
     /// The title profile for an executable (or its folder): `status` prints
@@ -615,6 +622,15 @@ enum Console {
 }
 
 fn main() -> Result<()> {
+    let only_looking =
+        std::env::args().skip(1).any(|a| matches!(a.as_str(), "-h" | "--help" | "-V" | "--version" | "help"));
+    victory_core::renamed::carry_over_with(!only_looking);
+    if !only_looking {
+        // SAFETY: no other thread is started yet.
+        for line in unsafe { victory_core::folders::apply() } {
+            println!("{line}");
+        }
+    }
     // The memory model's defaults (`VICTORY_MEMORY_MODEL`): before any
     // switch is read and any thread started.
     victory_hle::memory_model::apply();
@@ -733,6 +749,8 @@ fn main() -> Result<()> {
         }
         #[cfg(windows)]
         Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
+        #[cfg(windows)]
+        Command::Caches { delete } => caches::run(delete),
         #[cfg(windows)]
         Command::Preload { paths, jobs, used, all } => {
             // The launcher and the F1 menu's restart pass it as a switch.

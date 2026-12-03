@@ -658,6 +658,7 @@ dependencies = [
  "victory-core",
  "victory-formats",
  "victory-game",
+ "victory-gpu",
  "victory-hle",
  "victory-loader",
  "victory-pe",
@@ -746,6 +747,7 @@ dependencies = [
  "tracing",
  "victory-core",
  "victory-pe",
+ "victory-profile",
  "windows-sys",
 ]
 
@@ -785,6 +787,7 @@ version = "0.3.1"
 dependencies = [
  "blake3",
  "thiserror",
+ "victory-profile",
  "windows",
  "windows-sys",
  "zlib-rs",

@@ -75,7 +75,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use victory_shader::emit::{MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY};
+use victory_shader::emit::{FAULTS_CUT_LANES, FAULTS_DWORDS, KIND_SITES, KIND_SITES_BASE, MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY};
 use windows::Win32::Graphics::Direct3D12::*;
 
 use crate::descriptor::host::HostHeap;
@@ -401,10 +401,11 @@ impl Memory {
         // Ours alone to write ([`fill`]): its writes are told, not asked for.
         crate::watch::own(entries, bytes as usize);
         crate::host::name(&directory.buffer, || "title memory by address: directory".into());
-        let (faults, data) = host.shared_buffer(u64::from(MEMORY_FAULTS) * 4)?;
+        let dwords = if kind_census_on() { FAULTS_DWORDS } else { KIND_SITES_BASE };
+        let (faults, data) = host.shared_buffer(u64::from(dwords) * 4)?;
         crate::host::name(&faults, || "title memory by address: faults".into());
         // SAFETY: a fresh mapping of at least that many bytes.
-        unsafe { std::ptr::write_bytes(data, 0, MEMORY_FAULTS as usize * 4) };
+        unsafe { std::ptr::write_bytes(data, 0, dwords as usize * 4) };
         // SAFETY: a live buffer.
         let gpu = unsafe { faults.GetGPUVirtualAddress() };
         tracing::info!("title memory by address: a shader reads or writes through raw addresses");
@@ -940,6 +941,17 @@ impl Memory {
 
     /// The pages shaders found empty since the last frame.
     fn take_faults(&mut self) {
+        // SAFETY: inside the faults' mapping; counts for logging only.
+        let cut = unsafe {
+            let at = self.faults.1.add(FAULTS_CUT_LANES as usize);
+            let n = at.read_volatile();
+            if n != 0 {
+                at.write_volatile(0);
+            }
+            n
+        };
+        cut_lanes(cut);
+        kind_census(self.faults.1);
         let mut pages = Vec::new();
         for i in 1..MEMORY_FAULTS as usize {
             // SAFETY: inside the faults' mapping; the GPU may be writing,
@@ -1716,6 +1728,67 @@ mod dump {
             }
             self.dump.due = Some((self.frame + 12, copies));
         }
+    }
+}
+
+fn kind_census_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_HW_RT_CENSUS").is_some_and(|v| v == "1"))
+}
+
+fn kind_census(faults: *mut u32) {
+    if !kind_census_on() {
+        return;
+    }
+    use std::sync::Mutex;
+    static LAST: Mutex<(Option<std::time::Instant>, Vec<[u32; 3]>)> = Mutex::new((None, Vec::new()));
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if last.0.is_some_and(|t| now.duration_since(t).as_secs() < 5) {
+        return;
+    }
+    last.0 = Some(now);
+    if last.1.is_empty() {
+        last.1 = vec![[0; 3]; KIND_SITES as usize];
+    }
+    let mut said = Vec::new();
+    for slot in 0..KIND_SITES as usize {
+        let counts: [u32; 3] = std::array::from_fn(|k| unsafe {
+            faults.add(KIND_SITES_BASE as usize + slot * 4 + k).read_volatile()
+        });
+        if counts != last.1[slot] {
+            last.1[slot] = counts;
+            said.push(format!("{slot}:{}/{}/{}", counts[0], counts[1], counts[2]));
+        }
+    }
+    if !said.is_empty() {
+        tracing::info!(slots = said.len(), "ray-tracing census: node kinds by slot (boxes/triangles/other) {}", said.join(" "));
+    }
+}
+
+fn cut_lanes(n: u32) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+    static SINCE: AtomicU64 = AtomicU64::new(0);
+    static ALL: AtomicU64 = AtomicU64::new(0);
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    if n != 0 {
+        SINCE.fetch_add(u64::from(n), Ordering::Relaxed);
+        ALL.fetch_add(u64::from(n), Ordering::Relaxed);
+    }
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if last.is_some_and(|t| now.duration_since(t).as_secs() < 5) {
+        return;
+    }
+    *last = Some(now);
+    let since = SINCE.swap(0, Ordering::Relaxed);
+    if since != 0 {
+        tracing::warn!(
+            lanes = since,
+            run = ALL.load(Ordering::Relaxed),
+            "translated loops cut short at the loop limit, about (loops of programs that read title memory by address)"
+        );
     }
 }
 

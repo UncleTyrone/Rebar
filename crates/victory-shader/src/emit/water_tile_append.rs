@@ -5,6 +5,14 @@ use std::ops::Range;
 use crate::native::{HwStage, NativeProgram};
 use crate::ShaderError;
 
+pub(super) fn on() -> bool {
+    std::env::var("VICTORY_WATER_TILE_APPEND").map_or(true, |v| v.trim() != "0")
+}
+
+pub(super) fn local_plain() -> bool {
+    std::env::var("VICTORY_WATER_LOCAL_PLAIN").map_or(true, |v| v.trim() != "0")
+}
+
 pub(super) const CONTAINER_ID: [u8; 16] = [
     0xf5, 0xd1, 0x0c, 0xde, 0x74, 0x33, 0x37, 0x82, 0xf3, 0x0f, 0x9b, 0xb5, 0x56, 0xc0, 0x73, 0xd4,
 ];

@@ -39,6 +39,9 @@ mod round16;
 #[path = "lower/amd.rs"]
 pub(super) mod amd;
 mod memory;
+mod buffer_store;
+#[cfg(test)]
+mod buffer_store_tests;
 pub(super) mod pair;
 
 mod minmax;
@@ -13766,16 +13769,21 @@ impl<'a> Lower<'a> {
         };
         // Byte and 16-bit accesses: bits, and whether a load sign-extends.
         let narrow = match name {
-            "buffer_load_ubyte" | "buffer_store_byte" => Some((8, false)),
+            "buffer_load_ubyte" | "buffer_store_byte" | "buffer_store_byte_d16_hi" => Some((8, false)),
             "buffer_load_sbyte" => Some((8, true)),
-            "buffer_load_ushort" | "buffer_store_short" => Some((16, false)),
+            "buffer_load_ushort" | "buffer_store_short" | "buffer_store_short_d16_hi" => Some((16, false)),
             "buffer_load_sshort" => Some((16, true)),
             _ => None,
         };
         // d16: two 16-bit channels per VGPR, low half first (buffer and
         // tbuffer formats alike).
+        let hi16 = store && (name.ends_with("_d16_hi") || name == "buffer_store_format_d16_hi_x");
         let d16 = name.contains("_format_d16_");
-        let plain = name.replace("_format_d16_", "_format_");
+        let plain = if hi16 {
+            name.replace("_format_d16_hi_", "_format_").replace("_d16_hi", "")
+        } else {
+            name.replace("_format_d16_", "_format_")
+        };
         let (typed, count) = match plain
             .strip_prefix("buffer_load_")
             .or(plain.strip_prefix("buffer_store_"))
@@ -14091,7 +14099,7 @@ impl<'a> Lower<'a> {
                 let mut wide = Vec::new();
                 for k in 0..count {
                     let mut x = vals[(k / 2) as usize];
-                    if k % 2 == 1 {
+                    if k % 2 == 1 || hi16 {
                         let k16 = self.s.m.i32(16);
                         x = self.s.m.bin(c, Bin::LShr, x, k16);
                     }
@@ -14112,12 +14120,18 @@ impl<'a> Lower<'a> {
                 }
                 vals = wide;
             }
+            if typed && count < 4 {
+                if *offen || *offset != 0 {
+                    return Err("a typed buffer store at an offset");
+                }
+                let h = self.handle(site, src, false, (10 | u, 0x409))?;
+                let element = index.unwrap_or(self.s.m.i32(0));
+                return self.partial_typed_buffer_store(site, src, u, h, element, &vals, count, guard);
+            }
             let mut args = Vec::new();
             let (op, name) = if typed {
-                // shortcut: typed stores are taken to write all four channels
-                // of a float format.
-                if count != 4 || *offen || *offset != 0 {
-                    return Err("a typed buffer store of some channels or at an offset");
+                if *offen || *offset != 0 {
+                    return Err("a typed buffer store at an offset");
                 }
                 args.push(self.handle(site, src, false, (10 | u, 0x409))?);
                 args.extend([index.unwrap_or(self.s.m.i32(0)), iu]);

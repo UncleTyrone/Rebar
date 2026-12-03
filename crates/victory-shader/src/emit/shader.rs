@@ -115,8 +115,23 @@ pub const MEMORY_PAGES: u32 = 1 << 21;
 /// In a directory entry's first dword: shaders do not store there by address
 /// (a title buffer the structure builder has not been given to write).
 pub const MEMORY_READ_ONLY: u32 = 1 << 31;
-/// Dwords of the [`SLOT_FAULTS`] buffer.
+/// Dwords of the [`SLOT_FAULTS`] buffer's page notes.
 pub const MEMORY_FAULTS: u32 = 4096;
+/// The [`SLOT_FAULTS`] buffer's dword after the notes: lanes cut short by the loop limit.
+pub const FAULTS_CUT_LANES: u32 = MEMORY_FAULTS;
+/// The ray-tracing census's node-kind table (`VICTORY_HW_RT_CENSUS=1`, off).
+pub const KIND_SITES_BASE: u32 = FAULTS_CUT_LANES + 1;
+/// Slots of the node-kind table.
+pub const KIND_SITES: u32 = 8192;
+/// Length of the faults buffer with the census table on.
+pub const FAULTS_DWORDS: u32 = KIND_SITES_BASE + KIND_SITES * 4;
+
+/// The node-kind table slot for a node test at (`block`, `inst`) in `digest`.
+pub fn kind_site(digest: &[u8; 16], block: u32, inst: u32) -> u32 {
+    let bytes = digest.iter().copied().chain(block.to_le_bytes()).chain(inst.to_le_bytes());
+    let h = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    (h % u64::from(KIND_SITES)) as u32
+}
 /// `RootType::Other` code of a user-data dword the host computes: the view
 /// heap slot of the memory copies' views ([`SLOT_MEMORY`]).
 pub const USER_MEMORY_BASE: u32 = 0x100;
