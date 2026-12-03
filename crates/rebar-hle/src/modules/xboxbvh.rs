@@ -180,3 +180,210 @@ pub(crate) fn module() -> HleModule {
         ],
     }
 }
+
+/// Whether the library's builds, copies, rehydrations and validations are skipped
+/// (`REBAR_BVH_STUB=1`; off unless set): only while nothing of ours uses what they
+/// make. Not with the title's structure builder (`REBAR_BVH_BUILDER=1`), a census
+/// (`REBAR_HW_RT_CENSUS=1`), or hardware ray tracing (`REBAR_HW_RT=1`, whose host
+/// structures are built from these calls by the DXR forwarders above).
+///
+/// With the builder's programs off, the real DLL still records dispatches the GPU
+/// drops, and still allocates upload memory for them. Skipping those calls leaves
+/// prebuild information alone: the title sizes its memory from that.
+pub fn stub() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = std::env::var_os("REBAR_BVH_STUB").is_some_and(|v| v == "1");
+        let builder = std::env::var_os("REBAR_BVH_BUILDER").is_some_and(|v| v == "1");
+        let census = std::env::var_os("REBAR_HW_RT_CENSUS").is_some_and(|v| v == "1");
+        stub_decided(asked, builder, census, rebar_gpu::hwrt::requested())
+    })
+}
+
+/// [`stub`] without the environment. Hardware ray tracing keeps the DXR forwarders.
+fn stub_decided(asked: bool, builder: bool, census: bool, hw_rt: bool) -> bool {
+    asked && !builder && !census && !hw_rt
+}
+
+const STUB_BUILD: &str = "?BuildRaytracingAccelerationStructure@XboxBvhBuilder@@QEAAXPEAUID3D12GraphicsCommandList4@@PEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC@@IPEBUD3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC@@@Z";
+const STUB_BATCHED: &str = "?BuildRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@QEAAXPEAUID3D12GraphicsCommandList6@@IPEBUD3D12XBOX_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_BATCHED_DESC2@@@Z";
+const STUB_COPY: &str = "?CopyRaytracingAccelerationStructure@XboxBvhBuilder@@QEAAXPEAUID3D12GraphicsCommandList4@@_K1W4D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE@@@Z";
+const STUB_PREBUILD: &str = "?GetRaytracingAccelerationStructurePrebuildInfo@XboxBvhBuilder@@QEAAXPEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS@@PEBUD3D12XBOX_XDXR_STREAM_DESC@@PEAUD3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO@@@Z";
+const STUB_REHYDRATE2: &str = "?RehydrateRaytracingAccelerationStructureBatched2X@XboxBvhBuilder@@QEAAJPEAUID3D12GraphicsCommandList8@@IPEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC@@PEB_K@Z";
+const STUB_REHYDRATE: &str = "?RehydrateRaytracingAccelerationStructureBatchedX@XboxBvhBuilder@@QEAAJPEAUID3D12GraphicsCommandList8@@IPEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC@@@Z";
+const STUB_REHYDRATE_CPU: &str = "?RehydrateRaytracingAccelerationStructureX@XboxBvhBuilder@@QEAAJPEAUID3D12Device11@@PEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC@@@Z";
+const STUB_VALIDATE: &str = "?ValidateRehydrateAccelerationStructureBuildDesc@XboxBvhBuilder@@QEAAJPEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC@@@Z";
+const STUB_CPU_VALIDATE: &str = "?CpuValidateResultX@XboxBvhBuilder@@QEAAXPEAUID3D12GraphicsCommandList4@@PEBUD3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC@@@Z";
+
+/// What a skipped export does instead.
+#[derive(Clone, Copy)]
+enum StubKind {
+    Build,
+    Batched,
+    Copy,
+    Rehydrate,
+    Nothing,
+    Valid,
+}
+
+/// The exports skipped with [`stub`]: those that make or change a structure.
+/// Prebuild information is not here; the title sizes its memory from it.
+fn stub_kind(name: &str) -> Option<StubKind> {
+    match name {
+        STUB_BUILD => Some(StubKind::Build),
+        STUB_BATCHED => Some(StubKind::Batched),
+        STUB_COPY => Some(StubKind::Copy),
+        STUB_REHYDRATE2 | STUB_REHYDRATE | STUB_REHYDRATE_CPU => Some(StubKind::Rehydrate),
+        STUB_CPU_VALIDATE => Some(StubKind::Nothing),
+        STUB_VALIDATE => Some(StubKind::Valid),
+        _ => None,
+    }
+}
+
+/// Our function for a skipped export, if `name` is one. `None` for prebuild.
+fn stub_for(name: &str) -> Option<usize> {
+    let kind = stub_kind(name)?;
+    let ours = match kind {
+        StubKind::Build => stub_build as *const () as usize,
+        StubKind::Batched => stub_batched as *const () as usize,
+        StubKind::Copy => stub_copy as *const () as usize,
+        StubKind::Rehydrate => stub_rehydrate as *const () as usize,
+        StubKind::Nothing => stub_nothing as *const () as usize,
+        StubKind::Valid => stub_valid as *const () as usize,
+    };
+    tracing::info!(
+        name,
+        "acceleration-structure builder: skipped (REBAR_BVH_STUB=1; its structures are not used)"
+    );
+    Some(ours)
+}
+
+/// The address to bind instead of the real DLL's export, when [`stub`] is on
+/// and `name` is a build, copy, rehydrate, or validation. Prebuild stays with
+/// the real DLL. Never replaces the DXR forwarders: [`stub`] is off when
+/// `REBAR_HW_RT=1`.
+pub fn stub_bind(name: &str) -> Option<usize> {
+    if !stub() {
+        return None;
+    }
+    stub_for(name)
+}
+
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+/// Calls skipped since the start: builds, copies, rehydrations, validations.
+static SKIPPED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// The first call of a kind skipped is logged, then one in every 65,536.
+fn skip(kind: usize) -> Option<u64> {
+    let n = SKIPPED[kind].fetch_add(1, Relaxed) + 1;
+    (n == 1 || n.is_multiple_of(65536)).then_some(n)
+}
+
+extern "system" fn stub_build(
+    _this: *mut c_void,
+    _list: *mut c_void,
+    _desc: *const u8,
+    posts: u32,
+    _post: *const c_void,
+) {
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    if posts > 0 {
+        ASKED.call_once(|| {
+            tracing::warn!(
+                posts,
+                "acceleration-structure builder: a skipped build asked for post-build information, which is left unwritten (REBAR_BVH_STUB; once a run)"
+            );
+        });
+    }
+    if let Some(n) = skip(0) {
+        tracing::info!(n, "acceleration-structure builder: builds skipped (REBAR_BVH_STUB)");
+    }
+}
+
+extern "system" fn stub_batched(
+    _this: *mut c_void,
+    _list: *mut c_void,
+    _count: u32,
+    _descs: *const c_void,
+) {
+    if let Some(n) = skip(0) {
+        tracing::info!(n, "acceleration-structure builder: builds skipped (REBAR_BVH_STUB)");
+    }
+}
+
+extern "system" fn stub_copy(
+    _this: *mut c_void,
+    _list: *mut c_void,
+    dest: u64,
+    source: u64,
+    mode: u32,
+) {
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    ASKED.call_once(|| {
+        tracing::warn!(
+            dest = format_args!("{dest:#x}"),
+            source = format_args!("{source:#x}"),
+            mode,
+            "acceleration-structure builder: a copy of a skipped build copies nothing (REBAR_BVH_STUB; once a run)"
+        );
+    });
+    if let Some(n) = skip(1) {
+        tracing::info!(n, "acceleration-structure builder: copies skipped (REBAR_BVH_STUB)");
+    }
+}
+
+extern "system" fn stub_rehydrate(
+    _this: *mut c_void,
+    _a: *mut c_void,
+    _b: u64,
+    _c: *const c_void,
+    _d: *const c_void,
+) -> HRESULT {
+    if let Some(n) = skip(2) {
+        tracing::info!(
+            n,
+            "acceleration-structure builder: rehydrations skipped (REBAR_BVH_STUB)"
+        );
+    }
+    S_OK
+}
+
+extern "system" fn stub_nothing(_this: *mut c_void, _list: *mut c_void, _desc: *const c_void) {
+    if let Some(n) = skip(3) {
+        tracing::info!(
+            n,
+            "acceleration-structure builder: validations skipped (REBAR_BVH_STUB)"
+        );
+    }
+}
+
+extern "system" fn stub_valid(_this: *mut c_void, _desc: *const c_void) -> HRESULT {
+    if let Some(n) = skip(3) {
+        tracing::info!(
+            n,
+            "acceleration-structure builder: validations skipped (REBAR_BVH_STUB)"
+        );
+    }
+    S_OK
+}
+
+#[cfg(test)]
+mod stub_tests {
+    use super::{STUB_BUILD, STUB_PREBUILD, stub_decided, stub_kind};
+
+    #[test]
+    fn stub_is_off_when_hardware_ray_tracing_or_the_builder_is_on() {
+        assert!(!stub_decided(false, false, false, false));
+        assert!(stub_decided(true, false, false, false));
+        assert!(!stub_decided(true, true, false, false), "builder");
+        assert!(!stub_decided(true, false, true, false), "census");
+        assert!(!stub_decided(true, false, false, true), "hardware ray tracing");
+    }
+
+    #[test]
+    fn prebuild_is_not_stubbed() {
+        assert!(stub_kind(STUB_BUILD).is_some());
+        assert!(stub_kind(STUB_PREBUILD).is_none());
+    }
+}

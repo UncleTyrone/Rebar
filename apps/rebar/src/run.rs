@@ -1523,12 +1523,23 @@ impl rebar_loader::ImportResolver for BuilderWatch<'_> {
         } = found
             && dll.eq_ignore_ascii_case("XboxBvhBuilder.dll")
             && let rebar_pe::ImportSymbol::Name { name, .. } = symbol
-            && let Some(wrapper) = rebar_hle::dxr::hook(name, address)
         {
-            return Resolution::Found {
-                address: wrapper,
-                provenance: Provenance::Title,
-            };
+            // `REBAR_BVH_STUB=1` and hardware ray tracing off: skip builds,
+            // copies, rehydrations and validations. Prebuild stays with the
+            // real DLL. The DXR forwarders are a different module, installed
+            // only when `REBAR_HW_RT=1`, and the stub refuses to run then.
+            if let Some(ours) = rebar_hle::modules::xboxbvh::stub_bind(name) {
+                return Resolution::Found {
+                    address: ours,
+                    provenance: Provenance::Hle,
+                };
+            }
+            if let Some(wrapper) = rebar_hle::dxr::hook(name, address) {
+                return Resolution::Found {
+                    address: wrapper,
+                    provenance: Provenance::Title,
+                };
+            }
         }
         found
     }
