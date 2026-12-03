@@ -86,10 +86,103 @@ unsafe impl Sync for Host {}
 /// runs a submission: freeing there is a GPU page fault on the freed
 /// texture (a device hang).
 const RETIRED_SHARDS: usize = 16;
-static RETIRED: [Mutex<std::collections::VecDeque<(u64, Retired)>>; RETIRED_SHARDS] =
-    [const { Mutex::new(std::collections::VecDeque::new()) }; RETIRED_SHARDS];
 
-fn retired_shard() -> &'static Mutex<std::collections::VecDeque<(u64, Retired)>> {
+/// Whether the card called `name` cannot use Resizable BAR at all, so turning it on in the BIOS
+/// does nothing (#82): NVIDIA before the RTX 30 series (GTX, RTX 20, TITAN, older Quadro) and
+/// AMD before the RX 6000 series. Unknown names count as able.
+/// The first Windows build GPU upload heaps need for CPU-mapped card memory (24H2).
+#[cfg(windows)]
+const UPLOAD_HEAP_NOTICE_BUILD: u32 = 26100;
+
+/// Windows' build number (`REBAR_WINDOWS_BUILD` overrides), for one-time player notices.
+#[cfg(windows)]
+fn notice_windows_build() -> Option<u32> {
+    if let Some(build) = std::env::var("REBAR_WINDOWS_BUILD")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+    {
+        return Some(build);
+    }
+    #[repr(C)]
+    struct OsVersionInfo {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        service_pack: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn RtlGetVersion(info: *mut OsVersionInfo) -> i32;
+    }
+    let mut info = OsVersionInfo {
+        size: size_of::<OsVersionInfo>() as u32,
+        major: 0,
+        minor: 0,
+        build: 0,
+        platform: 0,
+        service_pack: [0; 128],
+    };
+    // SAFETY: `info` is an OSVERSIONINFOW with its size set, as RtlGetVersion takes.
+    (unsafe { RtlGetVersion(&mut info) } == 0).then_some(info.build)
+}
+
+/// Whether this runs under Wine (Proton included).
+#[cfg(windows)]
+fn notice_on_wine() -> bool {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    // SAFETY: ntdll is always loaded; the names are NUL-terminated literals.
+    unsafe {
+        GetModuleHandleW(windows::core::w!("ntdll.dll"))
+            .ok()
+            .is_some_and(|ntdll| {
+                GetProcAddress(ntdll, windows::core::s!("wine_get_version")).is_some()
+            })
+    }
+}
+
+fn no_resizable_bar(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    let nvidia_old = n.contains("GTX")
+        || n.contains("RTX 20")
+        || n.contains("TITAN")
+        || n.contains("QUADRO");
+    let amd_old = n.contains("RX 5") || n.contains("RX 4") || n.contains("VEGA") || n.contains("RADEON VII");
+    nvidia_old || amd_old
+}
+
+#[cfg(test)]
+#[test]
+fn resizable_bar_by_card_name() {
+    for old in [
+        "NVIDIA GeForce RTX 2070 SUPER",
+        "NVIDIA GeForce GTX 1660 Ti",
+        "NVIDIA TITAN RTX",
+        "AMD Radeon RX 5700 XT",
+        "Radeon RX 580",
+        "AMD Radeon RX Vega 64",
+    ] {
+        assert!(no_resizable_bar(old), "{old}");
+    }
+    for able in [
+        "NVIDIA GeForce RTX 3060",
+        "NVIDIA GeForce RTX 5070",
+        "NVIDIA GeForce RTX 4090",
+        "AMD Radeon RX 6700 XT",
+        "AMD Radeon RX 7900 XTX",
+        "AMD Radeon RX 9070 XT",
+        "Intel(R) Arc(TM) A770 Graphics",
+        "NVIDIA RTX A4000",
+    ] {
+        assert!(!no_resizable_bar(able), "{able}");
+    }
+}
+
+static RETIRED: [Mutex<RetirementQueue<Retired>>; RETIRED_SHARDS] =
+    [const { Mutex::new(RetirementQueue::new()) }; RETIRED_SHARDS];
+
+fn retired_shard() -> &'static Mutex<RetirementQueue<Retired>> {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     thread_local! {
         static INDEX: usize = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & (RETIRED_SHARDS - 1);
@@ -1294,25 +1387,88 @@ fn bury_pool() -> Option<&'static BuryPool> {
     })
 }
 
-/// Drops what waited for submissions up to `finished` ([`bury_lag`]). The
-/// numbers come in order within each thread's shard.
+/// Producers sample the submission number before locking a shard, so arrival
+/// order can differ from submission order. Keep the prefix drain for ordered
+/// queues, and only scan the whole queue when an inversion has been observed.
+struct RetirementQueue<T> {
+    entries: std::collections::VecDeque<(u64, T)>,
+    ordered: bool,
+}
+
+impl<T> RetirementQueue<T> {
+    const fn new() -> Self {
+        Self {
+            entries: std::collections::VecDeque::new(),
+            ordered: true,
+        }
+    }
+
+    fn push_back(&mut self, entry: (u64, T)) {
+        if self.entries.back().is_some_and(|(at, _)| *at > entry.0) {
+            self.ordered = false;
+        }
+        self.entries.push_back(entry);
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Move eligible entries to `done` without dropping their objects here.
+    /// Keep arrival order in both groups. Once the remaining queue is ordered
+    /// again, the next drain can use the prefix fast path.
+    fn select_ready(&mut self, finished: u64, done: &mut Vec<(u64, T)>) {
+        if self.ordered {
+            let n = self
+                .entries
+                .iter()
+                .take_while(|(at, _)| *at <= finished)
+                .count();
+            if n > 0 {
+                done.extend(self.entries.drain(..n));
+            }
+            return;
+        }
+        self.ordered = true;
+        let mut last_kept = None;
+        // Only visit the original entries, not the ones rotated to the back.
+        for _ in 0..self.entries.len() {
+            let Some(entry) = self.entries.pop_front() else {
+                break;
+            };
+            if entry.0 <= finished {
+                done.push(entry);
+            } else {
+                if last_kept.is_some_and(|at| at > entry.0) {
+                    self.ordered = false;
+                }
+                last_kept = Some(entry.0);
+                self.entries.push_back(entry);
+            }
+        }
+    }
+}
+
+/// Drops what waited for submissions up to `finished` ([`bury_lag`]).
 fn bury(finished: u64) {
-    const MAX_PENDING_BATCHES: usize = 64;
     uav_pool::drain_retired_uavs(finished);
+    bury_shards(&RETIRED, finished);
+}
+
+fn bury_shards(shards: &[Mutex<RetirementQueue<Retired>>], finished: u64) {
+    const MAX_PENDING_BATCHES: usize = 64;
     let finished = finished.saturating_sub(bury_lag());
     let timing = relay_timing().then(Instant::now);
     let mut done: Vec<(u64, Retired)> = Vec::new();
     let mut lock_time = timing.map(|_| Duration::ZERO);
-    for shard in &RETIRED {
+    for shard in shards {
         let asked = timing.map(|_| Instant::now());
         let mut retired = shard.lock().unwrap_or_else(|e| e.into_inner());
         if let (Some(asked), Some(total)) = (asked, lock_time.as_mut()) {
             *total += asked.elapsed();
         }
-        let n = retired.iter().take_while(|(at, _)| *at <= finished).count();
-        if n > 0 {
-            done.extend(retired.drain(..n));
-        }
+        retired.select_ready(finished, &mut done);
     }
     if done.is_empty() && timing.is_none() {
         return;
@@ -1355,14 +1511,141 @@ fn bury(finished: u64) {
 
 #[cfg(test)]
 mod bury_tests {
-    use super::{RETIRED, Retired, bury, bury_lag};
-    use std::sync::Arc;
+    use super::{RETIRED, Retired, RetirementQueue, bury, bury_lag, bury_shards};
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     struct Flag(Arc<AtomicBool>);
     impl Drop for Flag {
         fn drop(&mut self) {
             self.0.store(true, Ordering::Release);
+        }
+    }
+
+    #[test]
+    fn bury_selects_ready_entries_behind_future_head() {
+        // Exercise the production drain with private shards, not the global
+        // queue shared by the other GPU tests.
+        let lag = bury_lag();
+        let first = lag.checked_add(110).expect("test retirement threshold overflow");
+        let last = lag.checked_add(120).expect("test cleanup threshold overflow");
+        let mut retired = RetirementQueue::new();
+        for at in [90, 120, 100, 105, 110] {
+            retired.push_back((at, Retired::Any(Box::new(()))));
+        }
+        let shards = [Mutex::new(retired)];
+        bury_shards(&shards, first);
+        let remaining: Vec<u64> = shards[0]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .iter()
+            .map(|(at, _)| *at)
+            .collect();
+        bury_shards(&shards, last);
+        assert_eq!(
+            remaining,
+            vec![120],
+            "only the future entry should remain queued"
+        );
+        assert_eq!(shards[0].lock().unwrap_or_else(|e| e.into_inner()).len(), 0);
+    }
+
+    #[test]
+    fn retirement_queue_ordered_prefix_and_equal_threshold() {
+        let mut retired = RetirementQueue::new();
+        let mut done = Vec::new();
+        retired.select_ready(0, &mut done);
+        for entry in [(100, 'a'), (110, 'b'), (110, 'c'), (120, 'd')] {
+            retired.push_back(entry);
+        }
+        assert!(retired.ordered);
+        retired.select_ready(99, &mut done);
+        assert!(done.is_empty());
+        retired.select_ready(110, &mut done);
+        assert_eq!(done, vec![(100, 'a'), (110, 'b'), (110, 'c')]);
+        assert_eq!(retired.entries, VecDeque::from([(120, 'd')]));
+        assert!(retired.ordered);
+    }
+
+    #[test]
+    fn retirement_queue_preserves_order_and_recovers_fast_path() {
+        let mut retired = RetirementQueue::new();
+        for entry in [(120, 'a'), (100, 'b'), (140, 'c'), (110, 'd'), (130, 'e'), (110, 'f')] {
+            retired.push_back(entry);
+        }
+        let mut done = Vec::new();
+        assert!(!retired.ordered);
+        retired.select_ready(99, &mut done);
+        assert!(done.is_empty());
+        assert!(!retired.ordered);
+        retired.select_ready(110, &mut done);
+        assert_eq!(done, vec![(100, 'b'), (110, 'd'), (110, 'f')]);
+        assert_eq!(
+            retired.entries,
+            VecDeque::from([(120, 'a'), (140, 'c'), (130, 'e')])
+        );
+        assert!(!retired.ordered);
+        retired.select_ready(130, &mut done);
+        assert_eq!(
+            done,
+            vec![(100, 'b'), (110, 'd'), (110, 'f'), (120, 'a'), (130, 'e')]
+        );
+        assert!(retired.ordered);
+        retired.push_back((139, 'g'));
+        assert!(!retired.ordered);
+        retired.select_ready(140, &mut done);
+        assert_eq!(&done[5..], &[(140, 'c'), (139, 'g')]);
+        assert!(retired.entries.is_empty());
+        assert!(retired.ordered);
+    }
+
+    #[test]
+    fn retirement_queue_moves_objects_without_dropping_them() {
+        let ready = Arc::new(AtomicBool::new(false));
+        let future = Arc::new(AtomicBool::new(false));
+        let mut retired = RetirementQueue::new();
+        retired.push_back((2, Flag(future.clone())));
+        retired.push_back((1, Flag(ready.clone())));
+        let mut done = Vec::new();
+        retired.select_ready(1, &mut done);
+        assert_eq!(done.len(), 1);
+        assert_eq!(retired.len(), 1);
+        assert!(!ready.load(Ordering::Acquire));
+        assert!(!future.load(Ordering::Acquire));
+        drop(done);
+        assert!(ready.load(Ordering::Acquire));
+        assert!(!future.load(Ordering::Acquire));
+        drop(retired);
+        assert!(future.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn retirement_queue_matches_partition_for_small_sequences() {
+        // Every five-entry sequence of four submission numbers, including
+        // ties, followed by successive completion thresholds.
+        for code in 0usize..4usize.pow(5) {
+            let mut retired = RetirementQueue::new();
+            let mut expected = Vec::new();
+            for i in 0..5 {
+                let at = ((code >> (2 * i)) & 3) as u64;
+                retired.push_back((at, i));
+                expected.push((at, i));
+            }
+            for finished in 0..4 {
+                let (ready, waiting): (Vec<_>, Vec<_>) =
+                    expected.into_iter().partition(|(at, _)| *at <= finished);
+                let mut done = Vec::new();
+                retired.select_ready(finished, &mut done);
+                assert_eq!(done, ready);
+                assert!(retired.entries.iter().eq(waiting.iter()));
+                assert_eq!(
+                    retired.ordered,
+                    waiting.windows(2).all(|pair| pair[0].0 <= pair[1].0)
+                );
+                expected = waiting;
+            }
         }
     }
 
@@ -1517,7 +1800,7 @@ pub(crate) fn log_removal_context() {
 /// making: `(faulting address, breadcrumbs)`, only as asked for with
 /// `REBAR_D3D12_DRED` (`faults`, `light` or on; diagnostics builds). Upstream
 /// keeps the faulting address in every build and breadcrumbs with hardware ray
-/// tracing; in SandBar new diagnostics stay off unless asked for, so a removed
+/// tracing; in Rebar new diagnostics stay off unless asked for, so a removed
 /// device's reason is always logged, its data only when kept.
 pub(crate) fn dred_kept() -> (bool, bool) {
     static KEPT: OnceLock<(bool, bool)> = OnceLock::new();
@@ -4377,7 +4660,13 @@ fn take_chunk(host: &Host, size: u64, wb: bool) -> Option<(Chunk, u64)> {
 }
 
 /// [`take_chunk`], from the shared-memory pool ([`SPARE_SHARED`]) with `shared`.
-fn take_chunk_kind(host: &Host, size: u64, wb: bool, shared: bool, card_ok: bool) -> Option<(Chunk, u64)> {
+fn take_chunk_kind(
+    host: &Host,
+    size: u64,
+    wb: bool,
+    shared: bool,
+    card_ok: bool,
+) -> Option<(Chunk, u64)> {
     let _ = card_ok && scratch_card(host);
     let pool = if shared { &SPARE_SHARED } else { &SPARE };
     if scratch_pool() {
@@ -4884,9 +5173,7 @@ struct CardWork {
 /// and pieces of plans that got none, are fetched as before.
 fn land_capture() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var_os("REBAR_LAND_CAPTURE").is_some_and(|v| v == "1") && relay()
-    })
+    *ON.get_or_init(|| std::env::var_os("REBAR_LAND_CAPTURE").is_some_and(|v| v == "1") && relay())
 }
 
 fn land_capture_bytes() -> u64 {
@@ -8656,8 +8943,6 @@ fn late_line(frames: f64) {
 mod arena_uploads;
 pub(crate) mod aside;
 pub(crate) mod awake;
-pub(crate) mod heap_order;
-mod low_commit;
 #[cfg(test)]
 mod bus;
 pub(crate) mod card_copy;
@@ -8668,6 +8953,8 @@ mod fill_wait;
 mod font;
 mod frame_log;
 mod hdr;
+pub(crate) mod heap_order;
+mod low_commit;
 pub use hdr::hdr_display_info;
 pub(crate) use hdr::{hdr_active, paper_white, set_plane_color_space};
 #[cfg(feature = "diagnostics")]
@@ -8680,11 +8967,11 @@ mod lazy;
 #[cfg(test)]
 mod membench;
 mod menu;
-pub use menu::{settings_pad_capture, settings_pad_key};
 pub(crate) use menu::{
     followed as followed_link, merged_settings, presets as menu_presets, rows as menu_rows,
     settings_file, write_whole,
 };
+pub use menu::{settings_pad_capture, settings_pad_key};
 mod fps;
 mod mark;
 mod overlay;
@@ -8969,9 +9256,7 @@ fn declared_writes(runs: &[&HostList]) -> Vec<Declared> {
 /// runtime, the read requests that fail (with 2: every request).
 pub(crate) fn walls_trace() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var_os("REBAR_WALLS_TRACE").is_some_and(|v| v == "1" || v == "2")
-    })
+    *ON.get_or_init(|| std::env::var_os("REBAR_WALLS_TRACE").is_some_and(|v| v == "1" || v == "2"))
 }
 
 /// After `list` has run: the texels its read-backs copied into host
@@ -13532,7 +13817,11 @@ fn refresh_within() -> bool {
 
 /// Checks whether `[start, end)` is already contained in a sorted, non-overlapping
 /// span list; if not, inserts and merges it and returns `false`.
-fn refresh_within_covers_or_insert(spans: &mut Vec<(usize, usize)>, start: usize, end: usize) -> bool {
+fn refresh_within_covers_or_insert(
+    spans: &mut Vec<(usize, usize)>,
+    start: usize,
+    end: usize,
+) -> bool {
     let idx = spans.partition_point(|&(a, _)| a <= start);
     if idx > 0 && spans[idx - 1].1 >= end {
         return true;
@@ -15597,8 +15886,13 @@ impl HostList {
             } else {
                 SCRATCH_CHUNK
             };
-            let (chunk, size) =
-                take_chunk_kind(host, size, !shared && scratch_wb(host), shared, !shared && scratch_card(host))?;
+            let (chunk, size) = take_chunk_kind(
+                host,
+                size,
+                !shared && scratch_wb(host),
+                shared,
+                !shared && scratch_card(host),
+            )?;
             s.chunks.push((chunk, size));
             s.used = 0;
         }
@@ -15935,7 +16229,9 @@ impl HostList {
     /// Whether `buffer` is in `NON_PIXEL_SHADER_RESOURCE` by [`HostList::read_by_us`]
     /// in this recording (else common, as far as our passes go).
     pub(crate) fn was_read_by_us(&self, buffer: &ID3D12Resource) -> bool {
-        self.deferred().read_by_us.contains(&(buffer.as_raw() as usize))
+        self.deferred()
+            .read_by_us
+            .contains(&(buffer.as_raw() as usize))
     }
 
     pub(crate) fn indirect_readable(&self, scratch: &ID3D12Resource) {
@@ -18419,9 +18715,8 @@ impl Host {
             count == 2
         };
         let pooled = size <= LARGEST
-            && *ON.get_or_init(|| {
-                std::env::var_os("REBAR_READ_BACK_POOL").is_some_and(|v| v == "1")
-            });
+            && *ON
+                .get_or_init(|| std::env::var_os("REBAR_READ_BACK_POOL").is_some_and(|v| v == "1"));
         let size = match size {
             _ if !pooled => size,
             0..=0x100_0000 => size.max(64 << 10).next_power_of_two(),
@@ -20586,9 +20881,9 @@ impl Meter {
         let Some(caption) = &self.caption else { return };
         // With frame generation showing more frames than are rendered, both rates.
         let text = match crate::streamline::shown_per_frame() {
-            1 => format!(" | Rebar-SandBar {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame"),
+            1 => format!(" | Rebar {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame"),
             per => format!(
-                " | Rebar-SandBar {fps:.0} fps (frame gen {:.0} fps) {ms:.1} ms/frame {draws:.0} draws/frame",
+                " | Rebar {fps:.0} fps (frame gen {:.0} fps) {ms:.1} ms/frame {draws:.0} draws/frame",
                 fps * f64::from(per)
             ),
         };
@@ -20866,8 +21161,9 @@ impl Host {
                 }
                 _ => None,
             };
-            let (scene, scene_state) =
-                sharpened.as_ref().map_or((texture, state), |(t, s)| (t, *s));
+            let (scene, scene_state) = sharpened
+                .as_ref()
+                .map_or((texture, state), |(t, s)| (t, *s));
             let composed = if let Some((base_fmt, over)) = planes {
                 if let Some((over, ..)) = over {
                     copy.keep(over);
@@ -22301,6 +22597,47 @@ impl Host {
             };
             let supported = ok && options.GPUUploadHeapSupported.as_bool();
             tracing::info!(supported, "card memory the CPU maps");
+            if !supported {
+                // A quarter of players' logs (72 of 266 on 2026-12-03); the title's graphics
+                // heap then has no twin on the card and the card copies take slower ways.
+                // GPU upload heaps need Windows 11 24H2 (build 26100) as well as Resizable BAR:
+                // on 23H2 the answer is false with Resizable BAR on (#339).
+                let build = notice_windows_build();
+                if !notice_on_wine() && build.is_some_and(|b| b < UPLOAD_HEAP_NOTICE_BUILD) {
+                    tracing::warn!(
+                        build = build.unwrap_or(0),
+                        "the CPU cannot map the card's memory: this Windows is older than Windows 11 24H2 (build 26100), which GPU upload heaps need besides Resizable BAR; slower, and less tested"
+                    );
+                    crate::start_notice::add(&[
+                        "The card's memory is not mapped: this needs Windows 11 24H2",
+                        "or newer (and Resizable BAR on) for speed, and the card",
+                        "is lost (device removed) far less often",
+                        "",
+                    ]);
+                } else if no_resizable_bar(&adapter_name()) {
+                    let name = adapter_name();
+                    // A BIOS setting does nothing for these cards (#82): say so, no advice.
+                    tracing::warn!(
+                        card = %name,
+                        "the CPU cannot map the card's memory: this card has no Resizable BAR; slower, less tested"
+                    );
+                    crate::start_notice::add(&[
+                        "This card has no Resizable BAR, so its memory",
+                        "is not mapped: slower, and nothing to change",
+                        "",
+                    ]);
+                } else {
+                    tracing::warn!(
+                        "the CPU cannot map the card's memory: Resizable BAR is off in the BIOS (or the driver is too old for GPU upload heaps); slower, less tested, and in players' logs about three times as many device losses an hour"
+                    );
+                    crate::start_notice::add(&[
+                        "Resizable BAR is off: turn it on in the BIOS",
+                        "(Above 4G Decoding and Re-Size BAR) for speed,",
+                        "and the card is lost (device removed) far less often",
+                        "",
+                    ]);
+                }
+            }
             supported
         })
     }
@@ -24105,6 +24442,10 @@ mod refresh_tests {
                     (2 * PAGE + 136, 2 * PAGE + 144)
                 ]
             );
+        } else if std::env::var_os("REBAR_TAKE_BLOCKS").is_none_or(|v| v != "0") {
+            // REBAR_TAKE_BLOCKS (#340, on): only the 4 KiB blocks that differ go up.
+            assert_eq!(again, []);
+            assert_eq!(written, [(2 * PAGE, 2 * PAGE + 4096)]);
         } else {
             assert_eq!(again, [(PAGE, 2 * PAGE)]);
             assert_eq!(written, [(2 * PAGE, 3 * PAGE)]);
