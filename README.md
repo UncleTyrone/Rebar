@@ -339,7 +339,9 @@ cargo build --release --locked -p victory
 .\Get-NVIDIA-DLSS.cmd   # once: NVIDIA Streamline / DLSS (~70 MB)
 .\Get-D3D12.cmd         # once, Windows 10 only
 .\target\release\victory.exe play 'D:\Games\MyDump\game_scarlett_master.exe'
-.\scripts\verify.ps1    # before you push
+.\scripts\verify.ps1 -Fast     # local loop (skips victory-shader + 2nd clippy)
+.\scripts\verify.ps1 -Smoke    # app crates only (~lib tests)
+.\scripts\verify.ps1           # full gate before you push
 ```
 
 Script launcher options, Steam, rig launcher:

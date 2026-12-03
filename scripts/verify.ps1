@@ -1,7 +1,7 @@
 ﻿# SPDX-License-Identifier: GPL-3.0-or-later
 <#
 .SYNOPSIS
-Local gate: fmt, policy, clippy x2, then cargo test --workspace --locked.
+Local gate: fmt, policy, clippy, then cargo test.
 
 .DESCRIPTION
 Default steps (in order):
@@ -13,11 +13,21 @@ Default steps (in order):
   5. cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
   6. cargo test  --workspace --locked
 
+Wall time is dominated by step 6 (especially victory-shader). For a tight local
+loop use -Fast or -Smoke; use default / -CiOnly before you push.
+
 .PARAMETER CiOnly
 Only clippy x2 + cargo test (exact GitHub CI steps).
 
 .PARAMETER Quick
-Fmt + policy + clippy; skip tests.
+Fmt + policy + clippy (once); skip all-features clippy and tests.
+
+.PARAMETER Fast
+Human-fast local gate: fmt + policy + one clippy (no all-features) + tests with
+victory-shader excluded. Fail-fast. Not CI-complete — run default before push.
+
+.PARAMETER Smoke
+App/UI loop: fmt + clippy + lib tests for victory, victory-core, victory-gpu only.
 
 .PARAMETER SkipFmt
 Skip rustfmt --check.
@@ -25,14 +35,27 @@ Skip rustfmt --check.
 .PARAMETER SkipPolicy
 Skip cargo xtask policy.
 
+.PARAMETER SkipClippyAll
+Skip the all-features clippy pass (implied by -Fast / -Quick / -Smoke).
+
+.PARAMETER SkipShader
+Exclude victory-shader from clippy and tests (implied by -Fast).
+
+.PARAMETER Lib
+Pass --lib to cargo test.
+
+.PARAMETER Package
+Limit clippy/tests to these package names (repeatable). Overrides -Smoke list.
+
 .PARAMETER FailFast
-Stop on the first failed step.
+Stop on the first failed step (implied by -Fast / -Smoke).
 
 .PARAMETER InstallToolchain
 Run rustup toolchain install first.
 
 .PARAMETER Jobs
-Pass -j N to cargo.
+Sets CARGO_BUILD_JOBS (compile/link parallelism). 0 = logical CPU count.
+Test harness threads stay at cargo's default (forced high counts flake GPU tests).
 
 .PARAMETER Log
 Write step headers / OK-FAILED lines to this path (UTF-8).
@@ -41,11 +64,17 @@ Write step headers / OK-FAILED lines to this path (UTF-8).
 param(
     [switch]$CiOnly,
     [switch]$Quick,
+    [switch]$Fast,
+    [switch]$Smoke,
     [switch]$SkipFmt,
     [switch]$SkipPolicy,
+    [switch]$SkipClippyAll,
+    [switch]$SkipShader,
+    [switch]$Lib,
+    [string[]]$Package = @(),
     [switch]$FailFast,
     [switch]$InstallToolchain,
-    [ValidateRange(1, 256)]
+    [ValidateRange(0, 256)]
     [int]$Jobs = 0,
     [string]$Log = ''
 )
@@ -54,10 +83,34 @@ $ErrorActionPreference = 'Stop'
 $Repo = Split-Path $PSScriptRoot -Parent
 Set-Location $Repo
 $env:CARGO_TERM_COLOR = 'always'
+# Local builds: keep incremental artifacts (CI cache is separate).
+if (-not $env:CARGO_INCREMENTAL) { $env:CARGO_INCREMENTAL = '1' }
 
 $script:Results = [System.Collections.Generic.List[object]]::new()
 $script:LogWriter = $null
 $script:LastStepExit = 0
+
+$cpus = [Environment]::ProcessorCount
+if ($Jobs -le 0) { $Jobs = $cpus }
+# Parallel codegen/link units (cargo-global -j is awkward across subcommands).
+$env:CARGO_BUILD_JOBS = "$Jobs"
+
+if ($Fast) {
+    $SkipClippyAll = $true
+    $SkipShader = $true
+    $FailFast = $true
+}
+if ($Smoke) {
+    $SkipClippyAll = $true
+    $FailFast = $true
+    $Lib = $true
+    if ($Package.Count -eq 0) {
+        $Package = @('victory', 'victory-core', 'victory-gpu')
+    }
+}
+if ($Quick) {
+    $SkipClippyAll = $true
+}
 
 if ($Log) {
     $dir = Split-Path -Parent $Log
@@ -119,20 +172,32 @@ function Invoke-VerifyStep {
     }
 }
 
+function Get-ScopeArgs {
+    # Workspace selection for clippy/test: -p…, or --workspace [--exclude victory-shader].
+    $args = [System.Collections.Generic.List[string]]::new()
+    $named = @($Package | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($named.Count -gt 0) {
+        foreach ($p in $named) {
+            [void]$args.Add('-p')
+            [void]$args.Add($p.Trim())
+        }
+    } else {
+        [void]$args.Add('--workspace')
+        if ($SkipShader) {
+            [void]$args.Add('--exclude')
+            [void]$args.Add('victory-shader')
+        }
+    }
+    $args.ToArray()
+}
+
 function Invoke-Cargo {
     param([Parameter(Mandatory)][string[]]$CargoArgs)
-    $list = [System.Collections.Generic.List[string]]::new()
-    foreach ($a in $CargoArgs) { [void]$list.Add($a) }
-    if ($Jobs -gt 0 -and $list.Count -ge 1) {
-        $list.Insert(1, '-j')
-        $list.Insert(2, "$Jobs")
-    }
-    $argv = $list.ToArray()
-    $display = 'cargo ' + ($argv -join ' ')
+    $display = 'cargo ' + ($CargoArgs -join ' ')
     Write-Host $display
     Write-Log $display
     # Native stdout must reach the console (test harness `… ok` lines live there).
-    & cargo @argv
+    & cargo @CargoArgs
     if ($null -eq $LASTEXITCODE) { $code = 0 } else { $code = [int]$LASTEXITCODE }
     $script:LastStepExit = $code
     # Avoid emitting $code into the caller's pipeline (would print a bare number).
@@ -141,19 +206,28 @@ function Invoke-Cargo {
 
 $total = [Diagnostics.Stopwatch]::StartNew()
 Write-Host "verify — $Repo" -ForegroundColor Cyan
+Write-Host "Jobs: $Jobs (logical CPUs: $cpus)"
 if ($CiOnly) {
     Write-Host "Mode: CiOnly (clippy x2 + cargo test --workspace --locked)."
+} elseif ($Smoke) {
+    Write-Host "Mode: Smoke (fmt + one clippy + lib tests for $($Package -join ', '))."
+} elseif ($Fast) {
+    Write-Host "Mode: Fast (fmt + policy + one clippy + tests excluding victory-shader). Not CI-complete." -ForegroundColor Yellow
 } elseif ($Quick) {
-    Write-Host "Mode: Quick (fmt + policy + clippy; no tests)."
+    Write-Host "Mode: Quick (fmt + policy + one clippy; no tests)."
 } else {
     Write-Host "Mode: default (fmt, policy, clippy x2, cargo test --workspace --locked)."
+}
+if ($SkipShader -and -not $Fast) {
+    Write-Host "Skipping victory-shader (-SkipShader)." -ForegroundColor Yellow
 }
 
 $doFmt = -not $SkipFmt -and -not $CiOnly
 $doPolicy = -not $SkipPolicy -and -not $CiOnly
 $doClippy = $true
-$doClippyAll = $true
+$doClippyAll = -not $SkipClippyAll
 $doTests = -not $Quick
+$scopeArgs = @(Get-ScopeArgs)
 
 if ($InstallToolchain) {
     Invoke-VerifyStep -Name 'rustup toolchain install' -Display 'rustup toolchain install' -Action {
@@ -175,10 +249,12 @@ if ($doPolicy) {
 }
 
 if ($doClippy) {
-    Invoke-VerifyStep -Name 'Clippy' -Display 'cargo clippy --workspace --all-targets --locked -- -D warnings' -Action {
-        Invoke-Cargo -CargoArgs @(
-            'clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings'
-        )
+    $clippyArgs = [System.Collections.Generic.List[string]]::new()
+    [void]$clippyArgs.Add('clippy')
+    foreach ($a in $scopeArgs) { [void]$clippyArgs.Add($a) }
+    [void]$clippyArgs.AddRange([string[]]@('--all-targets', '--locked', '--', '-D', 'warnings'))
+    Invoke-VerifyStep -Name 'Clippy' -Display ('cargo ' + ($clippyArgs -join ' ')) -Action {
+        Invoke-Cargo -CargoArgs $clippyArgs.ToArray()
     }
 }
 
@@ -191,8 +267,13 @@ if ($doClippyAll) {
 }
 
 if ($doTests) {
-    Invoke-VerifyStep -Name 'Tests' -Display 'cargo test --workspace --locked' -Action {
-        Invoke-Cargo -CargoArgs @('test', '--workspace', '--locked')
+    $testArgs = [System.Collections.Generic.List[string]]::new()
+    [void]$testArgs.Add('test')
+    foreach ($a in $scopeArgs) { [void]$testArgs.Add($a) }
+    [void]$testArgs.Add('--locked')
+    if ($Lib) { [void]$testArgs.Add('--lib') }
+    Invoke-VerifyStep -Name 'Tests' -Display ('cargo ' + ($testArgs -join ' ')) -Action {
+        Invoke-Cargo -CargoArgs $testArgs.ToArray()
     }
 }
 
@@ -224,4 +305,7 @@ if ($failed.Count -gt 0) {
 
 Write-Host ""
 Write-Host "All verify steps passed." -ForegroundColor Green
+if ($Fast -or $Smoke -or $SkipShader -or $SkipClippyAll -or $Package.Count -gt 0) {
+    Write-Host "Note: this was not a full CI gate. Run .\scripts\verify.ps1 before push." -ForegroundColor Yellow
+}
 exit 0
