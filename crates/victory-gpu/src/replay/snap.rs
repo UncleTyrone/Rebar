@@ -108,6 +108,46 @@ pub(super) fn submit(
     states.decay();
 }
 
+/// The key that starts the capture, as the file `go` does (virtual-key code, and its name for
+/// the log and the start line). F6; F8 is the flush key of the panel and F9 the screenshot key.
+pub(super) const CAPTURE_KEY: (u16, &str) = (windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F6, "F6");
+
+/// A key went down since the last look: `was` is what the last look saw, and is updated.
+fn went_down(was: &mut bool, down: bool) -> bool {
+    std::mem::replace(was, down) != down && down
+}
+
+/// [`CAPTURE_KEY`] was pressed since the last call, with one of our windows in front.
+fn capture_key_pressed() -> bool {
+    use std::sync::atomic::AtomicBool;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    static DOWN: AtomicBool = AtomicBool::new(false);
+    // SAFETY: a plain query.
+    let down = unsafe { GetAsyncKeyState(i32::from(CAPTURE_KEY.0)) } < 0;
+    let mut was = DOWN.load(Ordering::Relaxed);
+    let pressed = went_down(&mut was, down);
+    DOWN.store(was, Ordering::Relaxed);
+    if !pressed {
+        return false;
+    }
+    let mut process = 0;
+    // SAFETY: plain queries; room for the answer.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
+    process == std::process::id()
+}
+
+/// A PNG of `width * height` pixels of 8-bit RGB.
+fn png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
+    let row = width as usize * 3;
+    let mut raw = Vec::with_capacity((row + 1) * height as usize);
+    for line in rgb.chunks_exact(row.max(1)) {
+        raw.push(0);
+        raw.extend_from_slice(line);
+    }
+    crate::screenshot::encode_png(width, height, &raw)
+}
+
 /// The capture failed.
 fn stop(r: &Recorder, phase: &mut Phase, e: &(dyn std::error::Error + Send + Sync)) {
     tracing::error!("frame recorder: the capture failed: {e}");
@@ -135,7 +175,11 @@ pub(super) fn present(r: &Recorder, texture: &ID3D12Resource, state: u32) {
                 At::Frame(f) => presents >= f,
                 At::Trigger => false,
             };
-            if due || r.settings.folder.join("go").exists() {
+            let key = capture_key_pressed();
+            if due || key || r.settings.folder.join("go").exists() {
+                if key {
+                    tracing::info!(presents, "frame recorder: {} pressed, the capture starts", CAPTURE_KEY.1);
+                }
                 tracing::info!(presents, "frame recorder: lists are recorded from now on");
                 r.arm(true);
                 phase.stage = Stage::Armed(presents);
@@ -901,7 +945,7 @@ impl Capture {
         match gpu::rgb(width, height, pitch, desc.Format.0, bytes) {
             Some(rgb) => std::fs::write(
                 r.folder.join(format!("frame-{}.png", self.frame)),
-                crate::capture::png(width, height, &rgb),
+                png(width, height, &rgb),
             )?,
             None => r.problem("the presented format is not shown in a PNG"),
         }

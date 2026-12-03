@@ -307,6 +307,30 @@ fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
     }
 }
 
+/// [`next_pressure`]'s commit half alone, with the same lines.
+fn next_commit_pressure(was: bool, commit: u64) -> bool {
+    if was { commit < 6 * GIB } else { commit <= 4 * GIB }
+}
+
+/// Commit headroom is low ([`next_commit_pressure`]), as of the last [`refresh`].
+static COMMIT_PRESSURED: AtomicBool = AtomicBool::new(false);
+
+/// Whether texture prefetch is held to its low-memory share
+/// ([`prefetch_limit`]'s `pressure`).
+///
+/// What that limit guards against is commit running out. Taken from
+/// [`pressured`], it also held textures back whenever little physical memory
+/// was free, though commit was plentiful. It follows commit alone now; the
+/// rest of what [`pressured`] does is as before.
+/// `VICTORY_PREFETCH_PRESSURE=physical`: as before.
+pub(crate) fn texture_pressured() -> bool {
+    static PHYSICAL: OnceLock<bool> = OnceLock::new();
+    if *PHYSICAL.get_or_init(|| std::env::var("VICTORY_PREFETCH_PRESSURE").is_ok_and(|v| v.trim() == "physical")) {
+        return pressured();
+    }
+    COMMIT_PRESSURED.load(Ordering::Relaxed)
+}
+
 /// Called by the once-per-second submission sweep. A failed sample keeps the last good state.
 pub(crate) fn refresh() {
     let Some(status) = memory_status() else { return };
@@ -314,6 +338,16 @@ pub(crate) fn refresh() {
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
     #[cfg(windows)]
     crate::ramtrim::second(physical, status.ullTotalPhys);
+    let commit_was = COMMIT_PRESSURED.load(Ordering::Relaxed);
+    let commit_now = next_commit_pressure(commit_was, commit);
+    if commit_now != commit_was {
+        COMMIT_PRESSURED.store(commit_now, Ordering::Relaxed);
+        tracing::info!(
+            available_commit_mib = commit >> 20,
+            "texture prefetch {} (commit headroom)",
+            if commit_now { "limited" } else { "no longer limited" }
+        );
+    }
     let was = pressured();
     let pressure = next_pressure(was, physical, commit);
     if pressure != was {
@@ -328,7 +362,7 @@ pub(crate) fn refresh() {
                 texture_staging_mib = crate::texture::live_staging_bytes() >> 20,
                 spare_scratch_mib = crate::host::ALIVE[4].load(Ordering::Relaxed) >> 20,
                 game_filled_gpu_texture_mib = crate::resource::KINDS[1].load(Ordering::Relaxed) >> 20,
-                "host memory pressure: limiting texture prefetch and idle upload storage"
+                "host memory pressure: limiting idle upload storage (texture prefetch too, while commit is low)"
             );
         } else {
             tracing::info!(physical_free_mib = physical >> 20, available_commit_mib = commit >> 20, "host memory pressure cleared");
@@ -917,5 +951,19 @@ mod tests {
         // bigger machines.
         assert_eq!(scaled_default_with(true, None, 128, 1024), 128);
         assert_eq!(scaled_default_with(false, None, 128, 1024), 1024);
+    }
+
+    #[test]
+    fn texture_prefetch_follows_commit_with_hysteresis() {
+        assert!(!next_commit_pressure(false, 30 * GIB));
+        assert!(next_pressure(false, GIB, 30 * GIB));
+        assert!(next_commit_pressure(false, 4 * GIB));
+        assert!(!next_commit_pressure(false, 4 * GIB + 1));
+        assert!(next_commit_pressure(true, 6 * GIB - 1));
+        assert!(!next_commit_pressure(true, 6 * GIB));
+        assert_eq!(prefetch_limit(192 << 20, true, false, true, 0), 64 << 20);
+        assert_eq!(prefetch_limit(192 << 20, false, false, true, 0), 192 << 20);
+        assert_eq!(prefetch_limit(192 << 20, false, false, true, GIB), 64 << 20);
+        assert_eq!(prefetch_limit(192 << 20, false, true, true, 0), 16 << 20);
     }
 }

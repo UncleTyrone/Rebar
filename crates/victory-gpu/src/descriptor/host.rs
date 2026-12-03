@@ -5859,9 +5859,21 @@ impl HostHeap {
         }
     }
 
+    fn take_kept_of(&self, slot: u32, retired: &mut Vec<ID3D12Resource>) {
+        if let Some(kept) = self.kept.get((self.count + slot) as usize)
+            && let Some(resource) = kept.lock().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            retired.push(resource);
+        }
+    }
+
     /// Gives back a batch of `(first, n)` dynamic slot ranges belonging to
     /// `id` under a single lock acquisition, retiring what they keep as
     /// [`HostHeap::release`] does.
+    ///
+    /// What the slots keep is taken out of them between two short holds of
+    /// the lock, not under it ([`kept_apart`]): the first notes which of the
+    /// slots are taken, the second gives them back.
     pub(crate) fn release_batch(&self, id: u64, ranges: impl IntoIterator<Item = (u32, u32)>, retire_resources: bool) {
         if id != self.id {
             return;
@@ -5869,7 +5881,31 @@ impl HostHeap {
         let base = self.count;
         let ranges = ranges.into_iter().filter_map(|(first, n)| Some((first.checked_sub(base)?, n)));
         let mut retired = Vec::new();
-        {
+        if retire_resources && kept_apart() {
+            let ranges: Vec<(u32, u32)> = ranges.collect();
+            let mut taken: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+            {
+                let slots = self.next.lock().unwrap_or_else(|e| e.into_inner());
+                for &(at, n) in &ranges {
+                    for slot in at..at.saturating_add(n).min(self.dynamic) {
+                        if slots.is_taken(slot) == Some(true) {
+                            match taken.last_mut() {
+                                Some((first, count)) if *first + *count == slot => *count += 1,
+                                _ => taken.push((slot, 1)),
+                            }
+                        }
+                    }
+                }
+            }
+            for (first, count) in taken {
+                for slot in first..first + count {
+                    self.take_kept_of(slot, &mut retired);
+                }
+            }
+            let mut slots = self.next.lock().unwrap_or_else(|e| e.into_inner());
+            slots.release_batch(ranges);
+            self.free.store(slots.free(), std::sync::atomic::Ordering::Relaxed);
+        } else {
             let mut slots = self.next.lock().unwrap_or_else(|e| e.into_inner());
             if retire_resources {
                 let ranges: Vec<(u32, u32)> = ranges.collect();
@@ -7129,6 +7165,13 @@ pub(crate) fn buffer_extent(view: &View) -> Option<(u64, u64)> {
 fn view_extent() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_VIEW_EXTENT").is_none_or(|v| v != "0"))
+}
+
+/// Whether what a batch of dynamic slots keeps is taken out of them without
+/// the heap's dynamic-slot lock held ([`HostHeap::release_batch`];
+/// `VICTORY_KEPT_APART=0`: under it, as before).
+fn kept_apart() -> bool {
+    crate::toggled!("VICTORY_KEPT_APART")
 }
 
 /// The host copy buffer view `view` reads, and the title range (address,

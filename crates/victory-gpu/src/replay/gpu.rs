@@ -1,6 +1,6 @@
 //! Small D3D12 helpers the recorder and the replayer share.
 
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
@@ -15,6 +15,7 @@ pub(super) struct Worker {
     fence: ID3D12Fence,
     event: HANDLE,
     value: u64,
+    wait_ms: u32,
     /// Allocator, list, and the fence value its last run ends with.
     lists: Vec<(ID3D12CommandAllocator, ID3D12GraphicsCommandList, u64)>,
 }
@@ -42,9 +43,17 @@ impl Worker {
                 fence: device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?,
                 event: CreateEventW(None, false, false, None)?,
                 value: 0,
+                wait_ms: INFINITE,
                 lists: Vec::new(),
             })
         }
+    }
+
+    #[cfg(feature = "diagnostics")]
+    pub(super) fn replay(device: &ID3D12Device, queue: &ID3D12CommandQueue) -> Result<Worker> {
+        let mut worker = Self::new(device, queue)?;
+        worker.wait_ms = 30_000;
+        Ok(worker)
     }
 
     /// Records a list and sends it; the value [`Worker::wait`] takes.
@@ -52,6 +61,9 @@ impl Worker {
         // SAFETY: lists and allocators of ours whose last run has finished.
         unsafe {
             let done = self.fence.GetCompletedValue();
+            if done == u64::MAX {
+                self.device.GetDeviceRemovedReason()?;
+            }
             let i = match self.lists.iter().position(|l| l.2 <= done) {
                 Some(i) => i,
                 None => {
@@ -91,11 +103,41 @@ impl Worker {
     }
 
     pub(super) fn wait(&self, value: u64) -> Result<()> {
+        let result = self.wait_for_fence(value);
+        if result.is_err() && self.wait_ms != INFINITE
+            && let Ok(device) = self.device.cast::<ID3D12Device5>()
+        {
+            // SAFETY: stop the replay device's pending work before the
+            // caller releases the lists and resources it used.
+            unsafe { device.RemoveDevice() };
+        }
+        result
+    }
+
+    fn wait_for_fence(&self, value: u64) -> Result<()> {
         // SAFETY: our fence and event.
         unsafe {
             if self.fence.GetCompletedValue() < value {
                 self.fence.SetEventOnCompletion(value, self.event)?;
-                WaitForSingleObject(self.event, INFINITE);
+                match WaitForSingleObject(self.event, self.wait_ms) {
+                    WAIT_OBJECT_0 => {}
+                    WAIT_FAILED => return Err(windows::core::Error::from_thread()),
+                    WAIT_TIMEOUT => {
+                        self.device.GetDeviceRemovedReason()?;
+                        return Err(windows::core::Error::new(
+                            windows::core::HRESULT::from_win32(WAIT_TIMEOUT.0),
+                            format!(
+                                "replay fence {value} did not complete within {} ms (completed {})",
+                                self.wait_ms,
+                                self.fence.GetCompletedValue()
+                            ),
+                        ));
+                    }
+                    status => return Err(windows::core::Error::new(
+                        windows::Win32::Foundation::E_FAIL,
+                        format!("unexpected replay fence wait status {:#x}", status.0),
+                    )),
+                }
             }
             self.device.GetDeviceRemovedReason()
         }

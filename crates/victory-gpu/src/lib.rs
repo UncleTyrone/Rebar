@@ -80,6 +80,8 @@ pub mod dxgi;
 #[cfg(windows)]
 mod external;
 #[cfg(windows)]
+pub use external::{host_device, host_device_raw, record_at, settle, written};
+#[cfg(windows)]
 mod fileback;
 /// Configure optional file-backed CPU mirrors before the GPU is initialised.
 /// The caller must validate this absolute folder with `ensure_outside_repo`.

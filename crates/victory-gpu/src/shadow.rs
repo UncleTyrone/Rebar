@@ -260,6 +260,7 @@ impl CardCpu {
             }
         }
         let (buffer, data) = host()?.shared_buffer(size)?;
+        crate::cardledger::shared_use(&buffer, crate::cardledger::Use::TitleCopy);
         Some((Self::Shared(buffer), data))
     }
 

@@ -18,6 +18,18 @@ pub(crate) enum Kind {
 #[derive(Clone, Copy)]
 pub(crate) enum Use {
     ListScratch,
+  #[allow(dead_code)]
+    TitleCopy,
+  #[allow(dead_code)]
+    CardRefused,
+  #[allow(dead_code)]
+    SecondSide,
+  #[allow(dead_code)]
+    CopyOf,
+  #[allow(dead_code)]
+    RtSpill,
+  #[allow(dead_code)]
+    TitleView,
 }
 
 /// No-op unless a full card ledger is ported (`VICTORY_CARD_LEDGER=1`).
