@@ -410,7 +410,7 @@ mod tests {
         );
         assert_eq!(CANDIDATE_NON_OPAQUE_TRIANGLE, 0);
         assert_eq!(
-            ALLOCATE_FLAGS & super::rayquery_inline::RAY_FLAG_FORCE_OPAQUE,
+            ALLOCATE_FLAGS & super::super::rayquery_inline::RAY_FLAG_FORCE_OPAQUE,
             0
         );
     }
