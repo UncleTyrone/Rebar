@@ -278,6 +278,8 @@ pub mod save_share;
 #[cfg(windows)]
 pub mod shader_cache;
 #[cfg(windows)]
+mod rtcard;
+#[cfg(windows)]
 mod shadow;
 #[cfg(windows)]
 mod sharpen;
