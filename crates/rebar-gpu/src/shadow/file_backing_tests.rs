@@ -122,6 +122,7 @@ fn alias_roundtrips(two_sided: bool) {
             size: BYTES as u64,
             arena: super::Arena::No,
             onepass: Default::default(),
+            nomirror: Default::default(),
         });
     }
     let shadow = Arc::new(shadow);
