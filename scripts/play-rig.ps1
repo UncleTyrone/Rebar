@@ -1,4 +1,4 @@
-# Starts the title on Rebar-SandBar with settings worked out for THIS PC: the processor's fast and slow cores,
+# Starts the title on Rebar with settings worked out for THIS PC: the processor's fast and slow cores,
 # the card and its memory, how much memory Windows can still commit, the disk, the monitor. A wrapper around
 # `rebar.exe play`; the layer and the title's files are not changed.
 #
@@ -189,6 +189,22 @@ function Set-StateValue($state, [string]$name, $value) {
 # ---------------------------------------------------------------------------------------------------------------
 # The PC
 # ---------------------------------------------------------------------------------------------------------------
+# An RTX card's generation, as the GeForce series of the same architecture (0: no RTX name), by the layer's own rule
+# (rtx_generation in crates\rebar-gpu\src\streamline.rs). A workstation card's number does not say it: "Quadro RTX
+# 5000" is a 20, "RTX A4500" a 30, "RTX 2000 Ada Generation" a 40 and "RTX PRO 4000 Blackwell" a 50.
+function Get-RtxGeneration([string]$name) {
+    # Letters and digits only, so that marks ("RTX(TM) 5080") do not hide the number.
+    $n = ' ' + ($name -creplace '[^A-Za-z0-9]+', ' ').ToUpperInvariant() + ' '
+    if ($n -cnotmatch ' RTX') { return 0 }
+    if ($n -cmatch ' BLACKWELL | RTX\S* PRO ') { return 50 }
+    if ($n -cmatch ' ADA ') { return 40 }
+    if ($n -cmatch ' RTX\S* A[0-9]') { return 30 }
+    if ($n -cnotmatch 'RTX ?(?:TM )?(?:R )?([0-9]{2})[0-9]{2}(?![0-9])') { return 0 }
+    $series = [int]$Matches[1]
+    if ($n.Contains(' QUADRO ')) { return 20 }
+    return $series
+}
+
 function Get-Rig([string]$gameExe, [string]$rebarExe) {
     $os = Get-CimInstance Win32_OperatingSystem
     $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
@@ -226,7 +242,7 @@ function Get-Rig([string]$gameExe, [string]$rebarExe) {
             }
         }
     }
-    $generation = if ($gpu.Name -match 'RTX\s*(\d{2})\d{2}') { [int]$Matches[1] } else { 0 }
+    $generation = Get-RtxGeneration $gpu.Name
 
     $hags = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name HwSchMode -ErrorAction SilentlyContinue).HwSchMode -eq 2
 
@@ -698,7 +714,7 @@ function Read-PreloadChoice([string]$question) {
 # -Summary: no start
 # ---------------------------------------------------------------------------------------------------------------
 if ($Summary) {
-    $path = if ($Log) { $Log } else { Get-ChildItem (Join-Path $vhome 'logs') -Filter 'rebar-sandbar*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1 -ExpandProperty FullName }
+    $path = if ($Log) { $Log } else { Get-ChildItem (Join-Path $vhome 'logs') -Filter 'rebar*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1 -ExpandProperty FullName }
     if (-not $path) { Write-Host "No run logs in $(Join-Path $vhome 'logs')."; return }
     Show-RunSummary (Get-RunSummary $path)
     if (Test-Path -LiteralPath $runsFile) { Write-Host ''; Write-Host "Earlier runs: $runsFile (-Compare compares them)" }
@@ -786,7 +802,7 @@ $playArgs = Get-PlayArgs $game $settings $doPreload
 Write-Host ''
 Write-Host 'Command' -ForegroundColor Cyan
 Write-Host ("  & '{0}' {1}" -f $runner, (($playArgs | ForEach-Object { if ($_ -match '[\s'']') { "'" + ($_ -replace "'", "''") + "'" } else { $_ } }) -join ' '))
-Write-Host '  (What the F1 menu saved in sandbar-settings.txt still goes over these options, as at every start.)'
+Write-Host '  (What the F1 menu saved in rebar-settings.txt still goes over these options, as at every start.)'
 
 if ($Check) { Save-State $state; return }
 
@@ -843,7 +859,7 @@ $watchScript = {
             # this process's log shows frames being presented, and some seconds after that.
             if ($MakeBorderless -and -not $st.Done) {
                 if (-not $st.FramesAt) {
-                    $own = Get-ChildItem $LogsDir -Filter "rebar-sandbar-play-*-$($p.Id).log" -ErrorAction SilentlyContinue | Select-Object -First 1
+                    $own = Get-ChildItem $LogsDir -Filter "rebar-play-*-$($p.Id).log" -ErrorAction SilentlyContinue | Select-Object -First 1
                     if ($own -and (Select-String -LiteralPath $own.FullName -Pattern 'frame times:' -SimpleMatch -List -ErrorAction SilentlyContinue)) { $st.FramesAt = Get-Date }
                 }
                 $h = $p.MainWindowHandle
@@ -927,7 +943,7 @@ $extra = @{ Variant = $variant; CommitStartGB = $rig.CommitFreeGB; CommitLimitGB
 if ($null -ne $sync.MinCommitMB) {
     Write-Host ("  memory: {0:N1} GB of commit free at the start, {1:N1} GB at the least; the game held up to {2:N1} GB" -f $rig.CommitFreeGB, ($sync.MinCommitMB / 1024), ($sync.PeakGameMB / 1024))
 }
-$logs = @(Get-ChildItem (Join-Path $vhome 'logs') -Filter 'rebar-sandbar-play-*.log' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $began } | Sort-Object LastWriteTime)
+$logs = @(Get-ChildItem (Join-Path $vhome 'logs') -Filter 'rebar-play-*.log' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $began } | Sort-Object LastWriteTime)
 foreach ($l in $logs) {
     $s = Get-RunSummary $l.FullName
     Show-RunSummary $s

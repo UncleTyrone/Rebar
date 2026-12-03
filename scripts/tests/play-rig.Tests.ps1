@@ -42,7 +42,7 @@ public static class Program {
             child.WaitForExit();
         }
         int pid = Process.GetCurrentProcess().Id;
-        string log = Path.Combine(home, "logs", "rebar-sandbar-play-20261128-000000-" + pid + ".log");
+        string log = Path.Combine(home, "logs", "rebar-play-20261128-000000-" + pid + ".log");
         using (StreamWriter w = new StreamWriter(log)) {
             w.WriteLine("# console=series-x build=release switches: REBAR_MENU_CONSOLE=series-x REBAR_MENU_RES=1440 REBAR_MENU_DLSS=quality REBAR_MENU_FRAMEGEN=2");
             DateTime t = new DateTime(2026, 11, 28, 12, 0, 0, DateTimeKind.Utc);
@@ -98,9 +98,28 @@ try {
         }
     }
 
+    Describe 'the card' {
+        It 'has its generation read from its name as the layer reads it (streamline::rtx_generation)' {
+            $ast = [Management.Automation.Language.Parser]::ParseFile($launcher, [ref]$null, [ref]$null)
+            $rule = $ast.Find({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Get-RtxGeneration' }, $true)
+            . ([scriptblock]::Create($rule.Extent.Text))
+            $cards = [ordered]@{
+                'NVIDIA GeForce RTX 2080 Ti' = 20; 'NVIDIA GeForce RTX 3070 Laptop GPU' = 30; 'NVIDIA GeForce RTX 4070 Ti' = 40
+                'NVIDIA GeForce RTX 5090 Laptop GPU' = 50; 'NVIDIA GeForce RTX(TM) 5080' = 50; "NVIDIA GeForce RTX$([char]0x2122) 3080" = 30
+                'Quadro RTX 3000' = 20; 'NVIDIA Quadro RTX 6000' = 20; 'NVIDIA RTX A2000 12GB' = 30; 'NVIDIA RTX A4500' = 30
+                'NVIDIA RTX 500 Ada Generation Laptop GPU' = 40; 'NVIDIA RTX 2000 Ada Generation' = 40; 'NVIDIA RTX 6000 Ada Generation' = 40
+                'NVIDIA RTX PRO 4000 Blackwell SFF Edition' = 50; 'NVIDIA RTX PRO 6000 Blackwell Workstation Edition' = 50
+                'NVIDIA GeForce GTX 1080' = 0; 'AMD Radeon RX 9070 XT' = 0; '' = 0
+            }
+            $read = $cards.Keys | ForEach-Object { "$_ = $(Get-RtxGeneration $_)" }
+            $want = $cards.Keys | ForEach-Object { "$_ = $($cards[$_])" }
+            ($read -join '; ') | Should Be ($want -join '; ')
+        }
+    }
+
     Describe '-Summary' {
         It 'calls a run with out-of-memory errors and a crash record a crash' {
-            $log = New-Log 'rebar-sandbar-play-20261128-120000-4196.log' @(33.3, 33.3, 400, 33.3) @('2026-11-28T12:00:05.0Z  WARN rebar_gpu::host: no shared buffer error=Not enough memory (0x8007000E) size=4194304')
+            $log = New-Log 'rebar-play-20261128-120000-4196.log' @(33.3, 33.3, 400, 33.3) @('2026-11-28T12:00:05.0Z  WARN rebar_gpu::host: no shared buffer error=Not enough memory (0x8007000E) size=4194304')
             Set-Content (Join-Path $home_ 'data\7952987A\crashes.log') @('unix time 1795886387, process 4196', 'Rebar: host GPU failure: out of memory') -Encoding ASCII
             $out = Invoke-Launcher @('-Summary', '-Log', $log)
             $out | Should Match 'it crashed'
@@ -109,7 +128,7 @@ try {
             $out | Should Match '1 s under 10 fps'
         }
         It 'leaves menus out and calls a run with its closing line closed' {
-            $log = New-Log 'rebar-sandbar-play-20261128-120000-77.log' @(2.0, 2.0, 33.3, 33.3, 33.3) @('2026-11-28T12:00:09.0Z  INFO rebar_hle::modules::lifecycle: title suspended; ending the title')
+            $log = New-Log 'rebar-play-20261128-120000-77.log' @(2.0, 2.0, 33.3, 33.3, 33.3) @('2026-11-28T12:00:09.0Z  INFO rebar_hle::modules::lifecycle: title suspended; ending the title')
             $out = Invoke-Launcher @('-Summary', '-Log', $log)
             $out | Should Match 'it was closed'
             $out | Should Match 'of it 3 s in the game'
@@ -141,9 +160,9 @@ try {
             $out | Should Match '--set REBAR_LEAVE_OUT=aa,bb --set REBAR_AMBIENT=0'
         }
         It 'starts nothing' {
-            $before = @(Get-ChildItem (Join-Path $home_ 'logs') -Filter 'rebar-sandbar-play-*.log').Count
+            $before = @(Get-ChildItem (Join-Path $home_ 'logs') -Filter 'rebar-play-*.log').Count
             [void](Invoke-Launcher @('-Check'))
-            @(Get-ChildItem (Join-Path $home_ 'logs') -Filter 'rebar-sandbar-play-*.log').Count | Should Be $before
+            @(Get-ChildItem (Join-Path $home_ 'logs') -Filter 'rebar-play-*.log').Count | Should Be $before
         }
     }
 
