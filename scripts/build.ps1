@@ -6,7 +6,7 @@ Build SandBar (victory.exe + launcher) into builds\<name>\.
 .DESCRIPTION
 Compiles a release (or diag) victory.exe, rebuilds SandBar-Launcher.exe, then
 copies a complete runnable package into builds\<sandbar-<version>-<profile>\>
-(version from the workspace `Cargo.toml`, e.g. 0.3.2):
+(version from the workspace `Cargo.toml`, e.g. 0.3.2), overwriting that folder:
 
   builds\sandbar-0.3.2-release\
     victory.exe
@@ -15,9 +15,6 @@ copies a complete runnable package into builds\<sandbar-<version>-<profile>\>
       SandBar.ps1
       SandBar-Launcher.exe
       lib\, ui\, data\, …
-
-Each run lands in its own folder. Matching SHA is reused; a rebuild of the same
-version with a different exe gets -2, -3, … so earlier drops are never overwritten.
 
 .PARAMETER Profile
 Cargo profile: release (default) or diag.
@@ -88,6 +85,7 @@ function Get-FileSha256([string]$Path) {
 
 function Copy-LauncherTree([string]$Src, [string]$Dst) {
     # Runtime bits only: scripts, UI, known-good data, the two small exes. Skip tests/docs noise.
+    # Locked exes (launcher still open) are skipped with a warning — other files still refresh.
     New-Item -ItemType Directory -Force -Path $Dst | Out-Null
     foreach ($name in @(
         "SandBar.ps1",
@@ -101,7 +99,11 @@ function Copy-LauncherTree([string]$Src, [string]$Dst) {
     )) {
         $from = Join-Path $Src $name
         if (Test-Path -LiteralPath $from) {
-            Copy-Item -LiteralPath $from -Destination (Join-Path $Dst $name) -Force
+            try {
+                Copy-Item -LiteralPath $from -Destination (Join-Path $Dst $name) -Force -ErrorAction Stop
+            } catch {
+                Write-Warning "could not refresh $name (in use?): $($_.Exception.Message)"
+            }
         }
     }
     foreach ($dir in @("lib", "ui", "data")) {
@@ -163,46 +165,28 @@ try {
     }
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-    $base = Get-PackageName $Profile
+    $name = Get-PackageName $Profile
     $sha = Get-FileSha256 $exeSrc
-    $name = $base
-    $n = 1
-    $destExe = $null
-    while ($true) {
-        $dir = Join-Path $OutDir $name
-        $destExe = Join-Path $dir "victory.exe"
-        if (-not (Test-Path -LiteralPath $destExe)) { break }
-        if ((Get-FileSha256 $destExe) -eq $sha) {
-            # Same victory.exe: still refresh the launcher tree so UI/script fixes ship.
-            if (-not $SkipLauncher) {
-                Write-Host ">> refreshing launcher in $dir"
-                $launcherDst = Join-Path $dir "launcher"
-                if (Test-Path -LiteralPath $launcherDst) {
-                    Remove-Item -LiteralPath $launcherDst -Recurse -Force
-                }
-                Copy-LauncherTree (Join-Path $Repo "launcher") $launcherDst
-            }
-            Write-Host "Reused existing package (same victory.exe): $dir"
-            Write-Host $dir
-            return
-        }
-        $n++
-        $name = "$base-$n"
-    }
-
     $pkg = Join-Path $OutDir $name
-    Write-Host ">> packaging $pkg"
+    Write-Host ">> packaging $pkg (overwrite in place)"
     New-Item -ItemType Directory -Force -Path $pkg | Out-Null
-    Copy-Item -LiteralPath $exeSrc -Destination $destExe -Force
+    # Copy over existing files so a running launcher.exe does not block the whole package.
+    Copy-Item -LiteralPath $exeSrc -Destination (Join-Path $pkg "victory.exe") -Force
 
     if (-not $SkipLauncher) {
-        Copy-LauncherTree (Join-Path $Repo "launcher") (Join-Path $pkg "launcher")
+        $launcherDst = Join-Path $pkg "launcher"
+        New-Item -ItemType Directory -Force -Path $launcherDst | Out-Null
+        Copy-LauncherTree (Join-Path $Repo "launcher") $launcherDst
     }
 
     # Optional sidecars already beside the cargo output (D3D12 Agility, etc.).
     $sidecar = Join-Path $Repo "target\$Profile\D3D12"
     if (Test-Path -LiteralPath $sidecar) {
-        Copy-Item -LiteralPath $sidecar -Destination (Join-Path $pkg "D3D12") -Recurse -Force
+        $d3dDst = Join-Path $pkg "D3D12"
+        if (Test-Path -LiteralPath $d3dDst) {
+            Remove-Item -LiteralPath $d3dDst -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        Copy-Item -LiteralPath $sidecar -Destination $d3dDst -Recurse -Force
     }
 
     $note = @"

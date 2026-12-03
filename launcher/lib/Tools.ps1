@@ -223,25 +223,23 @@ function Get-CompiledBuildName([string]$SourceDir, [string]$CompileProfile, [dat
 
 function Import-CompiledBuild([string]$SourceDir, [string]$CompileProfile, [string]$BuildsDir, [datetime]$Now = (Get-Date)) {
     # "Use this build": copies target\<profile>\victory.exe to <BuildsDir>\<name>\victory.exe and
-    # returns Name, Exe and Reused. The same exe already there is reused; a different one under
-    # the same name (a rebuild of changed files at one commit) gets -2, -3 ... so a build that
-    # earlier runs used is never overwritten. The new path has no firewall rules yet: the UI shows
+    # returns Name, Exe and Reused. Same SHA under that name is reused; a different exe overwrites
+    # the folder in place (no -2/-3 suffixes). The new path has no firewall rules yet: the UI shows
     # it as not blocked, with the Block button.
     $output = Get-CompileOutput $SourceDir $CompileProfile
     if (-not [IO.File]::Exists($output)) { throw "No compiled build at $output. Wait for cargo to say Finished, or look in its window for the error." }
     $exeName = [IO.Path]::GetFileName($output)
-    $base = Get-CompiledBuildName $SourceDir $CompileProfile $Now
+    $name = Get-CompiledBuildName $SourceDir $CompileProfile $Now
     $sha = Get-FileSha256 $output
-    $name = $base
-    $n = 1
-    while ($true) {
-        $exe = [IO.Path]::Combine($BuildsDir, $name, $exeName)
-        if (-not [IO.File]::Exists($exe)) { break }
-        if ((Get-FileSha256 $exe) -eq $sha) { return [pscustomobject]@{ Name = $name; Exe = $exe; Reused = $true } }
-        $n++
-        $name = "$base-$n"
+    $dir = [IO.Path]::Combine($BuildsDir, $name)
+    $exe = [IO.Path]::Combine($dir, $exeName)
+    if ([IO.File]::Exists($exe) -and (Get-FileSha256 $exe) -eq $sha) {
+        return [pscustomobject]@{ Name = $name; Exe = $exe; Reused = $true }
     }
-    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($exe))
+    if ([IO.Directory]::Exists($dir)) {
+        [IO.Directory]::Delete($dir, $true)
+    }
+    [void][IO.Directory]::CreateDirectory($dir)
     [IO.File]::Copy($output, $exe)
     [pscustomobject]@{ Name = $name; Exe = $exe; Reused = $false }
 }

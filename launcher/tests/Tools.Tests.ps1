@@ -130,9 +130,10 @@ $again = Import-CompiledBuild $repo "diag" $buildsDir $when
 Assert-True ($again.Reused -and $again.Exe -eq $first.Exe) "importing the same exe again reuses its folder"
 [IO.File]::WriteAllText([IO.Path]::Combine($targetDir, "victory.exe"), "build two")
 $second = Import-CompiledBuild $repo "diag" $buildsDir $when
-Assert-Equal "clone [c]-fedcba9-diag-2" $second.Name "a different exe at the same commit gets -2"
-Assert-Equal "build one" ([IO.File]::ReadAllText($first.Exe)) "the earlier build is never overwritten"
-Assert-Equal "clone [c]-fedcba9-diag" (@(Get-VictoryBuilds $buildsDir) | Where-Object { $_.Exe -eq $first.Exe }).Name "the imported build is listed by Get-VictoryBuilds"
+Assert-Equal "clone [c]-fedcba9-diag" $second.Name "a different exe overwrites the same build folder"
+Assert-Equal "build two" ([IO.File]::ReadAllText($second.Exe)) "the folder holds the new exe"
+Assert-False $second.Reused "an overwritten build is not a reuse"
+Assert-Equal "clone [c]-fedcba9-diag" (@(Get-VictoryBuilds $buildsDir) | Where-Object { $_.Exe -eq $second.Exe }).Name "the imported build is listed by Get-VictoryBuilds"
 Assert-False (Get-ContainmentState $second.Exe).Contained "a freshly imported build is not blocked yet (read-only firewall check)"
 
 $nvSrc = [IO.Path]::Combine($fake, "nv-clone")
