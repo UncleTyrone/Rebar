@@ -2135,8 +2135,12 @@ pub fn upscale(up: &Upscale) -> Taken {
             if framegen && !snapshot {
                 note(host, &up, id, false);
             }
+            // A failed upscaling falls back to the plain stretch of the scene over the output: the
+            // title's own upscaling does not run for this frame (`Taken::Dlss`), so without it the
+            // output kept the frame before (`REBAR_UPSCALE_FALLBACK=0`: as in 0.8.3).
             if fsr_up {
-                return fsr_evaluate(host, &up, id);
+                return fsr_evaluate(host, &up, id)
+                    || upscale_fallback() && stretch_evaluate(host, &up);
             }
             if stretch_up {
                 return stretch_evaluate(host, &up);
@@ -2145,7 +2149,7 @@ pub fn upscale(up: &Upscale) -> Taken {
             if snapshot && evaluated {
                 note(host, &up, id, true);
             }
-            evaluated
+            evaluated || dlss && upscale_fallback() && stretch_evaluate(host, &up)
         }),
     );
     if !asked {
@@ -2156,6 +2160,13 @@ pub fn upscale(up: &Upscale) -> Taken {
     } else {
         Taken::Noted
     }
+}
+
+/// Whether a failed DLSS or FSR upscaling falls back to the plain stretch (on;
+/// `REBAR_UPSCALE_FALLBACK=0`: the output keeps the frame before, as in 0.8.3).
+fn upscale_fallback() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_UPSCALE_FALLBACK").is_none_or(|v| v != "0"))
 }
 
 /// The title's own upscaling ran for this reason.
