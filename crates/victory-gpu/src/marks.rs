@@ -59,7 +59,10 @@ impl Drop for Mark {
 mod tests {
     #[test]
     fn names_end_in_a_zero() {
-        assert_eq!(super::event_text("ab"), vec![u16::from(b'a'), u16::from(b'b'), 0]);
+        assert_eq!(
+            super::event_text("ab"),
+            vec![u16::from(b'a'), u16::from(b'b'), 0]
+        );
         assert_eq!(super::event_text(""), vec![0]);
     }
 }

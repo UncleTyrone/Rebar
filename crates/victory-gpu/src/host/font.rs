@@ -45,13 +45,21 @@ pub(super) mod theme {
 /// The scale of every box in percent for a picture `height` lines high: 100 at about 920
 /// lines, never under 95 nor over 275. `over` (`VICTORY_UI_PCT`, 50 or more) replaces it.
 pub(super) fn scale_for(height: u32, over: Option<u32>) -> u32 {
-    over.filter(|&pct| pct >= 50).map_or_else(|| (height * 117 / 1080).clamp(95, 275), |pct| pct.min(400))
+    over.filter(|&pct| pct >= 50)
+        .map_or_else(|| (height * 117 / 1080).clamp(95, 275), |pct| pct.min(400))
 }
 
 /// [`scale_for`] with `VICTORY_UI_PCT` as it was at the start.
 pub(super) fn ui_scale(height: u32) -> u32 {
     static OVER: OnceLock<Option<u32>> = OnceLock::new();
-    scale_for(height, *OVER.get_or_init(|| std::env::var("VICTORY_UI_PCT").ok().and_then(|v| v.trim().parse().ok())))
+    scale_for(
+        height,
+        *OVER.get_or_init(|| {
+            std::env::var("VICTORY_UI_PCT")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+        }),
+    )
 }
 
 /// `base` pixels (at 100%) at `pct` percent.
@@ -69,7 +77,11 @@ pub(super) const fn text_px(base: u32, pct: u32) -> u32 {
 /// The scale a box's measures are taken at for `pct` percent. Under [`LEAST_LAYOUT`] the
 /// text is not made smaller with the scale (it would not read), so its room is not either.
 pub(super) const fn layout_scale(pct: u32) -> u32 {
-    if pct < LEAST_LAYOUT { LEAST_LAYOUT } else { pct }
+    if pct < LEAST_LAYOUT {
+        LEAST_LAYOUT
+    } else {
+        pct
+    }
 }
 
 const LEAST_LAYOUT: u32 = 73;
@@ -115,7 +127,14 @@ struct GdiSize {
 unsafe extern "system" {
     fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
     fn DeleteDC(hdc: *mut c_void) -> i32;
-    fn CreateDIBSection(hdc: *mut c_void, info: *const BitmapInfo, usage: u32, bits: *mut *mut c_void, section: *mut c_void, offset: u32) -> *mut c_void;
+    fn CreateDIBSection(
+        hdc: *mut c_void,
+        info: *const BitmapInfo,
+        usage: u32,
+        bits: *mut *mut c_void,
+        section: *mut c_void,
+        offset: u32,
+    ) -> *mut c_void;
     fn SelectObject(hdc: *mut c_void, object: *mut c_void) -> *mut c_void;
     fn DeleteObject(object: *mut c_void) -> i32;
     fn CreateFontW(
@@ -137,7 +156,12 @@ unsafe extern "system" {
     fn SetBkMode(hdc: *mut c_void, mode: i32) -> i32;
     fn SetTextColor(hdc: *mut c_void, color: u32) -> u32;
     fn TextOutW(hdc: *mut c_void, x: i32, y: i32, text: *const u16, count: i32) -> i32;
-    fn GetTextExtentPoint32W(hdc: *mut c_void, text: *const u16, count: i32, size: *mut GdiSize) -> i32;
+    fn GetTextExtentPoint32W(
+        hdc: *mut c_void,
+        text: *const u16,
+        count: i32,
+        size: *mut GdiSize,
+    ) -> i32;
     fn GdiFlush() -> i32;
 }
 
@@ -162,11 +186,19 @@ pub(super) struct Face {
 
 impl Face {
     pub(super) const fn mono(px: u32, bold: bool) -> Face {
-        Face { name: MONO, px, bold }
+        Face {
+            name: MONO,
+            px,
+            bold,
+        }
     }
 
     pub(super) const fn head(px: u32) -> Face {
-        Face { name: HEAD, px, bold: true }
+        Face {
+            name: HEAD,
+            px,
+            bold: true,
+        }
     }
 }
 
@@ -218,7 +250,14 @@ impl Canvas {
             }
             let old_bitmap = SelectObject(hdc, bitmap);
             SetBkMode(hdc, TRANSPARENT);
-            Some(Canvas { hdc, bitmap, old_bitmap, bits: bits.cast::<u8>(), width, height })
+            Some(Canvas {
+                hdc,
+                bitmap,
+                old_bitmap,
+                bits: bits.cast::<u8>(),
+                width,
+                height,
+            })
         }
     }
 
@@ -234,7 +273,10 @@ impl Canvas {
         // SAFETY: as `pixels`, and ours alone.
         unsafe {
             GdiFlush();
-            std::slice::from_raw_parts_mut(self.bits, self.width as usize * self.height as usize * 4)
+            std::slice::from_raw_parts_mut(
+                self.bits,
+                self.width as usize * self.height as usize * 4,
+            )
         }
     }
 
@@ -278,10 +320,21 @@ impl Canvas {
     pub(super) fn top_gradient_bar(&mut self, width: u32, bar_h: u32, left: Rgb, right: Rgb) {
         let w = width.min(self.width);
         let span = w.saturating_sub(1).max(1) as f32;
-        let mix = |a: u8, b: u8, t: f32| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+        let mix =
+            |a: u8, b: u8, t: f32| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
         for x in 0..w {
             let t = x as f32 / span;
-            self.fill_rect(x, 0, x + 1, bar_h, (mix(left.0, right.0, t), mix(left.1, right.1, t), mix(left.2, right.2, t)));
+            self.fill_rect(
+                x,
+                0,
+                x + 1,
+                bar_h,
+                (
+                    mix(left.0, right.0, t),
+                    mix(left.1, right.1, t),
+                    mix(left.2, right.2, t),
+                ),
+            );
         }
     }
 
@@ -307,7 +360,11 @@ impl Canvas {
                 0,
                 name.as_ptr(),
             );
-            let old = if font.is_null() { std::ptr::null_mut() } else { SelectObject(self.hdc, font) };
+            let old = if font.is_null() {
+                std::ptr::null_mut()
+            } else {
+                SelectObject(self.hdc, font)
+            };
             let out = drawn(self.hdc);
             if !font.is_null() {
                 SelectObject(self.hdc, old);
@@ -335,7 +392,10 @@ impl Canvas {
     pub(super) fn fitted<'a>(&mut self, text: &'a str, face: Face, room: i32) -> &'a str {
         let mut end = text.len();
         while end > 0 && self.text_width(&text[..end], face) > room {
-            end = text[..end].char_indices().next_back().map_or(0, |(at, _)| at);
+            end = text[..end]
+                .char_indices()
+                .next_back()
+                .map_or(0, |(at, _)| at);
         }
         &text[..end]
     }
@@ -347,12 +407,29 @@ impl Canvas {
     }
 
     /// [`Canvas::text`], its upper right corner at `(right, y)`.
-    pub(super) fn text_right(&mut self, right: i32, y: i32, text: &str, face: Face, color: Rgb, shadow: i32) {
+    pub(super) fn text_right(
+        &mut self,
+        right: i32,
+        y: i32,
+        text: &str,
+        face: Face,
+        color: Rgb,
+        shadow: i32,
+    ) {
         self.text_from(right, y, text, face, color, shadow, true);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn text_from(&mut self, x: i32, y: i32, text: &str, face: Face, color: Rgb, shadow: i32, from_right: bool) {
+    fn text_from(
+        &mut self,
+        x: i32,
+        y: i32,
+        text: &str,
+        face: Face,
+        color: Rgb,
+        shadow: i32,
+        from_right: bool,
+    ) {
         let utf16: Vec<u16> = text.encode_utf16().collect();
         if utf16.is_empty() {
             return;
@@ -396,7 +473,11 @@ impl Canvas {
         let src = self.pixels();
         let mut out = vec![0u8; pitch * h];
         // A half float of linear light for each 8-bit value.
-        let halves: Vec<u16> = if format == DXGI_FORMAT_R16G16B16A16_FLOAT { (0..=255).map(|c| half(linear(c))).collect() } else { Vec::new() };
+        let halves: Vec<u16> = if format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+            (0..=255).map(|c| half(linear(c))).collect()
+        } else {
+            Vec::new()
+        };
         for y in 0..h {
             let from = &src[y * w * 4..(y + 1) * w * 4];
             let to = &mut out[y * pitch..y * pitch + w * each];
@@ -405,9 +486,19 @@ impl Canvas {
                 match format {
                     DXGI_FORMAT_B8G8R8A8_UNORM => d.copy_from_slice(&[b, g, r, 0xFF]),
                     DXGI_FORMAT_R8G8B8A8_UNORM => d.copy_from_slice(&[r, g, b, 0xFF]),
-                    DXGI_FORMAT_R10G10B10A2_UNORM => d.copy_from_slice(&(ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30).to_le_bytes()),
+                    DXGI_FORMAT_R10G10B10A2_UNORM => d.copy_from_slice(
+                        &(ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30).to_le_bytes(),
+                    ),
                     _ => {
-                        for (i, v) in [halves[r as usize], halves[g as usize], halves[b as usize], 0x3C00].into_iter().enumerate() {
+                        for (i, v) in [
+                            halves[r as usize],
+                            halves[g as usize],
+                            halves[b as usize],
+                            0x3C00,
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
                             d[i * 2..i * 2 + 2].copy_from_slice(&v.to_le_bytes());
                         }
                     }
@@ -458,7 +549,11 @@ fn ten(c: u8) -> u32 {
 /// An 8-bit sRGB value as linear light, 0 to 1.
 fn linear(c: u8) -> f32 {
     let c = f32::from(c) / 255.0;
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 /// `v` (0 to 1) as a half float.
@@ -482,8 +577,13 @@ pub(super) fn encode(format: DXGI_FORMAT, rgb: [u8; 3]) -> Option<Vec<u8>> {
     Some(match format {
         DXGI_FORMAT_R8G8B8A8_UNORM => vec![r, g, b, 0xFF],
         DXGI_FORMAT_B8G8R8A8_UNORM => vec![b, g, r, 0xFF],
-        DXGI_FORMAT_R10G10B10A2_UNORM => (ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30).to_le_bytes().to_vec(),
-        DXGI_FORMAT_R16G16B16A16_FLOAT => [linear(r), linear(g), linear(b), 1.0].iter().flat_map(|&v| half(v).to_le_bytes()).collect(),
+        DXGI_FORMAT_R10G10B10A2_UNORM => (ten(r) | ten(g) << 10 | ten(b) << 20 | 3 << 30)
+            .to_le_bytes()
+            .to_vec(),
+        DXGI_FORMAT_R16G16B16A16_FLOAT => [linear(r), linear(g), linear(b), 1.0]
+            .iter()
+            .flat_map(|&v| half(v).to_le_bytes())
+            .collect(),
         _ => return None,
     })
 }
@@ -491,7 +591,9 @@ pub(super) fn encode(format: DXGI_FORMAT, rgb: [u8; 3]) -> Option<Vec<u8>> {
 /// The bytes of a pixel of `format`, if a box can be drawn in it.
 pub(super) fn bpp(format: DXGI_FORMAT) -> Option<u32> {
     match format {
-        DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_R10G10B10A2_UNORM => Some(4),
+        DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_R10G10B10A2_UNORM => {
+            Some(4)
+        }
         DXGI_FORMAT_R16G16B16A16_FLOAT => Some(8),
         _ => None,
     }
@@ -564,8 +666,12 @@ pub(super) const fn glyph(c: u8) -> [u8; 7] {
 mod tests {
     use super::*;
 
-    const FORMATS: [DXGI_FORMAT; 4] =
-        [DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT];
+    const FORMATS: [DXGI_FORMAT; 4] = [
+        DXGI_FORMAT_B8G8R8A8_UNORM,
+        DXGI_FORMAT_R8G8B8A8_UNORM,
+        DXGI_FORMAT_R10G10B10A2_UNORM,
+        DXGI_FORMAT_R16G16B16A16_FLOAT,
+    ];
 
     /// The scale follows the picture's height between its limits, and the override replaces
     /// it from 50 up.
@@ -579,7 +685,10 @@ mod tests {
         assert_eq!(scale_for(1080, Some(50)), 50);
         assert_eq!(scale_for(1080, Some(49)), 117);
         assert_eq!(scale_for(1080, Some(200)), 200);
-        assert_eq!((s(13, 100), s(13, 95), s(13, 275), s(21, 50)), (13, 12, 36, 11));
+        assert_eq!(
+            (s(13, 100), s(13, 95), s(13, 275), s(21, 50)),
+            (13, 12, 36, 11)
+        );
     }
 
     /// A filled picture packs to the bytes [`encode`] gives its colour, in each format, and
@@ -587,7 +696,13 @@ mod tests {
     #[test]
     fn a_picture_packs_to_the_bytes_of_its_format() {
         let mut c = Canvas::new(3, 2).expect("a canvas");
-        for colour in [theme::BG, theme::PINK, theme::TEXT, (0, 0, 0), (255, 255, 255)] {
+        for colour in [
+            theme::BG,
+            theme::PINK,
+            theme::TEXT,
+            (0, 0, 0),
+            (255, 255, 255),
+        ] {
             c.clear(colour);
             for format in FORMATS {
                 let each = bpp(format).unwrap() as usize;
@@ -598,15 +713,29 @@ mod tests {
                 assert_eq!(want.len(), each);
                 for y in 0..2 {
                     for x in 0..3 {
-                        assert_eq!(&picture[y * pitch + x * each..][..each], &want[..], "{format:?} {colour:?}");
+                        assert_eq!(
+                            &picture[y * pitch + x * each..][..each],
+                            &want[..],
+                            "{format:?} {colour:?}"
+                        );
                     }
-                    assert!(picture[y * pitch + 3 * each..(y + 1) * pitch].iter().all(|&b| b == 0));
+                    assert!(
+                        picture[y * pitch + 3 * each..(y + 1) * pitch]
+                            .iter()
+                            .all(|&b| b == 0)
+                    );
                 }
             }
         }
         assert!(c.pack(DXGI_FORMAT_R8_UNORM, 256).is_none());
-        assert!(c.pack(DXGI_FORMAT_R16G16B16A16_FLOAT, 16).is_none(), "a pitch too small for the row");
-        assert_eq!(encode(DXGI_FORMAT_R16G16B16A16_FLOAT, [255, 0, 255]).unwrap(), [0, 0x3C, 0, 0, 0, 0x3C, 0, 0x3C]);
+        assert!(
+            c.pack(DXGI_FORMAT_R16G16B16A16_FLOAT, 16).is_none(),
+            "a pitch too small for the row"
+        );
+        assert_eq!(
+            encode(DXGI_FORMAT_R16G16B16A16_FLOAT, [255, 0, 255]).unwrap(),
+            [0, 0x3C, 0, 0, 0, 0x3C, 0, 0x3C]
+        );
     }
 
     /// Text is drawn where it is put, in its colour, and measured as wide as it is drawn:
@@ -619,24 +748,43 @@ mod tests {
         let w = c.text_width("HELLO 123", face);
         assert!(w > 40 && w < 120, "{w}");
         assert_eq!(c.text_width("MMMMM", face), c.text_width("iiiii", face));
-        assert_eq!(c.text_width("MMMMM", Face::mono(16, true)), c.text_width("MMMMM", face));
+        assert_eq!(
+            c.text_width("MMMMM", Face::mono(16, true)),
+            c.text_width("MMMMM", face)
+        );
         assert_eq!(c.text_width("", face), 0);
         assert_eq!(c.fitted("HELLO 123", face, w), "HELLO 123");
         assert_eq!(c.fitted("HELLO 123", face, w - 1), "HELLO 12");
         assert_eq!(c.fitted("HELLO 123", face, 0), "");
-        assert_eq!((text_px(13, 100), text_px(13, 50), layout_scale(50), layout_scale(95)), (13, 8, 73, 95));
+        assert_eq!(
+            (
+                text_px(13, 100),
+                text_px(13, 50),
+                layout_scale(50),
+                layout_scale(95)
+            ),
+            (13, 8, 73, 95)
+        );
         c.text(10, 10, "HELLO 123", face, theme::TEXT, 0);
-        let lit = |c: &Canvas, x0: u32, x1: u32| (x0..x1).any(|x| (0..40).any(|y| c.pixel(x, y) != theme::BG));
+        let lit = |c: &Canvas, x0: u32, x1: u32| {
+            (x0..x1).any(|x| (0..40).any(|y| c.pixel(x, y) != theme::BG))
+        };
         assert!(lit(&c, 10, 10 + w as u32));
         assert!(!lit(&c, 0, 10) && !lit(&c, 11 + w as u32, 200));
-        assert!((0..200).any(|x| (0..40).any(|y| c.pixel(x, y) == theme::TEXT)), "no pixel of the full colour");
+        assert!(
+            (0..200).any(|x| (0..40).any(|y| c.pixel(x, y) == theme::TEXT)),
+            "no pixel of the full colour"
+        );
         c.clear(theme::BG);
         c.text_right(190, 10, "HELLO 123", face, theme::CYAN, 0);
         assert!(lit(&c, 190 - w as u32, 190));
         assert!(!lit(&c, 0, 189 - w as u32) && !lit(&c, 191, 200));
         // The see-through picture: the background clear, the text solid.
         let see = c.pack_see(1024, theme::BG).expect("packed");
-        let alphas: Vec<u8> = (0..40usize).flat_map(|y| (0..200usize).map(move |x| (x, y))).map(|(x, y)| see[y * 1024 + x * 4 + 3]).collect();
+        let alphas: Vec<u8> = (0..40usize)
+            .flat_map(|y| (0..200usize).map(move |x| (x, y)))
+            .map(|(x, y)| see[y * 1024 + x * 4 + 3])
+            .collect();
         assert!(alphas.contains(&0) && alphas.contains(&0xFF));
         assert_eq!(&see[..4], &[theme::BG.0, theme::BG.1, theme::BG.2, 0]);
     }
@@ -645,7 +793,10 @@ mod tests {
     #[test]
     fn the_dot_letters_are_kept() {
         let unknown = glyph(b'#');
-        for c in (b'0'..=b'9').chain(b'A'..=b'Z').chain(*b"./%-><*:_=()+,!? ") {
+        for c in (b'0'..=b'9')
+            .chain(b'A'..=b'Z')
+            .chain(*b"./%-><*:_=()+,!? ")
+        {
             assert_ne!(glyph(c), unknown, "{}", c as char);
         }
     }

@@ -43,15 +43,35 @@ pub fn byte_kernels() -> ByteKernels {
 }
 
 /// The references.
-pub const SCALAR: ByteKernels = ByteKernels { common_prefix: scalar::common_prefix, differing_prefix: scalar::differing_prefix, vector: false };
+pub const SCALAR: ByteKernels = ByteKernels {
+    common_prefix: scalar::common_prefix,
+    differing_prefix: scalar::differing_prefix,
+    vector: false,
+};
 
 #[cfg(target_arch = "x86_64")]
-const AVX2: ByteKernels = ByteKernels { common_prefix: avx2::common_prefix, differing_prefix: avx2::differing_prefix, vector: true };
+const AVX2: ByteKernels = ByteKernels {
+    common_prefix: avx2::common_prefix,
+    differing_prefix: avx2::differing_prefix,
+    vector: true,
+};
 
 #[cfg(target_arch = "x86_64")]
 const VERIFIED: ByteKernels = ByteKernels {
-    common_prefix: |a, b| verified("common_prefix", avx2::common_prefix(a, b), scalar::common_prefix(a, b)),
-    differing_prefix: |a, b| verified("differing_prefix", avx2::differing_prefix(a, b), scalar::differing_prefix(a, b)),
+    common_prefix: |a, b| {
+        verified(
+            "common_prefix",
+            avx2::common_prefix(a, b),
+            scalar::common_prefix(a, b),
+        )
+    },
+    differing_prefix: |a, b| {
+        verified(
+            "differing_prefix",
+            avx2::differing_prefix(a, b),
+            scalar::differing_prefix(a, b),
+        )
+    },
     vector: true,
 };
 
@@ -61,7 +81,12 @@ fn verified(kernel: &'static str, got: usize, want: usize) -> usize {
     if got != want {
         static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            tracing::warn!(kernel, got, want, "VICTORY_SIMD_VERIFY: the vector kernel differs from the reference");
+            tracing::warn!(
+                kernel,
+                got,
+                want,
+                "VICTORY_SIMD_VERIFY: the vector kernel differs from the reference"
+            );
         }
     }
     want
@@ -80,7 +105,9 @@ pub mod scalar {
 
 #[cfg(target_arch = "x86_64")]
 mod avx2 {
-    use std::arch::x86_64::{__m256i, _mm256_and_si256, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8};
+    use std::arch::x86_64::{
+        __m256i, _mm256_and_si256, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8,
+    };
 
     /// The 32 bytes at `at` of each: the mask of the bytes that are equal.
     ///
@@ -89,7 +116,12 @@ mod avx2 {
     #[target_feature(enable = "avx2")]
     unsafe fn equal_mask(a: *const u8, b: *const u8, at: usize) -> u32 {
         // SAFETY: the caller's: 32 bytes inside both.
-        let (x, y) = unsafe { (_mm256_loadu_si256(a.add(at).cast::<__m256i>()), _mm256_loadu_si256(b.add(at).cast::<__m256i>())) };
+        let (x, y) = unsafe {
+            (
+                _mm256_loadu_si256(a.add(at).cast::<__m256i>()),
+                _mm256_loadu_si256(b.add(at).cast::<__m256i>()),
+            )
+        };
         _mm256_movemask_epi8(_mm256_cmpeq_epi8(x, y)) as u32
     }
 
@@ -104,9 +136,15 @@ mod avx2 {
         while at + 128 <= n {
             // SAFETY: 128 bytes inside both.
             let all = unsafe {
-                let mut all = _mm256_cmpeq_epi8(_mm256_loadu_si256(pa.add(at).cast()), _mm256_loadu_si256(pb.add(at).cast()));
+                let mut all = _mm256_cmpeq_epi8(
+                    _mm256_loadu_si256(pa.add(at).cast()),
+                    _mm256_loadu_si256(pb.add(at).cast()),
+                );
                 for k in [32, 64, 96] {
-                    let same = _mm256_cmpeq_epi8(_mm256_loadu_si256(pa.add(at + k).cast()), _mm256_loadu_si256(pb.add(at + k).cast()));
+                    let same = _mm256_cmpeq_epi8(
+                        _mm256_loadu_si256(pa.add(at + k).cast()),
+                        _mm256_loadu_si256(pb.add(at + k).cast()),
+                    );
                     all = _mm256_and_si256(all, same);
                 }
                 _mm256_movemask_epi8(all) as u32

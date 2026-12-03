@@ -39,7 +39,9 @@ fn folder() -> Option<&'static PathBuf> {
     static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
     FOLDER
         .get_or_init(|| {
-            let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("victory").join("marks");
+            let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+                .join("victory")
+                .join("marks");
             std::fs::create_dir_all(&dir).ok()?;
             Some(dir)
         })
@@ -55,24 +57,37 @@ pub(super) struct Taken {
 
 /// After [`pressed`]: the mark's line, and a copy of `texture` (in the copy-source state)
 /// recorded into `list`.
-pub(super) fn take(device: &ID3D12Device, list: &ID3D12GraphicsCommandList, texture: &ID3D12Resource, frame: u64) -> Option<Taken> {
+pub(super) fn take(
+    device: &ID3D12Device,
+    list: &ID3D12GraphicsCommandList,
+    texture: &ID3D12Resource,
+    frame: u64,
+) -> Option<Taken> {
     let n = MARKS.fetch_add(1, Ordering::Relaxed) + 1;
-    tracing::warn!("MARK {n} (F8) at frame {frame}: the player marked this moment; the picture follows as mark-{n}-f{frame}.png in the marks folder");
+    tracing::warn!(
+        "MARK {n} (F8) at frame {frame}: the player marked this moment; the picture follows as mark-{n}-f{frame}.png in the marks folder"
+    );
     let (buffer, footprint) = read_back(device, list, texture)?;
-    Some(Taken { n, buffer, footprint })
+    Some(Taken {
+        n,
+        buffer,
+        footprint,
+    })
 }
 
 /// The list with `taken` went to the card as submission `flown` (0: it has run): saved on a
 /// thread of its own once it has run.
 pub(super) fn sent(taken: Taken, flown: u64, frame: u64) {
-    let _ = std::thread::Builder::new().name("victory-mark".into()).spawn(move || {
-        while crate::host::submissions().1 < flown {
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        let Some(dir) = folder() else { return };
-        let path = dir.join(format!("mark-{}-f{frame}.png", taken.n));
-        save(&path, &taken.buffer, &taken.footprint);
-    });
+    let _ = std::thread::Builder::new()
+        .name("victory-mark".into())
+        .spawn(move || {
+            while crate::host::submissions().1 < flown {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            let Some(dir) = folder() else { return };
+            let path = dir.join(format!("mark-{}-f{frame}.png", taken.n));
+            save(&path, &taken.buffer, &taken.footprint);
+        });
 }
 
 /// A copy of `texture` (in the copy-source state, one subresource) recorded into a read-back buffer.
@@ -86,16 +101,31 @@ fn read_back(
     // SAFETY: a live texture; outputs for one subresource.
     unsafe {
         let desc = texture.GetDesc();
-        device.GetCopyableFootprints(&desc, 0, 1, 0, Some(&mut footprint), None, None, Some(&mut total));
+        device.GetCopyableFootprints(
+            &desc,
+            0,
+            1,
+            0,
+            Some(&mut footprint),
+            None,
+            None,
+            Some(&mut total),
+        );
     }
-    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+    let heap = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_READBACK,
+        ..Default::default()
+    };
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
         Width: total,
         Height: 1,
         DepthOrArraySize: 1,
         MipLevels: 1,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         ..Default::default()
     };
@@ -103,18 +133,29 @@ fn read_back(
     // SAFETY: plain creation; an open list; locations naming live resources, never released by them.
     unsafe {
         device
-            .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut buffer)
+            .CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                None,
+                &mut buffer,
+            )
             .ok()?;
         let buffer = buffer?;
         let to = D3D12_TEXTURE_COPY_LOCATION {
             pResource: std::mem::transmute_copy(&buffer),
             Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: footprint,
+            },
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {
             pResource: std::mem::transmute_copy(texture),
             Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                SubresourceIndex: 0,
+            },
         };
         list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
         Some((buffer, footprint))
@@ -122,13 +163,20 @@ fn read_back(
 }
 
 /// The read-back (its copy run) saved as the PNG `path`, at half size; 8-bit color only.
-fn save(path: &std::path::Path, buffer: &ID3D12Resource, footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT) {
+fn save(
+    path: &std::path::Path,
+    buffer: &ID3D12Resource,
+    footprint: &D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+) {
     let f = footprint.Footprint;
     let bgra = match f.Format {
         DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => false,
         DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => true,
         other => {
-            tracing::warn!(format = other.0, "mark: picture not saved, the shown image is not 8-bit color");
+            tracing::warn!(
+                format = other.0,
+                "mark: picture not saved, the shown image is not 8-bit color"
+            );
             return;
         }
     };
@@ -148,7 +196,11 @@ fn save(path: &std::path::Path, buffer: &ID3D12Resource, footprint: &D3D12_PLACE
             let row = &rows[(2 * y).min(height - 1) * pitch..];
             for x in 0..w {
                 let p = &row[(2 * x).min(width - 1) * 4..][..3];
-                if bgra { raw.extend([p[2], p[1], p[0]]) } else { raw.extend_from_slice(p) }
+                if bgra {
+                    raw.extend([p[2], p[1], p[0]])
+                } else {
+                    raw.extend_from_slice(p)
+                }
             }
         }
         buffer.Unmap(0, None);

@@ -137,7 +137,14 @@ impl Smoothness {
     /// chain's `GetLastPresentCount` after it, `shown` its frame statistics,
     /// `tearing` whether it may be shown at once. The `smoothness:` line when
     /// a second is over.
-    pub(super) fn present(&mut self, at: Instant, frame: u64, count: Option<u32>, shown: Option<Shown>, tearing: bool) -> Option<String> {
+    pub(super) fn present(
+        &mut self,
+        at: Instant,
+        frame: u64,
+        count: Option<u32>,
+        shown: Option<Shown>,
+        tearing: bool,
+    ) -> Option<String> {
         let first = *self.first.get_or_insert(at);
         let since = *self.since.get_or_insert(at);
         let w = &mut self.w;
@@ -150,7 +157,8 @@ impl Smoothness {
         self.last_frame = Some(frame);
         if let Some(last) = self.last.replace(at) {
             let gap = at.saturating_duration_since(last).as_secs_f32() * 1000.0;
-            w.gaps.push((gap, at.saturating_duration_since(first).as_secs_f64()));
+            w.gaps
+                .push((gap, at.saturating_duration_since(first).as_secs_f64()));
             if let Some(before) = self.last_gap.replace(gap) {
                 w.delta_sum += f64::from((gap - before).abs());
                 w.deltas += 1;
@@ -207,13 +215,25 @@ impl Smoothness {
             pauses += u32::from(pause);
             hitches += u32::from(hitch);
             if (pause || hitch) && events.len() < EVENTS {
-                events.push(format!("{at:.3}:{gap:.1}:{}", if pause { 'p' } else { 'h' }));
+                events.push(format!(
+                    "{at:.3}:{gap:.1}:{}",
+                    if pause { 'p' } else { 'h' }
+                ));
             }
         }
-        let variability = if w.deltas > 0 { w.delta_sum / f64::from(w.deltas) } else { 0.0 };
-        let generated = w
-            .counts
-            .map_or_else(|| "-".to_owned(), |(from, to)| (i64::from(to.wrapping_sub(from)) - i64::from(w.presents.saturating_sub(1))).max(0).to_string());
+        let variability = if w.deltas > 0 {
+            w.delta_sum / f64::from(w.deltas)
+        } else {
+            0.0
+        };
+        let generated = w.counts.map_or_else(
+            || "-".to_owned(),
+            |(from, to)| {
+                (i64::from(to.wrapping_sub(from)) - i64::from(w.presents.saturating_sub(1)))
+                    .max(0)
+                    .to_string()
+            },
+        );
         let display = if w.display && w.refreshes > 0 {
             let period = w.ticks as f64 / self.qpc_hz * 1000.0 / f64::from(w.refreshes);
             format!(
@@ -232,7 +252,11 @@ impl Smoothness {
             w.presents,
             w.title_frames,
             w.repeated,
-            if events.is_empty() { "-".to_owned() } else { events.join(",") }
+            if events.is_empty() {
+                "-".to_owned()
+            } else {
+                events.join(",")
+            }
         )
     }
 }
@@ -289,7 +313,11 @@ mod tests {
         let lines = run(&mut s, Instant::now(), &gaps);
         assert_eq!(field(&lines[0], "pauses"), "1");
         assert_eq!(field(&lines[0], "hitches"), "1");
-        assert!(field(&lines[0], "events").ends_with(":200.0:p"), "{}", lines[0]);
+        assert!(
+            field(&lines[0], "events").ends_with(":200.0:p"),
+            "{}",
+            lines[0]
+        );
         assert_eq!(field(&lines[0], "longest_ms"), "200.0");
     }
 
@@ -306,7 +334,9 @@ mod tests {
     #[test]
     fn uneven_frames_vary() {
         let mut s = Smoothness::new(10_000_000);
-        let gaps: Vec<f32> = (0..60).map(|i| if i % 2 == 0 { 10.0 } else { 30.0 }).collect();
+        let gaps: Vec<f32> = (0..60)
+            .map(|i| if i % 2 == 0 { 10.0 } else { 30.0 })
+            .collect();
         let lines = run(&mut s, Instant::now(), &gaps);
         let var: f64 = field(&lines[0], "var_ms").parse().unwrap();
         assert!((var - 20.0).abs() < 0.1, "{var}");

@@ -39,8 +39,8 @@ use std::sync::{OnceLock, RwLock, RwLockWriteGuard};
 
 use windows_sys::Win32::Foundation::{ERROR_NOT_ENOUGH_MEMORY, SetLastError};
 use windows_sys::Win32::System::Memory::{
-    MEM_FREE, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, VirtualAlloc, VirtualAlloc2, VirtualFree,
-    VirtualQuery,
+    MEM_FREE, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, VirtualAlloc,
+    VirtualAlloc2, VirtualFree, VirtualQuery,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
 
@@ -111,11 +111,14 @@ pub fn first_fit(
 ) -> Option<usize> {
     let align = align.max(GRANULARITY).next_power_of_two();
     let limit = highest.saturating_add(1);
-    regions.into_iter().filter(|&(_, _, free)| free).find_map(|(start, len, _)| {
-        let end = start.saturating_add(len).min(limit);
-        let at = start.max(from).checked_add(align - 1)? & !(align - 1);
-        (at < end && end - at >= size).then_some(at)
-    })
+    regions
+        .into_iter()
+        .filter(|&(_, _, free)| free)
+        .find_map(|(start, len, _)| {
+            let end = start.saturating_add(len).min(limit);
+            let at = start.max(from).checked_add(align - 1)? & !(align - 1);
+            (at < end && end - at >= size).then_some(at)
+        })
 }
 
 /// As [`first_fit`], the highest such address instead: from the window's
@@ -151,7 +154,13 @@ pub fn regions(from: usize, highest: usize) -> impl Iterator<Item = (usize, usiz
         // SAFETY: plain data, filled by the call.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: `info` is an out-parameter of the right size.
-        let n = unsafe { VirtualQuery(at as *const c_void, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+        let n = unsafe {
+            VirtualQuery(
+                at as *const c_void,
+                &mut info,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
         let start = info.BaseAddress as usize;
         let next = start.saturating_add(info.RegionSize);
         if n == 0 || info.RegionSize == 0 || next <= at {
@@ -169,10 +178,18 @@ pub fn regions(from: usize, highest: usize) -> impl Iterator<Item = (usize, usiz
 /// taken in between. Null when nothing fits or every try was refused, with
 /// `ERROR_NOT_ENOUGH_MEMORY` as the thread's last error: the system's search
 /// is never asked.
-pub fn reserve(lowest: usize, highest: usize, size: usize, align: usize, kind: u32, protect: u32) -> *mut c_void {
+pub fn reserve(
+    lowest: usize,
+    highest: usize,
+    size: usize,
+    align: usize,
+    kind: u32,
+    protect: u32,
+) -> *mut c_void {
     // While the window is fenced ([`fence`]) its room is ours: wait for it,
     // unless this thread is the one holding the fence.
-    let _open = (FENCED_BY.load(Relaxed) != current_thread()).then(|| FENCE.read().unwrap_or_else(|e| e.into_inner()));
+    let _open = (FENCED_BY.load(Relaxed) != current_thread())
+        .then(|| FENCE.read().unwrap_or_else(|e| e.into_inner()));
     let step = align.max(GRANULARITY).next_power_of_two();
     let top_down = kind & MEM_TOP_DOWN != 0;
     // (Not a placement bit with an address: the system refuses it there.)
@@ -189,13 +206,25 @@ pub fn reserve(lowest: usize, highest: usize, size: usize, align: usize, kind: u
         let Some(at) = found else { break };
         // SAFETY: a free range of our own addresses, as the walk just found
         // it; the system refuses it if it has been taken since.
-        let got = unsafe { VirtualAlloc2(GetCurrentProcess(), at as *const c_void, size, kind, protect, std::ptr::null_mut(), 0) };
+        let got = unsafe {
+            VirtualAlloc2(
+                GetCurrentProcess(),
+                at as *const c_void,
+                size,
+                kind,
+                protect,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
         if !got.is_null() {
             return got;
         }
         // On past the place taken: up from it, or down from its end.
         if top_down {
-            let Some(below) = (at + size).checked_sub(step + 1) else { break };
+            let Some(below) = (at + size).checked_sub(step + 1) else {
+                break;
+            };
             highest = below;
         } else {
             from = at.saturating_add(step);
@@ -256,7 +285,8 @@ pub fn fence_title() -> Option<Fence> {
     for (at, len) in free {
         // SAFETY: address space only, at a free run the walk just found;
         // refused if it has been taken since.
-        let got = unsafe { VirtualAlloc(at as *const c_void, len, MEM_RESERVE, PAGE_NOACCESS) } as usize;
+        let got =
+            unsafe { VirtualAlloc(at as *const c_void, len, MEM_RESERVE, PAGE_NOACCESS) } as usize;
         if got == at {
             pieces.push(at);
             bytes += len;
@@ -267,7 +297,10 @@ pub fn fence_title() -> Option<Fence> {
         mb = bytes >> 20,
         "the title's window held, so that CUDA reserves its own room (36 and 16 GB on NVIDIA's drivers of 2026-11) above it (VICTORY_FENCE_DLSS_START=0: not)"
     );
-    Some(Fence { pieces, _held: held })
+    Some(Fence {
+        pieces,
+        _held: held,
+    })
 }
 
 /// The bytes free in [`TITLE`].
@@ -275,7 +308,12 @@ pub fn title_free() -> usize {
     let (lowest, highest) = TITLE;
     regions(lowest, highest)
         .filter(|r| r.2)
-        .map(|(start, len, _)| start.saturating_add(len).min(highest + 1).saturating_sub(start.max(lowest)))
+        .map(|(start, len, _)| {
+            start
+                .saturating_add(len)
+                .min(highest + 1)
+                .saturating_sub(start.max(lowest))
+        })
         .sum()
 }
 
@@ -286,14 +324,19 @@ impl Drop for Fence {
             unsafe { VirtualFree(at as *mut c_void, 0, MEM_RELEASE) };
         }
         FENCED_BY.store(0, Relaxed);
-        tracing::info!(free_mb = title_free() >> 20, "the title's window given back");
+        tracing::info!(
+            free_mb = title_free() >> 20,
+            "the title's window given back"
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::System::Memory::{MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, VirtualFree};
+    use windows_sys::Win32::System::Memory::{
+        MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, VirtualFree,
+    };
 
     const PAGE: usize = 64 << 10;
     const M2: usize = 2 << 20;
@@ -318,19 +361,50 @@ mod tests {
         ];
         let fit = |from, highest, size, align| first_fit(regions, from, highest, size, align);
         // 64 KiB (or no alignment asked): the second free region, at its start.
-        assert_eq!(fit(0x1_0000_0000, usize::MAX, 0x2000_0000, PAGE), Some(0x1_2010_0000));
-        assert_eq!(fit(0x1_0000_0000, usize::MAX, 0x2000_0000, 0), Some(0x1_2010_0000));
+        assert_eq!(
+            fit(0x1_0000_0000, usize::MAX, 0x2000_0000, PAGE),
+            Some(0x1_2010_0000)
+        );
+        assert_eq!(
+            fit(0x1_0000_0000, usize::MAX, 0x2000_0000, 0),
+            Some(0x1_2010_0000)
+        );
         // 2 MiB: its start rounded up.
-        assert_eq!(fit(0x1_0000_0000, usize::MAX, 0x2000_0000, M2), Some(0x1_2020_0000));
+        assert_eq!(
+            fit(0x1_0000_0000, usize::MAX, 0x2000_0000, M2),
+            Some(0x1_2020_0000)
+        );
         // The 1 MiB gap holds 512 KiB.
-        assert_eq!(fit(0x1_0000_0000, usize::MAX, 0x8_0000, PAGE), Some(0x1_1000_0000));
+        assert_eq!(
+            fit(0x1_0000_0000, usize::MAX, 0x8_0000, PAGE),
+            Some(0x1_1000_0000)
+        );
         // Bigger than any free region: nothing.
         assert_eq!(fit(0x1_0000_0000, usize::MAX, 0x8000_0000, PAGE), None);
         // A window that ends inside the free region: only what fits before its end.
-        assert_eq!(fit(0x1_0000_0000, 0x1_2010_0000 + 0x2000_0000 - 1, 0x2000_0000, PAGE), Some(0x1_2010_0000));
-        assert_eq!(fit(0x1_0000_0000, 0x1_2010_0000 + 0x1000_0000 - 1, 0x2000_0000, PAGE), None);
+        assert_eq!(
+            fit(
+                0x1_0000_0000,
+                0x1_2010_0000 + 0x2000_0000 - 1,
+                0x2000_0000,
+                PAGE
+            ),
+            Some(0x1_2010_0000)
+        );
+        assert_eq!(
+            fit(
+                0x1_0000_0000,
+                0x1_2010_0000 + 0x1000_0000 - 1,
+                0x2000_0000,
+                PAGE
+            ),
+            None
+        );
         // Searching on from further in (a retry): past the first place.
-        assert_eq!(fit(0x1_2010_0000 + PAGE, usize::MAX, 0x2000_0000, PAGE), Some(0x1_2011_0000));
+        assert_eq!(
+            fit(0x1_2010_0000 + PAGE, usize::MAX, 0x2000_0000, PAGE),
+            Some(0x1_2011_0000)
+        );
     }
 
     /// From the top: the highest aligned place in the last free region that
@@ -347,15 +421,27 @@ mod tests {
         ];
         let fit = |from, highest, size, align| last_fit(regions, from, highest, size, align);
         // 512 KiB: the end of the 1 MiB gap.
-        assert_eq!(fit(0x1_0000_0000, usize::MAX, 0x8_0000, PAGE), Some(0x1_5008_0000));
+        assert_eq!(
+            fit(0x1_0000_0000, usize::MAX, 0x8_0000, PAGE),
+            Some(0x1_5008_0000)
+        );
         // 2 MiB aligned 512 KiB: rounded down to the gap's 2 MiB-aligned start.
-        assert_eq!(fit(0x1_0000_0000, usize::MAX, 0x8_0000, M2), Some(0x1_5000_0000));
+        assert_eq!(
+            fit(0x1_0000_0000, usize::MAX, 0x8_0000, M2),
+            Some(0x1_5000_0000)
+        );
         // 2 MiB aligned 2 MiB: not in the gap, so the top of the 1 GiB region.
         assert_eq!(fit(0x1_0000_0000, usize::MAX, M2, M2), Some(0x1_3fe0_0000));
         // 256 MiB: only the 1 GiB region holds it, at its top.
-        assert_eq!(fit(0x1_0000_0000, usize::MAX, 0x1000_0000, PAGE), Some(0x1_3000_0000));
+        assert_eq!(
+            fit(0x1_0000_0000, usize::MAX, 0x1000_0000, PAGE),
+            Some(0x1_3000_0000)
+        );
         // A window that ends inside the 1 GiB region: up to its end.
-        assert_eq!(fit(0x1_0000_0000, 0x1_1fff_ffff, 0x1000_0000, PAGE), Some(0x1_1000_0000));
+        assert_eq!(
+            fit(0x1_0000_0000, 0x1_1fff_ffff, 0x1000_0000, PAGE),
+            Some(0x1_1000_0000)
+        );
         // Bigger than any free region, or not above `from`: nothing.
         assert_eq!(fit(0x1_0000_0000, usize::MAX, 0x8000_0000, PAGE), None);
         assert_eq!(fit(0x1_3800_0000, usize::MAX, 0x1000_0000, PAGE), None);
@@ -372,14 +458,23 @@ mod tests {
         let a = take(8 * M2);
         assert!(!a.is_null(), "room in the title's window");
         let at = a as usize;
-        assert!(at >= lowest && at + 8 * M2 - 1 <= highest && at.is_multiple_of(M2), "{at:#x}");
+        assert!(
+            at >= lowest && at + 8 * M2 - 1 <= highest && at.is_multiple_of(M2),
+            "{at:#x}"
+        );
         // The walk sees it taken: a window that is only `a` has no room.
         assert_eq!(regions(at, at).next(), Some((at, 8 * M2, false)));
         assert!(reserve(at, at + 8 * M2 - 1, M2, M2, MEM_RESERVE, PAGE_NOACCESS).is_null());
-        assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(ERROR_NOT_ENOUGH_MEMORY as i32));
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(ERROR_NOT_ENOUGH_MEMORY as i32)
+        );
         let b = take(8 * M2);
         assert!(!b.is_null(), "more room in the title's window");
-        assert!(b as usize >= at + 8 * M2 || (b as usize) + 8 * M2 <= at, "{b:p} overlaps {a:p}");
+        assert!(
+            b as usize >= at + 8 * M2 || (b as usize) + 8 * M2 <= at,
+            "{b:p} overlaps {a:p}"
+        );
         release(b);
         release(a);
     }
@@ -390,14 +485,27 @@ mod tests {
     #[test]
     fn a_fence_holds_the_whole_window_and_gives_it_back() {
         let (lowest, highest) = WINDOW;
-        let free = || -> usize { regions(lowest, highest).filter(|r| r.2).map(|(s, l, _)| (s + l).min(highest + 1) - s.max(lowest)).sum() };
+        let free = || -> usize {
+            regions(lowest, highest)
+                .filter(|r| r.2)
+                .map(|(s, l, _)| (s + l).min(highest + 1) - s.max(lowest))
+                .sum()
+        };
         let before = free();
         let fence = fence_title().expect("on by default");
         // Less than an allocation unit may stay free at a run's ends.
-        assert!(free() < before / 1000, "{} of {before} bytes still free", free());
+        assert!(
+            free() < before / 1000,
+            "{} of {before} bytes still free",
+            free()
+        );
         assert!(reserve(lowest, highest, M2, M2, MEM_RESERVE, PAGE_NOACCESS).is_null());
         drop(fence);
-        assert!(free() + (64 << 20) >= before, "{} of {before} bytes back", free());
+        assert!(
+            free() + (64 << 20) >= before,
+            "{} of {before} bytes back",
+            free()
+        );
         let p = reserve(lowest, highest, M2, M2, MEM_RESERVE, PAGE_NOACCESS);
         assert!(!p.is_null());
         release(p);
@@ -409,12 +517,32 @@ mod tests {
     fn our_own_search_places_reservations_from_the_top() {
         let (lowest, highest) = WINDOW;
         let low = reserve(lowest, highest, M2, M2, MEM_RESERVE, PAGE_NOACCESS);
-        let high = reserve(lowest, highest, M2, M2, MEM_RESERVE | MEM_TOP_DOWN, PAGE_NOACCESS);
+        let high = reserve(
+            lowest,
+            highest,
+            M2,
+            M2,
+            MEM_RESERVE | MEM_TOP_DOWN,
+            PAGE_NOACCESS,
+        );
         assert!(!low.is_null() && !high.is_null());
         let at = high as usize;
-        assert!(at >= lowest && at + M2 - 1 <= highest && at.is_multiple_of(M2), "{at:#x}");
+        assert!(
+            at >= lowest && at + M2 - 1 <= highest && at.is_multiple_of(M2),
+            "{at:#x}"
+        );
         assert!(at > low as usize, "{high:p} not above {low:p}");
-        assert!(reserve(at, at + M2 - 1, PAGE, PAGE, MEM_RESERVE | MEM_TOP_DOWN, PAGE_NOACCESS).is_null());
+        assert!(
+            reserve(
+                at,
+                at + M2 - 1,
+                PAGE,
+                PAGE,
+                MEM_RESERVE | MEM_TOP_DOWN,
+                PAGE_NOACCESS
+            )
+            .is_null()
+        );
         release(high);
         release(low);
     }

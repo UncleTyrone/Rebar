@@ -218,7 +218,10 @@
 
 #![cfg_attr(
     not(feature = "bench-remote"),
-    allow(dead_code, reason = "the block is opened only with the bench-remote feature; the tests still use its logic")
+    allow(
+        dead_code,
+        reason = "the block is opened only with the bench-remote feature; the tests still use its logic"
+    )
 )]
 
 use std::ffi::OsStr;
@@ -502,7 +505,9 @@ impl Drop for Mapping {
         use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
         // SAFETY: our own view and handle, used no more.
         unsafe {
-            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.view.cast() });
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.view.cast(),
+            });
             CloseHandle(self.handle);
         }
     }
@@ -578,7 +583,11 @@ impl TagsTaken {
 
     /// The newest record first taken at or before title Present `present`.
     fn at(&self, present: u64) -> Option<(u64, Tags)> {
-        self.records[..self.len].iter().rev().find(|&&(at, _)| at <= present).copied()
+        self.records[..self.len]
+            .iter()
+            .rev()
+            .find(|&&(at, _)| at <= present)
+            .copied()
     }
 }
 
@@ -655,22 +664,28 @@ impl Block {
             self.u64_at(at).store(0, Ordering::Relaxed);
         }
         for slot in 0..PADS {
-            self.u32_at(PAD_SEEN_AT + 4 * slot).store(0, Ordering::Relaxed);
+            self.u32_at(PAD_SEEN_AT + 4 * slot)
+                .store(0, Ordering::Relaxed);
         }
         for word in 0..PINS * PIN_STATUS_LEN / 4 {
-            self.u32_at(PIN_STATUS_AT + 4 * word).store(0, Ordering::Relaxed);
+            self.u32_at(PIN_STATUS_AT + 4 * word)
+                .store(0, Ordering::Relaxed);
         }
         for i in 0..PATCHES {
-            self.u32_at(PATCH_STATUS_AT + 4 * i).store(0, Ordering::Relaxed);
+            self.u32_at(PATCH_STATUS_AT + 4 * i)
+                .store(0, Ordering::Relaxed);
         }
         self.u32_at(TAGS_SEEN_AT).store(0, Ordering::Relaxed);
         let opened = self.u32_at(TAGS_SEQ_AT).load(Ordering::Acquire);
         self.tags_opened.store(opened, Ordering::Relaxed);
         self.u32_at(VERSION_AT).store(VERSION, Ordering::Relaxed);
-        self.u32_at(PID_AT).store(std::process::id(), Ordering::Relaxed);
+        self.u32_at(PID_AT)
+            .store(std::process::id(), Ordering::Relaxed);
         self.u32_at(PADS_AT).store(PADS as u32, Ordering::Relaxed);
-        self.u64_at(WINDOW_LO_AT).store(self.window.0, Ordering::Relaxed);
-        self.u64_at(WINDOW_HI_AT).store(self.window.1, Ordering::Relaxed);
+        self.u64_at(WINDOW_LO_AT)
+            .store(self.window.0, Ordering::Relaxed);
+        self.u64_at(WINDOW_HI_AT)
+            .store(self.window.1, Ordering::Relaxed);
         self.u32_at(MAGIC_AT).store(MAGIC, Ordering::Release);
     }
 
@@ -707,13 +722,17 @@ impl Block {
             if let Some(record) = self.read_pad(slot) {
                 last[slot] = record;
             }
-            self.u32_at(PAD_SEEN_AT + 4 * slot).store(last[slot].seq, Ordering::Relaxed);
+            self.u32_at(PAD_SEEN_AT + 4 * slot)
+                .store(last[slot].seq, Ordering::Relaxed);
             last[slot].slot()
         });
         drop(last);
         self.apply_pins_at(PIN_AT_POLL);
         let polls = self.u64_at(POLLS_AT);
-        polls.store(polls.load(Ordering::Relaxed).wrapping_add(1), Ordering::Release);
+        polls.store(
+            polls.load(Ordering::Relaxed).wrapping_add(1),
+            Ordering::Release,
+        );
         slots
     }
 
@@ -762,15 +781,21 @@ impl Block {
         for (i, pin) in last.iter().enumerate().filter(|(_, p)| p.on & when != 0) {
             let status_at = PIN_STATUS_AT + i * PIN_STATUS_LEN;
             let len = pin.len as usize;
-            let inside = pin.address.checked_add(u64::from(pin.len)).is_some_and(|end| {
-                let within = |(lo, hi): (u64, u64)| pin.address >= lo && end <= hi;
-                within(self.window) || image.is_some_and(within)
-            });
+            let inside = pin
+                .address
+                .checked_add(u64::from(pin.len))
+                .is_some_and(|end| {
+                    let within = |(lo, hi): (u64, u64)| pin.address >= lo && end <= hi;
+                    within(self.window) || image.is_some_and(within)
+                });
             let status = if !inside || len == 0 || len > PIN_BYTES {
                 PIN_REFUSED
             } else if write_own(pin.address, &pin.bytes[..len]) {
                 let applied = self.u32_at(status_at + 4);
-                applied.store(applied.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+                applied.store(
+                    applied.load(Ordering::Relaxed).wrapping_add(1),
+                    Ordering::Relaxed,
+                );
                 PIN_WRITTEN
             } else {
                 PIN_FAILED
@@ -849,9 +874,10 @@ impl Block {
             // Over another entry's patch its "original" would be that
             // patch, and putting both back could leave it behind.
             // (Only once inside, where the end cannot wrap.)
-            let clashes = inside && (0..PATCHES).any(|j| {
-                j != i && state.placed[j].is_some_and(|p| p.overlaps(patch.address, len))
-            });
+            let clashes = inside
+                && (0..PATCHES).any(|j| {
+                    j != i && state.placed[j].is_some_and(|p| p.overlaps(patch.address, len))
+                });
             if !allowed || !inside || len == 0 || len > PATCH_BYTES || clashes {
                 status.store(PATCH_REFUSED, Ordering::Release);
                 continue;
@@ -949,13 +975,17 @@ impl Block {
     /// taken at or before it, and the Present it was first taken at; `None`
     /// before one was (or when every record kept is newer).
     pub fn tags(&self, present: u64) -> Option<(u64, Tags)> {
-        self.tags.lock().unwrap_or_else(|e| e.into_inner()).at(present)
+        self.tags
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .at(present)
     }
 
     /// At a Present, after the pins: drawn and frame_micros, then frames.
     pub fn presented_at(&self, frame: u64, micros: u64, drawn: u64) {
         self.u64_at(DRAWN_AT).store(drawn, Ordering::Relaxed);
-        self.u64_at(FRAME_MICROS_AT).store(micros, Ordering::Relaxed);
+        self.u64_at(FRAME_MICROS_AT)
+            .store(micros, Ordering::Relaxed);
         self.u64_at(FRAMES_AT).store(frame, Ordering::Release);
     }
 }
@@ -1117,8 +1147,8 @@ fn block() -> Option<&'static Block> {
                     block._mapping = Some(mapping);
                     // Read directly, not through `asked_for!`, whose
                     // `VICTORY_AB` could turn code patching on without it.
-                    let patches = std::env::var_os("VICTORY_REMOTE_PATCH")
-                        .is_some_and(|v| v == "1");
+                    let patches =
+                        std::env::var_os("VICTORY_REMOTE_PATCH").is_some_and(|v| v == "1");
                     block.allow_patches(patches);
                     block.announce();
                     let name = name.to_string_lossy();
@@ -1247,26 +1277,58 @@ mod tests {
         assert_eq!(SIZE, 0x2000);
         assert_eq!(MAGIC.to_le_bytes(), *b"VRM1");
         assert_eq!(
-            [MAGIC_AT, VERSION_AT, PID_AT, PADS_AT, FRAMES_AT, FRAME_MICROS_AT, POLLS_AT],
+            [
+                MAGIC_AT,
+                VERSION_AT,
+                PID_AT,
+                PADS_AT,
+                FRAMES_AT,
+                FRAME_MICROS_AT,
+                POLLS_AT
+            ],
             [0x000, 0x004, 0x008, 0x00C, 0x010, 0x018, 0x020]
         );
         assert_eq!(
-            [WINDOW_LO_AT, WINDOW_HI_AT, SHOT_TAKEN_AT, PAD_SEEN_AT, DRAWN_AT],
+            [
+                WINDOW_LO_AT,
+                WINDOW_HI_AT,
+                SHOT_TAKEN_AT,
+                PAD_SEEN_AT,
+                DRAWN_AT
+            ],
             [0x028, 0x030, 0x038, 0x040, 0x050]
         );
         assert_eq!((PIN_STATUS_AT, PIN_STATUS_LEN), (0x080, 8));
         assert_eq!((PAD_AT, PAD_LEN, PADS), (0x400, 40, 4));
-        assert_eq!((SHOT_REQUEST_AT, SHOT_PATH_AT, SHOT_PATH_LEN), (0x600, 0x608, 1016));
-        assert_eq!((PINS_SEQ_AT, PIN_AT, PIN_LEN, PINS, PIN_BYTES), (0xA00, 0xA40, 80, 64, 64));
+        assert_eq!(
+            (SHOT_REQUEST_AT, SHOT_PATH_AT, SHOT_PATH_LEN),
+            (0x600, 0x608, 1016)
+        );
+        assert_eq!(
+            (PINS_SEQ_AT, PIN_AT, PIN_LEN, PINS, PIN_BYTES),
+            (0xA00, 0xA40, 80, 64, 64)
+        );
         assert_eq!(WINDOW, (1 << 32, 1 << 37));
         assert_eq!(VERSION, 3);
         assert_eq!(PATCH_STATUS_AT, 0x058);
-        assert_eq!((PATCH_SEQ_AT, HEARTBEAT_AT, PATCH_AT), (0x1E40, 0x1E44, 0x1E80));
+        assert_eq!(
+            (PATCH_SEQ_AT, HEARTBEAT_AT, PATCH_AT),
+            (0x1E40, 0x1E44, 0x1E80)
+        );
         assert_eq!((PATCH_LEN, PATCHES, PATCH_BYTES), (40, 8, 16));
         assert_eq!((TAGS_AT, TAGS_LEN), (0x1FC0, 64));
-        assert_eq!((TAGS_SEQ_AT, TAGS_RECORD_LEN, TAGS_SEEN_AT), (0x1FC0, 32, 0x078));
         assert_eq!(
-            [PATCH_NEVER_TRIED, PATCH_IN_PLACE, PATCH_REFUSED, PATCH_FAILED, PATCH_PUT_BACK],
+            (TAGS_SEQ_AT, TAGS_RECORD_LEN, TAGS_SEEN_AT),
+            (0x1FC0, 32, 0x078)
+        );
+        assert_eq!(
+            [
+                PATCH_NEVER_TRIED,
+                PATCH_IN_PLACE,
+                PATCH_REFUSED,
+                PATCH_FAILED,
+                PATCH_PUT_BACK
+            ],
             [0, 1, 2, 3, 4]
         );
     }
@@ -1311,9 +1373,17 @@ mod tests {
         }
         put32(b, TAGS_SEEN_AT, 40);
         block.announce();
-        assert_eq!(get32(b, TAGS_SEEN_AT), 0, "tags_seen is the layer's and starts again");
+        assert_eq!(
+            get32(b, TAGS_SEEN_AT),
+            0,
+            "tags_seen is the layer's and starts again"
+        );
         for i in 0..PATCHES {
-            assert_eq!(get32(b, PATCH_STATUS_AT + 4 * i), PATCH_NEVER_TRIED, "patch {i}");
+            assert_eq!(
+                get32(b, PATCH_STATUS_AT + 4 * i),
+                PATCH_NEVER_TRIED,
+                "patch {i}"
+            );
         }
         assert_eq!(get32(b, MAGIC_AT), MAGIC);
         assert_eq!(get32(b, PID_AT), std::process::id());
@@ -1326,7 +1396,11 @@ mod tests {
         for i in 0..PINS {
             assert_eq!(status(b, i), (PIN_NEVER_TRIED, 0), "pin {i}");
         }
-        assert_eq!(get32(b, SHOT_TAKEN_AT), 7, "an old request is not taken again");
+        assert_eq!(
+            get32(b, SHOT_TAKEN_AT),
+            7,
+            "an old request is not taken again"
+        );
     }
 
     /// A tag record at the published offsets: tags_seq +0, segment +4, then
@@ -1340,7 +1414,11 @@ mod tests {
     }
 
     fn tag_values(tags: Tags) -> (u32, u32, [f32; 6]) {
-        (tags[0], tags[1], std::array::from_fn(|i| f32::from_bits(tags[2 + i])))
+        (
+            tags[0],
+            tags[1],
+            std::array::from_fn(|i| f32::from_bits(tags[2 + i])),
+        )
     }
 
     #[test]
@@ -1356,7 +1434,11 @@ mod tests {
         block.take_tags(5);
         let (at, tags) = block.tags(5).expect("taken");
         assert_eq!(at, 5);
-        assert_eq!(tag_values(tags), (2, 7, [1.5, -2.0, 3.25, 90.0, 12.5, 1.75]), "every field from its offset");
+        assert_eq!(
+            tag_values(tags),
+            (2, 7, [1.5, -2.0, 3.25, 90.0, 12.5, 1.75]),
+            "every field from its offset"
+        );
         assert_eq!(get32(b, TAGS_SEEN_AT), 2);
         // The same record at a later Present keeps the Present it was first
         // taken at: the tool did not write again.
@@ -1403,7 +1485,10 @@ mod tests {
         // Being written: seq odd, fields half done.
         tag(b, 5, 2, [2.0; 6]);
         block.take_tags(11);
-        assert_eq!(block.tags(11).map(|(at, t)| (at, tag_values(t))), Some((10, (4, 1, [1.0; 6]))));
+        assert_eq!(
+            block.tags(11).map(|(at, t)| (at, tag_values(t))),
+            Some((10, (4, 1, [1.0; 6])))
+        );
         assert_eq!(get32(b, TAGS_SEEN_AT), 4);
         // Even again, a new seq: taken.
         put32(b, TAGS_SEQ_AT, 6);
@@ -1430,7 +1515,11 @@ mod tests {
         for frame in 1..4 {
             block.take_tags(frame);
         }
-        assert_eq!(block.tags(u64::MAX), None, "a dead tool's place does not fill the rows");
+        assert_eq!(
+            block.tags(u64::MAX),
+            None,
+            "a dead tool's place does not fill the rows"
+        );
         assert_eq!(get32(b, TAGS_SEEN_AT), 0);
         // A live tool writes again: a new seq, taken.
         tag(b, 42, 9, [6.0; 6]);
@@ -1445,7 +1534,11 @@ mod tests {
         let b = base(&mut buf);
         // SAFETY: our buffer, alive for the test.
         let block = unsafe { Block::new(b, WINDOW) };
-        assert_eq!(block.poll(), [Slot::Real; PADS], "a zeroed block passes the pads through");
+        assert_eq!(
+            block.poll(),
+            [Slot::Real; PADS],
+            "a zeroed block passes the pads through"
+        );
         pad(b, 0, 2, 0, 4, STILL);
         pad(b, 1, 2, 1, 4 | 1, [0.25, 0.75, -0.5, 0.5, -0.125, 0.875]);
         pad(b, 2, 2, 2, 0, STILL);
@@ -1477,7 +1570,11 @@ mod tests {
         // SAFETY: our buffer, alive for the test.
         let block = unsafe { Block::new(b, WINDOW) };
         pad(b, 1, 3, 1, 4, STILL);
-        assert_eq!(block.poll()[1], Slot::Real, "odd before any good record: mode 0");
+        assert_eq!(
+            block.poll()[1],
+            Slot::Real,
+            "odd before any good record: mode 0"
+        );
         assert_eq!(get32(b, PAD_SEEN_AT + 4), 0);
         pad(b, 1, 4, 1, 4, STILL);
         let scripted = Slot::Scripted(Reading {
@@ -1560,7 +1657,11 @@ mod tests {
         assert_eq!(seen[3..8], [0, 7, 8, 9, 0]);
         assert_eq!(status(b, 0), (PIN_WRITTEN, 1));
         block.apply_pins();
-        assert_eq!(status(b, 0), (PIN_WRITTEN, 2), "a pin is written at every Present");
+        assert_eq!(
+            status(b, 0),
+            (PIN_WRITTEN, 2),
+            "a pin is written at every Present"
+        );
         assert_eq!(status(b, 1), (PIN_NEVER_TRIED, 0));
     }
 
@@ -1663,7 +1764,10 @@ mod tests {
                     page.add(j).write(j as u8);
                 }
                 let mut old = 0;
-                assert_ne!(VirtualProtect(page.cast(), 0x1000, PAGE_EXECUTE_READ, &mut old), 0);
+                assert_ne!(
+                    VirtualProtect(page.cast(), 0x1000, PAGE_EXECUTE_READ, &mut old),
+                    0
+                );
                 CodePage(page)
             }
         }
@@ -1680,7 +1784,9 @@ mod tests {
         fn bytes(&self, offset: usize, len: usize) -> Vec<u8> {
             // SAFETY: inside our page, readable throughout; written behind
             // the compiler's back, hence volatile.
-            (offset..offset + len).map(|j| unsafe { self.0.add(j).read_volatile() }).collect()
+            (offset..offset + len)
+                .map(|j| unsafe { self.0.add(j).read_volatile() })
+                .collect()
         }
 
         fn protection(&self) -> u32 {
@@ -1723,7 +1829,10 @@ mod tests {
         put32(base, at + 12, on);
         for j in 0..PATCH_BYTES {
             // SAFETY: inside a test buffer.
-            unsafe { base.add(at + 16 + j).write(bytes.get(j).copied().unwrap_or(0)) }
+            unsafe {
+                base.add(at + 16 + j)
+                    .write(bytes.get(j).copied().unwrap_or(0))
+            }
         }
     }
 
@@ -1756,7 +1865,11 @@ mod tests {
         assert_eq!(patch_status(b, 0), PATCH_PUT_BACK);
         assert_eq!(page.bytes(0xF, 5), own(0xF, 5));
         block.apply_patches(ms(t0, 400));
-        assert_eq!(patch_status(b, 0), PATCH_PUT_BACK, "an off entry keeps its status");
+        assert_eq!(
+            patch_status(b, 0),
+            PATCH_PUT_BACK,
+            "an off entry keeps its status"
+        );
     }
 
     #[test]
@@ -1772,20 +1885,36 @@ mod tests {
         let t0 = Instant::now();
         block.apply_patches(t0);
         block.apply_patches(ms(t0, 500));
-        assert_eq!(patch_status(b, 0), PATCH_NEVER_TRIED, "a heartbeat not seen to change");
+        assert_eq!(
+            patch_status(b, 0),
+            PATCH_NEVER_TRIED,
+            "a heartbeat not seen to change"
+        );
         assert_eq!(page.bytes(0x40, 2), own(0x40, 2));
         put32(b, HEARTBEAT_AT, 8);
         block.apply_patches(ms(t0, 600));
         assert_eq!(patch_status(b, 0), PATCH_IN_PLACE);
         assert_eq!(page.bytes(0x40, 2), [0x90, 0x90]);
         block.apply_patches(ms(t0, 2500));
-        assert_eq!(patch_status(b, 0), PATCH_IN_PLACE, "1.9 s without a beat: still fresh");
+        assert_eq!(
+            patch_status(b, 0),
+            PATCH_IN_PLACE,
+            "1.9 s without a beat: still fresh"
+        );
         block.apply_patches(ms(t0, 2600));
-        assert_eq!(patch_status(b, 0), PATCH_PUT_BACK, "2 s without a beat: stale");
+        assert_eq!(
+            patch_status(b, 0),
+            PATCH_PUT_BACK,
+            "2 s without a beat: stale"
+        );
         assert_eq!(page.bytes(0x40, 2), own(0x40, 2));
         put32(b, HEARTBEAT_AT, 9);
         block.apply_patches(ms(t0, 2700));
-        assert_eq!(patch_status(b, 0), PATCH_IN_PLACE, "back in when the tool beats again");
+        assert_eq!(
+            patch_status(b, 0),
+            PATCH_IN_PLACE,
+            "back in when the tool beats again"
+        );
         assert_eq!(page.bytes(0x40, 2), [0x90, 0x90]);
     }
 
@@ -1803,7 +1932,11 @@ mod tests {
         patch(b, 0, at + 0x80, 2, 1, &[0x90, 0x90]);
         put32(b, HEARTBEAT_AT, 1);
         block.apply_patches(ms(t0, 100));
-        assert_eq!(patch_status(b, 0), PATCH_REFUSED, "before the image is known");
+        assert_eq!(
+            patch_status(b, 0),
+            PATCH_REFUSED,
+            "before the image is known"
+        );
         block.set_image(page.image());
         block.allow_patches(false);
         patch(b, 1, at - 1, 2, 1, &[0x90, 0x90]); // starts below the image
@@ -1849,7 +1982,11 @@ mod tests {
         patch(b, 0, page.at() + 0x22, 4, 0, &[]);
         block.apply_patches(ms(t0, 400));
         assert_eq!(patch_status(b, 0), PATCH_PUT_BACK);
-        assert_eq!(page.bytes(0x20, 6), own(0x20, 6), "the title's own bytes, all of them");
+        assert_eq!(
+            page.bytes(0x20, 6),
+            own(0x20, 6),
+            "the title's own bytes, all of them"
+        );
     }
 
     #[test]
@@ -1882,7 +2019,11 @@ mod tests {
         // Everything off, the heartbeat stale: the title's own bytes.
         block.apply_patches(ms(t0, 2200));
         assert_eq!(patch_status(b, 1), PATCH_PUT_BACK);
-        assert_eq!(page.bytes(0x30, 6), own(0x30, 6), "the title's own bytes, all of them");
+        assert_eq!(
+            page.bytes(0x30, 6),
+            own(0x30, 6),
+            "the title's own bytes, all of them"
+        );
     }
 
     #[test]
@@ -1894,18 +2035,28 @@ mod tests {
         // SAFETY: two fresh pages of our own, released below; the first made
         // code-like, the second left data.
         let pages = unsafe {
-            let pages =
-                VirtualAlloc(std::ptr::null(), 0x2000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            let pages = VirtualAlloc(
+                std::ptr::null(),
+                0x2000,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            );
             assert!(!pages.is_null());
             let mut old = 0;
-            assert_ne!(VirtualProtect(pages, 0x1000, PAGE_EXECUTE_READ, &mut old), 0);
+            assert_ne!(
+                VirtualProtect(pages, 0x1000, PAGE_EXECUTE_READ, &mut old),
+                0
+            );
             pages.cast::<u8>()
         };
         let protection = |at: *mut u8| {
             // SAFETY: plain data, filled in by the call.
             let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
             // SAFETY: our own page; the call writes `info` only.
-            assert_ne!(unsafe { VirtualQuery(at.cast(), &mut info, size_of_val(&info)) }, 0);
+            assert_ne!(
+                unsafe { VirtualQuery(at.cast(), &mut info, size_of_val(&info)) },
+                0
+            );
             info.Protect
         };
         let at = pages as u64 + 0xFFE;
@@ -2065,6 +2216,10 @@ mod tests {
         assert_ne!(first.base(), second.base());
         put32(first.base(), PAD_AT, 0x1234_5678);
         assert_eq!(get32(second.base(), PAD_AT), 0x1234_5678);
-        assert_eq!(get32(second.base(), SIZE - 4), 0, "zero-filled by the system");
+        assert_eq!(
+            get32(second.base(), SIZE - 4),
+            0,
+            "zero-filled by the system"
+        );
     }
 }

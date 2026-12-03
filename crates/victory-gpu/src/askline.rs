@@ -105,7 +105,8 @@ pub(crate) struct Answer {
 }
 
 /// The answers kept, newest last; at most [`KEPT`].
-static ANSWERS: Mutex<std::collections::VecDeque<Answer>> = Mutex::new(std::collections::VecDeque::new());
+static ANSWERS: Mutex<std::collections::VecDeque<Answer>> =
+    Mutex::new(std::collections::VecDeque::new());
 const KEPT: usize = 64;
 
 /// The numbers already asked for (so the helper asks for each once).
@@ -121,7 +122,9 @@ pub(crate) fn split_covered(
 ) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
     let inside = |ranges: &[(usize, usize)], first: usize, last: usize| {
         let i = ranges.partition_point(|&(_, end)| end <= first);
-        ranges.get(i).is_some_and(|&(start, end)| start <= first && last <= end)
+        ranges
+            .get(i)
+            .is_some_and(|&(start, end)| start <= first && last <= end)
     };
     let touches = |ranges: &[(usize, usize)], first: usize, last: usize| {
         let i = ranges.partition_point(|&(_, end)| end <= first);
@@ -145,7 +148,9 @@ pub(crate) fn inside_count(pieces: &[(usize, usize)], covered: &[(usize, usize)]
         .iter()
         .filter(|&&(first, last)| {
             let i = covered.partition_point(|&(_, end)| end <= first);
-            covered.get(i).is_some_and(|&(start, end)| start <= first && last <= end)
+            covered
+                .get(i)
+                .is_some_and(|&(start, end)| start <= first && last <= end)
         })
         .count()
 }
@@ -153,8 +158,11 @@ pub(crate) fn inside_count(pieces: &[(usize, usize)], covered: &[(usize, usize)]
 /// `ranges` (bytes) as merged 64 KiB pages.
 pub(crate) fn pages_of(ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
     const PAGE: usize = 64 << 10;
-    let mut pages: Vec<(usize, usize)> =
-        ranges.iter().filter(|r| r.0 < r.1).map(|&(a, b)| (a / PAGE, b.div_ceil(PAGE))).collect();
+    let mut pages: Vec<(usize, usize)> = ranges
+        .iter()
+        .filter(|r| r.0 < r.1)
+        .map(|&(a, b)| (a / PAGE, b.div_ceil(PAGE)))
+        .collect();
     pages.sort_unstable();
     let mut out: Vec<(usize, usize)> = Vec::with_capacity(pages.len());
     for (a, b) in pages {
@@ -182,7 +190,10 @@ pub(crate) fn covered_now(
         let mut kept = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
         // (Those of submissions already prepared go.)
         kept.retain(|a| a.numbers.iter().any(|&n| n >= number));
-        kept.iter().filter(|a| a.numbers.contains(&number)).cloned().collect()
+        kept.iter()
+            .filter(|a| a.numbers.contains(&number))
+            .cloned()
+            .collect()
     };
     if answers.is_empty() {
         return None;
@@ -225,7 +236,9 @@ pub(crate) fn line_moved() {
     }
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        let _ = std::thread::Builder::new().name("victory-ask-line".into()).spawn(helper);
+        let _ = std::thread::Builder::new()
+            .name("victory-ask-line".into())
+            .spawn(helper);
     });
     *WAKE.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
     WAKE.1.notify_one();
@@ -277,7 +290,11 @@ fn ask_waiting() {
     if kept.len() >= KEPT {
         kept.pop_front();
     }
-    kept.push_back(Answer { numbers, pages, epoch });
+    kept.push_back(Answer {
+        numbers,
+        pages,
+        epoch,
+    });
 }
 
 /// Counters, taken by [`line`].
@@ -451,7 +468,11 @@ fn print(frames: f64) {
         cost.density,
         cost.gap(crate::askcost::MOST),
         if crate::askcost::on() { "on" } else { "off" },
-        if crate::watch::res_bounded() { "on" } else { "off" },
+        if crate::watch::res_bounded() {
+            "on"
+        } else {
+            "off"
+        },
         if on() { "on" } else { "off" },
         per(s[HELPER_ASKINGS]),
         per(s[HELPER_SUBMISSIONS]),
@@ -463,12 +484,19 @@ fn print(frames: f64) {
         per(s[UNTOLD]),
         per(s[USED]),
         per(s[FRESH_ASKS]),
-        if crate::host::add_sift_on() { "on" } else { "off" },
+        if crate::host::add_sift_on() {
+            "on"
+        } else {
+            "off"
+        },
         per(s[ADD_CHECKED]),
         per(s[ADD_SKIPPED]),
         ms(s[ADD_NS]),
     );
-    tracing::info!("the submitting thread's write-watch asking per frame, over {frames:.0} frames, continued: {}", crate::askfast::line_part(frames));
+    tracing::info!(
+        "the submitting thread's write-watch asking per frame, over {frames:.0} frames, continued: {}",
+        crate::askfast::line_part(frames)
+    );
 }
 
 #[cfg(test)]
@@ -526,7 +554,10 @@ mod tests {
         const PAGE: usize = 64 << 10;
         assert_eq!(pages_of(&[(PAGE + 1, PAGE + 2)]), vec![(1, 2)]);
         assert_eq!(pages_of(&[(PAGE - 1, PAGE + 1)]), vec![(0, 2)]);
-        assert_eq!(pages_of(&[(3 * PAGE, 4 * PAGE), (4 * PAGE, 5 * PAGE), (9, 9)]), vec![(3, 5)]);
+        assert_eq!(
+            pages_of(&[(3 * PAGE, 4 * PAGE), (4 * PAGE, 5 * PAGE), (9, 9)]),
+            vec![(3, 5)]
+        );
     }
 
     /// The answers are matched to the submission by the line's number, and
@@ -535,8 +566,16 @@ mod tests {
     #[test]
     fn answers_go_to_their_own_submission_and_fail_closed() {
         ANSWERS.lock().unwrap().clear();
-        ANSWERS.lock().unwrap().push_back(Answer { numbers: vec![7, 8], pages: vec![(0, 10)], epoch: 5 });
-        ANSWERS.lock().unwrap().push_back(Answer { numbers: vec![9], pages: vec![(20, 30)], epoch: 6 });
+        ANSWERS.lock().unwrap().push_back(Answer {
+            numbers: vec![7, 8],
+            pages: vec![(0, 10)],
+            epoch: 5,
+        });
+        ANSWERS.lock().unwrap().push_back(Answer {
+            numbers: vec![9],
+            pages: vec![(20, 30)],
+            epoch: 6,
+        });
         let none = |_| Some(Vec::new());
         serving(None);
         assert!(covered_now(none).is_none());

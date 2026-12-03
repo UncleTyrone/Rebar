@@ -105,15 +105,30 @@ fn program(a16: bool) -> NativeProgram {
 
 #[test]
 fn volume_samples_apply_all_three_packed_offsets() {
-    let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = super::valu_tests::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let texels: Vec<[f32; 4]> = (0..SIZE * SIZE * SIZE)
-        .map(|i| [(i % SIZE) as f32, (i / SIZE % SIZE) as f32, (i / (SIZE * SIZE)) as f32, 1.0])
+        .map(|i| {
+            [
+                (i % SIZE) as f32,
+                (i / SIZE % SIZE) as f32,
+                (i / (SIZE * SIZE)) as f32,
+                1.0,
+            ]
+        })
         .collect();
     let shaders: Vec<_> = [false, true]
         .into_iter()
         .map(|a16| {
-            let mut shader = build_compute_shader(&program(a16)).expect("sample offsets translate").0;
-            shader.static_samplers = shader.samplers.iter().map(|&words| super::StaticSampler::from_words(words)).collect();
+            let mut shader = build_compute_shader(&program(a16))
+                .expect("sample offsets translate")
+                .0;
+            shader.static_samplers = shader
+                .samplers
+                .iter()
+                .map(|&words| super::StaticSampler::from_words(words))
+                .collect();
             assert_eq!(shader.static_samplers.len(), 1);
             assert_eq!(shader.static_samplers[0].filter, 0);
             assert_eq!(shader.static_samplers[0].address, [3; 3]);
@@ -127,19 +142,32 @@ fn volume_samples_apply_all_three_packed_offsets() {
         };
         for (a16, shader) in &shaders {
             let (root, pso) = host.compute_pipeline(shader).unwrap();
-            let out = host.dispatch(&root, &pso, &Dispatch {
-                roots: vec![(0, Root::Constants(vec![0; shader.user_data_dwords() as usize]))],
-                views: &[
-                    View::Texture3D(SIZE, SIZE, SIZE, &texels),
-                    View::RawUav(4 * CASES.len() as u32),
-                ],
-                samplers: &[],
-                groups: [1, 1, 1],
-            }).unwrap();
+            let out = host
+                .dispatch(
+                    &root,
+                    &pso,
+                    &Dispatch {
+                        roots: vec![(
+                            0,
+                            Root::Constants(vec![0; shader.user_data_dwords() as usize]),
+                        )],
+                        views: &[
+                            View::Texture3D(SIZE, SIZE, SIZE, &texels),
+                            View::RawUav(4 * CASES.len() as u32),
+                        ],
+                        samplers: &[],
+                        groups: [1, 1, 1],
+                    },
+                )
+                .unwrap();
             let got: Vec<f32> = out[0].iter().copied().map(f32::from_bits).collect();
             for (i, (offset, reserved)) in CASES.iter().enumerate() {
                 let [x, y, z] = offset.map(|component| (BASE + component) as f32);
-                assert_eq!(&got[i * 4..i * 4 + 4], &[x, y, z, 1.0], "{name}, a16={a16}, offset={offset:?}, reserved={reserved:#x}");
+                assert_eq!(
+                    &got[i * 4..i * 4 + 4],
+                    &[x, y, z, 1.0],
+                    "{name}, a16={a16}, offset={offset:?}, reserved={reserved:#x}"
+                );
             }
             eprintln!("{name}, a16={a16}: {} volume samples matched", CASES.len());
         }

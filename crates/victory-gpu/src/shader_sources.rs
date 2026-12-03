@@ -1158,7 +1158,11 @@ pub(crate) fn forms() -> Vec<(String, &'static str, &'static str)> {
         for widest in INDIRECT_WIDEST {
             for rest in 0..2 {
                 for one_dim in 0..2 {
-                    out.push((indirect_clamp_source(source, widest, rest, one_dim), "main", "cs_5_1"));
+                    out.push((
+                        indirect_clamp_source(source, widest, rest, one_dim),
+                        "main",
+                        "cs_5_1",
+                    ));
                 }
             }
         }

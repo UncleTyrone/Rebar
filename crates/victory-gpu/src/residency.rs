@@ -32,7 +32,9 @@ pub(crate) fn memory_status() -> Option<MEMORYSTATUSEX> {
 /// grow by ([`commit_growth`]). The memory guard (`crate::memguard`) counts
 /// the same.
 pub(crate) fn available_commit(status: &MEMORYSTATUSEX) -> u64 {
-    status.ullAvailPageFile.saturating_add(commit_growth(status))
+    status
+        .ullAvailPageFile
+        .saturating_add(commit_growth(status))
 }
 
 /// How much more the system's commit limit can grow: Windows grows a
@@ -77,14 +79,25 @@ fn commit_growth(status: &MEMORYSTATUSEX) -> u64 {
     static GROWTH: AtomicU64 = AtomicU64::new(0);
     let now = crate::host::coarse_ms();
     let next = NEXT.load(Ordering::Relaxed);
-    if now >= next && NEXT.compare_exchange(next, now.saturating_add(5000), Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+    if now >= next
+        && NEXT
+            .compare_exchange(
+                next,
+                now.saturating_add(5000),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+    {
         // The pagefiles' size now: the commit limit less the RAM (near enough).
         let size_now = status.ullTotalPageFile.saturating_sub(status.ullTotalPhys);
         let mut most = 0u64;
         let mut room = 0u64;
         let mut roots: Vec<&str> = Vec::new();
         for file in files {
-            let Some((total, free)) = volume_space(&file.root) else { continue };
+            let Some((total, free)) = volume_space(&file.root) else {
+                continue;
+            };
             most += match file.max_mb {
                 Some(mb) => mb * MIB,
                 None => (3 * status.ullTotalPhys).max(4 * GIB).min(total / 8),
@@ -108,7 +121,9 @@ struct Pagefile {
 
 /// The system's pagefiles, from the registry (empty if it cannot be read).
 fn pagefiles() -> Vec<Pagefile> {
-    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_MULTI_SZ, RegGetValueW};
+    use windows_sys::Win32::System::Registry::{
+        HKEY_LOCAL_MACHINE, RRF_RT_REG_MULTI_SZ, RegGetValueW,
+    };
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let key = wide(r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management");
     let value = wide("PagingFiles");
@@ -146,7 +161,10 @@ fn pagefiles() -> Vec<Pagefile> {
     }
     let system_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
     let len = (bytes as usize / 2).min(buffer.len());
-    String::from_utf16_lossy(&buffer[..len]).split('\0').filter_map(|entry| parse_pagefile(entry, &system_drive)).collect()
+    String::from_utf16_lossy(&buffer[..len])
+        .split('\0')
+        .filter_map(|entry| parse_pagefile(entry, &system_drive))
+        .collect()
 }
 
 /// One `PagingFiles` entry: `<path> [<initial MB> <max MB>]`. No sizes, or a
@@ -156,13 +174,20 @@ fn parse_pagefile(entry: &str, system_drive: &str) -> Option<Pagefile> {
     let mut parts = entry.split_whitespace();
     let path = parts.next()?;
     let drive = path.get(..2).filter(|d| d.ends_with(':'))?;
-    let drive = if drive.starts_with('?') { system_drive.get(..2)? } else { drive };
+    let drive = if drive.starts_with('?') {
+        system_drive.get(..2)?
+    } else {
+        drive
+    };
     let sizes: Vec<u64> = parts.filter_map(|p| p.parse().ok()).collect();
     let max_mb = match sizes.as_slice() {
         [_, max] if *max > 0 => Some(*max),
         _ => None,
     };
-    Some(Pagefile { root: format!(r"{}\", drive.to_ascii_uppercase()), max_mb })
+    Some(Pagefile {
+        root: format!(r"{}\", drive.to_ascii_uppercase()),
+        max_mb,
+    })
 }
 
 /// A volume's size and its free space, in bytes.
@@ -171,7 +196,8 @@ fn volume_space(root: &str) -> Option<(u64, u64)> {
     let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
     let (mut free, mut total, mut total_free) = (0u64, 0u64, 0u64);
     // SAFETY: a path and three out-values of ours.
-    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut total_free) } != 0;
+    let ok =
+        unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut total_free) } != 0;
     ok.then_some((total, free))
 }
 
@@ -182,7 +208,10 @@ static RETRY_UPLOAD_AT: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn allocation_error(error: &windows::core::Error) {
     if error.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
-        RETRY_UPLOAD_AT.fetch_max(crate::host::coarse_ms().saturating_add(500), Ordering::Relaxed);
+        RETRY_UPLOAD_AT.fetch_max(
+            crate::host::coarse_ms().saturating_add(500),
+            Ordering::Relaxed,
+        );
     }
 }
 
@@ -206,7 +235,12 @@ fn sample_commit(now: u64) -> u64 {
     let next = NEXT_COMMIT_SAMPLE.load(Ordering::Relaxed);
     if now >= next
         && NEXT_COMMIT_SAMPLE
-            .compare_exchange(next, now.saturating_add(32), Ordering::Relaxed, Ordering::Relaxed)
+            .compare_exchange(
+                next,
+                now.saturating_add(32),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            )
             .is_ok()
         && let Some(status) = memory_status()
     {
@@ -309,7 +343,11 @@ fn next_pressure(was: bool, physical: u64, commit: u64) -> bool {
 
 /// [`next_pressure`]'s commit half alone, with the same lines.
 fn next_commit_pressure(was: bool, commit: u64) -> bool {
-    if was { commit < 6 * GIB } else { commit <= 4 * GIB }
+    if was {
+        commit < 6 * GIB
+    } else {
+        commit <= 4 * GIB
+    }
 }
 
 /// Commit headroom is low ([`next_commit_pressure`]), as of the last [`refresh`].
@@ -325,7 +363,9 @@ static COMMIT_PRESSURED: AtomicBool = AtomicBool::new(false);
 /// `VICTORY_PREFETCH_PRESSURE=physical`: as before.
 pub(crate) fn texture_pressured() -> bool {
     static PHYSICAL: OnceLock<bool> = OnceLock::new();
-    if *PHYSICAL.get_or_init(|| std::env::var("VICTORY_PREFETCH_PRESSURE").is_ok_and(|v| v.trim() == "physical")) {
+    if *PHYSICAL.get_or_init(|| {
+        std::env::var("VICTORY_PREFETCH_PRESSURE").is_ok_and(|v| v.trim() == "physical")
+    }) {
         return pressured();
     }
     COMMIT_PRESSURED.load(Ordering::Relaxed)
@@ -333,7 +373,9 @@ pub(crate) fn texture_pressured() -> bool {
 
 /// Called by the once-per-second submission sweep. A failed sample keeps the last good state.
 pub(crate) fn refresh() {
-    let Some(status) = memory_status() else { return };
+    let Some(status) = memory_status() else {
+        return;
+    };
     let (physical, commit) = (status.ullAvailPhys, available_commit(&status));
     HEADROOM.store(physical.min(commit), Ordering::Relaxed);
     #[cfg(windows)]
@@ -345,7 +387,11 @@ pub(crate) fn refresh() {
         tracing::info!(
             available_commit_mib = commit >> 20,
             "texture prefetch {} (commit headroom)",
-            if commit_now { "limited" } else { "no longer limited" }
+            if commit_now {
+                "limited"
+            } else {
+                "no longer limited"
+            }
         );
     }
     let was = pressured();
@@ -361,11 +407,16 @@ pub(crate) fn refresh() {
                 buffer_mirror_span_mib = crate::shadow::live_span_bytes() >> 20,
                 texture_staging_mib = crate::texture::live_staging_bytes() >> 20,
                 spare_scratch_mib = crate::host::ALIVE[4].load(Ordering::Relaxed) >> 20,
-                game_filled_gpu_texture_mib = crate::resource::KINDS[1].load(Ordering::Relaxed) >> 20,
+                game_filled_gpu_texture_mib =
+                    crate::resource::KINDS[1].load(Ordering::Relaxed) >> 20,
                 "host memory pressure: limiting idle upload storage (texture prefetch too, while commit is low)"
             );
         } else {
-            tracing::info!(physical_free_mib = physical >> 20, available_commit_mib = commit >> 20, "host memory pressure cleared");
+            tracing::info!(
+                physical_free_mib = physical >> 20,
+                available_commit_mib = commit >> 20,
+                "host memory pressure cleared"
+            );
         }
     }
 }
@@ -396,7 +447,8 @@ pub(crate) fn pressured() -> bool {
 /// `VICTORY_HOST_TEXTURE_SWEEP=0` restores the card-only rule.
 pub(crate) fn host_texture_idle_ms() -> Option<u64> {
     static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_HOST_TEXTURE_SWEEP").is_none_or(|v| v != "0")) {
+    if !*ON.get_or_init(|| std::env::var_os("VICTORY_HOST_TEXTURE_SWEEP").is_none_or(|v| v != "0"))
+    {
         return None;
     }
     host_texture_idle_for(headroom()?, total_physical())
@@ -434,7 +486,13 @@ pub(crate) fn critical_commit() -> bool {
 
 /// A soft per-frame admission limit. A single texture can cross it. The
 /// queue retains unserved slots so they can be retried on later frames.
-pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited: bool, staging: u64) -> u64 {
+pub(crate) fn prefetch_limit(
+    bytes: u64,
+    pressure: bool,
+    critical: bool,
+    limited: bool,
+    staging: u64,
+) -> u64 {
     if critical {
         bytes.min(16 << 20)
     } else if pressure || (limited && staging >= GIB) {
@@ -453,8 +511,9 @@ pub(crate) fn prefetch_limit(bytes: u64, pressure: bool, critical: bool, limited
 // the separation work is measured with (`docs/memory-separation.md`).
 
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_CPU_PAGE_PROPERTY_WRITE_BACK, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_CUSTOM, D3D12_HEAP_TYPE_DEFAULT,
-    D3D12_HEAP_TYPE_GPU_UPLOAD, D3D12_HEAP_TYPE_READBACK, D3D12_HEAP_TYPE_UPLOAD, D3D12_MEMORY_POOL_L0, ID3D12Resource,
+    D3D12_CPU_PAGE_PROPERTY_WRITE_BACK, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_CUSTOM,
+    D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_GPU_UPLOAD, D3D12_HEAP_TYPE_READBACK,
+    D3D12_HEAP_TYPE_UPLOAD, D3D12_MEMORY_POOL_L0, ID3D12Resource,
 };
 
 /// The heap class the API reports for a host buffer, from
@@ -491,7 +550,8 @@ impl HeapClass {
 }
 
 /// Buffers made since the start, as (count, bytes), by the class the API reports.
-static MADE_BY_CLASS: [[AtomicU64; 2]; CLASSES] = [const { [const { AtomicU64::new(0) }; 2] }; CLASSES];
+static MADE_BY_CLASS: [[AtomicU64; 2]; CLASSES] =
+    [const { [const { AtomicU64::new(0) }; 2] }; CLASSES];
 
 fn class_of_properties(props: &D3D12_HEAP_PROPERTIES) -> HeapClass {
     if props.Type == D3D12_HEAP_TYPE_DEFAULT {
@@ -579,8 +639,10 @@ impl Fallback {
 
 /// Copies alive whose GPU-visible side is system memory, as (count, bytes), by reason; and those
 /// made since the start.
-static FALLBACK_LIVE: [[AtomicU64; 2]; FALLBACKS] = [const { [const { AtomicU64::new(0) }; 2] }; FALLBACKS];
-static FALLBACK_TOTAL: [[AtomicU64; 2]; FALLBACKS] = [const { [const { AtomicU64::new(0) }; 2] }; FALLBACKS];
+static FALLBACK_LIVE: [[AtomicU64; 2]; FALLBACKS] =
+    [const { [const { AtomicU64::new(0) }; 2] }; FALLBACKS];
+static FALLBACK_TOTAL: [[AtomicU64; 2]; FALLBACKS] =
+    [const { [const { AtomicU64::new(0) }; 2] }; FALLBACKS];
 
 /// A copy without a device-local side was made: count it while it lives.
 pub(crate) fn fallback_add(bytes: u64, why: Fallback) {
@@ -627,7 +689,8 @@ pub(crate) fn fallback_freed(bytes: u64, why: Fallback) {
 /// since the start, windows and title buffers.
 const DIRECT: usize = 2;
 static DIRECT_LIVE: [[AtomicU64; 2]; DIRECT] = [const { [const { AtomicU64::new(0) }; 2] }; DIRECT];
-static DIRECT_TOTAL: [[AtomicU64; 2]; DIRECT] = [const { [const { AtomicU64::new(0) }; 2] }; DIRECT];
+static DIRECT_TOTAL: [[AtomicU64; 2]; DIRECT] =
+    [const { [const { AtomicU64::new(0) }; 2] }; DIRECT];
 
 fn direct_slot(window: bool) -> usize {
     usize::from(!window)
@@ -652,7 +715,10 @@ pub(crate) fn direct_freed(window: bool, bytes: u64) {
 
 /// Bytes of copies alive now that the GPU reaches through the title's own backing.
 pub(crate) fn direct_live_bytes() -> u64 {
-    DIRECT_LIVE.iter().map(|slot| slot[1].load(Ordering::Relaxed)).sum()
+    DIRECT_LIVE
+        .iter()
+        .map(|slot| slot[1].load(Ordering::Relaxed))
+        .sum()
 }
 
 /// Why a copy that asked for direct backing did not get it (the copy then went the old way).
@@ -680,11 +746,11 @@ impl NoDirect {
             NoDirect::HostUnavailable => 3,
         }
     }
-
 }
 
 /// Direct-backing asks refused since the start, as (count, bytes), by reason.
-static NO_DIRECT_TOTAL: [[AtomicU64; 2]; NO_DIRECT] = [const { [const { AtomicU64::new(0) }; 2] }; NO_DIRECT];
+static NO_DIRECT_TOTAL: [[AtomicU64; 2]; NO_DIRECT] =
+    [const { [const { AtomicU64::new(0) }; 2] }; NO_DIRECT];
 
 /// A copy asked for direct backing and was refused: count it and its bytes with the reason.
 pub(crate) fn direct_refused(bytes: u64, why: NoDirect) {
@@ -745,8 +811,14 @@ pub(crate) fn placement_line(memory: Option<[[u64; 4]; 2]>) {
         reasons.truncate(reasons.len() - 2);
     }
     let ((dw_n, dw_b), (db_n, db_b)) = (
-        (DIRECT_LIVE[0][0].load(Ordering::Relaxed), DIRECT_LIVE[0][1].load(Ordering::Relaxed)),
-        (DIRECT_LIVE[1][0].load(Ordering::Relaxed), DIRECT_LIVE[1][1].load(Ordering::Relaxed)),
+        (
+            DIRECT_LIVE[0][0].load(Ordering::Relaxed),
+            DIRECT_LIVE[0][1].load(Ordering::Relaxed),
+        ),
+        (
+            DIRECT_LIVE[1][0].load(Ordering::Relaxed),
+            DIRECT_LIVE[1][1].load(Ordering::Relaxed),
+        ),
     );
     let direct_total = (
         DIRECT_TOTAL[0][0].load(Ordering::Relaxed) + DIRECT_TOTAL[1][0].load(Ordering::Relaxed),
@@ -755,7 +827,12 @@ pub(crate) fn placement_line(memory: Option<[[u64; 4]; 2]>) {
     let refused: Vec<String> = (0..NO_DIRECT)
         .filter_map(|i| {
             let n = NO_DIRECT_TOTAL[i][0].load(Ordering::Relaxed);
-            (n != 0).then(|| format!("{} {n}", ["not openable", "cap", "host refused", "host unavailable"][i]))
+            (n != 0).then(|| {
+                format!(
+                    "{} {n}",
+                    ["not openable", "cap", "host refused", "host unavailable"][i]
+                )
+            })
         })
         .collect();
     let direct_detail = format!(
@@ -766,11 +843,18 @@ pub(crate) fn placement_line(memory: Option<[[u64; 4]; 2]>) {
         live_direct >> 20,
         direct_total.0,
         direct_total.1 >> 20,
-        if refused.is_empty() { String::new() } else { format!("; no direct backing: {}", refused.join(", ")) }
+        if refused.is_empty() {
+            String::new()
+        } else {
+            format!("; no direct backing: {}", refused.join(", "))
+        }
     );
     let made = |class: HeapClass| {
         let [count, bytes] = &MADE_BY_CLASS[class.index()];
-        (count.load(Ordering::Relaxed), bytes.load(Ordering::Relaxed) >> 20)
+        (
+            count.load(Ordering::Relaxed),
+            bytes.load(Ordering::Relaxed) >> 20,
+        )
     };
     let (dl_n, dl_mb) = made(HeapClass::DeviceLocal);
     let (cv_n, cv_mb) = made(HeapClass::CpuVisible);
@@ -779,13 +863,20 @@ pub(crate) fn placement_line(memory: Option<[[u64; 4]; 2]>) {
     let (mv_n, mv_mb) = made(HeapClass::MappedVram);
     let (ot_n, ot_mb) = made(HeapClass::Other);
     let (local_used, local_budget, shared_used, shared_budget) = match memory {
-        Some([[budget, used, ..], [shared_budget, shared_used, ..]]) => {
-            (used >> 20, budget >> 20, shared_used >> 20, shared_budget >> 20)
-        }
+        Some([[budget, used, ..], [shared_budget, shared_used, ..]]) => (
+            used >> 20,
+            budget >> 20,
+            shared_used >> 20,
+            shared_budget >> 20,
+        ),
         None => (0, 0, 0, 0),
     };
     let (live_mb, total_mb) = (fallback_mib(live_bytes), fallback_mib(total_bytes));
-    let detail = if reasons.is_empty() { String::new() } else { format!(": {reasons}") };
+    let detail = if reasons.is_empty() {
+        String::new()
+    } else {
+        format!(": {reasons}")
+    };
     tracing::info!(
         "memory placement: host buffers the copy and transfer machinery made since the start, as the API reports them: \
          device-local {dl_n} ({dl_mb} MB), CPU-visible {cv_n} ({cv_mb} MB), staging {up_n} ({up_mb} MB), \
@@ -872,7 +963,11 @@ mod tests {
         assert_eq!(made(), made_before + (1 << 20));
         fallback_freed(1 << 20, Fallback::Cap);
         assert_eq!(live(), live_before);
-        assert_eq!(made(), made_before + (1 << 20), "what was made stays counted");
+        assert_eq!(
+            made(),
+            made_before + (1 << 20),
+            "what was made stays counted"
+        );
     }
 
     #[test]
@@ -921,8 +1016,14 @@ mod tests {
     #[test]
     fn prefetch_respects_existing_budgets_and_resumes_after_recovery() {
         assert_eq!(prefetch_limit(512 << 20, false, false, true, GIB), 64 << 20);
-        assert_eq!(prefetch_limit(512 << 20, false, false, true, GIB - 1), 512 << 20);
-        assert_eq!(prefetch_limit(512 << 20, false, false, false, 2 * GIB), 512 << 20);
+        assert_eq!(
+            prefetch_limit(512 << 20, false, false, true, GIB - 1),
+            512 << 20
+        );
+        assert_eq!(
+            prefetch_limit(512 << 20, false, false, false, 2 * GIB),
+            512 << 20
+        );
         assert_eq!(prefetch_limit(0, true, true, false, 0), 0);
         assert_eq!(prefetch_limit(8 << 20, true, true, false, 0), 8 << 20);
         assert_eq!(prefetch_limit(512 << 20, true, false, false, 0), 64 << 20);

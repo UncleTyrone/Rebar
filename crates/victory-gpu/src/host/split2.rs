@@ -157,7 +157,14 @@ pub(crate) fn differing(was: &[u8], now: &[u8]) -> Option<(usize, usize)> {
 /// `VICTORY_SPLIT_CHECK=1`, case 2: the bytes `now` read from copy `i` of a
 /// take at offset `at` (whose copy begins at title address `start`), against
 /// what its CPU side held at the take (`sides`: copy index, offset, bytes).
-pub(crate) fn side_check(sides: &[(usize, usize, Vec<u8>)], i: usize, start: usize, at: usize, now: &[u8], take: u64) {
+pub(crate) fn side_check(
+    sides: &[(usize, usize, Vec<u8>)],
+    i: usize,
+    start: usize,
+    at: usize,
+    now: &[u8],
+    take: u64,
+) {
     add(stat::CHECKED, 1);
     for (copy, from, was) in sides.iter().filter(|(copy, ..)| *copy == i) {
         let (lo, hi) = (at.max(*from), (at + now.len()).min(from + was.len()));
@@ -214,7 +221,11 @@ pub(crate) fn mismatch(kind: usize, what: impl FnOnce() -> String) {
     add(kind, 1);
     let n = SAID[kind].fetch_add(1, Ordering::Relaxed);
     if n < 20 || n.is_multiple_of(100) {
-        tracing::warn!(frame = crate::frame::current(), "split check (VICTORY_SPLIT_CHECK): {}", what());
+        tracing::warn!(
+            frame = crate::frame::current(),
+            "split check (VICTORY_SPLIT_CHECK): {}",
+            what()
+        );
     }
 }
 
@@ -229,12 +240,23 @@ pub(crate) fn maybe_line() {
         LAST.store(frame.max(1), Ordering::Relaxed);
         return;
     }
-    if frame < last + EVERY || LAST.compare_exchange(last, frame, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+    if frame < last + EVERY
+        || LAST
+            .compare_exchange(last, frame, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
         return;
     }
     let frames = (frame - last) as f64;
-    let s: [f64; stat::N] = std::array::from_fn(|i| STATS[i].swap(0, Ordering::Relaxed) as f64 / frames);
-    let mode = if on() { 2 } else if super::split_send() { 1 } else { 0 };
+    let s: [f64; stat::N] =
+        std::array::from_fn(|i| STATS[i].swap(0, Ordering::Relaxed) as f64 / frames);
+    let mode = if on() {
+        2
+    } else if super::split_send() {
+        1
+    } else {
+        0
+    };
     tracing::info!(
         "submission split per frame over {frames:.0} frames (VICTORY_SUBMIT_SPLIT={mode}): {:.1} submissions, {:.1} published, \
          {:.2} kept on the line's thread (fills beside {:.2}, fills put off {:.2}, no own send memory {:.2}, blocks left on the \
@@ -434,23 +456,41 @@ mod tests {
     use super::*;
 
     fn t(copies: &[usize], reads: bool, writes: bool) -> Touch {
-        Touch { copies: copies.to_vec(), title_reads: reads, title_writes: writes, unknown: false }.seal()
+        Touch {
+            copies: copies.to_vec(),
+            title_reads: reads,
+            title_writes: writes,
+            unknown: false,
+        }
+        .seal()
     }
 
     #[test]
     fn disjoint_copies_do_not_conflict() {
-        assert_eq!(conflict(&t(&[1, 5, 9], true, false), &t(&[2, 6], true, false)), None);
+        assert_eq!(
+            conflict(&t(&[1, 5, 9], true, false), &t(&[2, 6], true, false)),
+            None
+        );
     }
 
     #[test]
     fn a_shared_copy_conflicts_reads_or_writes() {
-        assert_eq!(conflict(&t(&[9, 1, 5], false, false), &t(&[7, 5], false, false)), Some(Conflict::Copies));
+        assert_eq!(
+            conflict(&t(&[9, 1, 5], false, false), &t(&[7, 5], false, false)),
+            Some(Conflict::Copies)
+        );
     }
 
     #[test]
     fn title_writes_conflict_with_any_reader() {
-        assert_eq!(conflict(&t(&[], false, true), &t(&[3], false, false)), Some(Conflict::TitleMemory));
-        assert_eq!(conflict(&t(&[3], false, false), &t(&[], true, true)), Some(Conflict::TitleMemory));
+        assert_eq!(
+            conflict(&t(&[], false, true), &t(&[3], false, false)),
+            Some(Conflict::TitleMemory)
+        );
+        assert_eq!(
+            conflict(&t(&[3], false, false), &t(&[], true, true)),
+            Some(Conflict::TitleMemory)
+        );
         // Two that read nothing at all: no conflict.
         assert_eq!(conflict(&t(&[], false, true), &t(&[], false, false)), None);
     }
@@ -465,7 +505,13 @@ mod tests {
 
     #[test]
     fn conflict_is_symmetric() {
-        let all = [t(&[1], false, false), t(&[1, 2], true, false), t(&[], false, true), t(&[3], true, true), t(&[], false, false)];
+        let all = [
+            t(&[1], false, false),
+            t(&[1, 2], true, false),
+            t(&[], false, true),
+            t(&[3], true, true),
+            t(&[], false, false),
+        ];
         for a in &all {
             for b in &all {
                 assert_eq!(conflict(a, b), conflict(b, a));
@@ -475,7 +521,13 @@ mod tests {
 
     #[test]
     fn lanes_pair_only_disjoint_neighbours_and_never_three() {
-        let touches = [t(&[1], false, false), t(&[2], false, false), t(&[2], false, false), t(&[2], false, false), t(&[4], false, false)];
+        let touches = [
+            t(&[1], false, false),
+            t(&[2], false, false),
+            t(&[2], false, false),
+            t(&[2], false, false),
+            t(&[4], false, false),
+        ];
         // 1|2 pair, 3 alone (shares 2 with 4), 4|5 pair.
         assert_eq!(lanes(&touches), vec![false, true, false, false, true]);
     }

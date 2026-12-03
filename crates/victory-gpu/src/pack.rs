@@ -132,7 +132,9 @@ impl Slab {
     fn free_gap(&mut self, mut from: u64, to: u64) {
         while from < to {
             let mut class = CLASSES - 1;
-            while class > 0 && (!from.is_multiple_of(class_bytes(class)) || from + class_bytes(class) > to) {
+            while class > 0
+                && (!from.is_multiple_of(class_bytes(class)) || from + class_bytes(class) > to)
+            {
                 class -= 1;
             }
             self.free[class].push((self.chunks - 1, from));
@@ -192,7 +194,8 @@ struct Inner {
 /// The hashes of title buffers' copies on the card (`crate::shadow`'s
 /// `Card::before`): used only as unordered-access root views.
 #[cfg(windows)]
-pub(crate) static BEFORE: CardPack = CardPack::new("before-twin", crate::cardledger::Kind::BeforeTwin);
+pub(crate) static BEFORE: CardPack =
+    CardPack::new("before-twin", crate::cardledger::Kind::BeforeTwin);
 
 #[cfg(windows)]
 impl CardPack {
@@ -200,8 +203,20 @@ impl CardPack {
         CardPack {
             name,
             kind,
-            inner: Mutex::new(Inner { slab: Slab { chunks: 0, bump: 0, free: [const { Vec::new() }; CLASSES] }, chunks: Vec::new() }),
-            figures: Figures { slots: AtomicU64::new(0), asked: AtomicU64::new(0), taken: AtomicU64::new(0), chunks: AtomicU64::new(0) },
+            inner: Mutex::new(Inner {
+                slab: Slab {
+                    chunks: 0,
+                    bump: 0,
+                    free: [const { Vec::new() }; CLASSES],
+                },
+                chunks: Vec::new(),
+            }),
+            figures: Figures {
+                slots: AtomicU64::new(0),
+                asked: AtomicU64::new(0),
+                taken: AtomicU64::new(0),
+                chunks: AtomicU64::new(0),
+            },
         }
     }
 
@@ -216,7 +231,9 @@ impl CardPack {
             Some(slot) => slot,
             None => {
                 let made = host.uav_buffer_now(CHUNK)?;
-                crate::host::name(&made, || format!("{} slots (a chunk of {} MiB)", self.name, CHUNK >> 20));
+                crate::host::name(&made, || {
+                    format!("{} slots (a chunk of {} MiB)", self.name, CHUNK >> 20)
+                });
                 crate::cardledger::retag(&made, self.kind);
                 // Asked for by no one: its slots say what is asked ([`Slot`]).
                 crate::cardledger::asked(&made, 0);
@@ -236,7 +253,15 @@ impl CardPack {
         self.figures.asked.fetch_add(bytes, Relaxed);
         self.figures.taken.fetch_add(taken, Relaxed);
         crate::cardledger::asked_by(self.kind, bytes, 0);
-        Some(Slot { resource, gpu: base + offset, chunk, offset, class: class as u8, asked: bytes, pack: self })
+        Some(Slot {
+            resource,
+            gpu: base + offset,
+            chunk,
+            offset,
+            class: class as u8,
+            asked: bytes,
+            pack: self,
+        })
     }
 
     /// The pack's line for the card ledger: slots, bytes asked, of slots
@@ -299,7 +324,13 @@ impl Slot {
 #[cfg(windows)]
 impl Drop for Slot {
     fn drop(&mut self) {
-        crate::host::retire(Freed { pack: self.pack, chunk: self.chunk, offset: self.offset, class: self.class, asked: self.asked });
+        crate::host::retire(Freed {
+            pack: self.pack,
+            chunk: self.chunk,
+            offset: self.offset,
+            class: self.class,
+            asked: self.asked,
+        });
     }
 }
 
@@ -318,7 +349,11 @@ struct Freed {
 impl Drop for Freed {
     fn drop(&mut self) {
         let pack = self.pack;
-        pack.inner.lock().unwrap_or_else(|e| e.into_inner()).slab.give(usize::from(self.class), (self.chunk, self.offset));
+        pack.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .slab
+            .give(usize::from(self.class), (self.chunk, self.offset));
         let f = &pack.figures;
         let take = |a: &AtomicU64, n: u64| {
             let _ = a.fetch_update(Relaxed, Relaxed, |v| Some(v.saturating_sub(n)));
@@ -380,7 +415,11 @@ mod tests {
                 continue;
             }
             // Mostly the smallest, as the hashes of small copies are.
-            let class = if r % 8 < 6 { 0 } else { (next() as usize) % CLASSES };
+            let class = if r % 8 < 6 {
+                0
+            } else {
+                (next() as usize) % CLASSES
+            };
             let slot = match slab.take(class) {
                 Some(s) => s,
                 None => {
@@ -389,11 +428,17 @@ mod tests {
                 }
             };
             let size = class_bytes(class);
-            assert!(slot.1.is_multiple_of(size) && slot.1 + size <= CHUNK, "{slot:?} of {size}");
+            assert!(
+                slot.1.is_multiple_of(size) && slot.1 + size <= CHUNK,
+                "{slot:?} of {size}"
+            );
             for &(c, o) in &live {
                 if o.0 == slot.0 {
                     let other = class_bytes(c);
-                    assert!(o.1 + other <= slot.1 || slot.1 + size <= o.1, "{slot:?}+{size} overlaps {o:?}+{other}");
+                    assert!(
+                        o.1 + other <= slot.1 || slot.1 + size <= o.1,
+                        "{slot:?}+{size} overlaps {o:?}+{other}"
+                    );
                 }
             }
             live.push((class, slot));
@@ -401,7 +446,11 @@ mod tests {
         // Far fewer chunks than a buffer each: every live slot fits in what is there.
         let bytes: u64 = live.iter().map(|&(c, _)| class_bytes(c)).sum();
         assert!(u64::from(slab.chunks()) * CHUNK >= bytes);
-        assert!(u64::from(slab.chunks()) <= bytes / CHUNK + 4, "{} chunks for {bytes} bytes", slab.chunks());
+        assert!(
+            u64::from(slab.chunks()) <= bytes / CHUNK + 4,
+            "{} chunks for {bytes} bytes",
+            slab.chunks()
+        );
     }
 
     /// 3,200 hashes of 48 bytes (the run's before-twins): 200 MB as buffers

@@ -34,11 +34,12 @@ use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, NTSTATUS};
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
+    AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
+    EXCEPTION_POINTERS,
 };
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY, VirtualProtect,
-    VirtualQuery,
+    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_GUARD, PAGE_NOACCESS,
+    PAGE_READONLY, VirtualProtect, VirtualQuery,
 };
 
 const PAGE: usize = 4096;
@@ -81,7 +82,8 @@ impl Waiting {
 /// piece lies in one block: one lock for it). Never held while title memory
 /// is touched by anything that could fault into [`on_fault`] but the puts
 /// made here.
-static SHARDS: [Mutex<BTreeMap<usize, Waiting>>; SHARD_COUNT] = [const { Mutex::new(BTreeMap::new()) }; SHARD_COUNT];
+static SHARDS: [Mutex<BTreeMap<usize, Waiting>>; SHARD_COUNT] =
+    [const { Mutex::new(BTreeMap::new()) }; SHARD_COUNT];
 const SHARD_COUNT: usize = 64;
 /// Pages to a block.
 const PER_BLOCK: usize = super::BLOCK / PAGE;
@@ -90,7 +92,9 @@ static COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// The shard of page `page`.
 fn shard(page: usize) -> std::sync::MutexGuard<'static, BTreeMap<usize, Waiting>> {
-    SHARDS[(page / PER_BLOCK) % SHARD_COUNT].lock().unwrap_or_else(|e| e.into_inner())
+    SHARDS[(page / PER_BLOCK) % SHARD_COUNT]
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// Since the last frame-rate line.
@@ -132,7 +136,8 @@ fn protection(at: usize) -> Option<u32> {
 
 /// Whether the page `page` may wait: see the file.
 pub(crate) fn may_wait(page: usize) -> bool {
-    on() && !page.is_multiple_of(super::BLOCK / PAGE) && !crate::watch::guarded(page * PAGE, page * PAGE + PAGE)
+    on() && !page.is_multiple_of(super::BLOCK / PAGE)
+        && !crate::watch::guarded(page * PAGE, page * PAGE + PAGE)
 }
 
 /// A landing's piece of one 64 KiB block: its `parts` (title address, the
@@ -191,13 +196,21 @@ pub(crate) unsafe fn keep_piece(parts: &[(usize, *const u8, *mut u8, usize)]) ->
         // SAFETY: committed pages of title memory with one protection; given
         // back at the first touch or before anything that cannot fault reads
         // them. Under the shard's lock: a fault on them waits for it.
-        if unsafe { VirtualProtect(at as *const _, (end - i) * PAGE, PAGE_NOACCESS, &mut was) } == 0 {
+        if unsafe { VirtualProtect(at as *const _, (end - i) * PAGE, PAGE_NOACCESS, &mut was) } == 0
+        {
             count(n::REFUSED, (end - i) as u64);
             i = end;
             continue;
         }
         for &page in &new[i..end] {
-            w.insert(page, Waiting { old, mask: [0; PAGE / 64], bytes: Box::new([0; PAGE]) });
+            w.insert(
+                page,
+                Waiting {
+                    old,
+                    mask: [0; PAGE / 64],
+                    bytes: Box::new([0; PAGE]),
+                },
+            );
             waits |= 1 << (page - base);
         }
         COUNT.fetch_add(end - i, Ordering::Relaxed);
@@ -250,7 +263,12 @@ impl Waiting {
         }
         while i + 8 <= len {
             // SAFETY: inside both.
-            let (a, h) = unsafe { (now.add(i).cast::<u64>().read_unaligned(), held.add(i).cast::<u64>().read_unaligned()) };
+            let (a, h) = unsafe {
+                (
+                    now.add(i).cast::<u64>().read_unaligned(),
+                    held.add(i).cast::<u64>().read_unaligned(),
+                )
+            };
             let x = a ^ h;
             if x != 0 {
                 // SAFETY: as above.
@@ -311,7 +329,11 @@ fn put_in(w: &mut BTreeMap<usize, Waiting>, page: usize) -> bool {
 
 /// The pages waiting in `[at, at + len)`, shard by shard: `f` with each
 /// shard's lock and its pages there.
-fn each_waiting(at: usize, len: usize, mut f: impl FnMut(&mut BTreeMap<usize, Waiting>, Vec<usize>)) {
+fn each_waiting(
+    at: usize,
+    len: usize,
+    mut f: impl FnMut(&mut BTreeMap<usize, Waiting>, Vec<usize>),
+) {
     let (lo, hi) = (at / PAGE, (at + len).div_ceil(PAGE));
     let (first, last) = (lo / PER_BLOCK, hi.div_ceil(PER_BLOCK));
     let mut one = |s: usize| {
@@ -363,9 +385,11 @@ fn ours() -> (usize, usize) {
     static OURS: OnceLock<(usize, usize)> = OnceLock::new();
     *OURS.get_or_init(|| {
         use windows_sys::Win32::System::LibraryLoader::{
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW,
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            GetModuleHandleExW,
         };
-        const FLAGS: u32 = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        const FLAGS: u32 =
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
         let mut module = std::ptr::null_mut();
         // SAFETY: an address of ours, and room for the answer.
         if unsafe { GetModuleHandleExW(FLAGS, ours as *const u16, &mut module) } == 0 {
@@ -395,7 +419,10 @@ pub(crate) fn install() {
 unsafe extern "system" fn on_fault(info: *mut EXCEPTION_POINTERS) -> i32 {
     // SAFETY: the system passes the exception being dispatched.
     let r = unsafe { &*(*info).ExceptionRecord };
-    if r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION as NTSTATUS || r.NumberParameters < 2 || COUNT.load(Ordering::Relaxed) == 0 {
+    if r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION as NTSTATUS
+        || r.NumberParameters < 2
+        || COUNT.load(Ordering::Relaxed) == 0
+    {
         return EXCEPTION_CONTINUE_SEARCH;
     }
     let at = r.ExceptionInformation[1];
@@ -409,11 +436,22 @@ unsafe extern "system" fn on_fault(info: *mut EXCEPTION_POINTERS) -> i32 {
         let readable = p.is_some_and(|p| p != PAGE_NOACCESS && p & PAGE_GUARD == 0);
         let writable = p.is_some_and(|p| p & 0xcc != 0);
         let was_ours = readable && (!write || writable) && was_waiting_once(at / PAGE);
-        return if was_ours { EXCEPTION_CONTINUE_EXECUTION } else { EXCEPTION_CONTINUE_SEARCH };
+        return if was_ours {
+            EXCEPTION_CONTINUE_EXECUTION
+        } else {
+            EXCEPTION_CONTINUE_SEARCH
+        };
     }
     drop(w);
     let (from, to) = ours();
-    count(if (from..to).contains(&(r.ExceptionAddress as usize)) { n::FAULT_OURS } else { n::FAULT }, 1);
+    count(
+        if (from..to).contains(&(r.ExceptionAddress as usize)) {
+            n::FAULT_OURS
+        } else {
+            n::FAULT
+        },
+        1,
+    );
     EXCEPTION_CONTINUE_EXECUTION
 }
 
@@ -443,7 +481,10 @@ pub(super) fn log(frames: f64) {
     if !on() {
         return;
     }
-    let c: Vec<f64> = COUNTS.iter().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+    let c: Vec<f64> = COUNTS
+        .iter()
+        .map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames)
+        .collect();
     tracing::info!(
         "landing on demand per frame (VICTORY_LAND_ON_FAULT=1): {:.0} pages made to wait (+{:.0} pieces added to waiting ones, {:.2} MB of new bytes); \
          put in at a fault {:.1} (by our code {:.1}), before a read or write that cannot fault {:.1}; dropped {:.1}; landed as before: {:.1} refused, {:.1} full; \

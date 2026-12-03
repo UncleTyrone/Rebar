@@ -95,7 +95,11 @@ struct ReadBackPool {
 
 impl ReadBackPool {
     const fn new() -> Self {
-        Self { kept: Vec::new(), bytes: 0, low: 0 }
+        Self {
+            kept: Vec::new(),
+            bytes: 0,
+            low: 0,
+        }
     }
 
     fn take(&mut self, capacity: u64) -> Option<RawReadBack> {
@@ -203,10 +207,17 @@ impl Drop for ReadBack {
 
 pub(crate) fn take_read_back(host: &crate::host::Host, size: u64) -> Option<ReadBack> {
     let pooled = readback_pool();
-    let capacity = if pooled { bucket_capacity(size)? } else { size.max(1) };
+    let capacity = if pooled {
+        bucket_capacity(size)?
+    } else {
+        size.max(1)
+    };
     if pooled
         && !crate::residency::critical_commit()
-        && let Some(raw) = READBACK_POOL.lock().unwrap_or_else(|e| e.into_inner()).take(capacity)
+        && let Some(raw) = READBACK_POOL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take(capacity)
     {
         POOL_HITS.fetch_add(1, Ordering::Relaxed);
         return Some(ReadBack(Some(raw)));
@@ -220,7 +231,11 @@ pub(crate) fn take_read_back(host: &crate::host::Host, size: u64) -> Option<Read
         return None;
     }
     POOL_MADE.fetch_add(1, Ordering::Relaxed);
-    Some(ReadBack(Some(RawReadBack { buffer, data: data.cast(), capacity })))
+    Some(ReadBack(Some(RawReadBack {
+        buffer,
+        data: data.cast(),
+        capacity,
+    })))
 }
 
 fn give_read_back(raw: RawReadBack) {
@@ -230,15 +245,28 @@ fn give_read_back(raw: RawReadBack) {
         crate::residency::limited_host_ram(),
     );
     let mut freed = Vec::new();
-    if let Some(rejected) = READBACK_POOL.lock().unwrap_or_else(|e| e.into_inner()).give(raw, most) {
+    if let Some(rejected) = READBACK_POOL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .give(raw, most)
+    {
         freed.push(rejected);
     }
     if crate::host::allocator_trim().is_some() {
         static LAST: AtomicU64 = AtomicU64::new(0);
         let now = crate::host::now_ms();
         let last = LAST.load(Ordering::Relaxed);
-        if now >= last + 10_000 && LAST.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-            freed.extend(READBACK_POOL.lock().unwrap_or_else(|e| e.into_inner()).trim_window());
+        if now >= last + 10_000
+            && LAST
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            freed.extend(
+                READBACK_POOL
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .trim_window(),
+            );
         }
     }
     // Dropped outside the pool lock (`D3DKMTDestroyAllocation2`).
@@ -247,7 +275,10 @@ fn give_read_back(raw: RawReadBack) {
 
 /// Frees all idle read-back buffers when host memory is pressured.
 pub(crate) fn trim_read_backs() {
-    let freed = READBACK_POOL.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    let freed = READBACK_POOL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     drop(freed);
 }
 
@@ -259,7 +290,10 @@ pub(crate) fn sweep_read_backs() {
     if crate::residency::critical_commit() {
         trim_read_backs();
     } else {
-        let freed = READBACK_POOL.lock().unwrap_or_else(|e| e.into_inner()).trim_window();
+        let freed = READBACK_POOL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .trim_window();
         drop(freed);
     }
 }
@@ -301,8 +335,7 @@ fn kinds() -> &'static [(u64, u32, u32)] {
 /// Whether title texture `resource` is of a kind copied back.
 pub(crate) fn wanted(resource: This) -> bool {
     let kinds = kinds();
-    !kinds.is_empty()
-        && crate::resource::texture_kind(resource).is_some_and(|k| kinds.contains(&k))
+    !kinds.is_empty() && crate::resource::texture_kind(resource).is_some_and(|k| kinds.contains(&k))
 }
 
 /// An outstanding write to a specific allocation. Mapping and resource
@@ -318,7 +351,12 @@ static TICKETS: Mutex<Vec<Weak<Ticket>>> = Mutex::new(Vec::new());
 static TRACKING: AtomicBool = AtomicBool::new(false);
 
 fn track(owner: usize, at: usize, end: usize) -> Arc<Ticket> {
-    let ticket = Arc::new(Ticket { owner, at, end, valid: AtomicBool::new(true) });
+    let ticket = Arc::new(Ticket {
+        owner,
+        at,
+        end,
+        valid: AtomicBool::new(true),
+    });
     let mut tickets = TICKETS.lock().unwrap_or_else(|e| e.into_inner());
     tickets.retain(|weak| weak.strong_count() != 0);
     tickets.push(Arc::downgrade(&ticket));
@@ -330,13 +368,18 @@ fn invalidate(matches: impl Fn(&Ticket) -> bool) {
     if !TRACKING.load(Ordering::Relaxed) {
         return;
     }
-    TICKETS.lock().unwrap_or_else(|e| e.into_inner()).retain(|weak| {
-        let Some(ticket) = weak.upgrade() else { return false };
-        if matches(&ticket) {
-            ticket.valid.store(false, Ordering::Release);
-        }
-        true
-    });
+    TICKETS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|weak| {
+            let Some(ticket) = weak.upgrade() else {
+                return false;
+            };
+            if matches(&ticket) {
+                ticket.valid.store(false, Ordering::Release);
+            }
+            true
+        });
 }
 
 pub(crate) fn released(owner: usize) {
@@ -366,30 +409,43 @@ impl Target {
         let (layout, at, size) = crate::resource::title_texture(resource)?;
         let end = at.checked_add(size).filter(|&end| at != 0 && end > at)?;
         let ticket = track(resource as usize, at, end);
-        Some(Self { copy, layout, ticket })
+        Some(Self {
+            copy,
+            layout,
+            ticket,
+        })
     }
 
-    pub(crate) fn owner(&self) -> usize { self.ticket.owner }
+    pub(crate) fn owner(&self) -> usize {
+        self.ticket.owner
+    }
 
     /// Whether the ticket is still valid: the texture's memory has not been
     /// reused or remapped since it was registered. A stale target is
     /// re-registered so the read-back tracks the memory the texture is in
     /// now, not where it was when it was last written.
-    pub(crate) fn fresh(&self) -> bool { self.ticket.valid.load(Ordering::Acquire) }
+    pub(crate) fn fresh(&self) -> bool {
+        self.ticket.valid.load(Ordering::Acquire)
+    }
 
     pub(crate) fn can_land(&self) -> bool {
         if self.layout.addressable() {
             return true;
         }
         static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| tracing::warn!(
-            width = self.layout.desc.width,
-            height = self.layout.desc.height,
-            swizzle = self.layout.desc.swizzle.0,
-            samples = self.layout.desc.samples,
-            block_aligned = self.ticket.at.is_multiple_of(self.layout.alignment as usize),
-            "texture readback skipped: tiling this console layout is unsupported"
-        ));
+        ONCE.call_once(|| {
+            tracing::warn!(
+                width = self.layout.desc.width,
+                height = self.layout.desc.height,
+                swizzle = self.layout.desc.swizzle.0,
+                samples = self.layout.desc.samples,
+                block_aligned = self
+                    .ticket
+                    .at
+                    .is_multiple_of(self.layout.alignment as usize),
+                "texture readback skipped: tiling this console layout is unsupported"
+            )
+        });
         false
     }
 }
@@ -408,8 +464,18 @@ fn footprints_cache() -> &'static RwLock<HashMap<FootprintKey, Arc<Footprints>>>
 }
 
 fn footprints_of(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> Option<Arc<Footprints>> {
-    let key: FootprintKey = (desc.Width, desc.Height, desc.DepthOrArraySize, desc.MipLevels, desc.Format.0);
-    if let Some(found) = footprints_cache().read().unwrap_or_else(|e| e.into_inner()).get(&key) {
+    let key: FootprintKey = (
+        desc.Width,
+        desc.Height,
+        desc.DepthOrArraySize,
+        desc.MipLevels,
+        desc.Format.0,
+    );
+    if let Some(found) = footprints_cache()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+    {
         return Some(found.clone());
     }
     let mips = u32::from(desc.MipLevels.max(1));
@@ -446,8 +512,14 @@ fn footprints_of(device: &ID3D12Device, desc: &D3D12_RESOURCE_DESC) -> Option<Ar
         total = total.max(footprint.Offset.checked_add(pitched)?);
         subresources.push((footprint, row_count));
     }
-    let built = Arc::new(Footprints { subresources, mips, total });
-    let mut cache = footprints_cache().write().unwrap_or_else(|e| e.into_inner());
+    let built = Arc::new(Footprints {
+        subresources,
+        mips,
+        total,
+    });
+    let mut cache = footprints_cache()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
     Some(cache.entry(key).or_insert_with(|| built).clone())
 }
 
@@ -484,7 +556,11 @@ impl Back {
         .expect("1x1 test layout");
         Self {
             buffer: ReadBack(None),
-            footprints: Arc::new(Footprints { subresources: Vec::new(), mips: 1, total: 0 }),
+            footprints: Arc::new(Footprints {
+                subresources: Vec::new(),
+                mips: 1,
+                total: 0,
+            }),
             layout: tex.planes.into_iter().next().expect("single plane").layout,
             ticket: track(0, at, end),
         }
@@ -508,18 +584,27 @@ fn record_texture(
             // SAFETY: a borrowed pointer the location never releases.
             pResource: unsafe { std::mem::transmute_copy(raw_dst) },
             Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: *footprint },
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: *footprint,
+            },
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: as above.
             pResource: unsafe { std::mem::transmute_copy(texture) },
             Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: i as u32 },
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                SubresourceIndex: i as u32,
+            },
         };
         // SAFETY: an open list; the texture is in the copy-source state.
         unsafe { list.CopyTextureRegion(&to, 0, 0, 0, &from, None) };
     }
-    Some(Back { buffer, footprints, layout, ticket })
+    Some(Back {
+        buffer,
+        footprints,
+        layout,
+        ticket,
+    })
 }
 
 /// Records a host copy from a texture already in COPY_SOURCE.
@@ -528,7 +613,13 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList, target: Target) -> Option
         return None;
     }
     let host = crate::host::host()?;
-    record_texture(host, list, &target.copy.texture, target.layout, target.ticket)
+    record_texture(
+        host,
+        list,
+        &target.copy.texture,
+        target.layout,
+        target.ticket,
+    )
 }
 
 std::thread_local! {
@@ -561,10 +652,16 @@ fn skip_old_pixels() -> bool {
     crate::asked_for!("VICTORY_TEXBACK_FULL_OVERWRITE")
 }
 
-fn full_overwrite(layout: &victory_formats::texture::Layout, subresources: usize, size: usize) -> bool {
+fn full_overwrite(
+    layout: &victory_formats::texture::Layout,
+    subresources: usize,
+    size: usize,
+) -> bool {
     use victory_formats::texture::{Dimension, Swizzle};
 
-    let [mip] = layout.mips.as_slice() else { return false };
+    let [mip] = layout.mips.as_slice() else {
+        return false;
+    };
     let pixels = u64::from(mip.width) * u64::from(mip.height);
     subresources == 1
         && layout.desc.dimension == Dimension::Tex2d
@@ -582,7 +679,11 @@ fn full_overwrite(layout: &victory_formats::texture::Layout, subresources: usize
 /// per page to retain the previous mapping check.
 fn read_previous(at: usize, tiled: &mut [u8], overwrite: bool) -> Option<usize> {
     let size = tiled.len();
-    if !overwrite || size == 0 || !crate::safecopy::on() || !crate::watch::soft_runs(at, size).is_empty() {
+    if !overwrite
+        || size == 0
+        || !crate::safecopy::on()
+        || !crate::watch::soft_runs(at, size).is_empty()
+    {
         return crate::host::read_into(at as *const u8, tiled).then_some(0);
     }
     let end = at.checked_add(size)?;
@@ -611,7 +712,10 @@ pub(crate) fn land(back: &Back) {
     if !back.ticket.valid.load(Ordering::Acquire) {
         let skipped = STALE.fetch_add(1, Ordering::Relaxed) + 1;
         if skipped.is_power_of_two() {
-            tracing::info!(skipped, "skipping texture readbacks whose title allocation changed");
+            tracing::info!(
+                skipped,
+                "skipping texture readbacks whose title allocation changed"
+            );
         }
         return;
     }
@@ -620,10 +724,14 @@ pub(crate) fn land(back: &Back) {
     let data = back.buffer.data();
     let capacity = back.buffer.capacity() as usize;
     let compare = same();
-    let overwrite = !compare && skip_old_pixels() && full_overwrite(&back.layout, back.footprints.subresources.len(), size);
+    let overwrite = !compare
+        && skip_old_pixels()
+        && full_overwrite(&back.layout, back.footprints.subresources.len(), size);
     let landed = with_tiled_scratch(size, |tiled| {
         // Keep bytes outside the copied subresource or needed for comparison.
-        let Some(saved) = read_previous(at, tiled, overwrite) else { return false };
+        let Some(saved) = read_previous(at, tiled, overwrite) else {
+            return false;
+        };
         let title = compare.then(|| tiled.to_vec());
         for (i, (footprint, rows)) in back.footprints.subresources.iter().enumerate() {
             let mips = back.footprints.mips;
@@ -638,9 +746,14 @@ pub(crate) fn land(back: &Back) {
             // SAFETY: persistently mapped `D3D12_HEAP_TYPE_READBACK` buffer of
             // `capacity` bytes, written by the GPU list whose fence has completed.
             let linear = unsafe { std::slice::from_raw_parts(data.add(offset), len) };
-            if let Err(e) = back.layout.tile(tiled, mip, slice, linear, pitch, pitch * (*rows as usize)) {
+            if let Err(e) =
+                back.layout
+                    .tile(tiled, mip, slice, linear, pitch, pitch * (*rows as usize))
+            {
                 static ONCE: std::sync::Once = std::sync::Once::new();
-                ONCE.call_once(|| tracing::warn!(?e, mip, slice, "a texture copied back could not be tiled"));
+                ONCE.call_once(|| {
+                    tracing::warn!(?e, mip, slice, "a texture copied back could not be tiled")
+                });
                 return false;
             }
         }
@@ -648,13 +761,26 @@ pub(crate) fn land(back: &Back) {
         // title memory, and nothing when none does.
         let (from, to) = match &title {
             Some(title) => match tiled.iter().zip(title).position(|(a, b)| a != b) {
-                Some(first) => (first, size - tiled.iter().zip(title).rev().position(|(a, b)| a != b).unwrap_or(0)),
+                Some(first) => (
+                    first,
+                    size - tiled
+                        .iter()
+                        .zip(title)
+                        .rev()
+                        .position(|(a, b)| a != b)
+                        .unwrap_or(0),
+                ),
                 None => (0, 0),
             },
             None => (0, size),
         };
         if to > from {
-            crate::host::copy_mapped((at + from) as *mut u8, tiled[from..].as_ptr(), to - from, true);
+            crate::host::copy_mapped(
+                (at + from) as *mut u8,
+                tiled[from..].as_ptr(),
+                to - from,
+                true,
+            );
         }
         if saved != 0 {
             OLD_BYTES_SAVED.fetch_add(saved as u64, Ordering::Relaxed);
@@ -672,10 +798,21 @@ pub(crate) fn land(back: &Back) {
     if copied == 1 || copied.is_multiple_of(128) {
         if compare {
             let (put, unchanged) = (PUT.load(Ordering::Relaxed), SAME.load(Ordering::Relaxed));
-            tracing::info!(copied, bytes = size, unchanged, put_mb = put as f64 / 1e6, "texture readback landed (VICTORY_TEXBACK_SAME=1)");
+            tracing::info!(
+                copied,
+                bytes = size,
+                unchanged,
+                put_mb = put as f64 / 1e6,
+                "texture readback landed (VICTORY_TEXBACK_SAME=1)"
+            );
         } else if skip_old_pixels() {
             let old_bytes_saved = OLD_BYTES_SAVED.load(Ordering::Relaxed);
-            tracing::info!(copied, bytes = size, old_bytes_saved, "texture readback landed");
+            tracing::info!(
+                copied,
+                bytes = size,
+                old_bytes_saved,
+                "texture readback landed"
+            );
         } else {
             tracing::info!(copied, bytes = size, "texture readback landed");
         }
@@ -693,7 +830,6 @@ fn same() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| crate::switch::on("VICTORY_TEXBACK_SAME"))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -719,11 +855,14 @@ mod tests {
     }
 
     fn adapter_label(host: &crate::host::Host) -> String {
-        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4};
+        use windows::Win32::Graphics::Dxgi::{
+            CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4,
+        };
         // SAFETY: queries the DXGI adapter matching `host.device`'s LUID.
         unsafe {
             let luid = host.device.GetAdapterLuid();
-            let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)) else {
+            let Ok(factory) = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+            else {
                 return "unknown D3D12 adapter".into();
             };
             let Ok(adapter) = factory.EnumAdapterByLuid::<IDXGIAdapter1>(luid) else {
@@ -732,7 +871,11 @@ mod tests {
             let Ok(desc) = adapter.GetDesc1() else {
                 return "unknown D3D12 adapter".into();
             };
-            let end = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+            let end = desc
+                .Description
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(desc.Description.len());
             String::from_utf16_lossy(&desc.Description[..end])
         }
     }
@@ -758,16 +901,24 @@ mod tests {
     #[test]
     fn a_complete_readback_probes_each_native_page_and_refuses_holes() {
         use windows_sys::Win32::System::Memory::{
-            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc,
+            VirtualFree,
         };
 
-        if !crate::safecopy::on() { return; }
+        if !crate::safecopy::on() {
+            return;
+        }
         let _mapping = crate::watch::title_memory_reading();
         // SAFETY: private reservation used only by this test.
-        let memory = unsafe { VirtualAlloc(std::ptr::null(), 3 * PAGE_BYTES, MEM_RESERVE, PAGE_NOACCESS) }.cast::<u8>();
+        let memory =
+            unsafe { VirtualAlloc(std::ptr::null(), 3 * PAGE_BYTES, MEM_RESERVE, PAGE_NOACCESS) }
+                .cast::<u8>();
         assert!(!memory.is_null());
         // SAFETY: commit the first two pages of our reservation, leaving the third unmapped.
-        assert_eq!(unsafe { VirtualAlloc(memory.cast(), 2 * PAGE_BYTES, MEM_COMMIT, PAGE_READWRITE) }, memory.cast());
+        assert_eq!(
+            unsafe { VirtualAlloc(memory.cast(), 2 * PAGE_BYTES, MEM_COMMIT, PAGE_READWRITE) },
+            memory.cast()
+        );
         // SAFETY: the two committed pages are live and exclusively owned.
         unsafe { memory.write_bytes(0x6a, 2 * PAGE_BYTES) };
 
@@ -787,8 +938,15 @@ mod tests {
         use victory_formats::texture::{Desc, Dimension, Layout, Swizzle};
 
         let desc = Desc {
-            dimension: Dimension::Tex2d, width: 256, height: 256,
-            depth: 1, mips: 1, element_bytes: 4, block: 1, samples: 1, swizzle: Swizzle::SW_4KB_S,
+            dimension: Dimension::Tex2d,
+            width: 256,
+            height: 256,
+            depth: 1,
+            mips: 1,
+            element_bytes: 4,
+            block: 1,
+            samples: 1,
+            swizzle: Swizzle::SW_4KB_S,
         };
         let full = Layout::new(&desc).unwrap();
         let padded = Layout::new(&Desc { width: 255, ..desc }).unwrap();
@@ -814,9 +972,19 @@ mod tests {
 
         // Scratch <= 4 MiB stays retained across calls; > 4 MiB is released immediately after use.
         with_tiled_scratch(512 << 10, |s| assert_eq!(s.len(), 512 << 10));
-        TILED.with(|c| assert!(c.borrow().capacity() >= 512 << 10 && c.borrow().capacity() <= TILED_CAP_MOST));
-        with_tiled_scratch(TILED_CAP_MOST + 4096, |s| assert_eq!(s.len(), TILED_CAP_MOST + 4096));
-        TILED.with(|c| assert_eq!(c.borrow().capacity(), 0, "oversized tiling scratch must not stay pinned"));
+        TILED.with(|c| {
+            assert!(c.borrow().capacity() >= 512 << 10 && c.borrow().capacity() <= TILED_CAP_MOST)
+        });
+        with_tiled_scratch(TILED_CAP_MOST + 4096, |s| {
+            assert_eq!(s.len(), TILED_CAP_MOST + 4096)
+        });
+        TILED.with(|c| {
+            assert_eq!(
+                c.borrow().capacity(),
+                0,
+                "oversized tiling scratch must not stay pinned"
+            )
+        });
     }
 
     #[test]
@@ -835,15 +1003,33 @@ mod tests {
         rb.recycle();
 
         let rb2 = host.read_back(2048).expect("reused 4 KiB bucket read-back");
-        assert_eq!(rb2.resource().as_raw(), ptr1, "recycle() must return straight to the pool");
-        assert_eq!(rb2.data(), map1, "persistent mapping must be preserved across pool reuse");
+        assert_eq!(
+            rb2.resource().as_raw(),
+            ptr1,
+            "recycle() must return straight to the pool"
+        );
+        assert_eq!(
+            rb2.data(),
+            map1,
+            "persistent mapping must be preserved across pool reuse"
+        );
 
         // Dropping without `recycle()` routes through `host::retire` rather than immediately
         // re-entering the pool while `bury_lag` holds retired GPU objects.
         drop(rb2);
-        let pooled_now = READBACK_POOL.lock().unwrap_or_else(|e| e.into_inner()).bytes;
-        if std::env::var("VICTORY_BURY_LAG").ok().and_then(|v| v.parse::<u64>().ok()) != Some(0) {
-            assert_eq!(pooled_now, 0, "unrecycled Drop must retire rather than race in-flight GPU work");
+        let pooled_now = READBACK_POOL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .bytes;
+        if std::env::var("VICTORY_BURY_LAG")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            != Some(0)
+        {
+            assert_eq!(
+                pooled_now, 0,
+                "unrecycled Drop must retire rather than race in-flight GPU work"
+            );
         }
 
         // `footprints_of` returns the exact same `Arc<Footprints>` on subsequent calls.
@@ -854,12 +1040,18 @@ mod tests {
             DepthOrArraySize: 1,
             MipLevels: 1,
             Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32G32_FLOAT,
-            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             ..Default::default()
         };
         let fp1 = footprints_of(&host.device, &desc).expect("footprints 1");
         let fp2 = footprints_of(&host.device, &desc).expect("footprints 2");
-        assert!(Arc::ptr_eq(&fp1, &fp2), "GetCopyableFootprints must hit the cache after first sight");
+        assert!(
+            Arc::ptr_eq(&fp1, &fp2),
+            "GetCopyableFootprints must hit the cache after first sight"
+        );
         assert_eq!(fp1.total, 512 << 10);
         trim_read_backs();
     }
@@ -874,7 +1066,9 @@ mod tests {
         use windows::Win32::Graphics::Dxgi::Common::{
             DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_SAMPLE_DESC,
         };
-        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
 
         let _serial = POOL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let Some(host) = crate::host::host() else {
@@ -893,7 +1087,10 @@ mod tests {
         const EXP_SRC_PITCH: usize = 256;
         const EXP_DST_PITCH: usize = 128;
 
-        let default_heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+        let default_heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            ..Default::default()
+        };
         let make_tex = |width: u64, height: u32, format| -> ID3D12Resource {
             let desc = D3D12_RESOURCE_DESC {
                 Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -902,7 +1099,10 @@ mod tests {
                 DepthOrArraySize: 1,
                 MipLevels: 1,
                 Format: format,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
                 Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
                 ..Default::default()
             };
@@ -910,13 +1110,24 @@ mod tests {
             // SAFETY: committed GPU texture creation for test.
             unsafe {
                 host.device
-                    .CreateCommittedResource(&default_heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut tex)
+                    .CreateCommittedResource(
+                        &default_heap,
+                        D3D12_HEAP_FLAG_NONE,
+                        &desc,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        None,
+                        &mut tex,
+                    )
                     .expect("test GPU texture");
             }
             tex.unwrap()
         };
         let disp_tex = make_tex(u64::from(W), H, DXGI_FORMAT_R32G32_FLOAT);
-        let exp_tex = make_tex(u64::from(EXP_W), EXP_ROWS as u32, DXGI_FORMAT_R32G32B32A32_FLOAT);
+        let exp_tex = make_tex(
+            u64::from(EXP_W),
+            EXP_ROWS as u32,
+            DXGI_FORMAT_R32G32B32A32_FLOAT,
+        );
 
         // Deterministic f32x2 displacement field + exposure metering floats.
         let mut expected_disp = vec![0u8; DISP_BYTES];
@@ -941,12 +1152,19 @@ mod tests {
         // Upload both textures on the GPU and transition to COPY_SOURCE.
         {
             let init_list = host.new_list().expect("init list");
-            let (up_disp, up_disp_ptr) = host.upload_buffer(DISP_BYTES as u64).expect("disp upload");
-            let (up_exp, up_exp_ptr) = host.upload_buffer((EXP_SRC_PITCH * EXP_ROWS) as u64).expect("exp upload");
+            let (up_disp, up_disp_ptr) =
+                host.upload_buffer(DISP_BYTES as u64).expect("disp upload");
+            let (up_exp, up_exp_ptr) = host
+                .upload_buffer((EXP_SRC_PITCH * EXP_ROWS) as u64)
+                .expect("exp upload");
             // SAFETY: mapped upload buffers sized to exact slices; open command list.
             unsafe {
                 std::ptr::copy_nonoverlapping(expected_disp.as_ptr(), up_disp_ptr, DISP_BYTES);
-                std::ptr::copy_nonoverlapping(expected_exp.as_ptr(), up_exp_ptr, EXP_SRC_PITCH * EXP_ROWS);
+                std::ptr::copy_nonoverlapping(
+                    expected_exp.as_ptr(),
+                    up_exp_ptr,
+                    EXP_SRC_PITCH * EXP_ROWS,
+                );
                 let disp_src = D3D12_TEXTURE_COPY_LOCATION {
                     pResource: std::mem::transmute_copy(&up_disp),
                     Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
@@ -966,9 +1184,13 @@ mod tests {
                 let disp_dst = D3D12_TEXTURE_COPY_LOCATION {
                     pResource: std::mem::transmute_copy(&disp_tex),
                     Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                        SubresourceIndex: 0,
+                    },
                 };
-                init_list.list.CopyTextureRegion(&disp_dst, 0, 0, 0, &disp_src, None);
+                init_list
+                    .list
+                    .CopyTextureRegion(&disp_dst, 0, 0, 0, &disp_src, None);
 
                 let exp_src = D3D12_TEXTURE_COPY_LOCATION {
                     pResource: std::mem::transmute_copy(&up_exp),
@@ -989,13 +1211,25 @@ mod tests {
                 let exp_dst = D3D12_TEXTURE_COPY_LOCATION {
                     pResource: std::mem::transmute_copy(&exp_tex),
                     Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                        SubresourceIndex: 0,
+                    },
                 };
-                init_list.list.CopyTextureRegion(&exp_dst, 0, 0, 0, &exp_src, None);
+                init_list
+                    .list
+                    .CopyTextureRegion(&exp_dst, 0, 0, 0, &exp_src, None);
 
                 let barriers = [
-                    crate::host::transition(&disp_tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE),
-                    crate::host::transition(&exp_tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                    crate::host::transition(
+                        &disp_tex,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    ),
+                    crate::host::transition(
+                        &exp_tex,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    ),
                 ];
                 init_list.list.ResourceBarrier(&barriers);
             }
@@ -1022,7 +1256,15 @@ mod tests {
         let exp_title_size = EXP_DST_PITCH * EXP_ROWS;
         let alloc_bytes = tiled_size + 4096 + exp_title_size;
         // SAFETY: committed readable/writable title memory for the duration of the test.
-        let title_mem = unsafe { VirtualAlloc(std::ptr::null(), alloc_bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) }.cast::<u8>();
+        let title_mem = unsafe {
+            VirtualAlloc(
+                std::ptr::null(),
+                alloc_bytes,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+        }
+        .cast::<u8>();
         assert!(!title_mem.is_null());
 
         const ITERS: usize = 50;
@@ -1037,10 +1279,13 @@ mod tests {
 
             let record_once = |host_list: &crate::host::HostList| {
                 let ticket = track(0xdead_beef, disp_at, disp_end);
-                let back = record_texture(host, &host_list.list, &disp_tex, layout.clone(), ticket).expect("texback record");
+                let back = record_texture(host, &host_list.list, &disp_tex, layout.clone(), ticket)
+                    .expect("texback record");
                 host_list.defer_texture_back(back);
 
-                let exp_rb = host.read_back((EXP_SRC_PITCH * EXP_ROWS) as u64).expect("exp read_back");
+                let exp_rb = host
+                    .read_back((EXP_SRC_PITCH * EXP_ROWS) as u64)
+                    .expect("exp read_back");
                 // SAFETY: open command list; `exp_tex` is in COPY_SOURCE and `exp_rb` in COPY_DEST.
                 unsafe {
                     let to = D3D12_TEXTURE_COPY_LOCATION {
@@ -1062,13 +1307,23 @@ mod tests {
                     let from = D3D12_TEXTURE_COPY_LOCATION {
                         pResource: std::mem::transmute_copy(&exp_tex),
                         Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                            SubresourceIndex: 0,
+                        },
                     };
                     host_list.list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
                 }
-                host_list.defer_read_back(exp_rb, exp_dst, crate::resource::ReadbackRows {
-                    row: EXP_ROW_BYTES, rows: EXP_ROWS, depth: 1, pitch: EXP_DST_PITCH, slice_pitch: EXP_ROWS * EXP_DST_PITCH,
-                });
+                host_list.defer_read_back(
+                    exp_rb,
+                    exp_dst,
+                    crate::resource::ReadbackRows {
+                        row: EXP_ROW_BYTES,
+                        rows: EXP_ROWS,
+                        depth: 1,
+                        pitch: EXP_DST_PITCH,
+                        slice_pitch: EXP_ROWS * EXP_DST_PITCH,
+                    },
+                );
             };
 
             // Warmup 3 iterations so steady-state pool/driver state is measured cleanly.
@@ -1112,24 +1367,36 @@ mod tests {
             let made = POOL_MADE.load(Ordering::Relaxed) - made_before;
             if skip_old_pixels() {
                 let saved = OLD_BYTES_SAVED.load(Ordering::Relaxed) - old_bytes_before;
-                println!("Old title bytes skipped over {ITERS} texture readbacks (pooled={pooled}): {saved}");
+                println!(
+                    "Old title bytes skipped over {ITERS} texture readbacks (pooled={pooled}): {saved}"
+                );
             }
 
             // Bit-exact verification of tiled 256x256 R32G32_FLOAT displacement map in title memory.
             // SAFETY: `tiled_size` bytes at `title_mem` were written by `texback::land`.
             let landed_tiled = unsafe { std::slice::from_raw_parts(title_mem, tiled_size) };
             let mut detiled = vec![0u8; DISP_BYTES];
-            layout.detile(landed_tiled, 0, 0, &mut detiled, DISP_PITCH, DISP_BYTES).expect("detile landed output");
-            assert_eq!(detiled, expected_disp, "bit-exact 256x256 R32G32_FLOAT texback mismatch (pooled={pooled})");
+            layout
+                .detile(landed_tiled, 0, 0, &mut detiled, DISP_PITCH, DISP_BYTES)
+                .expect("detile landed output");
+            assert_eq!(
+                detiled, expected_disp,
+                "bit-exact 256x256 R32G32_FLOAT texback mismatch (pooled={pooled})"
+            );
 
             // Bit-exact verification of pitched `read_backs` rows + untouched padding between rows.
             // SAFETY: `exp_title_size` bytes at `exp_dst`.
             let landed_exp = unsafe { std::slice::from_raw_parts(exp_dst, exp_title_size) };
             for r in 0..EXP_ROWS {
                 let row_slice = &landed_exp[r * EXP_DST_PITCH..r * EXP_DST_PITCH + EXP_ROW_BYTES];
-                assert_eq!(row_slice, &expected_exp[r * EXP_SRC_PITCH..r * EXP_SRC_PITCH + EXP_ROW_BYTES]);
+                assert_eq!(
+                    row_slice,
+                    &expected_exp[r * EXP_SRC_PITCH..r * EXP_SRC_PITCH + EXP_ROW_BYTES]
+                );
                 assert!(
-                    landed_exp[r * EXP_DST_PITCH + EXP_ROW_BYTES..(r + 1) * EXP_DST_PITCH].iter().all(|&b| b == 0xfe),
+                    landed_exp[r * EXP_DST_PITCH + EXP_ROW_BYTES..(r + 1) * EXP_DST_PITCH]
+                        .iter()
+                        .all(|&b| b == 0xfe),
                     "inter-row title padding must remain untouched"
                 );
             }

@@ -19,10 +19,12 @@ use std::sync::OnceLock;
 use crate::dispatch::{Subsystem, config};
 
 /// `y += x * h` over complex numbers held as real and imaginary arrays.
-pub type ComplexMac = fn(yr: &mut [f32], yi: &mut [f32], xr: &[f32], xi: &[f32], hr: &[f32], hi: &[f32]);
+pub type ComplexMac =
+    fn(yr: &mut [f32], yi: &mut [f32], xr: &[f32], xi: &[f32], hr: &[f32], hi: &[f32]);
 
 /// One group's radix-2 butterflies: with `b' = b * w`, `a, b <- a + b', a - b'`.
-pub type Butterflies = fn(ar: &mut [f32], ai: &mut [f32], br: &mut [f32], bi: &mut [f32], wr: &[f32], wi: &[f32]);
+pub type Butterflies =
+    fn(ar: &mut [f32], ai: &mut [f32], br: &mut [f32], bi: &mut [f32], wr: &[f32], wi: &[f32]);
 
 /// `out = input * factor`.
 pub type Scale = fn(out: &mut [f32], input: &[f32], factor: f32);
@@ -63,11 +65,20 @@ pub fn float_kernels() -> FloatKernels {
 }
 
 /// The references.
-pub const SCALAR: FloatKernels =
-    FloatKernels { complex_mac: scalar::complex_mac, butterflies: scalar::butterflies, scale: scalar::scale, vector: false };
+pub const SCALAR: FloatKernels = FloatKernels {
+    complex_mac: scalar::complex_mac,
+    butterflies: scalar::butterflies,
+    scale: scalar::scale,
+    vector: false,
+};
 
 #[cfg(target_arch = "x86_64")]
-const AVX: FloatKernels = FloatKernels { complex_mac: avx::complex_mac, butterflies: avx::butterflies, scale: avx::scale, vector: true };
+const AVX: FloatKernels = FloatKernels {
+    complex_mac: avx::complex_mac,
+    butterflies: avx::butterflies,
+    scale: avx::scale,
+    vector: true,
+};
 
 /// The vector kernels where this processor has them (`fma` with the fused
 /// multiply-accumulate where it has FMA too), for differential tests.
@@ -100,7 +111,12 @@ fn verified(fma: bool) -> FloatKernels {
                 scalar::complex_mac(&mut wr, &mut wi, xr, xi, hr, hi);
                 avx::complex_mac_fma(yr, yi, xr, xi, hr, hi);
                 // Fused results differ in the last bits; only a gross difference is one.
-                let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits() || (x - y).abs() <= 1e-4 * x.abs().max(y.abs()).max(1.0));
+                let near = |a: &[f32], b: &[f32]| {
+                    a.iter().zip(b).all(|(x, y)| {
+                        x.to_bits() == y.to_bits()
+                            || (x - y).abs() <= 1e-4 * x.abs().max(y.abs()).max(1.0)
+                    })
+                };
                 differs("complex_mac (fma)", !(near(yr, &wr) && near(yi, &wi)));
             }
         } else {
@@ -112,10 +128,17 @@ fn verified(fma: bool) -> FloatKernels {
             }
         },
         butterflies: |ar, ai, br, bi, wr, wi| {
-            let (mut war, mut wai, mut wbr, mut wbi) = (ar.to_vec(), ai.to_vec(), br.to_vec(), bi.to_vec());
+            let (mut war, mut wai, mut wbr, mut wbi) =
+                (ar.to_vec(), ai.to_vec(), br.to_vec(), bi.to_vec());
             scalar::butterflies(&mut war, &mut wai, &mut wbr, &mut wbi, wr, wi);
             avx::butterflies(ar, ai, br, bi, wr, wi);
-            differs("butterflies", !same_bits(ar, &war) || !same_bits(ai, &wai) || !same_bits(br, &wbr) || !same_bits(bi, &wbi));
+            differs(
+                "butterflies",
+                !same_bits(ar, &war)
+                    || !same_bits(ai, &wai)
+                    || !same_bits(br, &wbr)
+                    || !same_bits(bi, &wbi),
+            );
         },
         scale: |out, input, factor| {
             let mut want = out.to_vec();
@@ -136,13 +159,23 @@ fn same_bits(a: &[f32], b: &[f32]) -> bool {
 fn differs(kernel: &'static str, differs: bool) {
     static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if differs && !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        tracing::warn!(kernel, "VICTORY_SIMD_VERIFY: the vector kernel differs from the reference");
+        tracing::warn!(
+            kernel,
+            "VICTORY_SIMD_VERIFY: the vector kernel differs from the reference"
+        );
     }
 }
 
 /// The references: the loops as the convolution wrote them.
 pub mod scalar {
-    pub fn complex_mac(yr: &mut [f32], yi: &mut [f32], xr: &[f32], xi: &[f32], hr: &[f32], hi: &[f32]) {
+    pub fn complex_mac(
+        yr: &mut [f32],
+        yi: &mut [f32],
+        xr: &[f32],
+        xi: &[f32],
+        hr: &[f32],
+        hi: &[f32],
+    ) {
         let n = yr.len();
         assert!(yi.len() == n && xr.len() == n && xi.len() == n && hr.len() == n && hi.len() == n);
         for bin in 0..n {
@@ -151,7 +184,14 @@ pub mod scalar {
         }
     }
 
-    pub fn butterflies(ar: &mut [f32], ai: &mut [f32], br: &mut [f32], bi: &mut [f32], wr: &[f32], wi: &[f32]) {
+    pub fn butterflies(
+        ar: &mut [f32],
+        ai: &mut [f32],
+        br: &mut [f32],
+        bi: &mut [f32],
+        wr: &[f32],
+        wi: &[f32],
+    ) {
         let n = ar.len();
         assert!(ai.len() == n && br.len() == n && bi.len() == n && wr.len() == n && wi.len() == n);
         for k in 0..n {
@@ -174,8 +214,8 @@ pub mod scalar {
 #[cfg(target_arch = "x86_64")]
 mod avx {
     use std::arch::x86_64::{
-        _mm256_add_ps, _mm256_fmadd_ps, _mm256_fmsub_ps, _mm256_loadu_ps, _mm256_mul_ps, _mm256_set1_ps, _mm256_storeu_ps,
-        _mm256_sub_ps,
+        _mm256_add_ps, _mm256_fmadd_ps, _mm256_fmsub_ps, _mm256_loadu_ps, _mm256_mul_ps,
+        _mm256_set1_ps, _mm256_storeu_ps, _mm256_sub_ps,
     };
 
     const LANES: usize = 8;
@@ -183,59 +223,130 @@ mod avx {
     /// # Safety
     /// AVX; every slice `n` long.
     #[target_feature(enable = "avx")]
-    unsafe fn complex_mac_avx(yr: &mut [f32], yi: &mut [f32], xr: &[f32], xi: &[f32], hr: &[f32], hi: &[f32], n: usize) {
+    unsafe fn complex_mac_avx(
+        yr: &mut [f32],
+        yi: &mut [f32],
+        xr: &[f32],
+        xi: &[f32],
+        hr: &[f32],
+        hi: &[f32],
+        n: usize,
+    ) {
         let whole = n / LANES * LANES;
         let mut k = 0;
         while k < whole {
             // SAFETY: eight lanes from `k`, inside every slice (`k + 8 <= n`).
             unsafe {
-                let (vxr, vxi) = (_mm256_loadu_ps(xr.as_ptr().add(k)), _mm256_loadu_ps(xi.as_ptr().add(k)));
-                let (vhr, vhi) = (_mm256_loadu_ps(hr.as_ptr().add(k)), _mm256_loadu_ps(hi.as_ptr().add(k)));
+                let (vxr, vxi) = (
+                    _mm256_loadu_ps(xr.as_ptr().add(k)),
+                    _mm256_loadu_ps(xi.as_ptr().add(k)),
+                );
+                let (vhr, vhi) = (
+                    _mm256_loadu_ps(hr.as_ptr().add(k)),
+                    _mm256_loadu_ps(hi.as_ptr().add(k)),
+                );
                 let re = _mm256_sub_ps(_mm256_mul_ps(vxr, vhr), _mm256_mul_ps(vxi, vhi));
                 let im = _mm256_add_ps(_mm256_mul_ps(vxr, vhi), _mm256_mul_ps(vxi, vhr));
-                _mm256_storeu_ps(yr.as_mut_ptr().add(k), _mm256_add_ps(_mm256_loadu_ps(yr.as_ptr().add(k)), re));
-                _mm256_storeu_ps(yi.as_mut_ptr().add(k), _mm256_add_ps(_mm256_loadu_ps(yi.as_ptr().add(k)), im));
+                _mm256_storeu_ps(
+                    yr.as_mut_ptr().add(k),
+                    _mm256_add_ps(_mm256_loadu_ps(yr.as_ptr().add(k)), re),
+                );
+                _mm256_storeu_ps(
+                    yi.as_mut_ptr().add(k),
+                    _mm256_add_ps(_mm256_loadu_ps(yi.as_ptr().add(k)), im),
+                );
             }
             k += LANES;
         }
-        super::scalar::complex_mac(&mut yr[whole..n], &mut yi[whole..n], &xr[whole..n], &xi[whole..n], &hr[whole..n], &hi[whole..n]);
+        super::scalar::complex_mac(
+            &mut yr[whole..n],
+            &mut yi[whole..n],
+            &xr[whole..n],
+            &xi[whole..n],
+            &hr[whole..n],
+            &hi[whole..n],
+        );
     }
 
     /// # Safety
     /// AVX and FMA; every slice `n` long.
     #[target_feature(enable = "avx,fma")]
-    unsafe fn complex_mac_fused(yr: &mut [f32], yi: &mut [f32], xr: &[f32], xi: &[f32], hr: &[f32], hi: &[f32], n: usize) {
+    unsafe fn complex_mac_fused(
+        yr: &mut [f32],
+        yi: &mut [f32],
+        xr: &[f32],
+        xi: &[f32],
+        hr: &[f32],
+        hi: &[f32],
+        n: usize,
+    ) {
         let whole = n / LANES * LANES;
         let mut k = 0;
         while k < whole {
             // SAFETY: as in `complex_mac_avx`.
             unsafe {
-                let (vxr, vxi) = (_mm256_loadu_ps(xr.as_ptr().add(k)), _mm256_loadu_ps(xi.as_ptr().add(k)));
-                let (vhr, vhi) = (_mm256_loadu_ps(hr.as_ptr().add(k)), _mm256_loadu_ps(hi.as_ptr().add(k)));
+                let (vxr, vxi) = (
+                    _mm256_loadu_ps(xr.as_ptr().add(k)),
+                    _mm256_loadu_ps(xi.as_ptr().add(k)),
+                );
+                let (vhr, vhi) = (
+                    _mm256_loadu_ps(hr.as_ptr().add(k)),
+                    _mm256_loadu_ps(hi.as_ptr().add(k)),
+                );
                 let re = _mm256_fmsub_ps(vxr, vhr, _mm256_mul_ps(vxi, vhi));
                 let im = _mm256_fmadd_ps(vxr, vhi, _mm256_mul_ps(vxi, vhr));
-                _mm256_storeu_ps(yr.as_mut_ptr().add(k), _mm256_add_ps(_mm256_loadu_ps(yr.as_ptr().add(k)), re));
-                _mm256_storeu_ps(yi.as_mut_ptr().add(k), _mm256_add_ps(_mm256_loadu_ps(yi.as_ptr().add(k)), im));
+                _mm256_storeu_ps(
+                    yr.as_mut_ptr().add(k),
+                    _mm256_add_ps(_mm256_loadu_ps(yr.as_ptr().add(k)), re),
+                );
+                _mm256_storeu_ps(
+                    yi.as_mut_ptr().add(k),
+                    _mm256_add_ps(_mm256_loadu_ps(yi.as_ptr().add(k)), im),
+                );
             }
             k += LANES;
         }
-        super::scalar::complex_mac(&mut yr[whole..n], &mut yi[whole..n], &xr[whole..n], &xi[whole..n], &hr[whole..n], &hi[whole..n]);
+        super::scalar::complex_mac(
+            &mut yr[whole..n],
+            &mut yi[whole..n],
+            &xr[whole..n],
+            &xi[whole..n],
+            &hr[whole..n],
+            &hi[whole..n],
+        );
     }
 
     /// # Safety
     /// AVX; every slice `n` long.
     #[target_feature(enable = "avx")]
-    unsafe fn butterflies_avx(ar: &mut [f32], ai: &mut [f32], br: &mut [f32], bi: &mut [f32], wr: &[f32], wi: &[f32], n: usize) {
+    unsafe fn butterflies_avx(
+        ar: &mut [f32],
+        ai: &mut [f32],
+        br: &mut [f32],
+        bi: &mut [f32],
+        wr: &[f32],
+        wi: &[f32],
+        n: usize,
+    ) {
         let whole = n / LANES * LANES;
         let mut k = 0;
         while k < whole {
             // SAFETY: eight lanes from `k`, inside every slice.
             unsafe {
-                let (vbr, vbi) = (_mm256_loadu_ps(br.as_ptr().add(k)), _mm256_loadu_ps(bi.as_ptr().add(k)));
-                let (vwr, vwi) = (_mm256_loadu_ps(wr.as_ptr().add(k)), _mm256_loadu_ps(wi.as_ptr().add(k)));
+                let (vbr, vbi) = (
+                    _mm256_loadu_ps(br.as_ptr().add(k)),
+                    _mm256_loadu_ps(bi.as_ptr().add(k)),
+                );
+                let (vwr, vwi) = (
+                    _mm256_loadu_ps(wr.as_ptr().add(k)),
+                    _mm256_loadu_ps(wi.as_ptr().add(k)),
+                );
                 let tr = _mm256_sub_ps(_mm256_mul_ps(vbr, vwr), _mm256_mul_ps(vbi, vwi));
                 let ti = _mm256_add_ps(_mm256_mul_ps(vbr, vwi), _mm256_mul_ps(vbi, vwr));
-                let (var, vai) = (_mm256_loadu_ps(ar.as_ptr().add(k)), _mm256_loadu_ps(ai.as_ptr().add(k)));
+                let (var, vai) = (
+                    _mm256_loadu_ps(ar.as_ptr().add(k)),
+                    _mm256_loadu_ps(ai.as_ptr().add(k)),
+                );
                 _mm256_storeu_ps(br.as_mut_ptr().add(k), _mm256_sub_ps(var, tr));
                 _mm256_storeu_ps(bi.as_mut_ptr().add(k), _mm256_sub_ps(vai, ti));
                 _mm256_storeu_ps(ar.as_mut_ptr().add(k), _mm256_add_ps(var, tr));
@@ -243,7 +354,14 @@ mod avx {
             }
             k += LANES;
         }
-        super::scalar::butterflies(&mut ar[whole..n], &mut ai[whole..n], &mut br[whole..n], &mut bi[whole..n], &wr[whole..n], &wi[whole..n]);
+        super::scalar::butterflies(
+            &mut ar[whole..n],
+            &mut ai[whole..n],
+            &mut br[whole..n],
+            &mut bi[whole..n],
+            &wr[whole..n],
+            &wi[whole..n],
+        );
     }
 
     /// # Safety
@@ -255,27 +373,53 @@ mod avx {
         let mut k = 0;
         while k < whole {
             // SAFETY: eight lanes from `k`, inside both.
-            unsafe { _mm256_storeu_ps(out.as_mut_ptr().add(k), _mm256_mul_ps(_mm256_loadu_ps(input.as_ptr().add(k)), f)) };
+            unsafe {
+                _mm256_storeu_ps(
+                    out.as_mut_ptr().add(k),
+                    _mm256_mul_ps(_mm256_loadu_ps(input.as_ptr().add(k)), f),
+                )
+            };
             k += LANES;
         }
         super::scalar::scale(&mut out[whole..n], &input[whole..n], factor);
     }
 
-    pub(super) fn complex_mac(yr: &mut [f32], yi: &mut [f32], xr: &[f32], xi: &[f32], hr: &[f32], hi: &[f32]) {
+    pub(super) fn complex_mac(
+        yr: &mut [f32],
+        yi: &mut [f32],
+        xr: &[f32],
+        xi: &[f32],
+        hr: &[f32],
+        hi: &[f32],
+    ) {
         let n = yr.len();
         assert!(yi.len() == n && xr.len() == n && xi.len() == n && hr.len() == n && hi.len() == n);
         // SAFETY: chosen only where the processor has AVX; the lengths are checked.
         unsafe { complex_mac_avx(yr, yi, xr, xi, hr, hi, n) }
     }
 
-    pub(super) fn complex_mac_fma(yr: &mut [f32], yi: &mut [f32], xr: &[f32], xi: &[f32], hr: &[f32], hi: &[f32]) {
+    pub(super) fn complex_mac_fma(
+        yr: &mut [f32],
+        yi: &mut [f32],
+        xr: &[f32],
+        xi: &[f32],
+        hr: &[f32],
+        hi: &[f32],
+    ) {
         let n = yr.len();
         assert!(yi.len() == n && xr.len() == n && xi.len() == n && hr.len() == n && hi.len() == n);
         // SAFETY: chosen only where the processor has AVX and FMA; the lengths are checked.
         unsafe { complex_mac_fused(yr, yi, xr, xi, hr, hi, n) }
     }
 
-    pub(super) fn butterflies(ar: &mut [f32], ai: &mut [f32], br: &mut [f32], bi: &mut [f32], wr: &[f32], wi: &[f32]) {
+    pub(super) fn butterflies(
+        ar: &mut [f32],
+        ai: &mut [f32],
+        br: &mut [f32],
+        bi: &mut [f32],
+        wr: &[f32],
+        wi: &[f32],
+    ) {
         let n = ar.len();
         assert!(ai.len() == n && br.len() == n && bi.len() == n && wr.len() == n && wi.len() == n);
         // SAFETY: as `complex_mac`'s.

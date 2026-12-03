@@ -284,7 +284,12 @@ impl Site {
     fn stands_in(self) -> bool {
         matches!(
             self,
-            Site::Dlss | Site::HostUpscale | Site::FgSnapshot | Site::FormatAlias | Site::Seed | Site::Twin
+            Site::Dlss
+                | Site::HostUpscale
+                | Site::FgSnapshot
+                | Site::FormatAlias
+                | Site::Seed
+                | Site::Twin
         )
     }
 }
@@ -314,7 +319,9 @@ fn take_site_counts() -> (String, u64) {
     let mut parts = Vec::new();
     let mut hazards = 0;
     for site in 0..SITES {
-        let counts: Vec<u64> = (0..4).map(|row| SITE_COUNTS[row][site].swap(0, Ordering::Relaxed)).collect();
+        let counts: Vec<u64> = (0..4)
+            .map(|row| SITE_COUNTS[row][site].swap(0, Ordering::Relaxed))
+            .collect();
         hazards += counts[SITE_HAZARD];
         let said: Vec<String> = counts
             .iter()
@@ -326,7 +333,14 @@ fn take_site_counts() -> (String, u64) {
             parts.push(format!("{}: {}", SITE_NAMES[site], said.join(" ")));
         }
     }
-    (if parts.is_empty() { "none".to_owned() } else { parts.join(", ") }, hazards)
+    (
+        if parts.is_empty() {
+            "none".to_owned()
+        } else {
+            parts.join(", ")
+        },
+        hazards,
+    )
 }
 
 /// Frames a table slot must have gone unsampled for its read to count as
@@ -363,7 +377,11 @@ pub(crate) fn layer<R>(site: Site, f: impl FnOnce() -> R) -> R {
 /// The [`Site`] of a use recorded on this thread now ([`Site::Unnamed`]
 /// unless it is the layer's, [`layer`]).
 pub(crate) fn current_site() -> Site {
-    if VIA.get() == Via::Layer { SITE.get() } else { Site::Unnamed }
+    if VIA.get() == Via::Layer {
+        SITE.get()
+    } else {
+        Site::Unnamed
+    }
 }
 
 /// Runs `f` (a draw's table entry made readable) with its uses read
@@ -439,7 +457,10 @@ pub(crate) fn whole_one_level(texture: &ID3D12Resource) -> bool {
 }
 
 fn whole_desc(d: &D3D12_RESOURCE_DESC) -> bool {
-    d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.MipLevels == 1 && d.DepthOrArraySize == 1 && d.SampleDesc.Count <= 1
+    d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && d.MipLevels == 1
+        && d.DepthOrArraySize == 1
+        && d.SampleDesc.Count <= 1
 }
 
 /// Whether `texture`'s format has a stencil plane (a clear of depth alone
@@ -463,7 +484,9 @@ pub(crate) fn use_via(wanted_state: u32) -> Via {
     if via != Via::Bind || is_write {
         return via;
     }
-    let sampled = SLOT.get().and_then(|index| crate::sampled::sampled_lately(index, IDLE_FRAMES));
+    let sampled = SLOT
+        .get()
+        .and_then(|index| crate::sampled::sampled_lately(index, IDLE_FRAMES));
     idle_demoted(via, is_write, sampled)
 }
 
@@ -471,7 +494,11 @@ pub(crate) fn use_via(wanted_state: u32) -> Via {
 /// sampled lately (`sampled`: `Some(false)`) is [`Via::Idle`]; unknown
 /// marks (off, none read back yet) leave it a read. Writes never are.
 fn idle_demoted(via: Via, is_write: bool, sampled: Option<bool>) -> Via {
-    if via == Via::Bind && !is_write && sampled == Some(false) { Via::Idle } else { via }
+    if via == Via::Bind && !is_write && sampled == Some(false) {
+        Via::Idle
+    } else {
+        via
+    }
 }
 
 /// Runs `f` with the uses it records counted as made by `how`.
@@ -662,7 +689,11 @@ struct OverflowSlots {
 
 impl OverflowSlots {
     fn new() -> Self {
-        Self { chunks: 0, next_tile: OVERFLOW_CHUNK_TILES, free: Vec::new() }
+        Self {
+            chunks: 0,
+            next_tile: OVERFLOW_CHUNK_TILES,
+            free: Vec::new(),
+        }
     }
 
     fn pop_free(&mut self) -> Option<(usize, u32)> {
@@ -737,12 +768,18 @@ impl AliasFootprint {
         let mut sorted = pages.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
-        Self { section, ranges: coalesce_runs(&sorted), host_bytes: 0 }
+        Self {
+            section,
+            ranges: coalesce_runs(&sorted),
+            host_bytes: 0,
+        }
     }
 
     /// Every page of it, in order.
     fn pages(&self) -> impl Iterator<Item = u32> + '_ {
-        self.ranges.iter().flat_map(|&(s, c)| s..s.saturating_add(c))
+        self.ranges
+            .iter()
+            .flat_map(|&(s, c)| s..s.saturating_add(c))
     }
 }
 
@@ -774,7 +811,11 @@ impl OwnerTable {
         for &(start, count) in &fp.ranges {
             let lo = start as usize;
             let hi = lo.saturating_add(count as usize).min(owners.len());
-            if lo < hi && owners[lo..hi].iter().any(|&o| who(o) != 0 && who(o) != serial) {
+            if lo < hi
+                && owners[lo..hi]
+                    .iter()
+                    .any(|&o| who(o) != 0 && who(o) != serial)
+            {
                 return true;
             }
         }
@@ -819,7 +860,8 @@ impl OwnerTable {
         let Some(owners) = self.sections.get(&fp.section) else {
             return !fp.ranges.is_empty();
         };
-        fp.pages().any(|p| owners.get(p as usize).is_none_or(|&o| who(o) != serial))
+        fp.pages()
+            .any(|p| owners.get(p as usize).is_none_or(|&o| who(o) != serial))
     }
 
     /// The last writer of `page` of `section` (0: never written).
@@ -830,17 +872,29 @@ impl OwnerTable {
 
     #[cfg(test)]
     fn entry(&self, section: usize, page: u32) -> u64 {
-        self.sections.get(&section).and_then(|o| o.get(page as usize)).copied().unwrap_or(0)
+        self.sections
+            .get(&section)
+            .and_then(|o| o.get(page as usize))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// The first page of `ranges` of `section` whose last writer is neither
     /// `serial` nor nobody: that writer and how it wrote.
-    fn other_writer(&self, section: usize, ranges: &[(u32, u32)], serial: u64) -> Option<(u64, Via)> {
+    fn other_writer(
+        &self,
+        section: usize,
+        ranges: &[(u32, u32)],
+        serial: u64,
+    ) -> Option<(u64, Via)> {
         let owners = self.sections.get(&section)?;
         for &(start, end) in ranges {
             let lo = (start as usize).min(owners.len());
             let hi = (end as usize).min(owners.len());
-            if let Some(&o) = owners[lo..hi].iter().find(|&&o| who(o) != 0 && who(o) != serial) {
+            if let Some(&o) = owners[lo..hi]
+                .iter()
+                .find(|&&o| who(o) != 0 && who(o) != serial)
+            {
                 return Some((who(o), Via::from_bits(o >> VIA_SHIFT)));
             }
         }
@@ -861,9 +915,15 @@ impl OwnerTable {
                 self.set_owner_via(u.footprint, u.serial, Via::Other);
             } else {
                 activate.push(false);
-                let ranges: Vec<(u32, u32)> =
-                    u.footprint.ranges.iter().map(|&(s, c)| (s, s.saturating_add(c))).collect();
-                if let Some((writer, writer_via)) = self.other_writer(u.footprint.section, &ranges, u.serial) {
+                let ranges: Vec<(u32, u32)> = u
+                    .footprint
+                    .ranges
+                    .iter()
+                    .map(|&(s, c)| (s, s.saturating_add(c)))
+                    .collect();
+                if let Some((writer, writer_via)) =
+                    self.other_writer(u.footprint.section, &ranges, u.serial)
+                {
                     conflicts.push(ReadConflict {
                         serial: u.serial,
                         via: Via::Other,
@@ -1123,7 +1183,14 @@ impl<T: Clone> ListAliasTracker<T> {
                 gaps.push((at, end));
             }
             for (a, b) in gaps {
-                insert_range(&mut self.vouch, fp.section, a, b.min(end), serial, Via::Layer);
+                insert_range(
+                    &mut self.vouch,
+                    fp.section,
+                    a,
+                    b.min(end),
+                    serial,
+                    Via::Layer,
+                );
             }
         }
     }
@@ -1164,7 +1231,11 @@ impl<T: Clone> ListAliasTracker<T> {
 
     /// Of `fp`: the first writer in this list other than `serial` (and how
     /// it wrote), and the page runs this list has not written so far.
-    fn split_by_local_writes(&self, serial: u64, fp: &AliasFootprint) -> (Option<(u64, Via)>, Vec<(u32, u32)>) {
+    fn split_by_local_writes(
+        &self,
+        serial: u64,
+        fp: &AliasFootprint,
+    ) -> (Option<(u64, Via)>, Vec<(u32, u32)>) {
         let mut other = None;
         let mut unwritten = Vec::new();
         for &(start, count) in &fp.ranges {
@@ -1216,7 +1287,8 @@ impl<T: Clone> ListAliasTracker<T> {
         fp: &AliasFootprint,
         wanted_state: u32,
     ) -> bool {
-        self.record_use(serial, handle, fp, wanted_state, Via::Other).activate
+        self.record_use(serial, handle, fp, wanted_state, Via::Other)
+            .activate
     }
 
     /// As [`ListAliasTracker::record_touch`], made by `via`. A read (when
@@ -1265,9 +1337,17 @@ impl<T: Clone> ListAliasTracker<T> {
     ) -> Touch {
         let is_write = wanted_state & WRITE_STATES != 0;
         // Only reads are left unsampled; a write is the binding's.
-        let via = if is_write && via == Via::Idle { Via::Bind } else { via };
+        let via = if is_write && via == Via::Idle {
+            Via::Bind
+        } else {
+            via
+        };
         let init = init && is_write;
-        let site = if via == Via::Layer { site } else { Site::Unnamed };
+        let site = if via == Via::Layer {
+            site
+        } else {
+            Site::Unnamed
+        };
         let mut conflict = None;
         if !is_write && self.check_reads {
             // A read of the layer's is vouched for by the title's own use
@@ -1285,13 +1365,15 @@ impl<T: Clone> ListAliasTracker<T> {
             });
             if !unwritten.is_empty() {
                 let bit = 1u8 << (via as u8);
-                let site_bit = if via == Via::Layer { 1u16 << (site as u8) } else { 0 };
+                let site_bit = if via == Via::Layer {
+                    1u16 << (site as u8)
+                } else {
+                    0
+                };
                 let layer_vouched = via != Via::Layer || vouched;
-                if let Some(r) = self
-                    .reads
-                    .iter_mut()
-                    .find(|r| r.serial == serial && r.section == fp.section && r.ranges == unwritten)
-                {
+                if let Some(r) = self.reads.iter_mut().find(|r| {
+                    r.serial == serial && r.section == fp.section && r.ranges == unwritten
+                }) {
                     // The same pages, unwritten since: the same answer.
                     r.vias |= bit;
                     r.sites |= site_bit;
@@ -1309,7 +1391,11 @@ impl<T: Clone> ListAliasTracker<T> {
             }
         }
         if self.check_reads {
-            self.note_vouch(serial, fp, is_write || matches!(via, Via::Bind | Via::Other));
+            self.note_vouch(
+                serial,
+                fp,
+                is_write || matches!(via, Via::Bind | Via::Other),
+            );
         }
         // Mode 2: whether this list's last write on every page of it is
         // its own (asked before this write is added).
@@ -1340,14 +1426,32 @@ impl<T: Clone> ListAliasTracker<T> {
             }
         }
         for &(start, count) in &fp.ranges {
-            insert_range(&mut self.touched, fp.section, start, start.saturating_add(count), serial, Via::Other);
+            insert_range(
+                &mut self.touched,
+                fp.section,
+                start,
+                start.saturating_add(count),
+                serial,
+                Via::Other,
+            );
             if is_write {
-                insert_range(&mut self.written, fp.section, start, start.saturating_add(count), serial, via);
+                insert_range(
+                    &mut self.written,
+                    fp.section,
+                    start,
+                    start.saturating_add(count),
+                    serial,
+                    via,
+                );
             }
         }
         if self.strict {
             if is_write && self.writes.last().is_none_or(|w| w.serial != serial) {
-                self.writes.push(FinalWrite { serial, footprint: fp.clone(), via });
+                self.writes.push(FinalWrite {
+                    serial,
+                    footprint: fp.clone(),
+                    via,
+                });
             }
             if !had_same && !had_other {
                 // Its first use in the list, read or write: the prelude
@@ -1362,7 +1466,11 @@ impl<T: Clone> ListAliasTracker<T> {
                 });
             } else if is_write
                 && !had_other
-                && let Some(c) = self.prelude_candidates.iter_mut().rev().find(|c| c.serial == serial)
+                && let Some(c) = self
+                    .prelude_candidates
+                    .iter_mut()
+                    .rev()
+                    .find(|c| c.serial == serial)
             {
                 c.wrote = true;
             }
@@ -1371,16 +1479,35 @@ impl<T: Clone> ListAliasTracker<T> {
             if kept {
                 EVENTS[EV_KEPT].fetch_add(1, Ordering::Relaxed);
             }
-            return Touch { activate, conflict, init, kept };
+            return Touch {
+                activate,
+                conflict,
+                init,
+                kept,
+            };
         }
         if !is_write {
-            return Touch { activate: false, conflict, init: false, kept: false };
+            return Touch {
+                activate: false,
+                conflict,
+                init: false,
+                kept: false,
+            };
         }
         if self.writes.last().is_none_or(|w| w.serial != serial) {
-            self.writes.push(FinalWrite { serial, footprint: fp.clone(), via });
+            self.writes.push(FinalWrite {
+                serial,
+                footprint: fp.clone(),
+                via,
+            });
         }
         if had_other {
-            return Touch { activate: true, conflict, init, kept: false };
+            return Touch {
+                activate: true,
+                conflict,
+                init,
+                kept: false,
+            };
         }
         if !had_same {
             self.prelude_candidates.push(FirstWrite {
@@ -1391,7 +1518,12 @@ impl<T: Clone> ListAliasTracker<T> {
                 init,
             });
         }
-        Touch { activate: false, conflict, init, kept: false }
+        Touch {
+            activate: false,
+            conflict,
+            init,
+            kept: false,
+        }
     }
 
     /// At submission, before [`ListAliasTracker::resolve_prelude`] adds this
@@ -1402,7 +1534,8 @@ impl<T: Clone> ListAliasTracker<T> {
     pub(crate) fn read_conflicts(&self, owners: &OwnerTable) -> Vec<ReadConflict> {
         let mut out = Vec::new();
         for r in &self.reads {
-            if let Some((writer, writer_via)) = owners.other_writer(r.section, &r.ranges, r.serial) {
+            if let Some((writer, writer_via)) = owners.other_writer(r.section, &r.ranges, r.serial)
+            {
                 // The most real of the reads made of these pages: the
                 // layer's, a binding's, a title copy's, a slot unsampled,
                 // a barrier's.
@@ -1413,9 +1546,20 @@ impl<T: Clone> ListAliasTracker<T> {
                 // The layer's site: the first named, else unnamed. A title
                 // binding's read of the same pages, unwritten since, read
                 // the same texels: it vouches for the layer's.
-                let site = (1..SITES).find(|&i| r.sites & (1 << i) != 0).map_or(Site::Unnamed, Site::from_index);
-                let vouched = via == Via::Layer && (r.vouched || r.vias & (1 << Via::Bind as u8) != 0);
-                out.push(ReadConflict { serial: r.serial, via, writer, writer_via, at_submission: true, site, vouched });
+                let site = (1..SITES)
+                    .find(|&i| r.sites & (1 << i) != 0)
+                    .map_or(Site::Unnamed, Site::from_index);
+                let vouched =
+                    via == Via::Layer && (r.vouched || r.vias & (1 << Via::Bind as u8) != 0);
+                out.push(ReadConflict {
+                    serial: r.serial,
+                    via,
+                    writer,
+                    writer_via,
+                    at_submission: true,
+                    site,
+                    vouched,
+                });
             }
         }
         out
@@ -1425,7 +1569,10 @@ impl<T: Clone> ListAliasTracker<T> {
     /// `owners`, then updates `owners` with every write recorded in this list.
     #[cfg(test)]
     pub(crate) fn resolve_prelude(&self, owners: &mut OwnerTable) -> Vec<T> {
-        self.resolve_prelude_init(owners).into_iter().map(|(h, _)| h).collect()
+        self.resolve_prelude_init(owners)
+            .into_iter()
+            .map(|(h, _)| h)
+            .collect()
     }
 
     /// As [`ListAliasTracker::resolve_prelude`], each with whether the
@@ -1463,11 +1610,24 @@ impl<T: Clone> ListAliasTracker<T> {
     }
 }
 
-fn insert_range(spans: &mut Vec<Span>, section: usize, start: u32, end: u32, serial: u64, via: Via) {
+fn insert_range(
+    spans: &mut Vec<Span>,
+    section: usize,
+    start: u32,
+    end: u32,
+    serial: u64,
+    via: Via,
+) {
     if start >= end {
         return;
     }
-    let new = Span { section, start, end, serial, via };
+    let new = Span {
+        section,
+        start,
+        end,
+        serial,
+        via,
+    };
     let mut out = Vec::with_capacity(spans.len() + 2);
     let mut inserted = false;
     for &s in spans.iter() {
@@ -1501,7 +1661,10 @@ fn insert_range(spans: &mut Vec<Span>, section: usize, start: u32, end: u32, ser
     for s in out {
         match spans.last_mut() {
             Some(last)
-                if last.section == s.section && last.end == s.start && last.serial == s.serial && last.via == s.via =>
+                if last.section == s.section
+                    && last.end == s.start
+                    && last.serial == s.serial
+                    && last.via == s.via =>
             {
                 last.end = s.end;
             }
@@ -1551,7 +1714,10 @@ pub(crate) struct PreludeUse<'a> {
 pub(crate) fn resolve_prelude_after(
     tracker: &ListAliasTracker,
     before: &[PreludeUse<'_>],
-) -> (Vec<(std::sync::Arc<crate::resource::HostTexture>, bool)>, Vec<bool>) {
+) -> (
+    Vec<(std::sync::Arc<crate::resource::HostTexture>, bool)>,
+    Vec<bool>,
+) {
     if before.is_empty() && !tracker.has_writes() && !tracker.has_reads() {
         return (Vec::new(), Vec::new());
     }
@@ -1576,8 +1742,16 @@ pub(crate) fn present_read(serial: u64, fp: &AliasFootprint) {
     if !strict() && check() == 0 {
         return;
     }
-    let ranges: Vec<(u32, u32)> = fp.ranges.iter().map(|&(s, c)| (s, s.saturating_add(c))).collect();
-    let found = STATE.lock().unwrap_or_else(|e| e.into_inner()).owners.other_writer(fp.section, &ranges, serial);
+    let ranges: Vec<(u32, u32)> = fp
+        .ranges
+        .iter()
+        .map(|&(s, c)| (s, s.saturating_add(c)))
+        .collect();
+    let found = STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .owners
+        .other_writer(fp.section, &ranges, serial);
     if let Some((writer, writer_via)) = found {
         read_conflict(ReadConflict {
             serial,
@@ -1600,7 +1774,8 @@ fn described() -> bool {
 
 /// What each aliased texture is, by serial, for the warnings
 /// ([`described`]).
-static DESCRIPTIONS: std::sync::LazyLock<Mutex<HashMap<u64, String>>> = std::sync::LazyLock::new(Default::default);
+static DESCRIPTIONS: std::sync::LazyLock<Mutex<HashMap<u64, String>>> =
+    std::sync::LazyLock::new(Default::default);
 
 /// A new aliased host texture: counted alive, and described if checked.
 pub(crate) fn made(serial: u64, fp: &AliasFootprint, describe: impl FnOnce() -> String) {
@@ -1614,7 +1789,10 @@ pub(crate) fn made(serial: u64, fp: &AliasFootprint, describe: impl FnOnce() -> 
             &fp.ranges[..fp.ranges.len().min(8)],
             fp.host_bytes >> 10
         );
-        DESCRIPTIONS.lock().unwrap_or_else(|e| e.into_inner()).insert(serial, text);
+        DESCRIPTIONS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(serial, text);
     }
 }
 
@@ -1623,7 +1801,10 @@ pub(crate) fn dropped(serial: u64, fp: &AliasFootprint) {
     ALIVE[0].fetch_sub(1, Ordering::Relaxed);
     ALIVE[1].fetch_sub(fp.host_bytes, Ordering::Relaxed);
     if described() {
-        DESCRIPTIONS.lock().unwrap_or_else(|e| e.into_inner()).remove(&serial);
+        DESCRIPTIONS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&serial);
     }
 }
 
@@ -1692,7 +1873,9 @@ impl ConflictKind {
 pub(crate) fn read_conflict(c: ReadConflict) {
     let kind = conflict_kind(&c);
     EVENTS[kind.event()].fetch_add(1, Ordering::Relaxed);
-    if matches!(kind, ConflictKind::TitleBound | ConflictKind::TitleCopied) && c.writer_via == Via::Bind {
+    if matches!(kind, ConflictKind::TitleBound | ConflictKind::TitleCopied)
+        && c.writer_via == Via::Bind
+    {
         EVENTS[EV_CONFLICT_BOUND_WRITER].fetch_add(1, Ordering::Relaxed);
     }
     if c.via == Via::Layer {
@@ -1706,13 +1889,23 @@ pub(crate) fn read_conflict(c: ReadConflict) {
     // The self-check, mode 2 without any switch: a hazard is said, naming
     // the site and both textures (a few a period, once a pair).
     if kind.hazard() && strict() && check() == 0 {
-        let site = if c.via == Via::Layer { c.site.name() } else { "a title read of a layer write" };
+        let site = if c.via == Via::Layer {
+            c.site.name()
+        } else {
+            "a title read of a layer write"
+        };
         let what = format!(
             "[{kind:?}] a read at {site} ({}), its tiles written by {}",
-            if c.at_submission { "against the lists submitted before" } else { "in the list's own order" },
+            if c.at_submission {
+                "against the lists submitted before"
+            } else {
+                "in the list's own order"
+            },
             c.writer_via.name()
         );
-        if HAZARDS_SAID.load(Ordering::Relaxed) < HAZARDS_A_PERIOD && warn_conflict(&what, c.serial, c.writer) {
+        if HAZARDS_SAID.load(Ordering::Relaxed) < HAZARDS_A_PERIOD
+            && warn_conflict(&what, c.serial, c.writer)
+        {
             HAZARDS_SAID.fetch_add(1, Ordering::Relaxed);
         }
         return;
@@ -1721,7 +1914,11 @@ pub(crate) fn read_conflict(c: ReadConflict) {
         let what = format!(
             "[{kind:?}] a use by {} ({}), its tiles written by {}",
             c.via.name(),
-            if c.at_submission { "against the lists submitted before" } else { "in the list's own order" },
+            if c.at_submission {
+                "against the lists submitted before"
+            } else {
+                "in the list's own order"
+            },
             c.writer_via.name()
         );
         warn_conflict(&what, c.serial, c.writer);
@@ -1746,7 +1943,12 @@ pub(crate) fn warn_conflict(what: &str, serial: u64, other: u64) -> bool {
     }
     drop(said);
     let descriptions = DESCRIPTIONS.lock().unwrap_or_else(|e| e.into_inner());
-    let name = |s: u64| descriptions.get(&s).cloned().unwrap_or_else(|| format!("serial {s} (not described: unchecked or gone)"));
+    let name = |s: u64| {
+        descriptions
+            .get(&s)
+            .cloned()
+            .unwrap_or_else(|| format!("serial {s} (not described: unchecked or gone)"))
+    };
     tracing::warn!(
         mode = mode(),
         "alias check: {what} of {} while its tiles hold what {} wrote since: two textures in use at once share a tile",
@@ -1802,7 +2004,11 @@ pub(crate) unsafe fn record_activation(
         return;
     };
     if discard != state {
-        first.push(crate::host::transition(texture, host_state(state), host_state(discard)));
+        first.push(crate::host::transition(
+            texture,
+            host_state(state),
+            host_state(discard),
+        ));
     }
     // SAFETY: the caller's: an open direct list, a live texture in `state`,
     // moved to the state the discard needs and back.
@@ -1810,7 +2016,14 @@ pub(crate) unsafe fn record_activation(
         crate::barstat::rb(list, &first);
         list.DiscardResource(texture, None);
         if discard != state {
-            crate::barstat::rb(list, &[crate::host::transition(texture, host_state(discard), host_state(state))]);
+            crate::barstat::rb(
+                list,
+                &[crate::host::transition(
+                    texture,
+                    host_state(discard),
+                    host_state(state),
+                )],
+            );
         }
     }
     EVENTS[EV_DISCARDS].fetch_add(1, Ordering::Relaxed);
@@ -1842,7 +2055,12 @@ pub(crate) fn late_read_skipped() {
 pub(crate) fn report(frame: u64) {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let last = LAST.load(Ordering::Relaxed);
-    if !on() || frame < last.saturating_add(600) || LAST.compare_exchange(last, frame, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+    if !on()
+        || frame < last.saturating_add(600)
+        || LAST
+            .compare_exchange(last, frame, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
         return;
     }
     if last == 0 {
@@ -1865,7 +2083,10 @@ pub(crate) fn report(frame: u64) {
         take(&EVENTS[EV_CONFLICT_BIND]),
         take(&EVENTS[EV_CONFLICT_OTHER]),
     );
-    let (layer_read, layer_writer) = (take(&EVENTS[EV_CONFLICT_LAYER_READ]), take(&EVENTS[EV_CONFLICT_LAYER_WRITER]));
+    let (layer_read, layer_writer) = (
+        take(&EVENTS[EV_CONFLICT_LAYER_READ]),
+        take(&EVENTS[EV_CONFLICT_LAYER_WRITER]),
+    );
     let (layer_sites, _) = take_site_counts();
     HAZARDS_SAID.store(0, Ordering::Relaxed);
     tracing::info!(
@@ -2007,7 +2228,10 @@ pub(crate) fn section_gone(section: usize) {
 fn create_tier2_heap(device: &ID3D12Device, size: u64) -> Option<ID3D12Heap> {
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: size,
-        Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+        Properties: D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            ..Default::default()
+        },
         Alignment: 0,
         // Tier 2: allows Color RT, Depth-Stencil, UAV, and SRV textures to alias
         // the exact same 64 KiB physical tiles.
@@ -2024,11 +2248,14 @@ fn create_tier2_heap(device: &ID3D12Device, size: u64) -> Option<ID3D12Heap> {
     crate::cardledger::heap(&heap, crate::cardledger::Kind::AliasHeap);
     // Render targets only: kept on the card before textures when it is full.
     crate::host::prioritise_target_heap(device, &heap);
-    if let Err(e) = crate::host::resident(device, &heap).and_then(|()| crate::host::mapped(device)) {
+    if let Err(e) = crate::host::resident(device, &heap).and_then(|()| crate::host::mapped(device))
+    {
         tracing::warn!(error = %e, "alias_rt: heap chunk failed residency");
         return None;
     }
-    crate::host::name(&heap, || format!("aliased RT physical chunk ({} MiB)", size >> 20));
+    crate::host::name(&heap, || {
+        format!("aliased RT physical chunk ({} MiB)", size >> 20)
+    });
     Some(heap)
 }
 
@@ -2096,7 +2323,10 @@ fn release_overflow_tiles(tiles: &mut Vec<(usize, u32)>) {
 
 /// Allocates `count` non-aliased overflow tiles (for minor NVIDIA vs console pitch padding),
 /// reusing freed tiles from dropped aliased RTs before growing a new 4 MiB Tier-2 heap.
-fn take_overflow_tiles(device: &ID3D12Device, count: usize) -> Option<(Vec<(usize, ID3D12Heap, u32)>, OverflowLease)> {
+fn take_overflow_tiles(
+    device: &ID3D12Device,
+    count: usize,
+) -> Option<(Vec<(usize, ID3D12Heap, u32)>, OverflowLease)> {
     if count == 0 {
         return Some((Vec::new(), OverflowLease(Vec::new(), Vec::new())));
     }
@@ -2113,11 +2343,16 @@ fn take_overflow_tiles(device: &ID3D12Device, count: usize) -> Option<(Vec<(usiz
                 reused
             } else {
                 if pool.slots.needs_chunk() {
-                    let Some(heap) = create_tier2_heap(device, u64::from(OVERFLOW_CHUNK_TILES) * TILE_BYTES) else {
+                    let Some(heap) =
+                        create_tier2_heap(device, u64::from(OVERFLOW_CHUNK_TILES) * TILE_BYTES)
+                    else {
                         pool.slots.release(&mut leased);
                         return None;
                     };
-                    STATS[ST_PHYSICAL].fetch_add(u64::from(OVERFLOW_CHUNK_TILES) * TILE_BYTES, Ordering::Relaxed);
+                    STATS[ST_PHYSICAL].fetch_add(
+                        u64::from(OVERFLOW_CHUNK_TILES) * TILE_BYTES,
+                        Ordering::Relaxed,
+                    );
                     pool.heaps.push(heap);
                     pool.slots.push_chunk();
                 }
@@ -2186,7 +2421,8 @@ pub(crate) fn try_create(
     let found = if strict() {
         crate::inplace::section_pages(address, xbox_bytes as usize)
     } else {
-        crate::inplace::aliased_section_pages(address, xbox_bytes as usize).map(|(s, b, p)| (s, b, p, true))
+        crate::inplace::aliased_section_pages(address, xbox_bytes as usize)
+            .map(|(s, b, p)| (s, b, p, true))
     };
     let Some((section, section_bytes, pages, shared)) = found else {
         let why = if crate::inplace::spans_sections(address, xbox_bytes as usize) {
@@ -2239,7 +2475,11 @@ pub(crate) fn try_create(
 
     // Query subresource tile layout.
     let subresource_count = u32::from(d.MipLevels.max(1))
-        * if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(d.DepthOrArraySize.max(1)) };
+        * if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
+            1
+        } else {
+            u32::from(d.DepthOrArraySize.max(1))
+        };
     let mut total_tiles = 0u32;
     let mut packed = D3D12_PACKED_MIP_INFO::default();
     let mut tile_shape = D3D12_TILE_SHAPE::default();
@@ -2289,13 +2529,18 @@ pub(crate) fn try_create(
     let mut plans: Vec<SubPlan> = Vec::new();
     let mut cursor = 0usize;
     let mips = u32::from(d.MipLevels.max(1));
-    let slices = if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(d.DepthOrArraySize.max(1)) };
+    let slices = if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
+        1
+    } else {
+        u32::from(d.DepthOrArraySize.max(1))
+    };
     let std_mips = u32::from(packed.NumStandardMips);
     for slice in 0..slices {
         for mip in 0..std_mips.min(mips) {
             let sub = slice * mips + mip;
             let t = tilings.get(sub as usize)?;
-            let cnt = (t.WidthInTiles * u32::from(t.HeightInTiles) * u32::from(t.DepthInTiles)) as usize;
+            let cnt =
+                (t.WidthInTiles * u32::from(t.HeightInTiles) * u32::from(t.DepthInTiles)) as usize;
             if cnt > 0 && t.StartTileIndexInOverallResource != D3D12_PACKED_TILE {
                 let start = t.StartTileIndexInOverallResource as usize;
                 if start + cnt > total {
@@ -2355,11 +2600,13 @@ pub(crate) fn try_create(
         }
     }
 
-    let Some(chunks) = ensure_chunks(&host.device, section, &pages[..total.min(pages.len())]) else {
+    let Some(chunks) = ensure_chunks(&host.device, section, &pages[..total.min(pages.len())])
+    else {
         refuse(Refusal::Heap, xbox_bytes);
         return None;
     };
-    let Some((overflow, mut overflow_lease)) = take_overflow_tiles(&host.device, overflow_needed) else {
+    let Some((overflow, mut overflow_lease)) = take_overflow_tiles(&host.device, overflow_needed)
+    else {
         refuse(Refusal::Heap, xbox_bytes);
         return None;
     };
@@ -2370,11 +2617,19 @@ pub(crate) fn try_create(
             refuse(Refusal::Heap, xbox_bytes);
             return None;
         };
-        targets.push(TileTarget { heap_key: c as usize, heap: h.clone(), tile: p % CHUNK_TILES });
+        targets.push(TileTarget {
+            heap_key: c as usize,
+            heap: h.clone(),
+            tile: p % CHUNK_TILES,
+        });
     }
     for (heap_idx, h, tile) in overflow {
         let key = usize::MAX - heap_idx - 1;
-        targets.push(TileTarget { heap_key: key, heap: h, tile });
+        targets.push(TileTarget {
+            heap_key: key,
+            heap: h,
+            tile,
+        });
     }
     if strict() {
         // The heaps live while the texture is mapped onto them.
@@ -2400,10 +2655,14 @@ pub(crate) fn try_create(
                 let first = &targets[plan.start_tile + off];
                 let key = first.heap_key;
                 let mut span = 1usize;
-                while off + span < plan.count && targets[plan.start_tile + off + span].heap_key == key {
+                while off + span < plan.count
+                    && targets[plan.start_tile + off + span].heap_key == key
+                {
                     span += 1;
                 }
-                let tile_indices: Vec<u32> = (0..span).map(|k| targets[plan.start_tile + off + k].tile).collect();
+                let tile_indices: Vec<u32> = (0..span)
+                    .map(|k| targets[plan.start_tile + off + k].tile)
+                    .collect();
                 let runs = coalesce_runs(&tile_indices);
                 let flags = vec![D3D12_TILE_RANGE_FLAG_NONE; runs.len()];
                 let starts: Vec<u32> = runs.iter().map(|r| r.0).collect();
@@ -2486,7 +2745,9 @@ fn test_device(test: &str) -> Option<ID3D12Device> {
         return None;
     };
     if name.contains("5070") || std::env::var_os("VICTORY_ADAPTER").is_none() {
-        eprintln!("{test}: not run: VICTORY_ADAPTER must name a card other than the RTX 5070 (it is {name})");
+        eprintln!(
+            "{test}: not run: VICTORY_ADAPTER must name a card other than the RTX 5070 (it is {name})"
+        );
         return None;
     }
     let mut dev: Option<ID3D12Device> = None;
@@ -2499,7 +2760,11 @@ fn test_device(test: &str) -> Option<ID3D12Device> {
     let mut opts = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
     // SAFETY: plain feature query.
     let ok = unsafe {
-        device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, (&raw mut opts).cast(), std::mem::size_of_val(&opts) as u32)
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS,
+            (&raw mut opts).cast(),
+            std::mem::size_of_val(&opts) as u32,
+        )
     }
     .is_ok();
     if !ok
@@ -2557,7 +2822,10 @@ mod tests {
     fn coalesce_runs_merges_contiguous_tile_ranges() {
         assert_eq!(coalesce_runs(&[]), vec![]);
         assert_eq!(coalesce_runs(&[5]), vec![(5, 1)]);
-        assert_eq!(coalesce_runs(&[0, 1, 2, 10, 11, 3, 4]), vec![(0, 3), (10, 2), (3, 2)]);
+        assert_eq!(
+            coalesce_runs(&[0, 1, 2, 10, 11, 3, 4]),
+            vec![(0, 3), (10, 2), (3, 2)]
+        );
         assert_eq!(coalesce_runs(&[7, 7, 8]), vec![(7, 1), (7, 2)]);
     }
 
@@ -2661,11 +2929,15 @@ mod tests {
     #[test]
     fn aliased_rt_read_after_write_and_handoff_on_d3d12() {
         use windows::Win32::Foundation::CloseHandle;
-        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
+        };
         use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
 
         // On the card VICTORY_ADAPTER names, never the RTX 5070.
-        let Some(device) = test_device("aliased_rt_read_after_write_and_handoff_on_d3d12") else { return };
+        let Some(device) = test_device("aliased_rt_read_after_write_and_handoff_on_d3d12") else {
+            return;
+        };
 
         // SAFETY: self-contained synthetic D3D12 test exercising two reserved
         // 64x64 RGBA8 render targets aliased to the same 64 KiB Tier-2 heap tile.
@@ -2711,7 +2983,10 @@ mod tests {
                 DepthOrArraySize: 1,
                 MipLevels: 1,
                 Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
                 Layout: D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE,
                 Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                 ..Default::default()
@@ -2723,7 +2998,10 @@ mod tests {
                     .expect("reserved RT");
                 let r = r.expect("reserved RT");
                 let coord = D3D12_TILED_RESOURCE_COORDINATE::default();
-                let region = D3D12_TILE_REGION_SIZE { NumTiles: 1, ..Default::default() };
+                let region = D3D12_TILE_REGION_SIZE {
+                    NumTiles: 1,
+                    ..Default::default()
+                };
                 let flag = D3D12_TILE_RANGE_FLAG_NONE;
                 let start = 0u32;
                 let count = 1u32;
@@ -2753,14 +3031,19 @@ mod tests {
                 .expect("rtv heap");
             let inc = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
             let rtv_a = rtv_heap.GetCPUDescriptorHandleForHeapStart();
-            let rtv_b = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: rtv_a.ptr + inc as usize };
+            let rtv_b = D3D12_CPU_DESCRIPTOR_HANDLE {
+                ptr: rtv_a.ptr + inc as usize,
+            };
             device.CreateRenderTargetView(&rt_a, None, rtv_a);
             device.CreateRenderTargetView(&rt_b, None, rtv_b);
 
             let mut rb: Option<ID3D12Resource> = None;
             device
                 .CreateCommittedResource(
-                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() },
+                    &D3D12_HEAP_PROPERTIES {
+                        Type: D3D12_HEAP_TYPE_READBACK,
+                        ..Default::default()
+                    },
                     D3D12_HEAP_FLAG_NONE,
                     &D3D12_RESOURCE_DESC {
                         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -2768,7 +3051,10 @@ mod tests {
                         Height: 1,
                         DepthOrArraySize: 1,
                         MipLevels: 1,
-                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        SampleDesc: DXGI_SAMPLE_DESC {
+                            Count: 1,
+                            Quality: 0,
+                        },
                         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
                         ..Default::default()
                     },
@@ -2813,7 +3099,9 @@ mod tests {
                 let src_loc = D3D12_TEXTURE_COPY_LOCATION {
                     pResource: std::mem::ManuallyDrop::new(Some(src.clone())),
                     Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                        SubresourceIndex: 0,
+                    },
                 };
                 cmd.CopyTextureRegion(&dst_loc, 0, 0, 0, &src_loc, None);
                 let _ = std::mem::ManuallyDrop::into_inner(dst_loc.pResource);
@@ -2858,7 +3146,11 @@ mod tests {
             assert!(t1.resolve_prelude(&mut owners).is_empty());
             run(&|cmd| {
                 cmd.ClearRenderTargetView(rtv_a, &[0.25, 0.5, 0.75, 1.0], None);
-                let b = trans(&rt_a, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                let b = trans(
+                    &rt_a,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                );
                 cmd.ResourceBarrier(&[b]);
             });
 
@@ -2867,7 +3159,11 @@ mod tests {
             assert!(!t2.record_touch(1, &0, &fp, COPY_SRC));
             assert!(t2.resolve_prelude(&mut owners).is_empty());
             run(&|cmd| copy_rt(cmd, &rt_a, 0));
-            assert_px(read_pixel(0), [64, 128, 191, 255], "list 2 readback of RT A");
+            assert_px(
+                read_pixel(0),
+                [64, 128, 191, 255],
+                "list 2 readback of RT A",
+            );
 
             // List 3: cross-list handoff to RT B -> prelude aliasing barrier emitted for RT B.
             let mut t3 = ListAliasTracker::<usize>::default();
@@ -2877,7 +3173,11 @@ mod tests {
             run(&|cmd| {
                 cmd.ResourceBarrier(&[aliasing_barrier(&rt_b)]);
                 cmd.ClearRenderTargetView(rtv_b, &[0.75, 0.25, 0.5, 1.0], None);
-                let b = trans(&rt_b, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                let b = trans(
+                    &rt_b,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                );
                 cmd.ResourceBarrier(&[b]);
             });
 
@@ -2886,7 +3186,11 @@ mod tests {
             assert!(!t4.record_touch(2, &1, &fp, COPY_SRC));
             assert!(t4.resolve_prelude(&mut owners).is_empty());
             run(&|cmd| copy_rt(cmd, &rt_b, 0));
-            assert_px(read_pixel(0), [191, 64, 128, 255], "list 4 readback of RT B");
+            assert_px(
+                read_pixel(0),
+                [191, 64, 128, 255],
+                "list 4 readback of RT B",
+            );
 
             // List 5: intra-list read(RT B) followed by write(RT A) on the same tile.
             // Prelude must be empty (preserving RT B for the read), while the write to RT A
@@ -2899,15 +3203,31 @@ mod tests {
             run(&|cmd| {
                 copy_rt(cmd, &rt_b, 0);
                 cmd.ResourceBarrier(&[aliasing_barrier(&rt_a)]);
-                let b1 = trans(&rt_a, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                let b1 = trans(
+                    &rt_a,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                );
                 cmd.ResourceBarrier(&[b1]);
                 cmd.ClearRenderTargetView(rtv_a, &[0.1, 0.9, 0.2, 1.0], None);
-                let b2 = trans(&rt_a, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                let b2 = trans(
+                    &rt_a,
+                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                );
                 cmd.ResourceBarrier(&[b2]);
                 copy_rt(cmd, &rt_a, 256 * 64);
             });
-            assert_px(read_pixel(0), [191, 64, 128, 255], "list 5 RT B read before handoff");
-            assert_px(read_pixel(256 * 64), [26, 230, 51, 255], "list 5 RT A write after handoff");
+            assert_px(
+                read_pixel(0),
+                [191, 64, 128, 255],
+                "list 5 RT B read before handoff",
+            );
+            assert_px(
+                read_pixel(256 * 64),
+                [26, 230, 51, 255],
+                "list 5 RT A write after handoff",
+            );
 
             let _ = CloseHandle(event);
         }
@@ -2934,12 +3254,19 @@ mod strict_tests {
         let mut l2 = ListAliasTracker::<u64>::new(false);
         assert!(!l2.record_touch(2, &2, &fp, SRV));
         assert!(!l2.record_touch(2, &2, &fp, RTV));
-        assert!(l2.resolve_prelude(&mut owners).is_empty(), "mode 1 emits nothing here");
+        assert!(
+            l2.resolve_prelude(&mut owners).is_empty(),
+            "mode 1 emits nothing here"
+        );
         // Mode 2 activates B in the prelude.
         let mut owners = OwnerTable::default();
         let mut l1 = ListAliasTracker::<u64>::new(true);
         assert!(!l1.record_touch(1, &1, &fp, RTV));
-        assert_eq!(l1.resolve_prelude(&mut owners), vec![1], "first write on never-written pages");
+        assert_eq!(
+            l1.resolve_prelude(&mut owners),
+            vec![1],
+            "first write on never-written pages"
+        );
         let mut l2 = ListAliasTracker::<u64>::new(true);
         assert!(!l2.record_touch(2, &2, &fp, SRV));
         assert!(!l2.record_touch(2, &2, &fp, RTV));
@@ -3026,7 +3353,10 @@ mod strict_tests {
         let mut l4 = ListAliasTracker::<u64>::new(true);
         assert!(!l4.record_touch(10, &10, &a, SRV));
         assert!(l4.record_touch(20, &20, &b, RTV));
-        assert!(!l4.record_touch(20, &20, &b, RTV), "a second write of B is no activation");
+        assert!(
+            !l4.record_touch(20, &20, &b, RTV),
+            "a second write of B is no activation"
+        );
         assert!(l4.resolve_prelude(&mut owners).is_empty());
         // A written again after B took page 6: prelude activation.
         let mut l5 = ListAliasTracker::<u64>::new(true);
@@ -3052,13 +3382,25 @@ mod strict_tests {
         l2.resolve_prelude(&mut owners);
         // Across lists: a read of A now finds B's writes on page 3.
         let l3 = ListAliasTracker::<u64>::new(true);
-        assert_eq!(l3.local_writer_conflict(1, &a, |p| Some(owners.owner(9, p))), Some(2));
-        assert_eq!(l3.local_writer_conflict(2, &b, |p| Some(owners.owner(9, p))), None);
+        assert_eq!(
+            l3.local_writer_conflict(1, &a, |p| Some(owners.owner(9, p))),
+            Some(2)
+        );
+        assert_eq!(
+            l3.local_writer_conflict(2, &b, |p| Some(owners.owner(9, p))),
+            None
+        );
         // A written again in the list: its own writes count before the table's.
         let mut l4 = ListAliasTracker::<u64>::new(true);
         l4.record_touch(1, &1, &a, RTV);
-        assert_eq!(l4.local_writer_conflict(1, &a, |p| Some(owners.owner(9, p))), None);
-        assert_eq!(l4.local_writer_conflict(2, &b, |p| Some(owners.owner(9, p))), Some(1));
+        assert_eq!(
+            l4.local_writer_conflict(1, &a, |p| Some(owners.owner(9, p))),
+            None
+        );
+        assert_eq!(
+            l4.local_writer_conflict(2, &b, |p| Some(owners.owner(9, p))),
+            Some(1)
+        );
     }
 
     #[test]
@@ -3067,19 +3409,31 @@ mod strict_tests {
         // Aligned both ends: all pages.
         assert_eq!(whole_pages(4 * k, 2 * TILE_BYTES, &[7, 8]), Ok(vec![7, 8]));
         // Starts inside a page: the first goes (and the last, shared at the end).
-        assert_eq!(whole_pages(4 * k + 4096, 2 * TILE_BYTES, &[7, 8, 9]), Ok(vec![8]));
+        assert_eq!(
+            whole_pages(4 * k + 4096, 2 * TILE_BYTES, &[7, 8, 9]),
+            Ok(vec![8])
+        );
         // Ends inside a page: the last goes.
         assert_eq!(whole_pages(4 * k, TILE_BYTES + 4096, &[7, 8]), Ok(vec![7]));
         // Inside two pages shared at both ends: refused.
-        assert_eq!(whole_pages(4 * k + 4096, TILE_BYTES, &[7, 8]), Err(Refusal::Boundary));
+        assert_eq!(
+            whole_pages(4 * k + 4096, TILE_BYTES, &[7, 8]),
+            Err(Refusal::Boundary)
+        );
         // A page twice: refused.
-        assert_eq!(whole_pages(4 * k, 3 * TILE_BYTES, &[7, 8, 7]), Err(Refusal::RepeatedPage));
+        assert_eq!(
+            whole_pages(4 * k, 3 * TILE_BYTES, &[7, 8, 7]),
+            Err(Refusal::RepeatedPage)
+        );
     }
 
     #[test]
     fn coverage_needs_every_tile_once() {
         assert!(covers_exactly(4, &[(0, 2), (2, 2)]));
-        assert!(!covers_exactly(4, &[(0, 2)]), "a second plane left unmapped");
+        assert!(
+            !covers_exactly(4, &[(0, 2)]),
+            "a second plane left unmapped"
+        );
         assert!(!covers_exactly(4, &[(0, 3), (2, 2)]), "a tile mapped twice");
         assert!(!covers_exactly(4, &[(3, 2)]), "past the end");
         assert!(covers_exactly(0, &[]));
@@ -3105,12 +3459,18 @@ mod strict_tests {
         let touch = l.record_use(1, &1, &a, SRV, Via::Bind);
         assert_eq!(touch.conflict, None, "nothing written in L before the read");
         // What the record-time check saw: B owns pages 11 and 12.
-        assert_eq!(l.local_writer_conflict(1, &a, |p| Some(owners.owner(5, p))), Some(2));
+        assert_eq!(
+            l.local_writer_conflict(1, &a, |p| Some(owners.owner(5, p))),
+            Some(2)
+        );
         let mut k = ListAliasTracker::<u64>::new(true);
         assert!(!k.record_use(1, &1, &a, RTV, Via::Bind).activate);
         assert!(k.read_conflicts(&owners).is_empty());
         assert_eq!(k.resolve_prelude(&mut owners), vec![1], "K activates A");
-        assert!(l.read_conflicts(&owners).is_empty(), "at L's submission A is A's");
+        assert!(
+            l.read_conflicts(&owners).is_empty(),
+            "at L's submission A is A's"
+        );
         l.resolve_prelude(&mut owners);
         // Without K, the read is real: B's writes, by a binding.
         let mut m2 = ListAliasTracker::<u64>::new(true);
@@ -3120,15 +3480,18 @@ mod strict_tests {
         l2.record_use(1, &1, &a, SRV, Via::Barrier);
         l2.record_use(1, &1, &a, SRV, Via::Bind);
         assert_eq!(l2.reads.len(), 1, "the same pages, one read");
-        assert_eq!(l2.read_conflicts(&owners), vec![ReadConflict {
-            serial: 1,
-            via: Via::Bind,
-            writer: 2,
-            writer_via: Via::Bind,
-            at_submission: true,
-            site: Site::Unnamed,
-            vouched: false,
-        }]);
+        assert_eq!(
+            l2.read_conflicts(&owners),
+            vec![ReadConflict {
+                serial: 1,
+                via: Via::Bind,
+                writer: 2,
+                writer_via: Via::Bind,
+                at_submission: true,
+                site: Site::Unnamed,
+                vouched: false,
+            }]
+        );
     }
 
     #[test]
@@ -3138,7 +3501,10 @@ mod strict_tests {
         let b = AliasFootprint::new(5, &[2, 3]);
         let mut l = ListAliasTracker::<u64>::new(true);
         l.record_use(1, &1, &a, RTV, Via::Bind);
-        assert!(l.record_use(2, &2, &b, 0x8, Via::Barrier).activate, "B takes A's pages in the list");
+        assert!(
+            l.record_use(2, &2, &b, 0x8, Via::Barrier).activate,
+            "B takes A's pages in the list"
+        );
         let touch = l.record_use(1, &1, &a, SRV, Via::Bind);
         assert_eq!(
             touch.conflict,
@@ -3174,11 +3540,22 @@ mod strict_tests {
         l.record_use(1, &1, &part, RTV, Via::Bind);
         l.record_use(4, &4, &d, RTV, Via::Bind);
         let touch = l.record_use(1, &1, &a, SRV, Via::Other);
-        assert_eq!(touch.conflict.map(|c| c.writer), Some(4), "page 4: D in the list");
-        assert_eq!(l.reads[0].ranges, vec![(0, 2), (5, 6)], "pages 0, 1 and 5 wait");
+        assert_eq!(
+            touch.conflict.map(|c| c.writer),
+            Some(4),
+            "page 4: D in the list"
+        );
+        assert_eq!(
+            l.reads[0].ranges,
+            vec![(0, 2), (5, 6)],
+            "pages 0, 1 and 5 wait"
+        );
         let found = l.read_conflicts(&owners);
         assert_eq!(found.len(), 1);
-        assert_eq!((found[0].writer, found[0].writer_via, found[0].via), (3, Via::Other, Via::Other));
+        assert_eq!(
+            (found[0].writer, found[0].writer_via, found[0].via),
+            (3, Via::Other, Via::Other)
+        );
     }
 
     #[test]
@@ -3205,19 +3582,30 @@ mod strict_tests {
         assert!(owners.needs_activation(&a, 10));
         assert_eq!(owners.other_writer(6, &[(7, 9)], 10), Some((9, Via::Other)));
         assert_eq!(owners.other_writer(6, &[(7, 9)], 9), None);
-        assert_eq!(owners.other_writer(6, &[(100, 200)], 10), None, "past the table");
+        assert_eq!(
+            owners.other_writer(6, &[(100, 200)], 10),
+            None,
+            "past the table"
+        );
     }
 
     #[test]
     fn discard_states_follow_the_flags() {
         assert_eq!(discard_state(0x1 | 0x4), Some(0x4));
         assert_eq!(discard_state(0x2), Some(0x10));
-        assert_eq!(discard_state(0x4), None, "unordered access only: the aliasing barrier alone");
+        assert_eq!(
+            discard_state(0x4),
+            None,
+            "unordered access only: the aliasing barrier alone"
+        );
         assert_eq!(discard_state(0x8), None);
         // Where the activations without a discard are counted.
         assert_eq!(activation_without_discard(0x4, false), EV_UAV_ONLY);
         assert_eq!(activation_without_discard(0x4, true), EV_UAV_ONLY);
-        assert_eq!(activation_without_discard(0x1 | 0x4, true), EV_INIT_BY_CLEAR);
+        assert_eq!(
+            activation_without_discard(0x1 | 0x4, true),
+            EV_INIT_BY_CLEAR
+        );
         assert_eq!(activation_without_discard(0x2, true), EV_INIT_BY_CLEAR);
         assert_eq!(activation_without_discard(0x0, false), EV_NO_INIT);
     }
@@ -3248,25 +3636,39 @@ mod strict_tests {
             let mut m = ListAliasTracker::<u64>::new(true);
             let touch = m.record_use(2, &2, &b, wanted, Via::Bind);
             assert_eq!((touch.activate, touch.conflict), (false, None));
-            assert!(m.read_conflicts(&owners).is_empty(), "{wanted:#x}: no read at submission");
+            assert!(
+                m.read_conflicts(&owners).is_empty(),
+                "{wanted:#x}: no read at submission"
+            );
             assert_eq!(m.resolve_prelude(&mut owners), vec![2]);
         }
         // A depth the draw only tests is a read of it.
         let mut l = ListAliasTracker::<u64>::new(true);
         l.record_use(2, &2, &b, RTV, Via::Bind);
         let touch = l.record_use(1, &1, &a, DEPTH_READ, Via::Bind);
-        assert_eq!(touch.conflict.map(|c| (c.via, c.writer)), Some((Via::Bind, 2)));
+        assert_eq!(
+            touch.conflict.map(|c| (c.via, c.writer)),
+            Some((Via::Bind, 2))
+        );
         // A slot unsampled is never made a write, and a write never Idle.
         assert_eq!(idle_demoted(Via::Bind, false, Some(false)), Via::Idle);
         assert_eq!(idle_demoted(Via::Bind, false, Some(true)), Via::Bind);
-        assert_eq!(idle_demoted(Via::Bind, false, None), Via::Bind, "marks off: a read");
+        assert_eq!(
+            idle_demoted(Via::Bind, false, None),
+            Via::Bind,
+            "marks off: a read"
+        );
         assert_eq!(idle_demoted(Via::Bind, true, Some(false)), Via::Bind);
         assert_eq!(idle_demoted(Via::Other, false, Some(false)), Via::Other);
         let mut l = ListAliasTracker::<u64>::new(true);
         l.record_use(1, &1, &a, RTV, Via::Bind);
         let touch = l.record_use(2, &2, &b, RTV, Via::Idle);
         assert!(touch.activate);
-        assert_eq!(l.writes.last().map(|w| w.via), Some(Via::Bind), "an output binding is a binding's write");
+        assert_eq!(
+            l.writes.last().map(|w| w.via),
+            Some(Via::Bind),
+            "an output binding is a binding's write"
+        );
     }
 
     /// The overlap is judged page by page: a read of pages only some of
@@ -3294,16 +3696,34 @@ mod strict_tests {
         l2.record_use(2, &2, &r, SRV, Via::Bind);
         l2.record_use(3, &3, &s, SRV, Via::Bind);
         l2.record_use(4, &4, &straddle, SRV, Via::Bind);
-        let found: Vec<(u64, u64)> = l2.read_conflicts(&owners).iter().map(|c| (c.serial, c.writer)).collect();
-        assert_eq!(found, vec![(2, 1), (4, 1)], "R inside W and the straddler's page 19; S beside W is intact");
+        let found: Vec<(u64, u64)> = l2
+            .read_conflicts(&owners)
+            .iter()
+            .map(|c| (c.serial, c.writer))
+            .collect();
+        assert_eq!(
+            found,
+            vec![(2, 1), (4, 1)],
+            "R inside W and the straddler's page 19; S beside W is intact"
+        );
         // R wrote one of its two pages again since W: the other is still W's.
         let half = AliasFootprint::new(7, &[14]);
         let mut l3 = ListAliasTracker::<u64>::new(true);
         l3.record_use(2, &2, &half, RTV, Via::Bind);
         let touch = l3.record_use(2, &2, &r, SRV, Via::Bind);
         assert_eq!(touch.conflict, None);
-        assert_eq!(l3.reads[0].ranges, vec![(15, 16)], "only page 15 waits for submission");
-        assert_eq!(l3.read_conflicts(&owners).iter().map(|c| c.writer).collect::<Vec<_>>(), vec![1]);
+        assert_eq!(
+            l3.reads[0].ranges,
+            vec![(15, 16)],
+            "only page 15 waits for submission"
+        );
+        assert_eq!(
+            l3.read_conflicts(&owners)
+                .iter()
+                .map(|c| c.writer)
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
         // All of R written again: nothing.
         let mut l4 = ListAliasTracker::<u64>::new(true);
         l4.record_use(2, &2, &r, RTV, Via::Bind);
@@ -3336,12 +3756,21 @@ mod strict_tests {
         assert!(k.read_conflicts(&owners).is_empty());
         assert_eq!(k.resolve_prelude(&mut owners), vec![2]);
         let found = l.read_conflicts(&owners);
-        assert_eq!(found.iter().map(|c| (c.serial, c.writer, c.at_submission)).collect::<Vec<_>>(), vec![(1, 2, true)]);
+        assert_eq!(
+            found
+                .iter()
+                .map(|c| (c.serial, c.writer, c.at_submission))
+                .collect::<Vec<_>>(),
+            vec![(1, 2, true)]
+        );
         l.resolve_prelude(&mut owners);
         // The submission [L, K].
         let mut owners = start();
         let (k, l) = (list(2, &w, RTV), list(1, &r, SRV));
-        assert!(l.read_conflicts(&owners).is_empty(), "R is still R's when L runs");
+        assert!(
+            l.read_conflicts(&owners).is_empty(),
+            "R is still R's when L runs"
+        );
         assert!(l.resolve_prelude(&mut owners).is_empty());
         assert_eq!(k.resolve_prelude(&mut owners), vec![2]);
         // One list, read then takeover: the read is R's, the takeover an activation in the list.
@@ -3359,13 +3788,39 @@ mod strict_tests {
     /// nothing. The owner table keeps the layer's writes as such.
     #[test]
     fn conflicts_are_told_apart_by_who_made_them() {
-        let c = |via, writer_via| ReadConflict { serial: 1, via, writer: 2, writer_via, at_submission: true, site: Site::Unnamed, vouched: false };
-        assert_eq!(conflict_kind(&c(Via::Bind, Via::Bind)), ConflictKind::TitleBound);
-        assert_eq!(conflict_kind(&c(Via::Other, Via::Barrier)), ConflictKind::TitleCopied);
-        assert_eq!(conflict_kind(&c(Via::Layer, Via::Bind)), ConflictKind::LayerRead);
-        assert_eq!(conflict_kind(&c(Via::Bind, Via::Layer)), ConflictKind::LayerWriter);
-        assert_eq!(conflict_kind(&c(Via::Idle, Via::Layer)), ConflictKind::Unsampled);
-        assert_eq!(conflict_kind(&c(Via::Barrier, Via::Layer)), ConflictKind::Barrier);
+        let c = |via, writer_via| ReadConflict {
+            serial: 1,
+            via,
+            writer: 2,
+            writer_via,
+            at_submission: true,
+            site: Site::Unnamed,
+            vouched: false,
+        };
+        assert_eq!(
+            conflict_kind(&c(Via::Bind, Via::Bind)),
+            ConflictKind::TitleBound
+        );
+        assert_eq!(
+            conflict_kind(&c(Via::Other, Via::Barrier)),
+            ConflictKind::TitleCopied
+        );
+        assert_eq!(
+            conflict_kind(&c(Via::Layer, Via::Bind)),
+            ConflictKind::LayerRead
+        );
+        assert_eq!(
+            conflict_kind(&c(Via::Bind, Via::Layer)),
+            ConflictKind::LayerWriter
+        );
+        assert_eq!(
+            conflict_kind(&c(Via::Idle, Via::Layer)),
+            ConflictKind::Unsampled
+        );
+        assert_eq!(
+            conflict_kind(&c(Via::Barrier, Via::Layer)),
+            ConflictKind::Barrier
+        );
         assert!(ConflictKind::LayerRead.hazard() && ConflictKind::LayerWriter.hazard());
         assert!(!ConflictKind::TitleBound.hazard() && !ConflictKind::Unsampled.hazard());
         // Every Via survives the owner table's bits.
@@ -3373,7 +3828,10 @@ mod strict_tests {
         let a = AliasFootprint::new(6, &[7]);
         for via in [Via::Barrier, Via::Bind, Via::Other, Via::Layer, Via::Idle] {
             owners.set_owner_via(&a, SERIAL_MASK, via);
-            assert_eq!(owners.other_writer(6, &[(7, 8)], 1), Some((SERIAL_MASK, via)));
+            assert_eq!(
+                owners.other_writer(6, &[(7, 8)], 1),
+                Some((SERIAL_MASK, via))
+            );
         }
         // A write of the layer's into a texture that holds its pages is as
         // the title's; into one whose pages another took, the layer's.
@@ -3386,18 +3844,29 @@ mod strict_tests {
         let mut up = ListAliasTracker::<u64>::new(true);
         up.record_use(5, &5, &t, 0x8, Via::Layer);
         up.resolve_prelude(&mut owners);
-        assert_eq!(owners.other_writer(11, &[(1, 2)], 6), Some((5, Via::Other)), "the upscaler's output, live");
+        assert_eq!(
+            owners.other_writer(11, &[(1, 2)], 6),
+            Some((5, Via::Other)),
+            "the upscaler's output, live"
+        );
         let mut take = ListAliasTracker::<u64>::new(true);
         take.record_use(6, &6, &r, RTV, Via::Bind);
         take.resolve_prelude(&mut owners);
         let mut up = ListAliasTracker::<u64>::new(true);
         up.record_use(5, &5, &t, 0x8, Via::Layer);
-        assert_eq!(up.resolve_prelude(&mut owners), vec![5], "revived: activated");
+        assert_eq!(
+            up.resolve_prelude(&mut owners),
+            vec![5],
+            "revived: activated"
+        );
         assert_eq!(owners.other_writer(11, &[(1, 2)], 6), Some((5, Via::Layer)));
         let mut read = ListAliasTracker::<u64>::new(true);
         read.record_use(6, &6, &r, SRV, Via::Bind);
         let found = read.read_conflicts(&owners);
-        assert_eq!(found.iter().map(conflict_kind).collect::<Vec<_>>(), vec![ConflictKind::LayerWriter]);
+        assert_eq!(
+            found.iter().map(conflict_kind).collect::<Vec<_>>(),
+            vec![ConflictKind::LayerWriter]
+        );
         // The most real read of the same pages is kept: the layer's first.
         let mut before = ListAliasTracker::<u64>::new(true);
         let mut owners = OwnerTable::default();
@@ -3435,12 +3904,20 @@ mod strict_tests {
         let mut owners = taken();
         let mut l = ListAliasTracker::<u64>::new(true);
         l.record_use(1, &1, &a, RTV, Via::Bind);
-        assert_eq!(l.resolve_prelude_init(&mut owners), vec![(1, false)], "a draw first: discarded");
+        assert_eq!(
+            l.resolve_prelude_init(&mut owners),
+            vec![(1, false)],
+            "a draw first: discarded"
+        );
         let mut owners = taken();
         let mut l = ListAliasTracker::<u64>::new(true);
         l.record_use(1, &1, &a, SRV, Via::Bind);
         l.record_use_init(1, &1, &a, RTV, Via::Other, true);
-        assert_eq!(l.resolve_prelude_init(&mut owners), vec![(1, false)], "a read first: discarded");
+        assert_eq!(
+            l.resolve_prelude_init(&mut owners),
+            vec![(1, false)],
+            "a read first: discarded"
+        );
         // A read state is never an initialisation.
         let mut l = ListAliasTracker::<u64>::new(true);
         assert!(!l.record_use_init(1, &1, &a, SRV, Via::Other, true).init);
@@ -3458,14 +3935,20 @@ mod strict_tests {
             Height: 64,
             MipLevels: levels,
             DepthOrArraySize: layers,
-            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             ..Default::default()
         };
         assert!(whole_desc(&d(1, 1)));
         assert!(!whole_desc(&d(2, 1)), "a view is one level of several");
         assert!(!whole_desc(&d(1, 6)), "a view may be one layer");
         assert!(stencil_format(45) && stencil_format(19) && stencil_format(44));
-        assert!(!stencil_format(40) && !stencil_format(55), "D32 and D16 have no stencil");
+        assert!(
+            !stencil_format(40) && !stencil_format(55),
+            "D32 and D16 have no stencil"
+        );
     }
 
     /// What the layer may read where the title does not: a texture whose
@@ -3479,7 +3962,15 @@ mod strict_tests {
         let a = AliasFootprint::new(1, &[0, 1]);
         let b = AliasFootprint::new(1, &[1, 2]);
         let layer_read = |l: &mut ListAliasTracker<u64>, serial: u64, fp: &AliasFootprint| {
-            l.record_use_site(serial, &serial, fp, SRV, Via::Layer, false, Site::MirrorLight)
+            l.record_use_site(
+                serial,
+                &serial,
+                fp,
+                SRV,
+                Via::Layer,
+                false,
+                Site::MirrorLight,
+            )
         };
         let mut l = ListAliasTracker::<u64>::new(true);
         assert!(!l.held_by(1, &a), "nothing in the list yet");
@@ -3490,7 +3981,10 @@ mod strict_tests {
         assert!(!l.held_by(2, &b));
         l.record_use(2, &2, &b, RTV, Via::Bind);
         assert!(!l.held_by(1, &a), "B took page 1");
-        assert!(l.held_by(1, &AliasFootprint::new(1, &[0])), "page 0 is still A's");
+        assert!(
+            l.held_by(1, &AliasFootprint::new(1, &[0])),
+            "page 0 is still A's"
+        );
         assert!(l.held_by(2, &b));
         // Uses that vouch for nothing.
         for via in [Via::Barrier, Via::Idle, Via::Layer] {
@@ -3514,7 +4008,10 @@ mod strict_tests {
         layer_read(&mut l, 1, &a);
         assert!(l.held_by(1, &AliasFootprint::new(1, &[0])));
         assert!(!l.held_by(1, &a));
-        assert!(!l.held_by(3, &AliasFootprint::new(1, &[1])), "A touched page 1 after T");
+        assert!(
+            !l.held_by(3, &AliasFootprint::new(1, &[1])),
+            "A touched page 1 after T"
+        );
         // Another section is another page.
         assert!(!l.held_by(1, &AliasFootprint::new(2, &[0])));
         // Unchecked reads (mode 1 without the check) keep no record.
@@ -3544,7 +4041,10 @@ mod strict_tests {
         };
         let owners = taken();
         let found = |l: &ListAliasTracker<u64>| -> Vec<(ConflictKind, Site)> {
-            l.read_conflicts(&owners).iter().map(|c| (conflict_kind(c), c.site)).collect()
+            l.read_conflicts(&owners)
+                .iter()
+                .map(|c| (conflict_kind(c), c.site))
+                .collect()
         };
         // The ambient pass alone: a hazard, named.
         let mut l = ListAliasTracker::<u64>::new(true);
@@ -3556,7 +4056,10 @@ mod strict_tests {
         l.record_use(1, &1, &a, SRV, Via::Bind);
         l.record_use_site(1, &1, &a, SRV, Via::Layer, false, Site::MirrorLight);
         assert_eq!(l.reads.len(), 1);
-        assert_eq!(found(&l), vec![(ConflictKind::LayerVouched, Site::MirrorLight)]);
+        assert_eq!(
+            found(&l),
+            vec![(ConflictKind::LayerVouched, Site::MirrorLight)]
+        );
         assert!(!ConflictKind::LayerVouched.hazard());
         // A barrier first vouches for nothing.
         let mut l = ListAliasTracker::<u64>::new(true);
@@ -3577,8 +4080,14 @@ mod strict_tests {
         l.record_use(1, &1, &a, RTV, Via::Bind);
         l.record_use(2, &2, &b, RTV, Via::Bind);
         assert!(!l.held_by(1, &a));
-        let c = l.record_use_site(1, &1, &a, SRV, Via::Layer, false, Site::Ambient).conflict.expect("found at once");
-        assert_eq!((conflict_kind(&c), c.site, c.vouched), (ConflictKind::LayerRead, Site::Ambient, false));
+        let c = l
+            .record_use_site(1, &1, &a, SRV, Via::Layer, false, Site::Ambient)
+            .conflict
+            .expect("found at once");
+        assert_eq!(
+            (conflict_kind(&c), c.site, c.vouched),
+            (ConflictKind::LayerRead, Site::Ambient, false)
+        );
         // The sites' names and indices agree.
         for i in 0..SITES {
             assert_eq!(Site::from_index(i) as usize, i);
@@ -3603,18 +4112,36 @@ mod strict_tests {
         l.record_use(2, &2, &y, RTV, Via::Bind);
         l.resolve_prelude(&mut owners);
         // A copy out of D: Y's writes on page 2 (a title copy's read).
-        let (activate, conflicts) = owners.prelude_uses(&[PreludeUse { serial: 1, footprint: &d, write: false }]);
+        let (activate, conflicts) = owners.prelude_uses(&[PreludeUse {
+            serial: 1,
+            footprint: &d,
+            write: false,
+        }]);
         assert_eq!(activate, vec![false]);
-        assert_eq!(conflicts.iter().map(|c| (c.writer, conflict_kind(c))).collect::<Vec<_>>(), vec![(2, ConflictKind::TitleCopied)]);
+        assert_eq!(
+            conflicts
+                .iter()
+                .map(|c| (c.writer, conflict_kind(c)))
+                .collect::<Vec<_>>(),
+            vec![(2, ConflictKind::TitleCopied)]
+        );
         // A copy into D: activated; then D's, and the list's read of it is clean.
-        let (activate, conflicts) = owners.prelude_uses(&[PreludeUse { serial: 1, footprint: &d, write: true }]);
+        let (activate, conflicts) = owners.prelude_uses(&[PreludeUse {
+            serial: 1,
+            footprint: &d,
+            write: true,
+        }]);
         assert_eq!((activate, conflicts.len()), (vec![true], 0));
         let mut l = ListAliasTracker::<u64>::new(true);
         l.record_use(1, &1, &d, SRV, Via::Bind);
         assert!(l.read_conflicts(&owners).is_empty());
         assert!(l.resolve_prelude(&mut owners).is_empty());
         // Again: D holds its pages, no activation.
-        let (activate, _) = owners.prelude_uses(&[PreludeUse { serial: 1, footprint: &d, write: true }]);
+        let (activate, _) = owners.prelude_uses(&[PreludeUse {
+            serial: 1,
+            footprint: &d,
+            write: true,
+        }]);
         assert_eq!(activate, vec![false]);
         // A later write of Y over page 2 is Y's activation, as before.
         let mut l = ListAliasTracker::<u64>::new(true);
@@ -3637,7 +4164,9 @@ mod strict_tests {
         use windows::core::s;
 
         // On the card VICTORY_ADAPTER names, never the RTX 5070.
-        let Some(device) = test_device("activation_and_idle_remap_on_the_adapter") else { return };
+        let Some(device) = test_device("activation_and_idle_remap_on_the_adapter") else {
+            return;
+        };
         const W: u32 = 256;
         const H: u32 = 256; // 256 KiB of RGBA8: 4 tiles
         const SHADER: &[u8] = br#"
@@ -3656,17 +4185,39 @@ float4 ps() : SV_Target { return colour; }
         unsafe {
             let compile = |entry, target| -> ID3DBlob {
                 let mut blob = None;
-                D3DCompile(SHADER.as_ptr().cast(), SHADER.len(), s!("alias"), None, None, entry, target, 0, 0, &mut blob, None)
-                    .expect("compile");
+                D3DCompile(
+                    SHADER.as_ptr().cast(),
+                    SHADER.len(),
+                    s!("alias"),
+                    None,
+                    None,
+                    entry,
+                    target,
+                    0,
+                    0,
+                    &mut blob,
+                    None,
+                )
+                .expect("compile");
                 blob.expect("blob")
             };
-            let (vs, ps) = (compile(s!("vs"), s!("vs_5_1")), compile(s!("ps"), s!("ps_5_1")));
-            let vs_bytes = std::slice::from_raw_parts(vs.GetBufferPointer().cast::<u8>(), vs.GetBufferSize());
+            let (vs, ps) = (
+                compile(s!("vs"), s!("vs_5_1")),
+                compile(s!("ps"), s!("ps_5_1")),
+            );
+            let vs_bytes =
+                std::slice::from_raw_parts(vs.GetBufferPointer().cast::<u8>(), vs.GetBufferSize());
             let root: ID3D12RootSignature = device.CreateRootSignature(0, vs_bytes).expect("root");
             let mut pso_desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
                 pRootSignature: std::mem::transmute_copy(&root),
-                VS: D3D12_SHADER_BYTECODE { pShaderBytecode: vs.GetBufferPointer(), BytecodeLength: vs.GetBufferSize() },
-                PS: D3D12_SHADER_BYTECODE { pShaderBytecode: ps.GetBufferPointer(), BytecodeLength: ps.GetBufferSize() },
+                VS: D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: vs.GetBufferPointer(),
+                    BytecodeLength: vs.GetBufferSize(),
+                },
+                PS: D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: ps.GetBufferPointer(),
+                    BytecodeLength: ps.GetBufferSize(),
+                },
                 SampleMask: u32::MAX,
                 RasterizerState: D3D12_RASTERIZER_DESC {
                     FillMode: D3D12_FILL_MODE_SOLID,
@@ -3675,19 +4226,29 @@ float4 ps() : SV_Target { return colour; }
                 },
                 PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
                 NumRenderTargets: 1,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
                 ..Default::default()
             };
             pso_desc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
             pso_desc.BlendState.RenderTarget[0].RenderTargetWriteMask = 0xf;
-            let pso: ID3D12PipelineState = device.CreateGraphicsPipelineState(&pso_desc).expect("pso");
+            let pso: ID3D12PipelineState =
+                device.CreateGraphicsPipelineState(&pso_desc).expect("pso");
 
             let queue: ID3D12CommandQueue = device
-                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                    Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    ..Default::default()
+                })
                 .expect("queue");
-            let alloc: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).expect("allocator");
-            let list: ID3D12GraphicsCommandList =
-                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).expect("list");
+            let alloc: ID3D12CommandAllocator = device
+                .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+                .expect("allocator");
+            let list: ID3D12GraphicsCommandList = device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None)
+                .expect("list");
             list.Close().expect("close");
             let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).expect("fence");
             let event = CreateEventW(None, false, false, None).expect("event");
@@ -3697,7 +4258,9 @@ float4 ps() : SV_Target { return colour; }
                 list.Reset(&alloc, None).expect("list reset");
                 f(&list);
                 list.Close().expect("list close");
-                queue.ExecuteCommandLists(&[Some(windows::core::Interface::cast(&list).expect("cast"))]);
+                queue.ExecuteCommandLists(&[Some(
+                    windows::core::Interface::cast(&list).expect("cast"),
+                )]);
                 fence_val += 1;
                 queue.Signal(&fence, fence_val).expect("signal");
                 if fence.GetCompletedValue() < fence_val {
@@ -3711,7 +4274,10 @@ float4 ps() : SV_Target { return colour; }
                 .CreateHeap(
                     &D3D12_HEAP_DESC {
                         SizeInBytes: 8 * TILE_BYTES,
-                        Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                        Properties: D3D12_HEAP_PROPERTIES {
+                            Type: D3D12_HEAP_TYPE_DEFAULT,
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
                     &mut heap,
@@ -3725,14 +4291,20 @@ float4 ps() : SV_Target { return colour; }
                 DepthOrArraySize: 1,
                 MipLevels: 1,
                 Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
                 Layout: D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE,
                 Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                 ..Default::default()
             };
             let map = |r: &ID3D12Resource, first_tile: u32| {
                 let coord = D3D12_TILED_RESOURCE_COORDINATE::default();
-                let region = D3D12_TILE_REGION_SIZE { NumTiles: 4, ..Default::default() };
+                let region = D3D12_TILE_REGION_SIZE {
+                    NumTiles: 4,
+                    ..Default::default()
+                };
                 let flag = D3D12_TILE_RANGE_FLAG_NONE;
                 let count = 4u32;
                 queue.UpdateTileMappings(
@@ -3757,7 +4329,15 @@ float4 ps() : SV_Target { return colour; }
             };
             let (a, b) = (reserved(), reserved());
             let mut total = 0u32;
-            device.GetResourceTiling(&a, Some(&mut total), None, None, None, 0, std::ptr::null_mut());
+            device.GetResourceTiling(
+                &a,
+                Some(&mut total),
+                None,
+                None,
+                None,
+                0,
+                std::ptr::null_mut(),
+            );
             assert_eq!(total, 4, "a 256x256 RGBA8 texture is 4 tiles");
             map(&a, 0);
             map(&b, 0);
@@ -3768,9 +4348,12 @@ float4 ps() : SV_Target { return colour; }
                     ..Default::default()
                 })
                 .expect("rtv heap");
-            let inc = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize;
+            let inc =
+                device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) as usize;
             let rtv_a = rtv_heap.GetCPUDescriptorHandleForHeapStart();
-            let rtv_b = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: rtv_a.ptr + inc };
+            let rtv_b = D3D12_CPU_DESCRIPTOR_HANDLE {
+                ptr: rtv_a.ptr + inc,
+            };
             device.CreateRenderTargetView(&a, None, rtv_a);
             device.CreateRenderTargetView(&b, None, rtv_b);
             let mut rb: Option<ID3D12Resource> = None;
@@ -3778,7 +4361,10 @@ float4 ps() : SV_Target { return colour; }
             let slot_bytes = u64::from(pitch * H);
             device
                 .CreateCommittedResource(
-                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() },
+                    &D3D12_HEAP_PROPERTIES {
+                        Type: D3D12_HEAP_TYPE_READBACK,
+                        ..Default::default()
+                    },
                     D3D12_HEAP_FLAG_NONE,
                     &D3D12_RESOURCE_DESC {
                         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -3786,7 +4372,10 @@ float4 ps() : SV_Target { return colour; }
                         Height: 1,
                         DepthOrArraySize: 1,
                         MipLevels: 1,
-                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        SampleDesc: DXGI_SAMPLE_DESC {
+                            Count: 1,
+                            Quality: 0,
+                        },
                         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
                         ..Default::default()
                     },
@@ -3796,18 +4385,34 @@ float4 ps() : SV_Target { return colour; }
                 )
                 .expect("readback");
             let rb = rb.expect("readback");
-            let draw = |cmd: &ID3D12GraphicsCommandList, rtv: D3D12_CPU_DESCRIPTOR_HANDLE, colour: [f32; 4]| {
+            let draw = |cmd: &ID3D12GraphicsCommandList,
+                        rtv: D3D12_CPU_DESCRIPTOR_HANDLE,
+                        colour: [f32; 4]| {
                 cmd.SetPipelineState(&pso);
                 cmd.SetGraphicsRootSignature(&root);
                 cmd.SetGraphicsRoot32BitConstants(0, 4, colour.as_ptr().cast(), 0);
                 cmd.OMSetRenderTargets(1, Some(&raw const rtv), false, None);
-                cmd.RSSetViewports(&[D3D12_VIEWPORT { Width: W as f32, Height: H as f32, MaxDepth: 1.0, ..Default::default() }]);
-                cmd.RSSetScissorRects(&[windows::Win32::Foundation::RECT { left: 0, top: 0, right: W as i32, bottom: H as i32 }]);
+                cmd.RSSetViewports(&[D3D12_VIEWPORT {
+                    Width: W as f32,
+                    Height: H as f32,
+                    MaxDepth: 1.0,
+                    ..Default::default()
+                }]);
+                cmd.RSSetScissorRects(&[windows::Win32::Foundation::RECT {
+                    left: 0,
+                    top: 0,
+                    right: W as i32,
+                    bottom: H as i32,
+                }]);
                 cmd.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 cmd.DrawInstanced(3, 1, 0, 0);
             };
             let trans = |r: &ID3D12Resource, before: u32, after: u32| {
-                crate::host::transition(r, D3D12_RESOURCE_STATES(before as i32), D3D12_RESOURCE_STATES(after as i32))
+                crate::host::transition(
+                    r,
+                    D3D12_RESOURCE_STATES(before as i32),
+                    D3D12_RESOURCE_STATES(after as i32),
+                )
             };
             let copy_out = |cmd: &ID3D12GraphicsCommandList, src: &ID3D12Resource, slot: u64| {
                 let dst = D3D12_TEXTURE_COPY_LOCATION {
@@ -3829,7 +4434,9 @@ float4 ps() : SV_Target { return colour; }
                 let src_loc = D3D12_TEXTURE_COPY_LOCATION {
                     pResource: std::mem::ManuallyDrop::new(Some(src.clone())),
                     Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                        SubresourceIndex: 0,
+                    },
                 };
                 cmd.CopyTextureRegion(&dst, 0, 0, 0, &src_loc, None);
                 let _ = std::mem::ManuallyDrop::into_inner(dst.pResource);
@@ -3838,12 +4445,20 @@ float4 ps() : SV_Target { return colour; }
             let all_pixels = |slot: u64, want: [u8; 4], label: &str| {
                 let mut ptr = std::ptr::null_mut();
                 rb.Map(0, None, Some(&mut ptr)).expect("map");
-                let bytes = std::slice::from_raw_parts(ptr.cast::<u8>().add((slot * slot_bytes) as usize), slot_bytes as usize);
+                let bytes = std::slice::from_raw_parts(
+                    ptr.cast::<u8>().add((slot * slot_bytes) as usize),
+                    slot_bytes as usize,
+                );
                 let bad = |px: &&[u8]| px.iter().zip(want).any(|(g, w)| g.abs_diff(w) > 1);
                 let wrong = bytes.chunks_exact(4).filter(bad).count();
                 let first = bytes.chunks_exact(4).find(bad).map(<[u8]>::to_vec);
                 rb.Unmap(0, None);
-                assert_eq!(wrong, 0, "{label}: {wrong} of {} pixels wrong, first {first:?}", W * H);
+                assert_eq!(
+                    wrong,
+                    0,
+                    "{label}: {wrong} of {} pixels wrong, first {first:?}",
+                    W * H
+                );
             };
             const RT: u32 = 0x4;
             const COPY_SRC: u32 = 0x800;
@@ -3923,7 +4538,10 @@ float4 ps() : SV_Target { return colour; }
         use windows::Win32::Graphics::Dxgi::Common::*;
         use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
 
-        let Some(device) = test_device("twin_copy_into_an_activated_depth_texture_on_the_adapter") else { return };
+        let Some(device) = test_device("twin_copy_into_an_activated_depth_texture_on_the_adapter")
+        else {
+            return;
+        };
         const W: u32 = 128;
         const H: u32 = 128; // 64 KiB at 4 bytes a texel
         const HEAP_TILES: u32 = 8;
@@ -3931,11 +4549,17 @@ float4 ps() : SV_Target { return colour; }
         // live while the lists that name them run (each run is waited for).
         unsafe {
             let queue: ID3D12CommandQueue = device
-                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                    Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    ..Default::default()
+                })
                 .expect("queue");
-            let alloc: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).expect("allocator");
-            let list: ID3D12GraphicsCommandList =
-                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).expect("list");
+            let alloc: ID3D12CommandAllocator = device
+                .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+                .expect("allocator");
+            let list: ID3D12GraphicsCommandList = device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None)
+                .expect("list");
             list.Close().expect("close");
             let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).expect("fence");
             let event = CreateEventW(None, false, false, None).expect("event");
@@ -3945,7 +4569,9 @@ float4 ps() : SV_Target { return colour; }
                 list.Reset(&alloc, None).expect("list reset");
                 f(&list);
                 list.Close().expect("list close");
-                queue.ExecuteCommandLists(&[Some(windows::core::Interface::cast(&list).expect("cast"))]);
+                queue.ExecuteCommandLists(&[Some(
+                    windows::core::Interface::cast(&list).expect("cast"),
+                )]);
                 fence_val += 1;
                 queue.Signal(&fence, fence_val).expect("signal");
                 if fence.GetCompletedValue() < fence_val {
@@ -3958,7 +4584,10 @@ float4 ps() : SV_Target { return colour; }
                 .CreateHeap(
                     &D3D12_HEAP_DESC {
                         SizeInBytes: u64::from(HEAP_TILES) * TILE_BYTES,
-                        Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                        Properties: D3D12_HEAP_PROPERTIES {
+                            Type: D3D12_HEAP_TYPE_DEFAULT,
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
                     &mut heap,
@@ -3972,21 +4601,37 @@ float4 ps() : SV_Target { return colour; }
                 DepthOrArraySize: 1,
                 MipLevels: 1,
                 Format: format,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
                 Layout: D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE,
                 Flags: flags,
                 ..Default::default()
             };
             let reserved = |desc: &D3D12_RESOURCE_DESC, state| -> (ID3D12Resource, u32) {
                 let mut r: Option<ID3D12Resource> = None;
-                device.CreateReservedResource(desc, state, None, &mut r).expect("reserved");
+                device
+                    .CreateReservedResource(desc, state, None, &mut r)
+                    .expect("reserved");
                 let r = r.expect("reserved");
                 let mut total = 0u32;
-                device.GetResourceTiling(&r, Some(&mut total), None, None, None, 0, std::ptr::null_mut());
+                device.GetResourceTiling(
+                    &r,
+                    Some(&mut total),
+                    None,
+                    None,
+                    None,
+                    0,
+                    std::ptr::null_mut(),
+                );
                 assert!((1..=HEAP_TILES).contains(&total), "{total} tiles");
                 // All its tiles onto the heap's first ones.
                 let coord = D3D12_TILED_RESOURCE_COORDINATE::default();
-                let region = D3D12_TILE_REGION_SIZE { NumTiles: total, ..Default::default() };
+                let region = D3D12_TILE_REGION_SIZE {
+                    NumTiles: total,
+                    ..Default::default()
+                };
                 let flag = D3D12_TILE_RANGE_FLAG_NONE;
                 let start = 0u32;
                 queue.UpdateTileMappings(
@@ -4003,22 +4648,36 @@ float4 ps() : SV_Target { return colour; }
                 );
                 (r, total)
             };
-            let depth_desc = texture_desc(DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+            let depth_desc = texture_desc(
+                DXGI_FORMAT_R32_TYPELESS,
+                D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+            );
             let (depth, depth_tiles) = reserved(&depth_desc, D3D12_RESOURCE_STATE_COPY_DEST);
             let (target, target_tiles) = reserved(
-                &texture_desc(DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET),
+                &texture_desc(
+                    DXGI_FORMAT_R8G8B8A8_UNORM,
+                    D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                ),
                 D3D12_RESOURCE_STATE_RENDER_TARGET,
             );
-            eprintln!("depth texture {depth_tiles} tiles, target {target_tiles} tiles, from tile 0 both");
+            eprintln!(
+                "depth texture {depth_tiles} tiles, target {target_tiles} tiles, from tile 0 both"
+            );
             // The twin: a committed R32 float texture with unordered access.
             let mut twin: Option<ID3D12Resource> = None;
             device
                 .CreateCommittedResource(
-                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                    &D3D12_HEAP_PROPERTIES {
+                        Type: D3D12_HEAP_TYPE_DEFAULT,
+                        ..Default::default()
+                    },
                     D3D12_HEAP_FLAG_NONE,
                     &D3D12_RESOURCE_DESC {
                         Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
-                        ..texture_desc(DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+                        ..texture_desc(
+                            DXGI_FORMAT_R32_FLOAT,
+                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                        )
                     },
                     D3D12_RESOURCE_STATE_COPY_DEST,
                     None,
@@ -4030,7 +4689,10 @@ float4 ps() : SV_Target { return colour; }
                 let mut r: Option<ID3D12Resource> = None;
                 device
                     .CreateCommittedResource(
-                        &D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() },
+                        &D3D12_HEAP_PROPERTIES {
+                            Type: kind,
+                            ..Default::default()
+                        },
                         D3D12_HEAP_FLAG_NONE,
                         &D3D12_RESOURCE_DESC {
                             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -4038,7 +4700,10 @@ float4 ps() : SV_Target { return colour; }
                             Height: 1,
                             DepthOrArraySize: 1,
                             MipLevels: 1,
-                            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                            SampleDesc: DXGI_SAMPLE_DESC {
+                                Count: 1,
+                                Quality: 0,
+                            },
                             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
                             ..Default::default()
                         },
@@ -4052,13 +4717,27 @@ float4 ps() : SV_Target { return colour; }
             let pitch = W * 4; // 512: a multiple of 256
             let slot_bytes = u64::from(pitch * H);
             // Depth values the twin holds: one distinct float a texel.
-            let pattern: Vec<u32> = (0..W * H).map(|i| (i as f32 / (W * H) as f32).to_bits()).collect();
-            let upload = buffer(D3D12_HEAP_TYPE_UPLOAD, slot_bytes, D3D12_RESOURCE_STATE_GENERIC_READ);
+            let pattern: Vec<u32> = (0..W * H)
+                .map(|i| (i as f32 / (W * H) as f32).to_bits())
+                .collect();
+            let upload = buffer(
+                D3D12_HEAP_TYPE_UPLOAD,
+                slot_bytes,
+                D3D12_RESOURCE_STATE_GENERIC_READ,
+            );
             let mut ptr = std::ptr::null_mut();
             upload.Map(0, None, Some(&mut ptr)).expect("map upload");
-            std::ptr::copy_nonoverlapping(pattern.as_ptr().cast::<u8>(), ptr.cast::<u8>(), slot_bytes as usize);
+            std::ptr::copy_nonoverlapping(
+                pattern.as_ptr().cast::<u8>(),
+                ptr.cast::<u8>(),
+                slot_bytes as usize,
+            );
             upload.Unmap(0, None);
-            let rb = buffer(D3D12_HEAP_TYPE_READBACK, slot_bytes * 2, D3D12_RESOURCE_STATE_COPY_DEST);
+            let rb = buffer(
+                D3D12_HEAP_TYPE_READBACK,
+                slot_bytes * 2,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            );
             let rtv_heap: ID3D12DescriptorHeap = device
                 .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                     Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
@@ -4069,21 +4748,32 @@ float4 ps() : SV_Target { return colour; }
             let rtv = rtv_heap.GetCPUDescriptorHandleForHeapStart();
             device.CreateRenderTargetView(&target, None, rtv);
             let trans = |r: &ID3D12Resource, before: u32, after: u32| {
-                crate::host::transition(r, D3D12_RESOURCE_STATES(before as i32), D3D12_RESOURCE_STATES(after as i32))
+                crate::host::transition(
+                    r,
+                    D3D12_RESOURCE_STATES(before as i32),
+                    D3D12_RESOURCE_STATES(after as i32),
+                )
             };
-            let location = |r: &ID3D12Resource, footprint: Option<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>| match footprint {
-                Some(f) => D3D12_TEXTURE_COPY_LOCATION {
-                    pResource: std::mem::ManuallyDrop::new(Some(r.clone())),
-                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: f },
-                },
-                None => D3D12_TEXTURE_COPY_LOCATION {
-                    pResource: std::mem::ManuallyDrop::new(Some(r.clone())),
-                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
-                },
-            };
-            let copy = |cmd: &ID3D12GraphicsCommandList, dst: D3D12_TEXTURE_COPY_LOCATION, src: D3D12_TEXTURE_COPY_LOCATION| {
+            let location =
+                |r: &ID3D12Resource, footprint: Option<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>| {
+                    match footprint {
+                        Some(f) => D3D12_TEXTURE_COPY_LOCATION {
+                            pResource: std::mem::ManuallyDrop::new(Some(r.clone())),
+                            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: f },
+                        },
+                        None => D3D12_TEXTURE_COPY_LOCATION {
+                            pResource: std::mem::ManuallyDrop::new(Some(r.clone())),
+                            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                                SubresourceIndex: 0,
+                            },
+                        },
+                    }
+                };
+            let copy = |cmd: &ID3D12GraphicsCommandList,
+                        dst: D3D12_TEXTURE_COPY_LOCATION,
+                        src: D3D12_TEXTURE_COPY_LOCATION| {
                 cmd.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
                 let _ = std::mem::ManuallyDrop::into_inner(dst.pResource);
                 let _ = std::mem::ManuallyDrop::into_inner(src.pResource);
@@ -4114,13 +4804,22 @@ float4 ps() : SV_Target { return colour; }
             let ds_flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0 as u32;
             let target_fp = footprint(&target, 0);
             let depth_fp = footprint(&depth, slot_bytes);
-            eprintln!("depth texture's copy footprint: format {} pitch {}", depth_fp.Footprint.Format.0, depth_fp.Footprint.RowPitch);
+            eprintln!(
+                "depth texture's copy footprint: format {} pitch {}",
+                depth_fp.Footprint.Format.0, depth_fp.Footprint.RowPitch
+            );
             assert!(depth_fp.Footprint.RowPitch as u64 * u64::from(H) <= slot_bytes);
             // The twin filled once, then a copy source.
             run(&|cmd| {
                 let twin_fp = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
                     Offset: 0,
-                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: DXGI_FORMAT_R32_FLOAT, Width: W, Height: H, Depth: 1, RowPitch: pitch },
+                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                        Format: DXGI_FORMAT_R32_FLOAT,
+                        Width: W,
+                        Height: H,
+                        Depth: 1,
+                        RowPitch: pitch,
+                    },
                 };
                 copy(cmd, location(&twin, None), location(&upload, Some(twin_fp)));
                 cmd.ResourceBarrier(&[trans(&twin, COPY_DEST, COPY_SRC)]);
@@ -4147,26 +4846,43 @@ float4 ps() : SV_Target { return colour; }
                 let got = read(0, &target_fp);
                 let want = u32::from_le_bytes(want);
                 let wrong = got.iter().filter(|&&p| p != want).count();
-                assert_eq!(wrong, 0, "{label}: {wrong} of {} texels wrong, first {:?}", W * H, got.iter().find(|&&p| p != want));
+                assert_eq!(
+                    wrong,
+                    0,
+                    "{label}: {wrong} of {} texels wrong, first {:?}",
+                    W * H,
+                    got.iter().find(|&&p| p != want)
+                );
             };
             let depth_is_twin = |label: &str| {
                 let got = read(1, &depth_fp);
                 let wrong = got.iter().zip(&pattern).filter(|(g, w)| g != w).count();
                 let first = got.iter().zip(&pattern).position(|(g, w)| g != w);
-                assert_eq!(wrong, 0, "{label}: {wrong} of {} texels differ from the twin, first at {first:?}", W * H);
+                assert_eq!(
+                    wrong,
+                    0,
+                    "{label}: {wrong} of {} texels differ from the twin, first at {first:?}",
+                    W * H
+                );
             };
             run(&|cmd| clear_target(cmd, [1.0, 0.0, 0.0, 1.0]));
             target_is([255, 0, 0, 255], "the target, cleared red");
             run(&twin_into_depth);
             depth_is_twin("the depth texture after the twin copy over the target's tiles");
             run(&|cmd| clear_target(cmd, [0.0, 1.0, 0.0, 1.0]));
-            target_is([0, 255, 0, 255], "the target again, cleared green over the depth texture's tiles");
+            target_is(
+                [0, 255, 0, 255],
+                "the target again, cleared green over the depth texture's tiles",
+            );
             // In one list: the target, then the depth texture over it.
             run(&|cmd| {
                 clear_target(cmd, [0.0, 0.0, 1.0, 1.0]);
                 twin_into_depth(cmd);
             });
-            target_is([0, 0, 255, 255], "the target in the list before the depth texture took its tiles");
+            target_is(
+                [0, 0, 255, 255],
+                "the target in the list before the depth texture took its tiles",
+            );
             depth_is_twin("the depth texture after the target in the same list");
             let _ = CloseHandle(event);
         }

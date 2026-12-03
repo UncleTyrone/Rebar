@@ -78,13 +78,17 @@ fn asked() -> Option<(u64, u64, u64)> {
 /// `<reservation MiB>:<PC MiB>:<card MiB>` or `<reservation MiB>:<card MiB>`
 /// as (total, lead, card) bytes, `None` if it is not one of those.
 fn parse_pools(v: &str) -> Option<(u64, u64, u64)> {
-    let n: Vec<u64> = v.split(':').map(|p| p.trim().parse::<u64>().ok().map(|m| m << 20)).collect::<Option<_>>()?;
+    let n: Vec<u64> = v
+        .split(':')
+        .map(|p| p.trim().parse::<u64>().ok().map(|m| m << 20))
+        .collect::<Option<_>>()?;
     let (total, lead, card) = match n[..] {
         [total, card] => (total, 0, card),
         [total, lead, card] => (total, lead, card),
         _ => return None,
     };
-    (card > 0 && lead + card <= total && lead % (64 << 10) == 0 && card % (64 << 10) == 0).then_some((total, lead, card))
+    (card > 0 && lead + card <= total && lead % (64 << 10) == 0 && card % (64 << 10) == 0)
+        .then_some((total, lead, card))
 }
 
 /// What `VICTORY_CARD_POOLS` asks for (total, lead, front bytes), and
@@ -108,35 +112,77 @@ pub(crate) fn census() {
     };
     {
         let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if last.0.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10)) {
+        if last
+            .0
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(10))
+        {
             return;
         }
     }
     let lead = asked().map_or(0, |a| a.1);
     let base = front.saturating_sub(lead);
-    let mut out = format!("reservation {base:#x}, lead {base:#x}..{front:#x} (PC), card part {front:#x}..{end:#x}");
+    let mut out = format!(
+        "reservation {base:#x}, lead {base:#x}..{front:#x} (PC), card part {front:#x}..{end:#x}"
+    );
     let off = |a: u64| a.wrapping_sub(base);
-    for (a, b) in crate::descriptor::shader_heaps().into_iter().filter(|&(a, b)| a < end && b > base) {
-        out.push_str(&format!("; DESCRIPTOR HEAP +{:#x}..+{:#x}{}", off(a), off(b), if a < end && b > front { " IN THE CARD PART" } else { "" }));
+    for (a, b) in crate::descriptor::shader_heaps()
+        .into_iter()
+        .filter(|&(a, b)| a < end && b > base)
+    {
+        out.push_str(&format!(
+            "; DESCRIPTOR HEAP +{:#x}..+{:#x}{}",
+            off(a),
+            off(b),
+            if a < end && b > front {
+                " IN THE CARD PART"
+            } else {
+                ""
+            }
+        ));
     }
     let (hb, hl) = crate::heap_hooks::hooked_heap();
     if hl != 0 && (hb as u64) < end && (hb + hl) as u64 > base {
-        out.push_str(&format!("; HOOKED HEAP +{:#x}..+{:#x}", off(hb as u64), off((hb + hl) as u64)));
+        out.push_str(&format!(
+            "; HOOKED HEAP +{:#x}..+{:#x}",
+            off(hb as u64),
+            off((hb + hl) as u64)
+        ));
     }
     let buffers = crate::shadow::buffers_overlapping(base, end);
     out.push_str(&format!("; {} title buffers:", buffers.len()));
     for (a, b, copy) in buffers.iter().take(40) {
-        let part = if *b <= front { "lead" } else if *a >= front { "card" } else { "ACROSS" };
+        let part = if *b <= front {
+            "lead"
+        } else if *a >= front {
+            "card"
+        } else {
+            "ACROSS"
+        };
         let copy = match copy {
             None => "no copy".to_owned(),
-            Some((place, card)) => format!("copy{}{}", if *place { " in place" } else { "" }, if *card { " +card side" } else { "" }),
+            Some((place, card)) => format!(
+                "copy{}{}",
+                if *place { " in place" } else { "" },
+                if *card { " +card side" } else { "" }
+            ),
         };
-        out.push_str(&format!(" [+{:#x}..+{:#x} {part}, {copy}]", off(*a), off(*b)));
+        out.push_str(&format!(
+            " [+{:#x}..+{:#x} {part}, {copy}]",
+            off(*a),
+            off(*b)
+        ));
     }
-    let copies = FRONT_COPIES.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    let copies = FRONT_COPIES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_default();
     let mut copies: Vec<_> = copies.into_iter().collect();
     copies.sort_by_key(|c| std::cmp::Reverse(c.1.1));
-    out.push_str(&format!("; copies refreshed over the front since the last census: {}", copies.len()));
+    out.push_str(&format!(
+        "; copies refreshed over the front since the last census: {}",
+        copies.len()
+    ));
     for ((s, l, window, place, card, parts), (n, bytes)) in copies.iter().take(12) {
         out.push_str(&format!(
             " [{} +{:#x}..+{:#x} ({:.1} MiB){}{}{}: {n} refreshes, {:.1} MB]",
@@ -146,7 +192,11 @@ pub(crate) fn census() {
             *l as f64 / 1048576.0,
             if *place { " in place" } else { "" },
             if *card { " +card side" } else { "" },
-            if *parts > 0 { format!(" {parts} parts") } else { String::new() },
+            if *parts > 0 {
+                format!(" {parts} parts")
+            } else {
+                String::new()
+            },
             *bytes as f64 / 1e6
         ));
     }
@@ -160,7 +210,9 @@ pub(crate) fn census() {
 
 /// Copies whose refreshes copied bytes from a range touching the front,
 /// by copy: (start, len, window, in place, card, parts) -> refreshes, bytes.
-static FRONT_COPIES: Mutex<Option<std::collections::HashMap<(u64, u64, bool, bool, bool, usize), (u64, u64)>>> = Mutex::new(None);
+static FRONT_COPIES: Mutex<
+    Option<std::collections::HashMap<(u64, u64, bool, bool, bool, usize), (u64, u64)>>,
+> = Mutex::new(None);
 
 /// A refresh of `[from, to)` of `shadow` copied `bytes` and touches the
 /// front: noted for [`census`].
@@ -168,7 +220,10 @@ pub(crate) fn front_refreshed(shadow: &crate::shadow::Shadow, from: usize, to: u
     let _ = (from, to);
     let key = crate::shadow::describe(shadow);
     let mut m = FRONT_COPIES.lock().unwrap_or_else(|e| e.into_inner());
-    let e = m.get_or_insert_with(std::collections::HashMap::new).entry(key).or_insert((0, 0));
+    let e = m
+        .get_or_insert_with(std::collections::HashMap::new)
+        .entry(key)
+        .or_insert((0, 0));
     e.0 += 1;
     e.1 += bytes;
 }
@@ -192,7 +247,13 @@ fn upload_heaps_offered(device: &ID3D12Device) -> Option<bool> {
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
     // SAFETY: writes `options` of the given size.
     let answered = unsafe {
-        device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, (&raw mut options).cast(), size_of_val(&options) as u32).is_ok()
+        device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS16,
+                (&raw mut options).cast(),
+                size_of_val(&options) as u32,
+            )
+            .is_ok()
     };
     answered.then(|| options.GPUUploadHeapSupported.as_bool())
 }
@@ -217,29 +278,60 @@ pub fn report_if_unmade(size: u64) {
     static SHOWN: AtomicBool = AtomicBool::new(false);
     let made = POOL.lock().unwrap_or_else(|e| e.into_inner()).is_some();
     let popup = std::env::var_os("VICTORY_CARD_POOLS_POPUP").is_none_or(|v| v != "0");
-    if !should_report(asked().map(|a| a.0), size, made, popup, SHOWN.load(Relaxed)) || SHOWN.swap(true, Relaxed) {
+    if !should_report(asked().map(|a| a.0), size, made, popup, SHOWN.load(Relaxed))
+        || SHOWN.swap(true, Relaxed)
+    {
         return;
     }
-    let why = FAILURE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| "unknown (see the log)".to_owned());
-    tracing::warn!(why, "card pools: not made; the game goes on without them (told in a message box; VICTORY_CARD_POOLS_POPUP=0: not)");
-    let log = std::env::var("VICTORY_LOG_FILE").unwrap_or_else(|_| r"%LOCALAPPDATA%\victory\logs (the newest victory-sandbar-play-*.log)".to_owned());
+    let why = FAILURE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_else(|| "unknown (see the log)".to_owned());
+    tracing::warn!(
+        why,
+        "card pools: not made; the game goes on without them (told in a message box; VICTORY_CARD_POOLS_POPUP=0: not)"
+    );
+    let log = std::env::var("VICTORY_LOG_FILE").unwrap_or_else(|_| {
+        r"%LOCALAPPDATA%\victory\logs (the newest victory-sandbar-play-*.log)".to_owned()
+    });
     // Not offered on this PC: told what it needs, with no report form.
     let unsupported = UNSUPPORTED.load(Relaxed);
     let gpu = crate::host::adapter_name();
-    let text = if unsupported { unsupported_text(&gpu) } else { report_text(&why, &gpu, &log) };
-    let _ = std::thread::Builder::new().name("victory-card-pools-report".into()).spawn(move || {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            IDYES, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
-        };
-        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-        let (text, caption) = (wide(&text), wide(REPORT_CAPTION));
-        let style = if unsupported { MB_OK | MB_ICONINFORMATION } else { MB_YESNO | MB_ICONWARNING };
-        // SAFETY: NUL-terminated strings; no owner window.
-        let choice = unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), style | MB_TOPMOST | MB_SETFOREGROUND) };
-        if !unsupported && choice == IDYES {
-            let _ = std::process::Command::new("cmd").args(["/c", "start", "", REPORT_URL]).spawn();
-        }
-    });
+    let text = if unsupported {
+        unsupported_text(&gpu)
+    } else {
+        report_text(&why, &gpu, &log)
+    };
+    let _ = std::thread::Builder::new()
+        .name("victory-card-pools-report".into())
+        .spawn(move || {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                IDYES, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
+                MB_YESNO, MessageBoxW,
+            };
+            let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+            let (text, caption) = (wide(&text), wide(REPORT_CAPTION));
+            let style = if unsupported {
+                MB_OK | MB_ICONINFORMATION
+            } else {
+                MB_YESNO | MB_ICONWARNING
+            };
+            // SAFETY: NUL-terminated strings; no owner window.
+            let choice = unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    text.as_ptr(),
+                    caption.as_ptr(),
+                    style | MB_TOPMOST | MB_SETFOREGROUND,
+                )
+            };
+            if !unsupported && choice == IDYES {
+                let _ = std::process::Command::new("cmd")
+                    .args(["/c", "start", "", REPORT_URL])
+                    .spawn();
+            }
+        });
 }
 
 /// The message box's caption.
@@ -374,7 +466,13 @@ pub(crate) fn card_written(at: u64, len: u64) {
 /// start); [`card_written`].
 pub(crate) fn card_generation(at: u64, len: u64) -> u64 {
     let writes = CARD_WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    writes.as_ref().map_or(0, |w| card_blocks(at, len).filter_map(|b| w.get(&b)).copied().max().unwrap_or(0))
+    writes.as_ref().map_or(0, |w| {
+        card_blocks(at, len)
+            .filter_map(|b| w.get(&b))
+            .copied()
+            .max()
+            .unwrap_or(0)
+    })
 }
 
 /// Whether `[at, at + len)` lies whole in the card's memory (a front or a
@@ -383,7 +481,12 @@ pub(crate) fn holds(at: u64, len: u64) -> bool {
     if lies_within(FRONT[0].load(Relaxed), FRONT[1].load(Relaxed), at, len) {
         return true;
     }
-    in_whole(at, len) && WHOLES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|w| at >= w.base && at + len <= w.base + w.len)
+    in_whole(at, len)
+        && WHOLES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|w| at >= w.base && at + len <= w.base + w.len)
 }
 
 /// Whether any title memory is in the card's memory mapped for the CPU (a
@@ -408,11 +511,20 @@ static WHOLES: Mutex<Vec<Whole>> = Mutex::new(Vec::new());
 static WHOLE_SPAN: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 
 fn in_whole(at: u64, len: u64) -> bool {
-    if !touches(WHOLE_SPAN[0].load(Relaxed), WHOLE_SPAN[1].load(Relaxed), at, len) {
+    if !touches(
+        WHOLE_SPAN[0].load(Relaxed),
+        WHOLE_SPAN[1].load(Relaxed),
+        at,
+        len,
+    ) {
         return false;
     }
     let end = at.saturating_add(len.max(1));
-    WHOLES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|w| at < w.base + w.len && end > w.base)
+    WHOLES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|w| at < w.base + w.len && end > w.base)
 }
 
 /// A test (`VICTORY_CARD_DUMMY_MB=<MiB>`, off by default): a heap of that
@@ -422,8 +534,13 @@ fn in_whole(at: u64, len: u64) -> bool {
 /// title's 1277 MiB pool in the card's memory every thread stalled 110-140
 /// ms at a time, even with 1.8 GB of the budget free (2026-12-01).
 fn dummy() {
-    static MADE: std::sync::OnceLock<Option<(ID3D12Heap, ID3D12Resource)>> = std::sync::OnceLock::new();
-    let Some(mib) = std::env::var("VICTORY_CARD_DUMMY_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&m| m > 0) else {
+    static MADE: std::sync::OnceLock<Option<(ID3D12Heap, ID3D12Resource)>> =
+        std::sync::OnceLock::new();
+    let Some(mib) = std::env::var("VICTORY_CARD_DUMMY_MB")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&m| m > 0)
+    else {
         return;
     };
     if MADE.get().is_some() {
@@ -457,7 +574,12 @@ fn asked_wholes() -> &'static [u64] {
     ASKED.get_or_init(|| {
         std::env::var("VICTORY_CARD_WC_POOL")
             .ok()
-            .map(|v| v.split(',').filter_map(|m| m.trim().parse::<u64>().ok()).map(|m| m << 20).collect())
+            .map(|v| {
+                v.split(',')
+                    .filter_map(|m| m.trim().parse::<u64>().ok())
+                    .map(|m| m << 20)
+                    .collect()
+            })
             .unwrap_or_default()
     })
 }
@@ -482,12 +604,23 @@ pub fn allocate(size: u64, protect: u32) -> Option<u64> {
         }
     };
     if at + size > TOP {
-        tracing::warn!(at = format_args!("{at:#x}"), size, "card pools: the card's memory is mapped above the title's window; made as always (VICTORY_CARD_WC_POOL)");
+        tracing::warn!(
+            at = format_args!("{at:#x}"),
+            size,
+            "card pools: the card's memory is mapped above the title's window; made as always (VICTORY_CARD_WC_POOL)"
+        );
         return None;
     }
-    crate::host::name(&buffer, || format!("title allocation {at:#x}+{size:#x} in the card's memory, mapped"));
+    crate::host::name(&buffer, || {
+        format!("title allocation {at:#x}+{size:#x} in the card's memory, mapped")
+    });
     let mut wholes = WHOLES.lock().unwrap_or_else(|e| e.into_inner());
-    wholes.push(Whole { base: at, len: size, heap, buffer });
+    wholes.push(Whole {
+        base: at,
+        len: size,
+        heap,
+        buffer,
+    });
     let lo = wholes.iter().map(|w| w.base).min().unwrap_or(0);
     let hi = wholes.iter().map(|w| w.base + w.len).max().unwrap_or(0);
     WHOLE_SPAN[1].store(hi, Relaxed);
@@ -526,7 +659,9 @@ pub fn reserve(size: u64) -> Option<(u64, u64, u64)> {
         return None;
     }
     let Some(host) = crate::host::host() else {
-        tracing::warn!("card pools: no device yet when the title asked for its reservation; made as always (VICTORY_CARD_POOLS)");
+        tracing::warn!(
+            "card pools: no device yet when the title asked for its reservation; made as always (VICTORY_CARD_POOLS)"
+        );
         failed("no D3D12 device yet when the title asked for its reservation");
         return None;
     };
@@ -539,7 +674,9 @@ pub fn reserve(size: u64) -> Option<(u64, u64, u64)> {
              Windows 11, resizable BAR on and a current driver); made as always"
         );
         UNSUPPORTED.store(true, Relaxed);
-        failed("this PC's Windows and driver offer no GPU upload heaps (they need a recent Windows 11, resizable BAR on and a current driver)");
+        failed(
+            "this PC's Windows and driver offer no GPU upload heaps (they need a recent Windows 11, resizable BAR on and a current driver)",
+        );
         return None;
     }
     let mut fillers = Vec::new();
@@ -549,7 +686,13 @@ pub fn reserve(size: u64) -> Option<(u64, u64, u64)> {
     let release = |hold: u64| {
         if hold != 0 {
             // SAFETY: our own reservation.
-            unsafe { windows_sys::Win32::System::Memory::VirtualFree(hold as *mut _, 0, windows_sys::Win32::System::Memory::MEM_RELEASE) };
+            unsafe {
+                windows_sys::Win32::System::Memory::VirtualFree(
+                    hold as *mut _,
+                    0,
+                    windows_sys::Win32::System::Memory::MEM_RELEASE,
+                )
+            };
         }
     };
     for attempt in 1..=TRIES {
@@ -591,7 +734,9 @@ pub fn reserve(size: u64) -> Option<(u64, u64, u64)> {
                 "card pools: the card's memory is mapped above the title's window (high-entropy address randomisation is on: \
                  /HIGHENTROPYVA:NO turns it off); made as always"
             );
-            failed(&format!("the card's memory was mapped at {at:#x}, above the title's address window"));
+            failed(&format!(
+                "the card's memory was mapped at {at:#x}, above the title's address window"
+            ));
             return None;
         }
         let back = total - lead - front;
@@ -611,15 +756,24 @@ pub fn reserve(size: u64) -> Option<(u64, u64, u64)> {
         // in the moment before the reservation: error 487, 2026-12-01.)
         if room_before && room_behind {
             HOLD.store(hold, Relaxed);
-            crate::host::name(&buffer, || format!("title memory {at:#x}+{front:#x} in the card's memory, mapped"));
+            crate::host::name(&buffer, || {
+                format!("title memory {at:#x}+{front:#x} in the card's memory, mapped")
+            });
             tracing::info!(
                 attempt,
                 "card pools: the title's reservation of {total:#x} bytes at {:#x}: its first {lead:#x} in the PC's memory, the {front:#x} \
                  at {at:#x} in the card's memory mapped for the CPU, the {back:#x} behind in the PC's (VICTORY_CARD_POOLS)",
                 at - lead
             );
-            *POOL.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(Pool { base: at, front, back, front_heap: heap, front_buffer: buffer, back_heap: None, lead_heap: None });
+            *POOL.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pool {
+                base: at,
+                front,
+                back,
+                front_heap: heap,
+                front_buffer: buffer,
+                back_heap: None,
+                lead_heap: None,
+            });
             FRONT[1].store(at + front, Relaxed);
             FRONT[0].store(at, Relaxed);
             WHOLE[1].store(at + front + back, Relaxed);
@@ -634,7 +788,9 @@ pub fn reserve(size: u64) -> Option<(u64, u64, u64)> {
         holds.push(hold);
     }
     tracing::warn!("card pools: no range with room behind in {TRIES} heaps; made as always");
-    failed(&format!("no address range with room behind it in {TRIES} tries"));
+    failed(&format!(
+        "no address range with room behind it in {TRIES} tries"
+    ));
     None
 }
 
@@ -649,7 +805,13 @@ pub fn let_go_of_the_room_before() {
     let hold = HOLD.swap(0, Relaxed);
     if hold != 0 {
         // SAFETY: our own reservation of address space, made by `reserve`.
-        unsafe { windows_sys::Win32::System::Memory::VirtualFree(hold as *mut _, 0, windows_sys::Win32::System::Memory::MEM_RELEASE) };
+        unsafe {
+            windows_sys::Win32::System::Memory::VirtualFree(
+                hold as *mut _,
+                0,
+                windows_sys::Win32::System::Memory::MEM_RELEASE,
+            )
+        };
     }
 }
 
@@ -665,9 +827,16 @@ fn free(at: u64, len: u64) -> bool {
 
 /// Gives `object` (a heap or committed resource) residency `priority`;
 /// said once if the system refuses (nothing else changes).
-pub(crate) fn set_priority(device: &ID3D12Device, object: &impl windows::core::Interface, priority: D3D12_RESIDENCY_PRIORITY) {
+pub(crate) fn set_priority(
+    device: &ID3D12Device,
+    object: &impl windows::core::Interface,
+    priority: D3D12_RESIDENCY_PRIORITY,
+) {
     use windows::core::Interface;
-    let (Ok(device), Ok(object)) = (device.cast::<ID3D12Device1>(), object.cast::<ID3D12Pageable>()) else {
+    let (Ok(device), Ok(object)) = (
+        device.cast::<ID3D12Device1>(),
+        object.cast::<ID3D12Pageable>(),
+    ) else {
         return;
     };
     // SAFETY: a live heap or resource of the device's, one object and one priority.
@@ -677,10 +846,17 @@ pub(crate) fn set_priority(device: &ID3D12Device, object: &impl windows::core::I
     }
 }
 
-fn make_heap(device: &ID3D12Device, kind: D3D12_HEAP_TYPE, size: u64) -> windows::core::Result<ID3D12Heap> {
+fn make_heap(
+    device: &ID3D12Device,
+    kind: D3D12_HEAP_TYPE,
+    size: u64,
+) -> windows::core::Result<ID3D12Heap> {
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: size,
-        Properties: D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() },
+        Properties: D3D12_HEAP_PROPERTIES {
+            Type: kind,
+            ..Default::default()
+        },
         Alignment: 0,
         Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
     };
@@ -698,7 +874,10 @@ pub(crate) fn buffer_desc(size: u64) -> D3D12_RESOURCE_DESC {
         DepthOrArraySize: 1,
         MipLevels: 1,
         Format: DXGI_FORMAT_UNKNOWN,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
         ..Default::default()
@@ -707,7 +886,10 @@ pub(crate) fn buffer_desc(size: u64) -> D3D12_RESOURCE_DESC {
 
 /// A heap of `size` bytes of the card's memory mapped for the CPU, a buffer
 /// over all of it, and the title address it is mapped at.
-fn front_heap(device: &ID3D12Device, size: u64) -> windows::core::Result<(ID3D12Heap, ID3D12Resource, u64)> {
+fn front_heap(
+    device: &ID3D12Device,
+    size: u64,
+) -> windows::core::Result<(ID3D12Heap, ID3D12Resource, u64)> {
     let heap = make_heap(device, D3D12_HEAP_TYPE_GPU_UPLOAD, size)?;
     // Kept on the card before anything else: near the budget the system
     // moves allocations, and moving one the CPU has mapped stalled the whole
@@ -717,7 +899,16 @@ fn front_heap(device: &ID3D12Device, size: u64) -> windows::core::Result<(ID3D12
     set_priority(device, &heap, D3D12_RESIDENCY_PRIORITY_MAXIMUM);
     let mut buffer: Option<ID3D12Resource> = None;
     // SAFETY: a buffer over the whole heap; the out pointer is ours.
-    unsafe { device.CreatePlacedResource(&heap, 0, &buffer_desc(size), D3D12_RESOURCE_STATE_COMMON, None, &mut buffer)? };
+    unsafe {
+        device.CreatePlacedResource(
+            &heap,
+            0,
+            &buffer_desc(size),
+            D3D12_RESOURCE_STATE_COMMON,
+            None,
+            &mut buffer,
+        )?
+    };
     let buffer = buffer.ok_or_else(windows::core::Error::empty)?;
     let mut at = std::ptr::null_mut();
     // SAFETY: our buffer, mapped whole for the process's life.
@@ -731,13 +922,17 @@ fn front_heap(device: &ID3D12Device, size: u64) -> windows::core::Result<(ID3D12
 pub fn behind_reserved() {
     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
     let Some(pool) = pool.as_mut() else { return };
-    let Some(host) = crate::host::host() else { return };
+    let Some(host) = crate::host::host() else {
+        return;
+    };
     if pool.back == 0 {
         return;
     }
     match make_heap(&host.device, D3D12_HEAP_TYPE_DEFAULT, pool.back) {
         Ok(h) => pool.back_heap = Some(h),
-        Err(e) => tracing::warn!(%e, "card pools: no heap for the back's copy; the title's buffer across the front is copied as always"),
+        Err(e) => {
+            tracing::warn!(%e, "card pools: no heap for the back's copy; the title's buffer across the front is copied as always")
+        }
     }
 }
 
@@ -752,14 +947,22 @@ pub fn abandon() {
     if let Some(pool) = POOL.lock().unwrap_or_else(|e| e.into_inner()).take() {
         // SAFETY: mapped when made.
         unsafe { pool.front_buffer.Unmap(0, None) };
-        tracing::warn!(base = format_args!("{:#x}", pool.base), "card pools: the back could not be reserved behind the front; made as always");
-        failed("the reservation's part behind the card memory could not be reserved (another allocation took the range)");
+        tracing::warn!(
+            base = format_args!("{:#x}", pool.base),
+            "card pools: the back could not be reserved behind the front; made as always"
+        );
+        failed(
+            "the reservation's part behind the card memory could not be reserved (another allocation took the range)",
+        );
     }
 }
 
 /// The front heap, for a copy in place over a buffer in it.
 pub(crate) fn the_front_heap() -> Option<ID3D12Heap> {
-    POOL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|p| p.front_heap.clone())
+    POOL.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|p| p.front_heap.clone())
 }
 
 /// A buffer of `size` bytes over the back heap from its start: the card's
@@ -775,7 +978,16 @@ pub(crate) fn back_buffer(size: u64) -> Option<ID3D12Resource> {
     let host = crate::host::host()?;
     let mut buffer: Option<ID3D12Resource> = None;
     // SAFETY: a buffer at the heap's start, within it; the out pointer is ours.
-    if let Err(e) = unsafe { host.device.CreatePlacedResource(heap, 0, &buffer_desc(size), D3D12_RESOURCE_STATE_COMMON, None, &mut buffer) } {
+    if let Err(e) = unsafe {
+        host.device.CreatePlacedResource(
+            heap,
+            0,
+            &buffer_desc(size),
+            D3D12_RESOURCE_STATE_COMMON,
+            None,
+            &mut buffer,
+        )
+    } {
         tracing::warn!(%e, "card pools: no buffer over the back heap");
         return None;
     }
@@ -790,7 +1002,16 @@ pub(crate) fn lead_buffer(size: u64) -> Option<ID3D12Resource> {
     let host = crate::host::host()?;
     let mut buffer: Option<ID3D12Resource> = None;
     // SAFETY: a buffer at the heap's start, within it; the out pointer is ours.
-    if let Err(e) = unsafe { host.device.CreatePlacedResource(&heap, 0, &buffer_desc(size), D3D12_RESOURCE_STATE_COMMON, None, &mut buffer) } {
+    if let Err(e) = unsafe {
+        host.device.CreatePlacedResource(
+            &heap,
+            0,
+            &buffer_desc(size),
+            D3D12_RESOURCE_STATE_COMMON,
+            None,
+            &mut buffer,
+        )
+    } {
         tracing::warn!(%e, "card pools: no buffer over the heap before the card part");
         return None;
     }
@@ -803,18 +1024,32 @@ pub(crate) fn lead_buffer(size: u64) -> Option<ID3D12Resource> {
 pub(crate) fn placed_in_front(start: u64, len: u64) -> Option<crate::inplace::Placed> {
     if in_whole(start, len) {
         let wholes = WHOLES.lock().unwrap_or_else(|e| e.into_inner());
-        let w = wholes.iter().find(|w| start >= w.base && start + len.max(1) <= w.base + w.len)?;
+        let w = wholes
+            .iter()
+            .find(|w| start >= w.base && start + len.max(1) <= w.base + w.len)?;
         let bias = start - w.base;
         // SAFETY: a live buffer.
         let gpu = unsafe { w.buffer.GetGPUVirtualAddress() } + bias;
-        return Some(crate::inplace::Placed { buffer: w.buffer.clone(), heap: w.heap.clone(), gpu, bias, keep: None });
+        return Some(crate::inplace::Placed {
+            buffer: w.buffer.clone(),
+            heap: w.heap.clone(),
+            gpu,
+            bias,
+            keep: None,
+        });
     }
     let pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
     let pool = pool.as_ref()?;
     let bias = front_bias(pool.base, pool.front, start, len)?;
     // SAFETY: a live buffer.
     let gpu = unsafe { pool.front_buffer.GetGPUVirtualAddress() } + bias;
-    Some(crate::inplace::Placed { buffer: pool.front_buffer.clone(), heap: pool.front_heap.clone(), gpu, bias, keep: None })
+    Some(crate::inplace::Placed {
+        buffer: pool.front_buffer.clone(),
+        heap: pool.front_heap.clone(),
+        gpu,
+        bias,
+        keep: None,
+    })
 }
 
 /// Where title memory `[start, start + len)` lies in a front of `front` bytes
@@ -848,14 +1083,25 @@ fn across(base: u64, front: u64, back: u64, start: u64, size: u64) -> Option<Acr
     // (A buffer whole in the card part is placed there as it is; one that
     // ends at the card part's end, with nothing behind it, is taken here.)
     let crosses = start < base && start + size > base || start + size > front_end;
-    if start >= front_end || !crosses || start + size > end || !lead.is_multiple_of(TILE) || !(start.max(base) - base).is_multiple_of(TILE) {
+    if start >= front_end
+        || !crosses
+        || start + size > end
+        || !lead.is_multiple_of(TILE)
+        || !(start.max(base) - base).is_multiple_of(TILE)
+    {
         return None;
     }
     let lead_tiles = (lead / TILE) as u32;
     // (Up to the card part's end, or the buffer's if that comes first.)
     let front_tiles = (((start + size).min(front_end) - start.max(base)).div_ceil(TILE)) as u32;
     let back_tiles = (size.div_ceil(TILE) as u32).saturating_sub(lead_tiles + front_tiles);
-    Some(Across { lead, lead_tiles, front_tiles, back_tiles, front_offset: ((start.max(base) - base) / TILE) as u32 })
+    Some(Across {
+        lead,
+        lead_tiles,
+        front_tiles,
+        back_tiles,
+        front_offset: ((start.max(base) - base) / TILE) as u32,
+    })
 }
 
 /// A title buffer of `size` bytes from `start` that begins in the front and
@@ -869,7 +1115,13 @@ pub(crate) fn reserved_for(start: u64, size: u64) -> Option<(ID3D12Resource, u64
     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
     let pool = pool.as_mut()?;
     let front_end = pool.base + pool.front;
-    let Across { lead, lead_tiles, front_tiles, back_tiles, front_offset } = across(pool.base, pool.front, pool.back, start, size)?;
+    let Across {
+        lead,
+        lead_tiles,
+        front_tiles,
+        back_tiles,
+        front_offset,
+    } = across(pool.base, pool.front, pool.back, start, size)?;
     let host = crate::host::host()?;
     if lead > 0 && pool.lead_heap.is_none() {
         match make_heap(&host.device, D3D12_HEAP_TYPE_DEFAULT, lead) {
@@ -883,19 +1135,48 @@ pub(crate) fn reserved_for(start: u64, size: u64) -> Option<(ID3D12Resource, u64
     let device = &host.device;
     let mut reserved: Option<ID3D12Resource> = None;
     // SAFETY: a valid description; the out pointer is ours.
-    if let Err(e) = unsafe { device.CreateReservedResource(&buffer_desc(size), D3D12_RESOURCE_STATE_COMMON, None, &mut reserved) } {
+    if let Err(e) = unsafe {
+        device.CreateReservedResource(
+            &buffer_desc(size),
+            D3D12_RESOURCE_STATE_COMMON,
+            None,
+            &mut reserved,
+        )
+    } {
         tracing::warn!(%e, "card pools: no reserved buffer for the title's buffer across the front; copied as always");
         return None;
     }
     let reserved = reserved?;
     let queue = host.queue();
     let map = |at: u32, tiles: u32, heap: &ID3D12Heap, offset: u32| {
-        let coordinate = D3D12_TILED_RESOURCE_COORDINATE { X: at, Y: 0, Z: 0, Subresource: 0 };
-        let region = D3D12_TILE_REGION_SIZE { NumTiles: tiles, UseBox: false.into(), Width: tiles, Height: 1, Depth: 1 };
+        let coordinate = D3D12_TILED_RESOURCE_COORDINATE {
+            X: at,
+            Y: 0,
+            Z: 0,
+            Subresource: 0,
+        };
+        let region = D3D12_TILE_REGION_SIZE {
+            NumTiles: tiles,
+            UseBox: false.into(),
+            Width: tiles,
+            Height: 1,
+            Depth: 1,
+        };
         let flags = D3D12_TILE_RANGE_FLAG_NONE;
         // SAFETY: one region and one range, inside the buffer and the heap.
         unsafe {
-            queue.UpdateTileMappings(&reserved, 1, Some(&coordinate), Some(&region), heap, 1, Some(&flags), Some(&offset), Some(&tiles), D3D12_TILE_MAPPING_FLAG_NONE)
+            queue.UpdateTileMappings(
+                &reserved,
+                1,
+                Some(&coordinate),
+                Some(&region),
+                heap,
+                1,
+                Some(&flags),
+                Some(&offset),
+                Some(&tiles),
+                D3D12_TILE_MAPPING_FLAG_NONE,
+            )
         };
     };
     let back_heap = pool.back_heap.as_ref();
@@ -912,20 +1193,27 @@ pub(crate) fn reserved_for(start: u64, size: u64) -> Option<(ID3D12Resource, u64
     // (Before any list uses it, on whichever queue: waited for here.)
     // SAFETY: a fence of ours on the host's queue; waited for once.
     let waited = unsafe {
-        device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE).and_then(|fence| {
-            queue.Signal(&fence, 1)?;
-            let event = windows::Win32::System::Threading::CreateEventW(None, false, false, None)?;
-            fence.SetEventOnCompletion(1, event)?;
-            windows::Win32::System::Threading::WaitForSingleObject(event, 10_000);
-            let _ = windows::Win32::Foundation::CloseHandle(event);
-            Ok(())
-        })
+        device
+            .CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE)
+            .and_then(|fence| {
+                queue.Signal(&fence, 1)?;
+                let event =
+                    windows::Win32::System::Threading::CreateEventW(None, false, false, None)?;
+                fence.SetEventOnCompletion(1, event)?;
+                windows::Win32::System::Threading::WaitForSingleObject(event, 10_000);
+                let _ = windows::Win32::Foundation::CloseHandle(event);
+                Ok(())
+            })
     };
     if let Err(e) = waited {
         tracing::warn!(%e, "card pools: the reserved buffer's mapping could not be waited for; copied as always");
         return None;
     }
-    crate::host::name(&reserved, || format!("title buffer {start:#x}+{size:#x}: front in the card's memory mapped, the rest a copy"));
+    crate::host::name(&reserved, || {
+        format!(
+            "title buffer {start:#x}+{size:#x}: front in the card's memory mapped, the rest a copy"
+        )
+    });
     tracing::info!(
         start = format_args!("{start:#x}"),
         size,
@@ -958,8 +1246,10 @@ mod tests {
     use std::io::Write;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4,
+    };
     use windows::core::Interface;
-    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter1, IDXGIFactory4};
 
     const TILE: u64 = 64 << 10;
     const FRONT: u64 = 85 << 20;
@@ -970,9 +1260,16 @@ mod tests {
 
     fn say(line: &str) {
         eprintln!("isolation: {line}");
-        let path = std::env::var("VICTORY_ISOLATION_LOG").unwrap_or_else(|_| r"F:\gta\bench\isolation.log".into());
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let path = std::env::var("VICTORY_ISOLATION_LOG")
+            .unwrap_or_else(|_| r"F:\gta\bench\isolation.log".into());
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis());
             let _ = writeln!(f, "{ms} {line}");
             let _ = f.sync_data();
         }
@@ -985,9 +1282,13 @@ mod tests {
             let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
             let mut best: Option<(usize, IDXGIAdapter1, String)> = None;
             for i in 0.. {
-                let Ok(a) = factory.EnumAdapters1(i) else { break };
+                let Ok(a) = factory.EnumAdapters1(i) else {
+                    break;
+                };
                 let Ok(d) = a.GetDesc1() else { continue };
-                let name = String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string();
+                let name = String::from_utf16_lossy(&d.Description)
+                    .trim_end_matches('\0')
+                    .to_string();
                 if best.as_ref().is_none_or(|b| d.DedicatedVideoMemory > b.0) {
                     best = Some((d.DedicatedVideoMemory, a, name));
                 }
@@ -995,7 +1296,12 @@ mod tests {
             let (_, adapter, name) = best?;
             say(&format!("adapter: {name}"));
             let mut dev: Option<ID3D12Device> = None;
-            D3D12CreateDevice(&adapter, windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0, &mut dev).ok()?;
+            D3D12CreateDevice(
+                &adapter,
+                windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0,
+                &mut dev,
+            )
+            .ok()?;
             dev
         }
     }
@@ -1013,12 +1319,27 @@ mod tests {
             // SAFETY: valid descriptions.
             unsafe {
                 let queue: ID3D12CommandQueue =
-                    device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })?;
+                    device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                        Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                        ..Default::default()
+                    })?;
                 let fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
-                let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
-                let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+                let allocator: ID3D12CommandAllocator =
+                    device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+                let list: ID3D12GraphicsCommandList = device.CreateCommandList(
+                    0,
+                    D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    &allocator,
+                    None,
+                )?;
                 list.Close()?;
-                Ok(Gpu { queue, fence, value: 0, allocator, list })
+                Ok(Gpu {
+                    queue,
+                    fence,
+                    value: 0,
+                    allocator,
+                    list,
+                })
             }
         }
 
@@ -1026,20 +1347,28 @@ mod tests {
         fn run(&mut self, f: impl FnOnce(&ID3D12GraphicsCommandList)) -> bool {
             // SAFETY: our list, allocator, queue and fence; waited for before reuse.
             unsafe {
-                if self.allocator.Reset().is_err() || self.list.Reset(&self.allocator, None).is_err() {
+                if self.allocator.Reset().is_err()
+                    || self.list.Reset(&self.allocator, None).is_err()
+                {
                     return false;
                 }
                 f(&self.list);
                 if self.list.Close().is_err() {
                     return false;
                 }
-                let Ok(list) = self.list.cast::<ID3D12CommandList>() else { return false };
+                let Ok(list) = self.list.cast::<ID3D12CommandList>() else {
+                    return false;
+                };
                 self.queue.ExecuteCommandLists(&[Some(list)]);
                 self.value += 1;
                 if self.queue.Signal(&self.fence, self.value).is_err() {
                     return false;
                 }
-                let Ok(event) = windows::Win32::System::Threading::CreateEventW(None, false, false, None) else { return false };
+                let Ok(event) =
+                    windows::Win32::System::Threading::CreateEventW(None, false, false, None)
+                else {
+                    return false;
+                };
                 let _ = self.fence.SetEventOnCompletion(self.value, event);
                 let waited = windows::Win32::System::Threading::WaitForSingleObject(event, 5_000);
                 let _ = windows::Win32::Foundation::CloseHandle(event);
@@ -1048,31 +1377,61 @@ mod tests {
         }
     }
 
-    fn committed(device: &ID3D12Device, kind: D3D12_HEAP_TYPE, size: u64, state: D3D12_RESOURCE_STATES) -> windows::core::Result<ID3D12Resource> {
+    fn committed(
+        device: &ID3D12Device,
+        kind: D3D12_HEAP_TYPE,
+        size: u64,
+        state: D3D12_RESOURCE_STATES,
+    ) -> windows::core::Result<ID3D12Resource> {
         let mut r: Option<ID3D12Resource> = None;
-        let props = D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() };
+        let props = D3D12_HEAP_PROPERTIES {
+            Type: kind,
+            ..Default::default()
+        };
         let mut desc = buffer_desc(size);
         if kind != D3D12_HEAP_TYPE_DEFAULT {
             desc.Flags = D3D12_RESOURCE_FLAG_NONE;
         }
         // SAFETY: valid descriptions; the out pointer is ours.
-        unsafe { device.CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut r)? };
+        unsafe {
+            device.CreateCommittedResource(
+                &props,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                state,
+                None,
+                &mut r,
+            )?
+        };
         r.ok_or_else(windows::core::Error::empty)
     }
 
     /// CPU writers into `[at, at + len)` until `stop`: scattered stores, and a
     /// load every `load_every` stores when not 0. Time-critical and pinned with
     /// `pinned`.
-    fn writers(at: usize, len: usize, pinned: bool, load_every: u64, stop: Arc<AtomicBool>, stores: Arc<AtomicU64>) -> Vec<std::thread::JoinHandle<()>> {
+    fn writers(
+        at: usize,
+        len: usize,
+        pinned: bool,
+        load_every: u64,
+        stop: Arc<AtomicBool>,
+        stores: Arc<AtomicU64>,
+    ) -> Vec<std::thread::JoinHandle<()>> {
         (0..4)
             .map(|t| {
                 let (stop, stores) = (stop.clone(), stores.clone());
                 std::thread::spawn(move || {
                     if pinned {
-                        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+                        use windows::Win32::System::Threading::{
+                            GetCurrentThread, SetThreadAffinityMask, SetThreadPriority,
+                            THREAD_PRIORITY_TIME_CRITICAL,
+                        };
                         // SAFETY: this thread.
                         unsafe {
-                            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+                            let _ = SetThreadPriority(
+                                GetCurrentThread(),
+                                THREAD_PRIORITY_TIME_CRITICAL,
+                            );
                             SetThreadAffinityMask(GetCurrentThread(), 1 << (2 + t * 2));
                         }
                     }
@@ -1102,7 +1461,10 @@ mod tests {
     #[test]
     #[ignore = "needs a card with a resizable BAR; the game's version of this hung a PC (2026-12-01): one stage a process, and only when a hang is acceptable"]
     fn upload_heap_under_load() {
-        let stage: u32 = std::env::var("VICTORY_ISOLATION_STAGE").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+        let stage: u32 = std::env::var("VICTORY_ISOLATION_STAGE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
         say(&format!("---- stage {stage} starts"));
         let Some(device) = device() else {
             say("no device");
@@ -1113,14 +1475,36 @@ mod tests {
         let up = make_heap(&device, D3D12_HEAP_TYPE_GPU_UPLOAD, FRONT).expect("a GPU upload heap");
         let mut cpu: Option<ID3D12Resource> = None;
         // SAFETY: a buffer over the whole heap; the out pointer is ours.
-        unsafe { device.CreatePlacedResource(&up, 0, &buffer_desc(FRONT), D3D12_RESOURCE_STATE_COMMON, None, &mut cpu) }.expect("a placed buffer");
+        unsafe {
+            device.CreatePlacedResource(
+                &up,
+                0,
+                &buffer_desc(FRONT),
+                D3D12_RESOURCE_STATE_COMMON,
+                None,
+                &mut cpu,
+            )
+        }
+        .expect("a placed buffer");
         let cpu = cpu.expect("a placed buffer");
         let mut at = std::ptr::null_mut();
         // SAFETY: our buffer, mapped whole while the test runs.
         unsafe { cpu.Map(0, None, Some(&mut at)) }.expect("mapped");
         say(&format!("mapped at {:#x}", at as usize));
-        let sink = committed(&device, D3D12_HEAP_TYPE_DEFAULT, FRONT + BACK, D3D12_RESOURCE_STATE_COMMON).expect("a sink");
-        let source = committed(&device, D3D12_HEAP_TYPE_UPLOAD, 1 << 20, D3D12_RESOURCE_STATE_GENERIC_READ).expect("a source");
+        let sink = committed(
+            &device,
+            D3D12_HEAP_TYPE_DEFAULT,
+            FRONT + BACK,
+            D3D12_RESOURCE_STATE_COMMON,
+        )
+        .expect("a sink");
+        let source = committed(
+            &device,
+            D3D12_HEAP_TYPE_UPLOAD,
+            1 << 20,
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+        )
+        .expect("a source");
         // The card's buffer: the mapped buffer itself (1), or a reserved one over both heaps (2+).
         let target = if stage == 1 {
             cpu.clone()
@@ -1130,27 +1514,75 @@ mod tests {
             let len = FRONT - SKIP + BACK;
             let mut r: Option<ID3D12Resource> = None;
             // SAFETY: a valid description; the out pointer is ours.
-            unsafe { device.CreateReservedResource(&buffer_desc(len), D3D12_RESOURCE_STATE_COMMON, None, &mut r) }.expect("a reserved buffer");
+            unsafe {
+                device.CreateReservedResource(
+                    &buffer_desc(len),
+                    D3D12_RESOURCE_STATE_COMMON,
+                    None,
+                    &mut r,
+                )
+            }
+            .expect("a reserved buffer");
             let r = r.expect("a reserved buffer");
             let (front_tiles, back_tiles) = (((FRONT - SKIP) / TILE) as u32, (BACK / TILE) as u32);
-            for (x, tiles, heap, offset) in [(0, front_tiles, &up, (SKIP / TILE) as u32), (front_tiles, back_tiles, &own, 0)] {
-                let coordinate = D3D12_TILED_RESOURCE_COORDINATE { X: x, Y: 0, Z: 0, Subresource: 0 };
-                let region = D3D12_TILE_REGION_SIZE { NumTiles: tiles, UseBox: false.into(), Width: tiles, Height: 1, Depth: 1 };
+            for (x, tiles, heap, offset) in [
+                (0, front_tiles, &up, (SKIP / TILE) as u32),
+                (front_tiles, back_tiles, &own, 0),
+            ] {
+                let coordinate = D3D12_TILED_RESOURCE_COORDINATE {
+                    X: x,
+                    Y: 0,
+                    Z: 0,
+                    Subresource: 0,
+                };
+                let region = D3D12_TILE_REGION_SIZE {
+                    NumTiles: tiles,
+                    UseBox: false.into(),
+                    Width: tiles,
+                    Height: 1,
+                    Depth: 1,
+                };
                 let flags = D3D12_TILE_RANGE_FLAG_NONE;
                 // SAFETY: one region and one range, inside the buffer and the heap.
                 unsafe {
-                    gpu.queue.UpdateTileMappings(&r, 1, Some(&coordinate), Some(&region), heap, 1, Some(&flags), Some(&offset), Some(&tiles), D3D12_TILE_MAPPING_FLAG_NONE)
+                    gpu.queue.UpdateTileMappings(
+                        &r,
+                        1,
+                        Some(&coordinate),
+                        Some(&region),
+                        heap,
+                        1,
+                        Some(&flags),
+                        Some(&offset),
+                        Some(&tiles),
+                        D3D12_TILE_MAPPING_FLAG_NONE,
+                    )
                 };
             }
             assert!(gpu.run(|_| {}), "the tile mappings were not done in 5 s");
             std::mem::forget(own);
             r
         };
-        let span = if stage == 1 { FRONT } else { FRONT - SKIP + BACK };
+        let span = if stage == 1 {
+            FRONT
+        } else {
+            FRONT - SKIP + BACK
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let stores = Arc::new(AtomicU64::new(0));
-        say(&format!("writers start (pinned and time-critical: {}, loads: {})", stage == 3, stage == 4));
-        let handles = writers(at as usize, FRONT as usize, stage == 3, if stage == 4 { 1000 } else { 0 }, stop.clone(), stores.clone());
+        say(&format!(
+            "writers start (pinned and time-critical: {}, loads: {})",
+            stage == 3,
+            stage == 4
+        ));
+        let handles = writers(
+            at as usize,
+            FRONT as usize,
+            stage == 3,
+            if stage == 4 { 1000 } else { 0 },
+            stop.clone(),
+            stores.clone(),
+        );
         let began = std::time::Instant::now();
         let mut rounds = 0u64;
         let mut ok = true;
@@ -1172,7 +1604,10 @@ mod tests {
             }
             rounds += 1;
             if rounds.is_multiple_of(50) {
-                say(&format!("{rounds} rounds, {} M stores", stores.load(Ordering::Relaxed) >> 20));
+                say(&format!(
+                    "{rounds} rounds, {} M stores",
+                    stores.load(Ordering::Relaxed) >> 20
+                ));
             }
         }
         stop.store(true, Ordering::Relaxed);
@@ -1194,7 +1629,10 @@ mod tests {
 /// where it sends the player.
 #[cfg(test)]
 mod report_tests {
-    use super::{REPORT_CAPTION, REPORT_URL, gives_up_before_trying, report_text, should_report, unsupported_text};
+    use super::{
+        REPORT_CAPTION, REPORT_URL, gives_up_before_trying, report_text, should_report,
+        unsupported_text,
+    };
 
     const SIZE: u64 = 185 << 20;
 
@@ -1218,9 +1656,15 @@ mod report_tests {
 
     #[test]
     fn the_text_says_what_failed_on_which_card_and_where_the_log_is() {
-        let text = report_text("no heap in the card's memory", "NVIDIA GeForce RTX 3080 (10052 MB of its own memory)", r"C:\logs\victory-sandbar-play-1.log");
+        let text = report_text(
+            "no heap in the card's memory",
+            "NVIDIA GeForce RTX 3080 (10052 MB of its own memory)",
+            r"C:\logs\victory-sandbar-play-1.log",
+        );
         assert!(text.contains("What failed: no heap in the card's memory\n"));
-        assert!(text.contains("Graphics card: NVIDIA GeForce RTX 3080 (10052 MB of its own memory)\n"));
+        assert!(
+            text.contains("Graphics card: NVIDIA GeForce RTX 3080 (10052 MB of its own memory)\n")
+        );
         assert!(text.contains(concat!("\n", r"C:\logs\victory-sandbar-play-1.log", "\n")));
         assert!(text.contains("resizable BAR"));
         assert!(text.contains("Ctrl+C"));
@@ -1233,7 +1677,10 @@ mod report_tests {
         // (A string continued with `\` drops the next line's spaces; a broken
         // one keeps them in the middle of a sentence.)
         assert!(!text.contains("  "), "double spaces: {text:?}");
-        assert!(!text.lines().any(|l| l.starts_with(' ')), "an indented line: {text:?}");
+        assert!(
+            !text.lines().any(|l| l.starts_with(' ')),
+            "an indented line: {text:?}"
+        );
         // the paragraphs: intro, what failed + card, what happens, how to report with the log, the question
         assert_eq!(text.split("\n\n").count(), 5, "{text:?}");
     }
@@ -1250,22 +1697,40 @@ mod report_tests {
     #[test]
     fn the_unsupported_text_says_what_is_needed_and_asks_for_no_report() {
         let text = unsupported_text("NVIDIA GeForce RTX 3060 Ti (8024 MB of its own memory)");
-        assert!(text.contains("Graphics card: NVIDIA GeForce RTX 3060 Ti (8024 MB of its own memory)\n"));
-        assert!(text.contains("Windows 11") && text.contains("Windows 10") && text.contains("resizable BAR"));
-        assert!(text.contains(r"VICTORY_CARD_POOLS=0 to %LOCALAPPDATA%\victory\sandbar-settings.txt"));
+        assert!(
+            text.contains(
+                "Graphics card: NVIDIA GeForce RTX 3060 Ti (8024 MB of its own memory)\n"
+            )
+        );
+        assert!(
+            text.contains("Windows 11")
+                && text.contains("Windows 10")
+                && text.contains("resizable BAR")
+        );
+        assert!(
+            text.contains(r"VICTORY_CARD_POOLS=0 to %LOCALAPPDATA%\victory\sandbar-settings.txt")
+        );
         assert!(text.contains("nothing to report"));
         assert!(!text.contains("report form") && !text.contains('?'));
         assert!(!text.contains("  "), "double spaces: {text:?}");
-        assert!(!text.lines().any(|l| l.starts_with(' ')), "an indented line: {text:?}");
+        assert!(
+            !text.lines().any(|l| l.starts_with(' ')),
+            "an indented line: {text:?}"
+        );
         assert_eq!(text.split("\n\n").count(), 4, "{text:?}");
     }
 
     #[test]
     fn the_report_goes_to_sandbars_memory_form() {
-        assert!(REPORT_URL.starts_with("https://github.com/SandBar-developer/VIctory-SandBar/issues/new?"));
+        assert!(
+            REPORT_URL
+                .starts_with("https://github.com/SandBar-developer/VIctory-SandBar/issues/new?")
+        );
         assert!(REPORT_URL.contains("template=0-memory.yml"));
         // a URL a browser takes as it is: no spaces or raw brackets
-        assert!(!REPORT_URL.contains(' ') && !REPORT_URL.contains('[') && !REPORT_URL.contains(']'));
+        assert!(
+            !REPORT_URL.contains(' ') && !REPORT_URL.contains('[') && !REPORT_URL.contains(']')
+        );
         assert!(REPORT_CAPTION.contains("card pools"));
     }
 }
@@ -1283,13 +1748,22 @@ mod mapping_tests {
     #[test]
     fn the_pools_asked_for_are_read_in_mib() {
         // the memory model's default: lead in the PC's memory, then the card part
-        assert_eq!(parse_pools("185:38:47"), Some((185 * MIB, 38 * MIB, 47 * MIB)));
+        assert_eq!(
+            parse_pools("185:38:47"),
+            Some((185 * MIB, 38 * MIB, 47 * MIB))
+        );
         // two numbers: no lead
         assert_eq!(parse_pools("185:47"), Some((185 * MIB, 0, 47 * MIB)));
         // each number trimmed
-        assert_eq!(parse_pools(" 185 : 38 :47 "), Some((185 * MIB, 38 * MIB, 47 * MIB)));
+        assert_eq!(
+            parse_pools(" 185 : 38 :47 "),
+            Some((185 * MIB, 38 * MIB, 47 * MIB))
+        );
         // lead and card part fill it whole: nothing behind
-        assert_eq!(parse_pools("185:138:47"), Some((185 * MIB, 138 * MIB, 47 * MIB)));
+        assert_eq!(
+            parse_pools("185:138:47"),
+            Some((185 * MIB, 138 * MIB, 47 * MIB))
+        );
         // MiB are whole 64 KiB tiles, so any sizes that fit are on tiles
         let (_, lead, card) = parse_pools("3:1:1").unwrap();
         assert!(lead % TILE == 0 && card % TILE == 0);
@@ -1347,7 +1821,11 @@ mod mapping_tests {
     #[test]
     fn writes_are_counted_by_the_64_kib_blocks_they_touch() {
         assert_eq!(card_blocks(0, 1), 0..1);
-        assert_eq!(card_blocks(0, 0), 0..1, "an empty range is its first byte's block");
+        assert_eq!(
+            card_blocks(0, 0),
+            0..1,
+            "an empty range is its first byte's block"
+        );
         assert_eq!(card_blocks(TILE - 1, 2), 0..2);
         assert_eq!(card_blocks(TILE, TILE), 1..2);
         assert_eq!(card_blocks(TILE, TILE + 1), 1..3);
@@ -1359,10 +1837,25 @@ mod mapping_tests {
         let (base, front) = (0x1_0000_0000, 47 * MIB);
         assert_eq!(front_bias(base, front, base, front), Some(0));
         assert_eq!(front_bias(base, front, base + 0x100, 0), Some(0x100));
-        assert_eq!(front_bias(base, front, base + front - 1, 1), Some(front - 1));
-        assert_eq!(front_bias(base, front, base + front - 1, 2), None, "past the front's end");
-        assert_eq!(front_bias(base, front, base + front, 0), None, "an empty range at the end is its first byte, behind");
-        assert_eq!(front_bias(base, front, base - 1, 2), None, "begins before the front");
+        assert_eq!(
+            front_bias(base, front, base + front - 1, 1),
+            Some(front - 1)
+        );
+        assert_eq!(
+            front_bias(base, front, base + front - 1, 2),
+            None,
+            "past the front's end"
+        );
+        assert_eq!(
+            front_bias(base, front, base + front, 0),
+            None,
+            "an empty range at the end is its first byte, behind"
+        );
+        assert_eq!(
+            front_bias(base, front, base - 1, 2),
+            None,
+            "begins before the front"
+        );
     }
 
     /// The card part at `BASE`, as `VICTORY_CARD_POOLS=185:38:47` makes it.
@@ -1377,11 +1870,26 @@ mod mapping_tests {
     #[test]
     fn a_buffer_from_the_lead_through_the_card_part_to_the_back_is_three_mappings() {
         let a = plan(BASE - 37 * MIB, 174 * MIB).unwrap();
-        assert_eq!(a, Across { lead: 37 * MIB, lead_tiles: 37 * 16, front_tiles: 47 * 16, back_tiles: 90 * 16, front_offset: 0 });
-        assert_eq!(u64::from(a.lead_tiles + a.front_tiles + a.back_tiles), (174 * MIB).div_ceil(TILE));
+        assert_eq!(
+            a,
+            Across {
+                lead: 37 * MIB,
+                lead_tiles: 37 * 16,
+                front_tiles: 47 * 16,
+                back_tiles: 90 * 16,
+                front_offset: 0
+            }
+        );
+        assert_eq!(
+            u64::from(a.lead_tiles + a.front_tiles + a.back_tiles),
+            (174 * MIB).div_ceil(TILE)
+        );
         // from the lead to the card part's end, nothing behind
         let a = plan(BASE - MIB, 48 * MIB).unwrap();
-        assert_eq!((a.lead_tiles, a.front_tiles, a.back_tiles), (16, 47 * 16, 0));
+        assert_eq!(
+            (a.lead_tiles, a.front_tiles, a.back_tiles),
+            (16, 47 * 16, 0)
+        );
         // from the lead into the card part, ending in it (and not on a tile)
         let a = plan(BASE - MIB, MIB + 1).unwrap();
         assert_eq!((a.lead_tiles, a.front_tiles, a.back_tiles), (16, 1, 0));
@@ -1390,10 +1898,22 @@ mod mapping_tests {
     #[test]
     fn a_buffer_from_inside_the_card_part_takes_its_tiles_from_there() {
         let a = plan(BASE + 10 * MIB, 50 * MIB).unwrap();
-        assert_eq!(a, Across { lead: 0, lead_tiles: 0, front_tiles: 37 * 16, back_tiles: 13 * 16, front_offset: 10 * 16 });
+        assert_eq!(
+            a,
+            Across {
+                lead: 0,
+                lead_tiles: 0,
+                front_tiles: 37 * 16,
+                back_tiles: 13 * 16,
+                front_offset: 10 * 16
+            }
+        );
         // a size not on tiles: its last tile behind
         let a = plan(BASE + 46 * MIB, MIB + 1).unwrap();
-        assert_eq!((a.lead_tiles, a.front_tiles, a.back_tiles, a.front_offset), (0, 16, 1, 46 * 16));
+        assert_eq!(
+            (a.lead_tiles, a.front_tiles, a.back_tiles, a.front_offset),
+            (0, 16, 1, 46 * 16)
+        );
         // to the reservation's very end
         let a = plan(BASE, FRONT + BACK).unwrap();
         assert_eq!((a.front_tiles, a.back_tiles), (47 * 16, 100 * 16));

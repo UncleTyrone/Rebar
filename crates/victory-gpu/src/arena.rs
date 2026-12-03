@@ -56,9 +56,13 @@ static NOTED: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn upload_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        ["VICTORY_ARENA_UPLOAD", "VICTORY_ARENA_UPLOAD_CHECK", "VICTORY_ARENA_MIRROR"]
-            .iter()
-            .any(|name| std::env::var_os(name).is_some_and(|v| v == "1"))
+        [
+            "VICTORY_ARENA_UPLOAD",
+            "VICTORY_ARENA_UPLOAD_CHECK",
+            "VICTORY_ARENA_MIRROR",
+        ]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|v| v == "1"))
     })
 }
 
@@ -132,7 +136,10 @@ pub(crate) fn freed(at: usize, len: usize) {
     }
     AT.store(0, Ordering::Release);
     crate::watch::disown(lo);
-    tracing::info!(at = format_args!("{lo:#x}"), "arena upload-on-write: the arena was freed");
+    tracing::info!(
+        at = format_args!("{lo:#x}"),
+        "arena upload-on-write: the arena was freed"
+    );
 }
 
 /// For tests: `[at, at + len)` is the arena, taken from the guards as
@@ -248,7 +255,12 @@ fn who(by: &'static std::panic::Location<'static>) -> usize {
             return i;
         }
         if had.is_null() {
-            match slot.compare_exchange(std::ptr::null_mut(), p, Ordering::AcqRel, Ordering::Acquire) {
+            match slot.compare_exchange(
+                std::ptr::null_mut(),
+                p,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
                 Ok(_) => return i,
                 Err(now) if now == p => return i,
                 Err(_) => continue,
@@ -260,7 +272,9 @@ fn who(by: &'static std::panic::Location<'static>) -> usize {
 
 /// The name of writer `i` of [`WHO`]: its file (without the folders) and line.
 fn who_name(i: usize) -> String {
-    let p = WHO.get(i).map_or(std::ptr::null_mut(), |slot| slot.load(Ordering::Acquire));
+    let p = WHO
+        .get(i)
+        .map_or(std::ptr::null_mut(), |slot| slot.load(Ordering::Acquire));
     if p.is_null() {
         return "others".into();
     }
@@ -275,9 +289,15 @@ fn last_noted(at: usize, len: usize, by: &'static std::panic::Location<'static>)
     let Some(last) = LAST.get() else {
         return;
     };
-    let word = ((who(by) as u64 + 1) << 48) | (last.began.elapsed().as_millis() as u64 & ((1 << 48) - 1));
+    let word =
+        ((who(by) as u64 + 1) << 48) | (last.began.elapsed().as_millis() as u64 & ((1 << 48) - 1));
     let (first, end) = ((at - last.at) / BLOCK, (at + len - last.at).div_ceil(BLOCK));
-    for slot in last.blocks.get(first..end.min(last.blocks.len())).into_iter().flatten() {
+    for slot in last
+        .blocks
+        .get(first..end.min(last.blocks.len()))
+        .into_iter()
+        .flatten()
+    {
         slot.store(word, Ordering::Relaxed);
     }
 }
@@ -286,12 +306,18 @@ fn last_noted(at: usize, len: usize, by: &'static std::panic::Location<'static>)
 /// it noted block `block` (an address's block number), if any did.
 fn last_of(block: usize) -> Option<(usize, u64)> {
     let last = LAST.get()?;
-    let word = last.blocks.get(block.checked_sub(last.at / BLOCK)?)?.load(Ordering::Relaxed);
+    let word = last
+        .blocks
+        .get(block.checked_sub(last.at / BLOCK)?)?
+        .load(Ordering::Relaxed);
     if word == 0 {
         return None;
     }
     let ms = last.began.elapsed().as_millis() as u64;
-    Some(((word >> 48) as usize - 1, ms.saturating_sub(word & ((1 << 48) - 1))))
+    Some((
+        (word >> 48) as usize - 1,
+        ms.saturating_sub(word & ((1 << 48) - 1)),
+    ))
 }
 
 /// How long a check window is.
@@ -378,14 +404,27 @@ const LOOKED: usize = 64;
 /// word for its example: its views (`v`), those outside the arena (`o`,
 /// `g`uarded or `u`nguarded), and the writer that last noted its block and
 /// how long ago.
-fn whose(at: usize, title: &[u8], held: &[u8], kinds: &mut [u64; KINDS], by: &mut [u64; WHOS]) -> String {
+fn whose(
+    at: usize,
+    title: &[u8],
+    held: &[u8],
+    kinds: &mut [u64; KINDS],
+    by: &mut [u64; WHOS],
+) -> String {
     let mut count = |kind: Kind| kinds[kind as usize] += 1;
     count(Kind::Looked);
     let (lo, hi) = range().unwrap_or((0, 0));
     let block = at / BLOCK;
     let views = crate::inplace::pages_of(block * BLOCK);
-    let outside: Vec<usize> = views.iter().copied().filter(|&view| !(lo..hi).contains(&view)).collect();
-    let open = outside.iter().filter(|&&view| !crate::watch::guards_any(view, BLOCK)).count();
+    let outside: Vec<usize> = views
+        .iter()
+        .copied()
+        .filter(|&view| !(lo..hi).contains(&view))
+        .collect();
+    let open = outside
+        .iter()
+        .filter(|&&view| !crate::watch::guards_any(view, BLOCK))
+        .count();
     match (views.len(), outside.len()) {
         (0, _) => count(Kind::NoView),
         (1, _) => count(Kind::Alone),
@@ -413,9 +452,16 @@ fn whose(at: usize, title: &[u8], held: &[u8], kinds: &mut [u64; KINDS], by: &mu
         Some((who, _)) => by[who] += 1,
         None => count(Kind::NeverNoted),
     }
-    let last = last.map_or_else(|| "never".to_string(), |(who, ms)| format!("{}@{ms}ms", who_name(who)));
+    let last = last.map_or_else(
+        || "never".to_string(),
+        |(who, ms)| format!("{}@{ms}ms", who_name(who)),
+    );
     let outside = match outside.first() {
-        Some(first) => format!("o{}{}={first:#x}", outside.len(), if open == 0 { "g" } else { "u" }),
+        Some(first) => format!(
+            "o{}{}={first:#x}",
+            outside.len(),
+            if open == 0 { "g" } else { "u" }
+        ),
         None => "o0".into(),
     };
     format!("{at:#x}:v{}/{outside}/{last}", views.len())
@@ -449,7 +495,13 @@ static TURN: AtomicU64 = AtomicU64::new(0);
 ///
 /// The copy's side may differ for another reason too: where shaders wrote
 /// it and what they wrote is not back in title memory yet.
-pub(crate) fn check(start: usize, data: *const u8, from: usize, to: usize, taken: &[(usize, usize)]) {
+pub(crate) fn check(
+    start: usize,
+    data: *const u8,
+    from: usize,
+    to: usize,
+    taken: &[(usize, usize)],
+) {
     if !check_on() || part(from, to - from) != Some((from, to - from)) {
         return;
     }
@@ -476,11 +528,17 @@ pub(crate) fn check(start: usize, data: *const u8, from: usize, to: usize, taken
     let (mut kinds, mut by, mut said) = ([0u64; KINDS], [0u64; WHOS], Vec::new());
     if total != 0 {
         // From a place that turns, round to the start.
-        let turn = TURN.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x9e37_79b9_7f4a_7c15) as usize;
+        let turn = TURN
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15) as usize;
         let skip = turn % (total / PIECE);
         let all = || rest.iter().flat_map(|&(a, b)| (a..b).step_by(PIECE));
         let mut title = [0u8; PIECE];
-        for at in all().skip(skip).chain(all().take(skip)).take(SAMPLE / PIECE) {
+        for at in all()
+            .skip(skip)
+            .chain(all().take(skip))
+            .take(SAMPLE / PIECE)
+        {
             if crate::host::read_into(at as *const u8, &mut title) {
                 // SAFETY: `[from, to)` lies inside the copy (`copy_stale`'s
                 // range), and the caller holds its copy lock: the refresh
@@ -529,10 +587,23 @@ pub(crate) fn check(start: usize, data: *const u8, from: usize, to: usize, taken
     }
     let (lo, hi) = range().unwrap_or((0, 0));
     let examples = w.examples.clone();
-    let kinds_line: Vec<String> = KIND_NAMES.iter().zip(w.kinds).map(|(name, n)| format!("{name}={n}")).collect();
-    let mut writers: Vec<(u64, usize)> = w.by.iter().enumerate().filter(|(_, n)| **n != 0).map(|(i, n)| (*n, i)).collect();
+    let kinds_line: Vec<String> = KIND_NAMES
+        .iter()
+        .zip(w.kinds)
+        .map(|(name, n)| format!("{name}={n}"))
+        .collect();
+    let mut writers: Vec<(u64, usize)> =
+        w.by.iter()
+            .enumerate()
+            .filter(|(_, n)| **n != 0)
+            .map(|(i, n)| (*n, i))
+            .collect();
     writers.sort_unstable_by(|a, b| b.cmp(a));
-    let writers: Vec<String> = writers.iter().take(8).map(|&(n, i)| format!("{}={n}", who_name(i))).collect();
+    let writers: Vec<String> = writers
+        .iter()
+        .take(8)
+        .map(|&(n, i)| format!("{}={n}", who_name(i)))
+        .collect();
     tracing::info!(
         pieces = %kinds_line.join(" "),
         last_noted_by = %writers.join(" "),

@@ -257,8 +257,17 @@ fn partial_typed_and_d16_hi_buffer_stores_execute_on_gpu() {
                 &pso,
                 &Dispatch {
                     roots: vec![
-                        (0, Root::Constants(vec![0; xy_shader.user_data_dwords().max(1) as usize])),
-                        (1, Root::View { srv: true, data: vec![16] }),
+                        (
+                            0,
+                            Root::Constants(vec![0; xy_shader.user_data_dwords().max(1) as usize]),
+                        ),
+                        (
+                            1,
+                            Root::View {
+                                srv: true,
+                                data: vec![16],
+                            },
+                        ),
                     ],
                     views: &[View::TypedUav {
                         data: &init_f,
@@ -289,8 +298,17 @@ fn partial_typed_and_d16_hi_buffer_stores_execute_on_gpu() {
                 &pso,
                 &Dispatch {
                     roots: vec![
-                        (0, Root::Constants(vec![0; xy_shader.user_data_dwords().max(1) as usize])),
-                        (1, Root::View { srv: true, data: vec![16 | VIEW_INTEGER] }),
+                        (
+                            0,
+                            Root::Constants(vec![0; xy_shader.user_data_dwords().max(1) as usize]),
+                        ),
+                        (
+                            1,
+                            Root::View {
+                                srv: true,
+                                data: vec![16 | VIEW_INTEGER],
+                            },
+                        ),
                     ],
                     views: &[View::TypedUav {
                         data: &init_u,
@@ -317,8 +335,20 @@ fn partial_typed_and_d16_hi_buffer_stores_execute_on_gpu() {
                 &pso_hi,
                 &Dispatch {
                     roots: vec![
-                        (0, Root::Constants(vec![0; d16_hi_shader.user_data_dwords().max(1) as usize])),
-                        (1, Root::View { srv: true, data: vec![8 | VIEW_INTEGER] }),
+                        (
+                            0,
+                            Root::Constants(vec![
+                                0;
+                                d16_hi_shader.user_data_dwords().max(1) as usize
+                            ]),
+                        ),
+                        (
+                            1,
+                            Root::View {
+                                srv: true,
+                                data: vec![8 | VIEW_INTEGER],
+                            },
+                        ),
                     ],
                     views: &[View::TypedUav {
                         data: &init_u16,
@@ -345,7 +375,10 @@ fn partial_typed_and_d16_hi_buffer_stores_execute_on_gpu() {
                 &Dispatch {
                     roots: vec![(
                         0,
-                        Root::Constants(vec![0; short_hi_shader.user_data_dwords().max(1) as usize]),
+                        Root::Constants(vec![
+                            0;
+                            short_hi_shader.user_data_dwords().max(1) as usize
+                        ]),
                     )],
                     views: &[View::RawUav(2)],
                     samplers: &[],

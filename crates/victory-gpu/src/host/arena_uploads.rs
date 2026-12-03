@@ -104,12 +104,23 @@ pub(super) fn send(host: &Host, first: &HostList) -> Option<ID3D12CommandList> {
             // Through the arena's own address (the copies over it read
             // there too): pages it does not show read as zeros.
             crate::host::copy_mapped(data, (at + done) as *const u8, n, false);
-            copies.push((buffer, from, window.clone(), offset + done as u64, n as u64, at + done));
+            copies.push((
+                buffer,
+                from,
+                window.clone(),
+                offset + done as u64,
+                n as u64,
+                at + done,
+            ));
             done += n;
             bytes += n as u64;
         }
     }
-    crate::arena::mirror::sent(copies.len() as u64, bytes, started.elapsed().as_micros() as u64);
+    crate::arena::mirror::sent(
+        copies.len() as u64,
+        bytes,
+        started.elapsed().as_micros() as u64,
+    );
     if copies.is_empty() {
         return None;
     }
@@ -142,8 +153,15 @@ fn record(host: &Host, copies: &[Copy]) -> Option<ID3D12CommandList> {
             // SAFETY: plain object creation.
             let made: windows::core::Result<Copier> = unsafe {
                 (|| {
-                    let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
-                    let list: ID3D12GraphicsCommandList = host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+                    let allocator: ID3D12CommandAllocator = host
+                        .device
+                        .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+                    let list: ID3D12GraphicsCommandList = host.device.CreateCommandList(
+                        0,
+                        D3D12_COMMAND_LIST_TYPE_DIRECT,
+                        &allocator,
+                        None,
+                    )?;
                     list.Close()?;
                     Ok(Copier { allocator, list })
                 })()
@@ -164,20 +182,40 @@ fn record(host: &Host, copies: &[Copy]) -> Option<ID3D12CommandList> {
     // after their submission finished); the buffers are live and the ranges
     // lie in them.
     let recorded = unsafe {
-        copier.allocator.Reset().map_err(|e| ("ID3D12CommandAllocator::Reset", e)).and_then(|()| {
-            copier.list.Reset(&copier.allocator, None).map_err(|e| ("ID3D12GraphicsCommandList::Reset", e))?;
-            let mut windows: Vec<&ID3D12Resource> = Vec::new();
-            for (from, at, window, to, len, _) in copies {
-                copier.list.CopyBufferRegion(window, *to, from, *at, *len);
-                if !windows.iter().any(|w| w.as_raw() == window.as_raw()) {
-                    windows.push(window);
+        copier
+            .allocator
+            .Reset()
+            .map_err(|e| ("ID3D12CommandAllocator::Reset", e))
+            .and_then(|()| {
+                copier
+                    .list
+                    .Reset(&copier.allocator, None)
+                    .map_err(|e| ("ID3D12GraphicsCommandList::Reset", e))?;
+                let mut windows: Vec<&ID3D12Resource> = Vec::new();
+                for (from, at, window, to, len, _) in copies {
+                    copier.list.CopyBufferRegion(window, *to, from, *at, *len);
+                    if !windows.iter().any(|w| w.as_raw() == window.as_raw()) {
+                        windows.push(window);
+                    }
                 }
-            }
-            let back: Vec<D3D12_RESOURCE_BARRIER> =
-                windows.iter().map(|w| transition(w, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)).collect();
-            crate::barstat::rb(&copier.list, &back);
-            copier.list.Close().map_err(|e| ("ID3D12GraphicsCommandList::Close (an invalid copy or barrier)", e))
-        })
+                let back: Vec<D3D12_RESOURCE_BARRIER> = windows
+                    .iter()
+                    .map(|w| {
+                        transition(
+                            w,
+                            D3D12_RESOURCE_STATE_COPY_DEST,
+                            D3D12_RESOURCE_STATE_COMMON,
+                        )
+                    })
+                    .collect();
+                crate::barstat::rb(&copier.list, &back);
+                copier.list.Close().map_err(|e| {
+                    (
+                        "ID3D12GraphicsCommandList::Close (an invalid copy or barrier)",
+                        e,
+                    )
+                })
+            })
     };
     if let Err((call, e)) = recorded {
         tracing::error!(%e, call, copies = copies.len(), "arena mirror: its copies' list did not record; they wait for the next submission");
@@ -202,7 +240,11 @@ fn record(host: &Host, copies: &[Copy]) -> Option<ID3D12CommandList> {
 /// is copied back, and a pull of ranges joining it (`pull_due`) is copied
 /// out after the lists too: then the list before may be `None` and the one
 /// after not. In its modes without the copy-back, neither.
-pub(super) fn pool_back(host: &Host, runs: &[&HostList], number: u64) -> (Option<ID3D12CommandList>, Option<ID3D12CommandList>) {
+pub(super) fn pool_back(
+    host: &Host,
+    runs: &[&HostList],
+    number: u64,
+) -> (Option<ID3D12CommandList>, Option<ID3D12CommandList>) {
     use crate::arena::mirror;
     if !mirror::pool_on() {
         return (None, None);
@@ -244,7 +286,11 @@ pub(super) fn pool_back(host: &Host, runs: &[&HostList], number: u64) -> (Option
             }
         });
     }
-    let both = if ranges.is_empty() { None } else { copy_back(host, ranges, number, &mut pull) };
+    let both = if ranges.is_empty() {
+        None
+    } else {
+        copy_back(host, ranges, number, &mut pull)
+    };
     match (both, pull) {
         (Some((first, last)), _) => (Some(first), Some(last)),
         // (The pull alone, or the copy-back could not record it.)
@@ -276,7 +322,11 @@ pub(super) fn pool_back(host: &Host, runs: &[&HostList], number: u64) -> (Option
 ///
 /// # Safety
 /// `list` is open; the windows and `buffer` live, `buffer` big enough.
-unsafe fn record_pull(list: &ID3D12GraphicsCommandList, buffer: &ID3D12Resource, plan: &crate::arena::mirror::PullPlan) {
+unsafe fn record_pull(
+    list: &ID3D12GraphicsCommandList,
+    buffer: &ID3D12Resource,
+    plan: &crate::arena::mirror::PullPlan,
+) {
     let mut at = 0u64;
     for (_, len, window, offset) in &plan.parts {
         // SAFETY: the caller's.
@@ -289,7 +339,12 @@ unsafe fn record_pull(list: &ID3D12GraphicsCommandList, buffer: &ID3D12Resource,
 /// submission's. A pull, if any, is recorded after (and taken) when the
 /// list after is.
 type PullWith = Option<(crate::arena::mirror::PullPlan, (ID3D12Resource, usize))>;
-fn copy_back(host: &Host, ranges: Vec<(usize, usize)>, number: u64, pull: &mut PullWith) -> Option<(ID3D12CommandList, ID3D12CommandList)> {
+fn copy_back(
+    host: &Host,
+    ranges: Vec<(usize, usize)>,
+    number: u64,
+    pull: &mut PullWith,
+) -> Option<(ID3D12CommandList, ID3D12CommandList)> {
     let t0 = std::time::Instant::now();
     let plan = crate::arena::mirror::back_plan(ranges);
     crate::arena::mirror::timed(2, t0);
@@ -330,11 +385,19 @@ fn copy_back(host: &Host, ranges: Vec<(usize, usize)>, number: u64, pull: &mut P
         // SAFETY: our buffers; the windows live (the mirror holds them) and
         // are read as copy sources by promotion from the common state.
         unsafe {
-            list.ResourceBarrier(&[transition(copy, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST)]);
+            list.ResourceBarrier(&[transition(
+                copy,
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            )]);
             for (window, offset, _, at, len) in &parts {
                 list.CopyBufferRegion(copy, *at, window, *offset, *len);
             }
-            list.ResourceBarrier(&[transition(copy, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON)]);
+            list.ResourceBarrier(&[transition(
+                copy,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_COMMON,
+            )]);
         }
     })?;
     // (`VICTORY_POOL_VERIFY`: a slice of the mirror copied for a look.)
@@ -352,7 +415,14 @@ fn copy_back(host: &Host, ranges: Vec<(usize, usize)>, number: u64, pull: &mut P
         // views are root views of live buffers.
         unsafe {
             // (What the lists' shaders wrote is done and seen.)
-            list.ResourceBarrier(&[uav_all(), transition(out, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
+            list.ResourceBarrier(&[
+                uav_all(),
+                transition(
+                    out,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                ),
+            ]);
             list.SetComputeRootSignature(&pass.root);
             list.SetPipelineState(&pass.pso);
             list.SetComputeRootUnorderedAccessView(3, scratch.out_gpu);
@@ -369,7 +439,11 @@ fn copy_back(host: &Host, ranges: Vec<(usize, usize)>, number: u64, pull: &mut P
                     first += n;
                 }
             }
-            list.ResourceBarrier(&[transition(out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)]);
+            list.ResourceBarrier(&[transition(
+                out,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_COMMON,
+            )]);
             if let Some((plan, (buffer, _))) = &verify {
                 let mut at = 0u64;
                 for (_, len, window, offset) in plan {
@@ -511,22 +585,34 @@ struct Scratch {
 unsafe impl Send for Scratch {}
 
 /// Buffers given back, to be taken again.
-static SCRATCH: Mutex<(Vec<(ID3D12Resource, u64)>, Vec<(ID3D12Resource, u64, usize)>)> = Mutex::new((Vec::new(), Vec::new()));
+static SCRATCH: Mutex<(
+    Vec<(ID3D12Resource, u64)>,
+    Vec<(ID3D12Resource, u64, usize)>,
+)> = Mutex::new((Vec::new(), Vec::new()));
 
 impl Scratch {
     /// Buffers of at least `copy` and `out` bytes: given back ones, or new
     /// (sizes rounded up to 8 MiB).
     fn take(host: &Host, copy: u64, out: u64) -> Option<Scratch> {
         // (Powers of two from 1 MiB: few sizes, so given back ones fit.)
-        let (copy_size, out_size) = (copy.max(1 << 20).next_power_of_two(), out.max(1 << 20).next_power_of_two());
+        let (copy_size, out_size) = (
+            copy.max(1 << 20).next_power_of_two(),
+            out.max(1 << 20).next_power_of_two(),
+        );
         let (mut c, mut o) = (None, None);
         {
             let mut spare = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
             // The smallest that holds it, up to four times its size.
-            if let Some(i) = (0..spare.0.len()).filter(|&i| spare.0[i].1 >= copy && spare.0[i].1 <= copy_size * 4).min_by_key(|&i| spare.0[i].1) {
+            if let Some(i) = (0..spare.0.len())
+                .filter(|&i| spare.0[i].1 >= copy && spare.0[i].1 <= copy_size * 4)
+                .min_by_key(|&i| spare.0[i].1)
+            {
                 c = Some(spare.0.swap_remove(i));
             }
-            if let Some(i) = (0..spare.1.len()).filter(|&i| spare.1[i].1 >= out && spare.1[i].1 <= out_size * 4).min_by_key(|&i| spare.1[i].1) {
+            if let Some(i) = (0..spare.1.len())
+                .filter(|&i| spare.1[i].1 >= out && spare.1[i].1 <= out_size * 4)
+                .min_by_key(|&i| spare.1[i].1)
+            {
                 o = Some(spare.1.swap_remove(i));
             }
         }
@@ -549,8 +635,17 @@ impl Scratch {
             }
         };
         // SAFETY: plain queries of live buffers.
-        let (copy_gpu, out_gpu) = unsafe { (c.0.GetGPUVirtualAddress(), o.0.GetGPUVirtualAddress()) };
-        Some(Scratch { copy: c.0, copy_size: c.1, copy_gpu, out: o.0, out_size: o.1, out_data: o.2, out_gpu })
+        let (copy_gpu, out_gpu) =
+            unsafe { (c.0.GetGPUVirtualAddress(), o.0.GetGPUVirtualAddress()) };
+        Some(Scratch {
+            copy: c.0,
+            copy_size: c.1,
+            copy_gpu,
+            out: o.0,
+            out_size: o.1,
+            out_data: o.2,
+            out_gpu,
+        })
     }
 }
 
@@ -564,13 +659,19 @@ impl Drop for Scratch {
             spare.0.push((self.copy.clone(), self.copy_size));
         }
         if spare.1.iter().map(|b| b.1).sum::<u64>() + self.out_size <= 256 << 20 {
-            spare.1.push((self.out.clone(), self.out_size, self.out_data));
+            spare
+                .1
+                .push((self.out.clone(), self.out_size, self.out_data));
         }
     }
 }
 
 /// A transition of all of buffer `resource`.
-fn transition(resource: &ID3D12Resource, before: D3D12_RESOURCE_STATES, after: D3D12_RESOURCE_STATES) -> D3D12_RESOURCE_BARRIER {
+fn transition(
+    resource: &ID3D12Resource,
+    before: D3D12_RESOURCE_STATES,
+    after: D3D12_RESOURCE_STATES,
+) -> D3D12_RESOURCE_BARRIER {
     D3D12_RESOURCE_BARRIER {
         Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
         Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
@@ -592,13 +693,18 @@ fn uav_all() -> D3D12_RESOURCE_BARRIER {
         Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
         Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
         Anonymous: D3D12_RESOURCE_BARRIER_0 {
-            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER { pResource: std::mem::ManuallyDrop::new(None) }),
+            UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                pResource: std::mem::ManuallyDrop::new(None),
+            }),
         },
     }
 }
 
 /// A list of ours (retired as [`record`]'s), recorded by `fill`.
-fn record_with(host: &Host, fill: impl FnOnce(&ID3D12GraphicsCommandList)) -> Option<ID3D12CommandList> {
+fn record_with(
+    host: &Host,
+    fill: impl FnOnce(&ID3D12GraphicsCommandList),
+) -> Option<ID3D12CommandList> {
     let taken = SPARE.lock().unwrap_or_else(|e| e.into_inner()).pop();
     let copier = match taken {
         Some(copier) => copier,
@@ -606,8 +712,15 @@ fn record_with(host: &Host, fill: impl FnOnce(&ID3D12GraphicsCommandList)) -> Op
             // SAFETY: plain object creation.
             let made: windows::core::Result<Copier> = unsafe {
                 (|| {
-                    let allocator: ID3D12CommandAllocator = host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
-                    let list: ID3D12GraphicsCommandList = host.device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)?;
+                    let allocator: ID3D12CommandAllocator = host
+                        .device
+                        .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)?;
+                    let list: ID3D12GraphicsCommandList = host.device.CreateCommandList(
+                        0,
+                        D3D12_COMMAND_LIST_TYPE_DIRECT,
+                        &allocator,
+                        None,
+                    )?;
                     list.Close()?;
                     Ok(Copier { allocator, list })
                 })()
@@ -623,11 +736,21 @@ fn record_with(host: &Host, fill: impl FnOnce(&ID3D12GraphicsCommandList)) -> Op
     };
     // SAFETY: the allocator and list are ours and idle.
     let recorded = unsafe {
-        copier.allocator.Reset().map_err(|e| ("ID3D12CommandAllocator::Reset", e)).and_then(|()| {
-            copier.list.Reset(&copier.allocator, None).map_err(|e| ("ID3D12GraphicsCommandList::Reset", e))?;
-            fill(&copier.list);
-            copier.list.Close().map_err(|e| ("ID3D12GraphicsCommandList::Close", e))
-        })
+        copier
+            .allocator
+            .Reset()
+            .map_err(|e| ("ID3D12CommandAllocator::Reset", e))
+            .and_then(|()| {
+                copier
+                    .list
+                    .Reset(&copier.allocator, None)
+                    .map_err(|e| ("ID3D12GraphicsCommandList::Reset", e))?;
+                fill(&copier.list);
+                copier
+                    .list
+                    .Close()
+                    .map_err(|e| ("ID3D12GraphicsCommandList::Close", e))
+            })
     };
     if let Err((call, e)) = recorded {
         tracing::error!(%e, call, "pool mirror: its list did not record; its writes are not landed");
@@ -647,7 +770,10 @@ fn verify_buffer(host: &Host) -> Option<(ID3D12Resource, usize)> {
     unsafe impl Sync for Held {}
     static BUFFER: OnceLock<Option<Held>> = OnceLock::new();
     BUFFER
-        .get_or_init(|| host.shared_buffer_own(crate::arena::mirror::VERIFY_BYTES as u64).map(|(b, d)| Held(b, d as usize)))
+        .get_or_init(|| {
+            host.shared_buffer_own(crate::arena::mirror::VERIFY_BYTES as u64)
+                .map(|(b, d)| Held(b, d as usize))
+        })
         .as_ref()
         .map(|h| (h.0.clone(), h.1))
 }
@@ -662,7 +788,10 @@ fn pull_buffer(host: &Host) -> Option<(ID3D12Resource, usize)> {
     unsafe impl Sync for Held {}
     static BUFFER: OnceLock<Option<Held>> = OnceLock::new();
     BUFFER
-        .get_or_init(|| host.shared_buffer_own(crate::arena::mirror::PULL_BYTES as u64).map(|(b, d)| Held(b, d as usize)))
+        .get_or_init(|| {
+            host.shared_buffer_own(crate::arena::mirror::PULL_BYTES as u64)
+                .map(|(b, d)| Held(b, d as usize))
+        })
         .as_ref()
         .map(|h| (h.0.clone(), h.1))
 }

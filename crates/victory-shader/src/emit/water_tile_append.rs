@@ -2,8 +2,8 @@
 
 use std::ops::Range;
 
-use crate::native::{HwStage, NativeProgram};
 use crate::ShaderError;
+use crate::native::{HwStage, NativeProgram};
 
 pub(super) fn on() -> bool {
     std::env::var("VICTORY_WATER_TILE_APPEND").map_or(true, |v| v.trim() != "0")
@@ -21,14 +21,18 @@ const PROGRAM_BYTES: usize = 2112;
 
 pub(super) fn rewrite(native: &mut NativeProgram) -> Result<(), ShaderError> {
     if native.stage != HwStage::Cs || !native.wave64 || native.code.len() != PROGRAM_BYTES {
-        return Err(ShaderError::Malformed("unexpected transmission tile program"));
+        return Err(ShaderError::Malformed(
+            "unexpected transmission tile program",
+        ));
     }
     let code = &mut native.code;
     let fingerprint = code.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     });
     if fingerprint != PROGRAM_ID {
-        return Err(ShaderError::Malformed("unexpected transmission tile program body"));
+        return Err(ShaderError::Malformed(
+            "unexpected transmission tile program body",
+        ));
     }
 
     // The incoming EXEC masks already select the two disjoint classes. Keep
@@ -39,7 +43,13 @@ pub(super) fn rewrite(native: &mut NativeProgram) -> Result<(), ShaderError> {
     let mut unit_move: [u8; 4] = code[0x6c4..0x6c8].try_into().unwrap();
     unit_move[0] |= 1;
     let nop: [u8; 4] = code[0x6d8..0x6dc].try_into().unwrap();
-    inline_append(code, 0x6a8..0x704, unit_move, nop, &[0x6dc..0x6e4, 0x6f0..0x6f4]);
+    inline_append(
+        code,
+        0x6a8..0x704,
+        unit_move,
+        nop,
+        &[0x6dc..0x6e4, 0x6f0..0x6f4],
+    );
     inline_append(
         code,
         0x70c..0x774,

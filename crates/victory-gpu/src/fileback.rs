@@ -11,8 +11,8 @@ use std::path::Path;
 
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
-    PAGE_READWRITE, UnmapViewOfFile,
+    CreateFileMappingW, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READWRITE,
+    UnmapViewOfFile,
 };
 
 pub(crate) struct MappedStorage {
@@ -24,14 +24,24 @@ pub(crate) struct MappedStorage {
 impl MappedStorage {
     pub(crate) fn new(folder: &Path, len: usize) -> io::Result<Self> {
         if len == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty file-backed CPU storage"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty file-backed CPU storage",
+            ));
         }
         let file = tempfile::tempfile_in(folder)?;
         file.set_len(len as u64)?;
         // SAFETY: our open, writable file has len zero-initialised bytes.
         // The view remains valid until Drop; the file stays open meanwhile.
         let at = unsafe {
-            let section = CreateFileMappingW(file.as_raw_handle(), std::ptr::null(), PAGE_READWRITE, 0, 0, std::ptr::null());
+            let section = CreateFileMappingW(
+                file.as_raw_handle(),
+                std::ptr::null(),
+                PAGE_READWRITE,
+                0,
+                0,
+                std::ptr::null(),
+            );
             if section.is_null() {
                 return Err(io::Error::last_os_error());
             }
@@ -56,7 +66,9 @@ impl MappedStorage {
 impl Drop for MappedStorage {
     fn drop(&mut self) {
         // SAFETY: this is the live view created by new, owned by this value.
-        unsafe { UnmapViewOfFile(self.at); }
+        unsafe {
+            UnmapViewOfFile(self.at);
+        }
     }
 }
 

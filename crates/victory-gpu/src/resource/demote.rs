@@ -44,7 +44,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use super::{REPLACED, Resource, TARGETS_AT, This, fills, footprint, small_base, small_copy_most, table_part, textures};
+use super::{
+    REPLACED, Resource, TARGETS_AT, This, fills, footprint, small_base, small_copy_most,
+    table_part, textures,
+};
 
 /// A host copy no list asked for in this long, and this many frames, is idle.
 const IDLE_MS: u64 = 5_000;
@@ -93,9 +96,16 @@ pub(crate) fn on() -> bool {
 fn settings() -> (u64, u64) {
     static S: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
     *S.get_or_init(|| {
-        let num = |k: &str| std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok());
+        let num = |k: &str| {
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        };
         (
-            num("VICTORY_DEMOTE_HEADROOM_MB").unwrap_or(512).clamp(64, 4096) << 20,
+            num("VICTORY_DEMOTE_HEADROOM_MB")
+                .unwrap_or(512)
+                .clamp(64, 4096)
+                << 20,
             num("VICTORY_DEMOTE_MB").unwrap_or(256).clamp(16, 2048) << 20,
         )
     })
@@ -107,7 +117,14 @@ fn settings() -> (u64, u64) {
 /// starts once the card is over its budget and goes on to the budget less
 /// `headroom`, at most `cap` a look: the card does not sit on one line,
 /// demoting and growing again every second.
-fn plan(demoting: bool, used: u64, budget: u64, headroom: u64, cap: u64, pending: u64) -> (bool, u64) {
+fn plan(
+    demoting: bool,
+    used: u64,
+    budget: u64,
+    headroom: u64,
+    cap: u64,
+    pending: u64,
+) -> (bool, u64) {
     if !demoting && used <= budget {
         return (false, 0);
     }
@@ -154,12 +171,14 @@ pub(crate) fn start() {
         return;
     }
     STARTED.call_once(|| {
-        let spawned = std::thread::Builder::new().name("victory-demote".into()).spawn(|| {
-            loop {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                tick();
-            }
-        });
+        let spawned = std::thread::Builder::new()
+            .name("victory-demote".into())
+            .spawn(|| {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    tick();
+                }
+            });
         if let Err(e) = spawned {
             tracing::warn!(error = %e, "demotion: no thread, nothing is demoted");
         }
@@ -167,7 +186,9 @@ pub(crate) fn start() {
 }
 
 fn tick() {
-    let Some(host) = crate::host::host() else { return };
+    let Some(host) = crate::host::host() else {
+        return;
+    };
     let frame = crate::frame::current();
     let now_ms = crate::host::now_ms();
     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -177,38 +198,46 @@ fn tick() {
     while st.ring.len() > 120 {
         st.ring.pop_front();
     }
-    let recent = super::frame_at(&st.ring, now_ms.saturating_sub(1000)).unwrap_or(frame.saturating_sub(1));
+    let recent =
+        super::frame_at(&st.ring, now_ms.saturating_sub(1000)).unwrap_or(frame.saturating_sub(1));
     regrow(&mut st, frame, recent);
     let memory = host.video_memory();
     let (headroom, cap) = settings();
     if let Some([budget, used, ..]) = memory {
         line(&st, used, budget, headroom);
     }
-    st.back.retain(|_, &mut at| !crate::host::long_ago(at, PROTECT_MS, 0));
+    st.back
+        .retain(|_, &mut at| !crate::host::long_ago(at, PROTECT_MS, 0));
     st.pending.retain(|&(ms, _)| now_ms < ms + PENDING_MS);
     if now_ms < st.next_ms {
         return;
     }
     st.next_ms = now_ms + EVERY_MS;
-    let Some([budget, used, ..]) = memory else { return };
+    let Some([budget, used, ..]) = memory else {
+        return;
+    };
     let pending = st.pending.iter().map(|&(_, b)| b).sum();
     let (demoting, need) = plan(st.demoting, used, budget, headroom, cap, pending);
     st.demoting = demoting;
     if need == 0 {
         return;
     }
-    let Some(cutoff) = super::frame_at(&st.ring, now_ms.saturating_sub(IDLE_MS)) else { return };
+    let Some(cutoff) = super::frame_at(&st.ring, now_ms.saturating_sub(IDLE_MS)) else {
+        return;
+    };
     COUNTS[3].fetch_add(1, Relaxed);
     let protected: HashSet<usize> = st.back.keys().chain(st.demoted.keys()).copied().collect();
     drop(st);
     let found = look(&protected);
     let raws: HashSet<usize> = found.iter().map(|c| c.raw).collect();
     let uses = crate::descriptor::slot_use(&raws, frame, cutoff);
-    let (idle, unknown) = found.iter().fold((0, 0), |(i, u), c| match uses.get(&c.raw) {
-        Some(s) if s.idle() => (i + 1, u),
-        Some(s) if s.unknown => (i, u + 1),
-        _ => (i, u),
-    });
+    let (idle, unknown) = found
+        .iter()
+        .fold((0, 0), |(i, u), c| match uses.get(&c.raw) {
+            Some(s) if s.idle() => (i + 1, u),
+            Some(s) if s.unknown => (i, u + 1),
+            _ => (i, u),
+        });
     COUNTS[4].fetch_add(idle, Relaxed);
     COUNTS[5].fetch_add(unknown, Relaxed);
     let chosen = choose(found, |raw| uses.get(&raw).is_some_and(|s| s.idle()), need);
@@ -247,7 +276,12 @@ fn demoted_base(r: &Resource, now: u32) -> Option<u32> {
 /// writes, copied so that their lock is never taken under the table's
 /// (`TARGETS_AT` never nests under `TEXTURES`).
 fn targets() -> HashSet<u64> {
-    TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect()
+    TARGETS_AT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keys()
+        .copied()
+        .collect()
 }
 
 /// Whether title texture `r` (at `at`) and its copy may be demoted, but for
@@ -269,7 +303,11 @@ fn may_demote(at: usize, r: &Resource, targets: &HashSet<u64>) -> Option<(u64, u
     }
     let made = r.host.made.try_lock().ok()?;
     let (host, _) = made.as_ref()?;
-    if std::sync::Arc::strong_count(host) != 1 || host.tiled.is_some() || host.aliased_rt.is_some() || host.bytes < LEAST {
+    if std::sync::Arc::strong_count(host) != 1
+        || host.tiled.is_some()
+        || host.aliased_rt.is_some()
+        || host.bytes < LEAST
+    {
         return None;
     }
     // A copy two title textures share (`VICTORY_ALIAS_SHARE`) holds what
@@ -280,7 +318,11 @@ fn may_demote(at: usize, r: &Resource, targets: &HashSet<u64>) -> Option<(u64, u
         return None;
     }
     let base = demoted_base(r, host.base)?;
-    Some((host.bytes, windows::core::Interface::as_raw(&host.texture) as usize, base))
+    Some((
+        host.bytes,
+        windows::core::Interface::as_raw(&host.texture) as usize,
+        base,
+    ))
 }
 
 /// The textures that may be demoted but for their slots, a part of the
@@ -300,7 +342,13 @@ fn look(protected: &HashSet<usize>) -> Vec<Candidate> {
             // before it is freed.
             let r = unsafe { &*(at as *const Resource) };
             if let Some((bytes, raw, base)) = may_demote(at, r, &targets) {
-                out.push(Candidate { at, used: r.host.used.load(Relaxed) & 0xffff_ffff, bytes, raw, base });
+                out.push(Candidate {
+                    at,
+                    used: r.host.used.load(Relaxed) & 0xffff_ffff,
+                    bytes,
+                    raw,
+                    base,
+                });
             }
         }
         drop(all);
@@ -347,10 +395,13 @@ fn demote(chosen: Vec<Candidate>) -> (Vec<(usize, Demoted)>, u64) {
         if may_demote(c.at, r, &targets) != Some((c.bytes, c.raw, c.base)) {
             continue;
         }
-        let Ok(mut made) = r.host.made.try_lock() else { continue };
+        let Ok(mut made) = r.host.made.try_lock() else {
+            continue;
+        };
         // (Looked at again: the same copy, held by no list.)
         let same = made.as_ref().is_some_and(|(host, _)| {
-            std::sync::Arc::strong_count(host) == 1 && windows::core::Interface::as_raw(&host.texture) as usize == c.raw
+            std::sync::Arc::strong_count(host) == 1
+                && windows::core::Interface::as_raw(&host.texture) as usize == c.raw
         });
         if !same {
             continue;
@@ -366,13 +417,23 @@ fn demote(chosen: Vec<Candidate>) -> (Vec<(usize, Demoted)>, u64) {
             if crate::pagemap::on() {
                 super::pagemap_host(r, false);
             }
-            REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::host::moment(), old));
+            REPLACED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((crate::host::moment(), old));
         }
         // Its slots are due at the next pass: they show the old copy until
         // the small one is uploaded.
         super::remade_due(r);
         bytes += c.bytes;
-        out.push((c.at, Demoted { base: c.base, old: c.raw, small_seen: 0 }));
+        out.push((
+            c.at,
+            Demoted {
+                base: c.base,
+                old: c.raw,
+                small_seen: 0,
+            },
+        ));
     }
     drop(all);
     COUNTS[0].fetch_add(out.len() as u64, Relaxed);
@@ -392,7 +453,9 @@ fn regrow(st: &mut State, frame: u64, recent: u64) {
     let mut raws: HashMap<usize, usize> = HashMap::new();
     let mut asked = HashSet::new();
     {
-        let Ok(all) = super::TEXTURES.try_lock() else { return };
+        let Ok(all) = super::TEXTURES.try_lock() else {
+            return;
+        };
         st.demoted.retain(|&at, d| {
             if !all.contains(&at) {
                 return false;
@@ -435,15 +498,21 @@ fn regrow(st: &mut State, frame: u64, recent: u64) {
     }
     let mut grew = 0;
     {
-        let Ok(all) = super::TEXTURES.try_lock() else { return };
+        let Ok(all) = super::TEXTURES.try_lock() else {
+            return;
+        };
         for at in asked {
-            let Some(d) = st.demoted.get(&at) else { continue };
+            let Some(d) = st.demoted.get(&at) else {
+                continue;
+            };
             if !all.contains(&at) {
                 continue;
             }
             // SAFETY: in the table, under its lock.
             let r = unsafe { &*(at as *const Resource) };
-            let Ok(mut made) = r.host.made.try_lock() else { continue };
+            let Ok(mut made) = r.host.made.try_lock() else {
+                continue;
+            };
             if r.host.small.load(Relaxed) != d.base {
                 st.demoted.remove(&at);
                 continue;
@@ -456,7 +525,10 @@ fn regrow(st: &mut State, frame: u64, recent: u64) {
                     if crate::pagemap::on() {
                         super::pagemap_host(r, false);
                     }
-                    REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::host::moment(), old));
+                    REPLACED
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((crate::host::moment(), old));
                 }
                 drop(made);
                 super::remade_due(r);
@@ -475,7 +547,11 @@ fn line(st: &State, used: u64, budget: u64, headroom: u64) {
     static LAST: Mutex<[u64; 6]> = Mutex::new([0; 6]);
     let now = crate::host::now_ms();
     let last = LAST_MS.load(Relaxed);
-    if now < last + 10_000 || LAST_MS.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+    if now < last + 10_000
+        || LAST_MS
+            .compare_exchange(last, now, Relaxed, Relaxed)
+            .is_err()
+    {
         return;
     }
     let totals = COUNTS.each_ref().map(|c| c.load(Relaxed));
@@ -509,26 +585,61 @@ mod tests {
     fn demotion_starts_over_the_budget_and_goes_down_to_the_headroom() {
         let (budget, headroom, cap) = (10_000 * MIB, 512 * MIB, 256 * MIB);
         // Under the budget, not demoting: nothing.
-        assert_eq!(plan(false, 9_900 * MIB, budget, headroom, cap, 0), (false, 0));
+        assert_eq!(
+            plan(false, 9_900 * MIB, budget, headroom, cap, 0),
+            (false, 0)
+        );
         // Over it: the excess over budget less headroom, capped.
-        assert_eq!(plan(false, 10_100 * MIB, budget, headroom, cap, 0), (true, cap));
-        assert_eq!(plan(false, 10_001 * MIB, budget, headroom, 1024 * MIB, 0), (true, 513 * MIB));
+        assert_eq!(
+            plan(false, 10_100 * MIB, budget, headroom, cap, 0),
+            (true, cap)
+        );
+        assert_eq!(
+            plan(false, 10_001 * MIB, budget, headroom, 1024 * MIB, 0),
+            (true, 513 * MIB)
+        );
         // Under the budget but still demoting: on to the headroom.
-        assert_eq!(plan(true, 9_700 * MIB, budget, headroom, cap, 0), (true, 212 * MIB));
+        assert_eq!(
+            plan(true, 9_700 * MIB, budget, headroom, cap, 0),
+            (true, 212 * MIB)
+        );
         // What is on its way off counts.
-        assert_eq!(plan(true, 9_700 * MIB, budget, headroom, cap, 200 * MIB), (true, 12 * MIB));
-        assert_eq!(plan(true, 9_700 * MIB, budget, headroom, cap, 900 * MIB), (true, 0));
+        assert_eq!(
+            plan(true, 9_700 * MIB, budget, headroom, cap, 200 * MIB),
+            (true, 12 * MIB)
+        );
+        assert_eq!(
+            plan(true, 9_700 * MIB, budget, headroom, cap, 900 * MIB),
+            (true, 0)
+        );
         // Down to the line: stops.
-        assert_eq!(plan(true, 9_488 * MIB, budget, headroom, cap, 0), (false, 0));
+        assert_eq!(
+            plan(true, 9_488 * MIB, budget, headroom, cap, 0),
+            (false, 0)
+        );
     }
 
     #[test]
     fn the_longest_unused_idle_textures_go_first_until_the_need_is_covered() {
-        let c = |at: usize, used: u64, bytes: u64| Candidate { at, used, bytes, raw: at + 1, base: 2 };
-        let found = vec![c(10, 50, 4 * MIB), c(20, 10, 4 * MIB), c(30, 30, 4 * MIB), c(40, 5, 4 * MIB)];
+        let c = |at: usize, used: u64, bytes: u64| Candidate {
+            at,
+            used,
+            bytes,
+            raw: at + 1,
+            base: 2,
+        };
+        let found = vec![
+            c(10, 50, 4 * MIB),
+            c(20, 10, 4 * MIB),
+            c(30, 30, 4 * MIB),
+            c(40, 5, 4 * MIB),
+        ];
         // 40 is shown by a slot in use: kept whatever its age.
         let idle = |raw: usize| raw != 41;
-        let chosen: Vec<usize> = choose(found.clone(), idle, 6 * MIB).iter().map(|c| c.at).collect();
+        let chosen: Vec<usize> = choose(found.clone(), idle, 6 * MIB)
+            .iter()
+            .map(|c| c.at)
+            .collect();
         assert_eq!(chosen, [20, 30]);
         assert!(choose(found.clone(), idle, 0).is_empty());
         let all: Vec<usize> = choose(found, idle, u64::MAX).iter().map(|c| c.at).collect();
@@ -552,7 +663,13 @@ mod tests {
         // Shown lately.
         assert!(!of(&[(true, true, false, None)]).idle());
         // Picked by index: idle only if the marks say no shader read it.
-        assert!(of(&[(false, true, false, None), (false, false, true, Some(false))]).idle());
+        assert!(
+            of(&[
+                (false, true, false, None),
+                (false, false, true, Some(false))
+            ])
+            .idle()
+        );
         assert!(!of(&[(false, false, true, Some(true))]).idle());
         let unknown = of(&[(false, false, true, None)]);
         assert!(!unknown.idle() && unknown.unknown && !unknown.used);

@@ -105,9 +105,9 @@ pub const PAIR_MISS_ENTRIES: u32 = 256;
 /// FNV-1a hash of its container's bytes, which the host computes the same way
 /// for the containers it translates.
 pub fn program_key(container: &[u8]) -> u32 {
-    container
-        .iter()
-        .fold(0x811C_9DC5u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+    container.iter().fold(0x811C_9DC5u32, |h, &b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
 }
 
 /// Entries of the [`SLOT_MEMORY`] directory: title addresses below 128 GiB.
@@ -128,8 +128,14 @@ pub const FAULTS_DWORDS: u32 = KIND_SITES_BASE + KIND_SITES * 4;
 
 /// The node-kind table slot for a node test at (`block`, `inst`) in `digest`.
 pub fn kind_site(digest: &[u8; 16], block: u32, inst: u32) -> u32 {
-    let bytes = digest.iter().copied().chain(block.to_le_bytes()).chain(inst.to_le_bytes());
-    let h = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let bytes = digest
+        .iter()
+        .copied()
+        .chain(block.to_le_bytes())
+        .chain(inst.to_le_bytes());
+    let h = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
     (h % u64::from(KIND_SITES)) as u32
 }
 /// `RootType::Other` code of a user-data dword the host computes: the view
@@ -574,7 +580,14 @@ impl Shader {
         self.flags |= flags::RAYTRACING_TIER_1_1;
         let f = self.m.i32(const_ray_flags);
         let i32t = self.t.i32;
-        self.op(block, "allocateRayQuery", Attr::NoUnwind, i32t, rq_op::ALLOCATE, &[f])
+        self.op(
+            block,
+            "allocateRayQuery",
+            Attr::NoUnwind,
+            i32t,
+            rq_op::ALLOCATE,
+            &[f],
+        )
     }
 
     /// Starts an inline ray traversal (`dx.op.rayQuery_TraceRayInline`).
@@ -620,14 +633,28 @@ impl Shader {
     pub fn ray_query_proceed(&mut self, block: usize, rq: V) -> V {
         self.flags |= flags::RAYTRACING_TIER_1_1;
         let i1t = self.t.i1;
-        self.op(block, "rayQuery_Proceed.i1", Attr::NoUnwind, i1t, rq_op::PROCEED, &[rq])
+        self.op(
+            block,
+            "rayQuery_Proceed.i1",
+            Attr::NoUnwind,
+            i1t,
+            rq_op::PROCEED,
+            &[rq],
+        )
     }
 
     /// Aborts traversal (`dx.op.rayQuery_Abort`).
     pub fn ray_query_abort(&mut self, block: usize, rq: V) {
         self.flags |= flags::RAYTRACING_TIER_1_1;
         let void = self.t.void;
-        self.op(block, "rayQuery_Abort", Attr::NoUnwind, void, rq_op::ABORT, &[rq]);
+        self.op(
+            block,
+            "rayQuery_Abort",
+            Attr::NoUnwind,
+            void,
+            rq_op::ABORT,
+            &[rq],
+        );
     }
 
     /// Commits the current non-opaque triangle candidate (`dx.op.rayQuery_CommitNonOpaqueTriangleHit`).
@@ -648,21 +675,42 @@ impl Shader {
     pub fn ray_query_state_i32(&mut self, block: usize, rq: V, opcode: u32) -> V {
         self.flags |= flags::RAYTRACING_TIER_1_1;
         let i32t = self.t.i32;
-        self.op(block, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, opcode, &[rq])
+        self.op(
+            block,
+            "rayQuery_StateScalar.i32",
+            Attr::ReadOnly,
+            i32t,
+            opcode,
+            &[rq],
+        )
     }
 
     /// Scalar `i1` state getter (`dx.op.rayQuery_StateScalar.i1`).
     pub fn ray_query_state_i1(&mut self, block: usize, rq: V, opcode: u32) -> V {
         self.flags |= flags::RAYTRACING_TIER_1_1;
         let i1t = self.t.i1;
-        self.op(block, "rayQuery_StateScalar.i1", Attr::ReadOnly, i1t, opcode, &[rq])
+        self.op(
+            block,
+            "rayQuery_StateScalar.i1",
+            Attr::ReadOnly,
+            i1t,
+            opcode,
+            &[rq],
+        )
     }
 
     /// Scalar `f32` state getter (`dx.op.rayQuery_StateScalar.f32`).
     pub fn ray_query_state_f32(&mut self, block: usize, rq: V, opcode: u32) -> V {
         self.flags |= flags::RAYTRACING_TIER_1_1;
         let f32t = self.t.f32;
-        self.op(block, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, opcode, &[rq])
+        self.op(
+            block,
+            "rayQuery_StateScalar.f32",
+            Attr::ReadOnly,
+            f32t,
+            opcode,
+            &[rq],
+        )
     }
 
     /// Vector `f32` component state getter (`dx.op.rayQuery_StateVector.f32`).
@@ -670,7 +718,14 @@ impl Shader {
         self.flags |= flags::RAYTRACING_TIER_1_1;
         let f32t = self.t.f32;
         let c = self.m.i8(comp);
-        self.op(block, "rayQuery_StateVector.f32", Attr::ReadOnly, f32t, opcode, &[rq, c])
+        self.op(
+            block,
+            "rayQuery_StateVector.f32",
+            Attr::ReadOnly,
+            f32t,
+            opcode,
+            &[rq, c],
+        )
     }
 
     /// Matrix `f32` (3x4) element state getter (`dx.op.rayQuery_StateMatrix.f32`).
@@ -686,7 +741,14 @@ impl Shader {
         let f32t = self.t.f32;
         let r = self.m.i32(u32::from(row));
         let c = self.m.i8(col);
-        self.op(block, "rayQuery_StateMatrix.f32", Attr::ReadOnly, f32t, opcode, &[rq, r, c])
+        self.op(
+            block,
+            "rayQuery_StateMatrix.f32",
+            Attr::ReadOnly,
+            f32t,
+            opcode,
+            &[rq, r, c],
+        )
     }
 
     /// The handle of the root UAV (a raw buffer) of root parameter `slot`:
@@ -780,12 +842,23 @@ impl Shader {
     ) -> V {
         // a view index past the host heap (`set_view_heap_limit`) reads its null slot instead
         // (the raw twins of buffer views lie past it: such an index comes bounded)
-        let limit = if bounded { 0 } else { VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed) };
+        let limit = if bounded {
+            0
+        } else {
+            VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
+        };
         // (as `dx.op.binary` UMin: a compare and select emitted here made the bitcode invalid)
         let index = if !sampler && limit != 0 {
             let null = self.m.i32(limit);
             let i32t = self.t.i32;
-            let v = self.op(block, "binary.i32", Attr::ReadNone, i32t, 40, &[index, null]);
+            let v = self.op(
+                block,
+                "binary.i32",
+                Attr::ReadNone,
+                i32t,
+                40,
+                &[index, null],
+            );
             self.m.tag(v, super::bitcode::Tag::Clamp);
             v
         } else if sampler {
@@ -796,7 +869,14 @@ impl Shader {
             // heap smaller than 2,048 would need.
             let last = self.m.i32(2047);
             let i32t = self.t.i32;
-            let v = self.op(block, "binary.i32", Attr::ReadNone, i32t, 40, &[index, last]);
+            let v = self.op(
+                block,
+                "binary.i32",
+                Attr::ReadNone,
+                i32t,
+                40,
+                &[index, last],
+            );
             self.m.tag(v, super::bitcode::Tag::Clamp);
             v
         } else {
@@ -835,7 +915,9 @@ impl Shader {
                 if unused.kind != 0 || unused.usage != 0 || unused.row.is_none() {
                     continue;
                 }
-                let mut modes = self.inputs.iter()
+                let mut modes = self
+                    .inputs
+                    .iter()
                     .filter(|e| e.row == unused.row && e.usage != 0)
                     .map(|e| e.interp);
                 if let Some(mode) = modes.next()
@@ -1393,7 +1475,15 @@ fn reconcile_row_interp(elems: &mut [SigElement]) {
 mod tests {
     use super::*;
 
-    fn elem(name: &str, kind: u8, comp: u8, interp: u8, row: u32, col: u8, usage: u8) -> SigElement {
+    fn elem(
+        name: &str,
+        kind: u8,
+        comp: u8,
+        interp: u8,
+        row: u32,
+        col: u8,
+        usage: u8,
+    ) -> SigElement {
         SigElement {
             name: name.into(),
             index: 0,

@@ -86,10 +86,16 @@ pub(crate) fn asked() -> bool {
 
 fn mode() -> u8 {
     static MODE: OnceLock<u8> = OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("VICTORY_LAND_GPU_DIFF").ok().as_deref().map(str::trim) {
-        Some("1") => 1,
-        Some("2") => 2,
-        _ => 0,
+    *MODE.get_or_init(|| {
+        match std::env::var("VICTORY_LAND_GPU_DIFF")
+            .ok()
+            .as_deref()
+            .map(str::trim)
+        {
+            Some("1") => 1,
+            Some("2") => 2,
+            _ => 0,
+        }
     })
 }
 
@@ -97,8 +103,13 @@ fn mode() -> u8 {
 /// A flight takes up to an eighth of it.
 fn ring_bytes() -> u64 {
     static MB: OnceLock<u64> = OnceLock::new();
-    *MB.get_or_init(|| std::env::var("VICTORY_LAND_GPU_DIFF_MB").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(32).clamp(4, 1024))
-        << 20
+    *MB.get_or_init(|| {
+        std::env::var("VICTORY_LAND_GPU_DIFF_MB")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(32)
+            .clamp(4, 1024)
+    }) << 20
 }
 
 /// The flights' counters past the per-piece results, as the capture's.
@@ -249,7 +260,9 @@ fn shared() -> Option<&'static Shared> {
     made_aside(&MADE, &ASKED, "victory-land-diff", || {
         let made = make();
         if made.is_none() {
-            tracing::warn!("no pass for the card's diff (VICTORY_LAND_GPU_DIFF): pieces land as before");
+            tracing::warn!(
+                "no pass for the card's diff (VICTORY_LAND_GPU_DIFF): pieces land as before"
+            );
         }
         made
     })
@@ -309,7 +322,11 @@ pub(super) struct Plan {
 
 impl Plan {
     fn not(why: usize) -> Option<Plan> {
-        Some(Plan { run: None, ranges: Vec::new(), why })
+        Some(Plan {
+            run: None,
+            ranges: Vec::new(),
+            why,
+        })
     }
 }
 
@@ -319,7 +336,11 @@ impl Plan {
 /// # Safety
 /// `list` is open, and the compare of `ranges` into the results at
 /// `differs_gpu` was recorded in it.
-pub(super) unsafe fn record(list: &ID3D12GraphicsCommandList, ranges: &[CardRange], differs_gpu: u64) -> Option<Plan> {
+pub(super) unsafe fn record(
+    list: &ID3D12GraphicsCommandList,
+    ranges: &[CardRange],
+    differs_gpu: u64,
+) -> Option<Plan> {
     if !on() {
         return None;
     }
@@ -330,7 +351,11 @@ pub(super) unsafe fn record(list: &ID3D12GraphicsCommandList, ranges: &[CardRang
         .iter()
         .enumerate()
         .filter(|(_, r)| r.compared && !r.picked && r.span.pieces > 0)
-        .filter(|(_, r)| r.shadow.card_sides().is_some_and(|(staging, _, _)| staging.is_some()))
+        .filter(|(_, r)| {
+            r.shadow
+                .card_sides()
+                .is_some_and(|(staging, _, _)| staging.is_some())
+        })
         .map(|(i, _)| i)
         .collect();
     if diffed.is_empty() {
@@ -339,7 +364,10 @@ pub(super) unsafe fn record(list: &ID3D12GraphicsCommandList, ranges: &[CardRang
     let slots = (shared.entries.2 / 8) as u32;
     let (counter, run) = {
         let mut work = WORK.lock().unwrap_or_else(|e| e.into_inner());
-        let work = work.get_or_insert_with(|| Work { ring: CaptureRing::default(), counter: 0 });
+        let work = work.get_or_insert_with(|| Work {
+            ring: CaptureRing::default(),
+            counter: 0,
+        });
         let Some(run) = work.ring.take(slots / 8, slots) else {
             return Plan::not(why::NO_ROOM);
         };
@@ -400,7 +428,11 @@ pub(super) unsafe fn record(list: &ID3D12GraphicsCommandList, ranges: &[CardRang
             }
         }
     }
-    Some(Plan { run: Some(run), ranges: diffed, why: 0 })
+    Some(Plan {
+        run: Some(run),
+        ranges: diffed,
+        why: 0,
+    })
 }
 
 /// The flight is done with (`Host::card_done`): its run of the ring goes back.
@@ -479,10 +511,16 @@ pub(super) fn found(plans: &[(&CardPlan, u64)], differs: &[u32]) -> Map {
                         // SAFETY: inside the mapping of `found` (two dwords per
                         // dword of `differs`); the flight's pass has run, and
                         // its dwords are no other flight's before it is done with.
-                        let [first, count] = unsafe { ((shared.found.1 + at * 8) as *const [u32; 2]).read_volatile() };
+                        let [first, count] = unsafe {
+                            ((shared.found.1 + at * 8) as *const [u32; 2]).read_volatile()
+                        };
                         if count == u32::MAX || first as usize + count as usize > slots {
                             Err(why::RAN_OUT)
-                        } else if held.as_ref().and_then(|h| h.get(&(r.shadow.id(), piece))).is_some_and(|&v| v >= plan.sent_as) {
+                        } else if held
+                            .as_ref()
+                            .and_then(|h| h.get(&(r.shadow.id(), piece)))
+                            .is_some_and(|&v| v >= plan.sent_as)
+                        {
                             Err(why::EARLIER)
                         } else {
                             let cover = if mode() == 2 {
@@ -491,7 +529,12 @@ pub(super) fn found(plans: &[(&CardPlan, u64)], differs: &[u32]) -> Map {
                                 let (lo, hi) = r.shadow.card_piece(&r.span, p);
                                 (lo & !3, hi.next_multiple_of(4))
                             };
-                            Ok(Found { at: shared.entries.1 + first as usize * 8, count, cover, after: plan.sent_as })
+                            Ok(Found {
+                                at: shared.entries.1 + first as usize * 8,
+                                count,
+                                cover,
+                                after: plan.sent_as,
+                            })
                         }
                     }
                 };
@@ -509,7 +552,11 @@ pub(super) fn found(plans: &[(&CardPlan, u64)], differs: &[u32]) -> Map {
 /// For a piece `[lo, hi)` of a copy to land, what [`found`] has of it: its
 /// entries and the send they are as of, if the diff covers it; else `None`
 /// (counted), and it lands as before.
-pub(super) fn take(found: &Result<Found, usize>, lo: usize, hi: usize) -> Option<(usize, u32, u64)> {
+pub(super) fn take(
+    found: &Result<Found, usize>,
+    lo: usize,
+    hi: usize,
+) -> Option<(usize, u32, u64)> {
     let why = match found {
         Ok(f) if f.cover.0 <= lo && hi <= f.cover.1 => return Some((f.at, f.count, f.after)),
         Ok(_) => why::WIDER,
@@ -530,7 +577,10 @@ pub(super) fn land(diffed: Vec<Diffed>) {
     let landing = std::time::Instant::now();
     let _landing = crate::timeline::span("landing: pieces from the card's diff");
     // In the order they are landed, each byte of a copy once.
-    let keys: Vec<land::Piece> = diffed.iter().map(|(s, lo, hi, ..)| (s.id(), s.span().0 as usize + lo, hi - lo)).collect();
+    let keys: Vec<land::Piece> = diffed
+        .iter()
+        .map(|(s, lo, hi, ..)| (s.id(), s.span().0 as usize + lo, hi - lo))
+        .collect();
     let diffed: Vec<Diffed> = land::ordered(&keys)
         .into_iter()
         .map(|(i, title, len)| {
@@ -542,7 +592,10 @@ pub(super) fn land(diffed: Vec<Diffed>) {
     let entries: u64 = diffed.iter().map(|d| u64::from(d.4)).sum();
     STATS[stat::PIECES].fetch_add(diffed.len() as u64, Ordering::Relaxed);
     STATS[stat::READ].fetch_add(entries * 8 + diffed.len() as u64 * 8, Ordering::Relaxed);
-    let titles: Vec<(usize, usize)> = diffed.iter().map(|(s, lo, hi, ..)| (s.span().0 as usize + lo, hi - lo)).collect();
+    let titles: Vec<(usize, usize)> = diffed
+        .iter()
+        .map(|(s, lo, hi, ..)| (s.span().0 as usize + lo, hi - lo))
+        .collect();
     let jobs = land::jobs(&titles);
     let put = AtomicU64::new(0);
     let job_notes: Vec<Mutex<land::Notes>> = (0..jobs.len()).map(|_| Default::default()).collect();
@@ -555,20 +608,34 @@ pub(super) fn land(diffed: Vec<Diffed>) {
                 // SAFETY: inside the ring's mapping ([`found`] checked the
                 // run); the flight's pass has run, and the entries are no
                 // other flight's before it is done with.
-                .map(|(_, lo, hi, at, count, _)| (*lo, *hi, unsafe { std::slice::from_raw_parts(*at as *const [u32; 2], *count as usize) }))
+                .map(|(_, lo, hi, at, count, _)| {
+                    (*lo, *hi, unsafe {
+                        std::slice::from_raw_parts(*at as *const [u32; 2], *count as usize)
+                    })
+                })
                 .collect();
             // SAFETY: as above.
-            put.fetch_add(unsafe { run[0].0.land_card_diff(&pieces, run[0].5, &mut notes) }, Ordering::Relaxed);
+            put.fetch_add(
+                unsafe { run[0].0.land_card_diff(&pieces, run[0].5, &mut notes) },
+                Ordering::Relaxed,
+            );
         }
         *job_notes[j].lock().unwrap_or_else(|e| e.into_inner()) = notes;
         STATS[stat::ALL_US].fetch_add(working.elapsed().as_micros() as u64, Ordering::Relaxed);
     });
-    let mut all_notes: Vec<land::Notes> = job_notes.into_iter().map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner())).collect();
+    let mut all_notes: Vec<land::Notes> = job_notes
+        .into_iter()
+        .map(|m| m.into_inner().unwrap_or_else(|e| e.into_inner()))
+        .collect();
     land::Notes::flush_all(&mut all_notes);
     let put = put.into_inner();
     STATS[stat::PUT].fetch_add(put, Ordering::Relaxed);
     COPY_BACK[1].fetch_add(put, Ordering::Relaxed);
-    landed(diffed.iter().map(|(s, lo, ..)| (s.id(), s.card_piece_of(*lo))));
+    landed(
+        diffed
+            .iter()
+            .map(|(s, lo, ..)| (s.id(), s.card_piece_of(*lo))),
+    );
     STATS[stat::US].fetch_add(landing.elapsed().as_micros() as u64, Ordering::Relaxed);
 }
 
@@ -622,8 +689,14 @@ pub(super) fn line(frames: f64) {
     if !on() {
         return;
     }
-    let s: Vec<f64> = STATS.iter().map(|s| s.swap(0, Ordering::Relaxed) as f64 / frames).collect();
-    let w: Vec<f64> = WHY.iter().map(|s| s.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+    let s: Vec<f64> = STATS
+        .iter()
+        .map(|s| s.swap(0, Ordering::Relaxed) as f64 / frames)
+        .collect();
+    let w: Vec<f64> = WHY
+        .iter()
+        .map(|s| s.swap(0, Ordering::Relaxed) as f64 / frames)
+        .collect();
     if s.iter().chain(&w).all(|&v| v == 0.0) {
         return;
     }
@@ -680,7 +753,12 @@ mod tests {
     /// A piece's diff covers what it says, and no wider.
     #[test]
     fn take_wants_the_piece_inside_the_cover() {
-        let found = Ok(Found { at: 0, count: 3, cover: (64, 128), after: 7 });
+        let found = Ok(Found {
+            at: 0,
+            count: 3,
+            cover: (64, 128),
+            after: 7,
+        });
         assert_eq!(take(&found, 64, 128), Some((0, 3, 7)));
         assert_eq!(take(&found, 80, 100), Some((0, 3, 7)));
         assert_eq!(take(&found, 60, 100), None);

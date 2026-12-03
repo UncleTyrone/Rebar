@@ -64,7 +64,11 @@ fn asked() -> Option<Duration> {
 /// `16.667` → 16,667 us; 0 → zero; negative, more than a second or not a
 /// number → `None`.
 fn parse_ms(spec: &str) -> Option<Duration> {
-    let ms = spec.trim().parse::<f64>().ok().filter(|ms| ms.is_finite() && (0.0..=1000.0).contains(ms))?;
+    let ms = spec
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|ms| ms.is_finite() && (0.0..=1000.0).contains(ms))?;
     Some(Duration::from_nanos((ms * 1e6).round() as u64))
 }
 
@@ -91,11 +95,23 @@ fn clock() -> std::sync::MutexGuard<'static, Option<Clock>> {
 fn interval_override() -> Option<Duration> {
     static OVERRIDE: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
     *OVERRIDE.get_or_init(|| {
-        let us = std::env::var("VICTORY_FRAME_INTERVAL_US").ok()?.trim().parse::<u64>().ok()?;
-        let interval = (1_000..=1_000_000).contains(&us).then(|| Duration::from_micros(us));
+        let us = std::env::var("VICTORY_FRAME_INTERVAL_US")
+            .ok()?
+            .trim()
+            .parse::<u64>()
+            .ok()?;
+        let interval = (1_000..=1_000_000)
+            .contains(&us)
+            .then(|| Duration::from_micros(us));
         match interval {
-            Some(interval) => tracing::info!(?interval, "VICTORY_FRAME_INTERVAL_US: frame interval overridden"),
-            None => tracing::warn!(us, "VICTORY_FRAME_INTERVAL_US outside 1000..=1000000: ignored"),
+            Some(interval) => tracing::info!(
+                ?interval,
+                "VICTORY_FRAME_INTERVAL_US: frame interval overridden"
+            ),
+            None => tracing::warn!(
+                us,
+                "VICTORY_FRAME_INTERVAL_US outside 1000..=1000000: ignored"
+            ),
         }
         interval
     })
@@ -141,13 +157,18 @@ const FEW_IN_A_ROW: u64 = 30;
 /// The interval after `few` frames in a row under the line, `fast` being
 /// the one asked for.
 fn by_draws(few: u64, fast: Duration) -> Duration {
-    if few >= FEW_IN_A_ROW { THIRTIETH.max(fast) } else { fast }
+    if few >= FEW_IN_A_ROW {
+        THIRTIETH.max(fast)
+    } else {
+        fast
+    }
 }
 
 /// At a present: the frame ran `draws` draws on the host. The clock ticks by
 /// what [`interval_from_draws`] says of it from now on.
 pub(crate) fn frame_drew(draws: u64) {
-    let (Some(least), Some(fast)) = (interval_from_draws(), asked().or_else(interval_override)) else {
+    let (Some(least), Some(fast)) = (interval_from_draws(), asked().or_else(interval_override))
+    else {
         return;
     };
     // From the start as after many frames under the line: the opening.
@@ -166,8 +187,16 @@ pub(crate) fn frame_drew(draws: u64) {
     }
     // As a new interval set by the title: from now, after the last tick
     // handed out.
-    let first = LAST.iter().map(|t| t.load(Ordering::Relaxed)).max().unwrap_or(0);
-    *c = Clock { start: Instant::now(), interval: wanted, first };
+    let first = LAST
+        .iter()
+        .map(|t| t.load(Ordering::Relaxed))
+        .max()
+        .unwrap_or(0);
+    *c = Clock {
+        start: Instant::now(),
+        interval: wanted,
+        first,
+    };
     tracing::info!(interval = ?wanted, draws, "frame interval by the frame's draws (VICTORY_FRAME_INTERVAL_DRAWS)");
 }
 
@@ -372,7 +401,13 @@ mod pace {
     static WAITS: Mutex<Option<Waits>> = Mutex::new(None);
 
     /// A frame wait ended (`slept`: how long it slept).
-    pub(super) fn waited(kind: u32, timeout_ms: u32, flags: u32, hr: super::HRESULT, slept: Duration) {
+    pub(super) fn waited(
+        kind: u32,
+        timeout_ms: u32,
+        flags: u32,
+        hr: super::HRESULT,
+        slept: Duration,
+    ) {
         if !on() {
             return;
         }
@@ -384,7 +419,10 @@ mod pace {
         let key = (kind, timeout_ms, flags, ended);
         let now = Instant::now();
         let mut waits = WAITS.lock().unwrap_or_else(|e| e.into_inner());
-        let w = waits.get_or_insert_with(|| Waits { since: now, by: Vec::new() });
+        let w = waits.get_or_insert_with(|| Waits {
+            since: now,
+            by: Vec::new(),
+        });
         match w.by.iter_mut().find(|(k, ..)| *k == key) {
             Some((_, n, sum)) => {
                 *n += 1;
@@ -425,7 +463,10 @@ mod pace {
         });
         if let Some(last) = s.last.replace(now) {
             let ms = (now - last).as_secs_f64() * 1e3;
-            let band = BANDS.iter().position(|&edge| ms < edge).unwrap_or(BANDS.len());
+            let band = BANDS
+                .iter()
+                .position(|&edge| ms < edge)
+                .unwrap_or(BANDS.len());
             s.bands[band] += 1;
             s.sum_ms += ms;
             s.max_ms = s.max_ms.max(ms);

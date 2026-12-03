@@ -3,9 +3,9 @@ use super::{
     RIGHT_STICK, UP, VIEW, X, Y,
 };
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use victory_core::pad::PadControl;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use victory_core::pad::PadControl;
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
     UI::{Input::KeyboardAndMouse::GetAsyncKeyState, WindowsAndMessaging as wm},
@@ -47,7 +47,10 @@ pub(crate) fn note_button(message: u32, wparam: usize) -> bool {
         // `wparam`'s high word: XBUTTON1 is Mouse4, XBUTTON2 is Mouse5.
         wm::WM_XBUTTONDOWN | wm::WM_XBUTTONUP => {
             let which = ((wparam >> 16) & 0xffff) as u16;
-            (if which == 2 { 6 } else { 5 }, message == wm::WM_XBUTTONDOWN)
+            (
+                if which == 2 { 6 } else { 5 },
+                message == wm::WM_XBUTTONDOWN,
+            )
         }
         _ => return false,
     };
@@ -291,10 +294,17 @@ fn bound_controls(b: &Bindings) -> Vec<(PadControl, Vec<u8>)> {
         PadControl::LeftStickUp,
     ];
     let buttons = BUTTON_CONTROLS.iter().map(|&(bit, control)| {
-        let keys = b.buttons.iter().filter(|&&(_, on)| on == bit).map(|&(key, _)| key);
+        let keys = b
+            .buttons
+            .iter()
+            .filter(|&&(_, on)| on == bit)
+            .map(|&(key, _)| key);
         (control, keys.collect())
     });
-    let axes = AXIS_CONTROLS.iter().zip(&b.axes).map(|(&control, keys)| (control, keys.clone()));
+    let axes = AXIS_CONTROLS
+        .iter()
+        .zip(&b.axes)
+        .map(|(&control, keys)| (control, keys.clone()));
     buttons.chain(axes).collect()
 }
 
@@ -312,7 +322,11 @@ fn config() -> Option<Arc<Bindings>> {
 /// after a file that did not read: a typo in `bindings.ini` turned mouse and keyboard off at
 /// the start, and KEY BINDINGS, which writes the line picked over it ("USED AT ONCE"), was
 /// never read again until a restart. A file that no longer reads keeps the last bindings.
-fn refresh<B>(state: &mut (u32, Option<Option<Arc<B>>>), changed: u32, load: impl FnOnce() -> Option<B>) -> Option<Arc<B>> {
+fn refresh<B>(
+    state: &mut (u32, Option<Option<Arc<B>>>),
+    changed: u32,
+    load: impl FnOnce() -> Option<B>,
+) -> Option<Arc<B>> {
     match &state.1 {
         None => *state = (changed, Some(load().map(Arc::new))),
         Some(_) if state.0 != changed => {
@@ -350,7 +364,10 @@ struct Mouse {
 }
 fn mouse() -> std::sync::MutexGuard<'static, Mouse> {
     static STATE: OnceLock<Mutex<Mouse>> = OnceLock::new();
-    STATE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+    STATE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 // Sample cursor displacement on the input polling thread, independently of frame delivery.
@@ -436,7 +453,8 @@ pub(super) fn sample() -> Option<PadState> {
     let b = config()?;
     let mut m = mouse();
     // F1 open or window being dragged/resized: leave the cursor free.
-    if victory_gpu::SETTINGS_MENU_OPEN.load(Relaxed) || crate::modules::lifecycle::mouse_dragging() {
+    if victory_gpu::SETTINGS_MENU_OPEN.load(Relaxed) || crate::modules::lifecycle::mouse_dragging()
+    {
         *m = Mouse::default();
         *wheel() = Wheel::default();
         return Some(PadState::default());
@@ -483,7 +501,11 @@ pub(super) fn sample() -> Option<PadState> {
         WHEEL_UP | WHEEL_DOWN => wheel_key == Some(vk),
         _ => {
             let down = (unsafe { GetAsyncKeyState(vk.into()) }) < 0;
-            if is_mouse_button(vk) { down || latched(vk) } else { down }
+            if is_mouse_button(vk) {
+                down || latched(vk)
+            } else {
+                down
+            }
         }
     };
     let axes = b
@@ -512,7 +534,11 @@ mod tests {
     fn prompts_name_the_bound_keys() {
         let b = parse("A = Shift, Enter\nRT = Mouse1\nMoveUp = W").unwrap();
         let keys = bound_controls(&b);
-        let of = |control| keys.iter().find(|(c, _)| *c == control).map(|(_, k)| k.clone());
+        let of = |control| {
+            keys.iter()
+                .find(|(c, _)| *c == control)
+                .map(|(_, k)| k.clone())
+        };
         assert_eq!(of(PadControl::A), Some(vec![16, 13]));
         assert_eq!(of(PadControl::RightTrigger), Some(vec![1]));
         assert_eq!(of(PadControl::LeftStickUp), Some(vec![b'W']));
@@ -552,15 +578,30 @@ mod tests {
     #[test]
     fn bindings_are_read_again_after_a_write_even_after_a_file_that_did_not_read() {
         let mut state = (0, None);
-        assert!(refresh(&mut state, 0, || parse("RT = LeftClick").ok()).is_none(), "a typo: off");
-        assert!(refresh(&mut state, 0, || -> Option<Bindings> { panic!("read again with no write") }).is_none());
+        assert!(
+            refresh(&mut state, 0, || parse("RT = LeftClick").ok()).is_none(),
+            "a typo: off"
+        );
+        assert!(
+            refresh(&mut state, 0, || -> Option<Bindings> {
+                panic!("read again with no write")
+            })
+            .is_none()
+        );
         // KEY BINDINGS set the line: read again, and in use at once
-        let fixed = refresh(&mut state, 1, || parse("RT = Mouse1").ok()).expect("read again after the write");
+        let fixed = refresh(&mut state, 1, || parse("RT = Mouse1").ok())
+            .expect("read again after the write");
         assert_eq!(fixed.axes[1], [1]);
         // a later write that does not read keeps them
-        let kept = refresh(&mut state, 2, || parse("RT = LeftClick").ok()).expect("the last bindings kept");
+        let kept = refresh(&mut state, 2, || parse("RT = LeftClick").ok())
+            .expect("the last bindings kept");
         assert_eq!(kept.axes[1], [1]);
-        assert!(refresh(&mut state, 2, || -> Option<Bindings> { panic!("read again with no write") }).is_some());
+        assert!(
+            refresh(&mut state, 2, || -> Option<Bindings> {
+                panic!("read again with no write")
+            })
+            .is_some()
+        );
     }
 
     #[test]

@@ -171,7 +171,10 @@ pub enum Asked {
 
 impl Asked {
     pub fn from_env() -> Asked {
-        match std::env::var("VICTORY_FSR_UPSCALE").as_deref().map(str::trim) {
+        match std::env::var("VICTORY_FSR_UPSCALE")
+            .as_deref()
+            .map(str::trim)
+        {
             Ok("1") | Ok("on") => Asked::On,
             Ok("auto") => Asked::Auto,
             _ => Asked::Off,
@@ -209,7 +212,8 @@ pub(crate) fn init(dir: &Path, device: &ID3D12Device) -> bool {
 /// asked again with the device). The provider it would take, or why not.
 pub(crate) fn probe(dir: &Path) -> Result<String, String> {
     use windows_sys::Win32::System::LibraryLoader::{
-        GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+        GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        LoadLibraryExW,
     };
     let path = std::path::absolute(dir.join(UPSCALER)).map_err(|e| e.to_string())?;
     if !path.is_file() {
@@ -218,10 +222,18 @@ pub(crate) fn probe(dir: &Path) -> Result<String, String> {
     super::verify_signature(&path)?;
     let file = super::wide(&path);
     // SAFETY: a NUL-terminated full path; its own folder and System32 only.
-    let module =
-        unsafe { LoadLibraryExW(file.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    let module = unsafe {
+        LoadLibraryExW(
+            file.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
     if module.is_null() {
-        return Err(format!("{UPSCALER} did not load ({})", std::io::Error::last_os_error()));
+        return Err(format!(
+            "{UPSCALER} did not load ({})",
+            std::io::Error::last_os_error()
+        ));
     }
     // (Freed again at the end: [`load`] loads it with the device.)
     let _library = Library(module);
@@ -232,7 +244,8 @@ pub(crate) fn probe(dir: &Path) -> Result<String, String> {
         }
     }
     // SAFETY: as above.
-    let query = unsafe { GetProcAddress(module, c"ffxQuery".as_ptr().cast()) }.ok_or_else(|| format!("{UPSCALER} has no ffxQuery"))?;
+    let query = unsafe { GetProcAddress(module, c"ffxQuery".as_ptr().cast()) }
+        .ok_or_else(|| format!("{UPSCALER} has no ffxQuery"))?;
     // SAFETY: the export's declared signature.
     let query = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, Call>(query) };
     let (_, name) = choose(offered(query, std::ptr::null_mut())?)?;
@@ -246,7 +259,8 @@ pub(crate) fn loaded() -> bool {
 
 fn load(dir: &Path, device: &ID3D12Device) -> Result<Ffx, String> {
     use windows_sys::Win32::System::LibraryLoader::{
-        GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+        GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        LoadLibraryExW,
     };
     let path = std::path::absolute(dir.join(UPSCALER)).map_err(|e| e.to_string())?;
     if !path.is_file() {
@@ -256,10 +270,18 @@ fn load(dir: &Path, device: &ID3D12Device) -> Result<Ffx, String> {
     let file = super::wide(&path);
     // Its own folder and System32 only, never the current folder.
     // SAFETY: a NUL-terminated full path.
-    let module =
-        unsafe { LoadLibraryExW(file.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    let module = unsafe {
+        LoadLibraryExW(
+            file.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
     if module.is_null() {
-        return Err(format!("{UPSCALER} did not load ({})", std::io::Error::last_os_error()));
+        return Err(format!(
+            "{UPSCALER} did not load ({})",
+            std::io::Error::last_os_error()
+        ));
     }
     let library = Library(module);
     let find = |name: &CStr| {
@@ -278,7 +300,14 @@ fn load(dir: &Path, device: &ID3D12Device) -> Result<Ffx, String> {
         )
     };
     let provider = choose(offered(query, device.as_raw())?)?;
-    Ok(Ffx { _library: library, create, destroy, query, dispatch, provider })
+    Ok(Ffx {
+        _library: library,
+        create,
+        destroy,
+        query,
+        dispatch,
+        provider,
+    })
 }
 
 /// The upscaler versions the SDK offers for `device`: (id, name).
@@ -295,7 +324,9 @@ fn offered(query: Call, device: *mut c_void) -> Result<Vec<(u64, String)>, Strin
     // SAFETY: a version query naming the host device.
     let code = unsafe { query(std::ptr::null_mut(), &mut ask.header) };
     if code != OK || !(1..=64).contains(&count) {
-        return Err(format!("it offers no upscaler for this card (code {code}, {count} offered)"));
+        return Err(format!(
+            "it offers no upscaler for this card (code {code}, {count} offered)"
+        ));
     }
     let mut ids = vec![0u64; count as usize];
     let mut names = vec![std::ptr::null::<c_char>(); count as usize];
@@ -304,7 +335,9 @@ fn offered(query: Call, device: *mut c_void) -> Result<Vec<(u64, String)>, Strin
     // SAFETY: as above, with room for `count` of each.
     let code = unsafe { query(std::ptr::null_mut(), &mut ask.header) };
     if code != OK {
-        return Err(format!("its upscaler versions could not be asked (code {code})"));
+        return Err(format!(
+            "its upscaler versions could not be asked (code {code})"
+        ));
     }
     Ok(ids
         .into_iter()
@@ -312,7 +345,12 @@ fn offered(query: Call, device: *mut c_void) -> Result<Vec<(u64, String)>, Strin
         .take(count as usize)
         .filter(|(_, n)| !n.is_null())
         // SAFETY: NUL-terminated names the DLL keeps.
-        .map(|(id, n)| (id, unsafe { CStr::from_ptr(n) }.to_string_lossy().into_owned()))
+        .map(|(id, n)| {
+            (
+                id,
+                unsafe { CStr::from_ptr(n) }.to_string_lossy().into_owned(),
+            )
+        })
         .collect())
 }
 
@@ -325,28 +363,52 @@ fn fsr_3_1_patch(name: &str) -> Option<u32> {
 
 /// FSR 4 where it is offered (the newest), else the newest FSR 3.1.
 fn choose(offered: Vec<(u64, String)>) -> Result<(u64, String), String> {
-    let major = |n: &str| n.split('.').next().and_then(|m| m.parse::<u32>().ok()).unwrap_or(0);
+    let major = |n: &str| {
+        n.split('.')
+            .next()
+            .and_then(|m| m.parse::<u32>().ok())
+            .unwrap_or(0)
+    };
     // `VICTORY_FSR_VERSION=3`: FSR 3.1 even where 4 is offered (the launcher's "FSR 3.1").
     let want_3 = std::env::var("VICTORY_FSR_VERSION").is_ok_and(|v| v.trim() == "3");
-    if !want_3 && let Some(best) = offered.iter().filter(|(_, n)| major(n) == 4).max_by(|a, b| version_key(&a.1).cmp(&version_key(&b.1))) {
+    if !want_3
+        && let Some(best) = offered
+            .iter()
+            .filter(|(_, n)| major(n) == 4)
+            .max_by(|a, b| version_key(&a.1).cmp(&version_key(&b.1)))
+    {
         return Ok(best.clone());
     }
-    if let Some(best) = offered.iter().filter_map(|o| fsr_3_1_patch(&o.1).map(|p| (p, o))).max_by_key(|(p, _)| *p) {
+    if let Some(best) = offered
+        .iter()
+        .filter_map(|o| fsr_3_1_patch(&o.1).map(|p| (p, o)))
+        .max_by_key(|(p, _)| *p)
+    {
         return Ok(best.1.clone());
     }
     let names: Vec<&str> = offered.iter().map(|(_, n)| n.as_str()).collect();
-    Err(format!("it offers neither FSR 4 nor FSR 3.1 for this card (offered: {})", names.join(", ")))
+    Err(format!(
+        "it offers neither FSR 4 nor FSR 3.1 for this card (offered: {})",
+        names.join(", ")
+    ))
 }
 
 fn version_key(name: &str) -> Vec<u32> {
-    name.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect()
+    name.split(|c: char| !c.is_ascii_digit())
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| p.parse().ok())
+        .collect()
 }
 
 /// `VICTORY_FSR_SHARPNESS`, if set and above 0.
 fn sharpness() -> Option<f32> {
     static S: OnceLock<Option<f32>> = OnceLock::new();
     *S.get_or_init(|| {
-        std::env::var("VICTORY_FSR_SHARPNESS").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|s| *s > 0.0).map(|s| s.min(1.0))
+        std::env::var("VICTORY_FSR_SHARPNESS")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|s| *s > 0.0)
+            .map(|s| s.min(1.0))
     })
 }
 
@@ -355,9 +417,18 @@ const DEBUG_FLAGS: u32 = 1 << 7 | 1 << 9;
 
 /// The PC upscaler's context for the title's `title_context`, made (again)
 /// for `camera`'s output and flags.
-fn context_for<'a>(ffx: &Ffx, s: &'a mut State, device: &ID3D12Device, title_context: usize, camera: &plan::Camera) -> Result<&'a mut Made, String> {
+fn context_for<'a>(
+    ffx: &Ffx,
+    s: &'a mut State,
+    device: &ID3D12Device,
+    title_context: usize,
+    camera: &plan::Camera,
+) -> Result<&'a mut Made, String> {
     let fits = s.contexts.get(&title_context).is_some_and(|m| {
-        m.output == camera.output && m.flags == camera.flags && m.max_render[0] >= camera.render[0] && m.max_render[1] >= camera.render[1]
+        m.output == camera.output
+            && m.flags == camera.flags
+            && m.max_render[0] >= camera.render[0]
+            && m.max_render[1] >= camera.render[1]
     });
     reap(ffx, s);
     if !fits {
@@ -365,9 +436,18 @@ fn context_for<'a>(ffx: &Ffx, s: &'a mut State, device: &ID3D12Device, title_con
             s.retired.push((*old.context, crate::queue::presented()));
         }
         // The output's size bounds the render size the title may ask for.
-        let max_render = [camera.output[0].max(camera.render[0]), camera.output[1].max(camera.render[1])];
-        let mut version = OverrideVersion { header: Header::new(OVERRIDE_VERSION), id: ffx.provider.0 };
-        let mut backend = CreateBackend { header: Header::new(CREATE_BACKEND_DX12), device: device.as_raw() };
+        let max_render = [
+            camera.output[0].max(camera.render[0]),
+            camera.output[1].max(camera.render[1]),
+        ];
+        let mut version = OverrideVersion {
+            header: Header::new(OVERRIDE_VERSION),
+            id: ffx.provider.0,
+        };
+        let mut backend = CreateBackend {
+            header: Header::new(CREATE_BACKEND_DX12),
+            device: device.as_raw(),
+        };
         backend.header.next = &raw mut version.header;
         let mut create = CreateUpscale {
             header: Header::new(CREATE_UPSCALE),
@@ -385,14 +465,23 @@ fn context_for<'a>(ffx: &Ffx, s: &'a mut State, device: &ID3D12Device, title_con
         // nothing of it past creation for the upscaler).
         let code = unsafe { (ffx.create)(&mut *context, &mut create.header, std::ptr::null()) };
         if code != OK || context.is_null() {
-            return Err(format!("its context was not made (code {code}, output {:?}, flags {:#x})", camera.output, camera.flags));
+            return Err(format!(
+                "its context was not made (code {code}, output {:?}, flags {:#x})",
+                camera.output, camera.flags
+            ));
         }
-        let mut version = ProviderVersion { header: Header::new(QUERY_GET_PROVIDER_VERSION), id: 0, name: std::ptr::null() };
+        let mut version = ProviderVersion {
+            header: Header::new(QUERY_GET_PROVIDER_VERSION),
+            id: 0,
+            name: std::ptr::null(),
+        };
         // SAFETY: a provider query on the context just made.
         let code = unsafe { (ffx.query)(&mut *context, &mut version.header) };
         let name = if code == OK && !version.name.is_null() {
             // SAFETY: a NUL-terminated name the DLL keeps.
-            unsafe { CStr::from_ptr(version.name) }.to_string_lossy().into_owned()
+            unsafe { CStr::from_ptr(version.name) }
+                .to_string_lossy()
+                .into_owned()
         } else {
             "?".into()
         };
@@ -403,7 +492,15 @@ fn context_for<'a>(ffx: &Ffx, s: &'a mut State, device: &ID3D12Device, title_con
             flags = format_args!("{:#x}", camera.flags),
             "FSR upscaling: context made for the title's upscaler"
         );
-        s.contexts.insert(title_context, Made { context, output: camera.output, max_render, flags: camera.flags });
+        s.contexts.insert(
+            title_context,
+            Made {
+                context,
+                output: camera.output,
+                max_render,
+                flags: camera.flags,
+            },
+        );
     }
     Ok(s.contexts.get_mut(&title_context).expect("made above"))
 }
@@ -420,7 +517,9 @@ pub(crate) fn record(
     frame_ms: f32,
 ) -> Result<(), String> {
     let ffx = FFX.get().ok_or("AMD's upscaler is not loaded")?;
-    let device = crate::host::host().map(|h| h.device.clone()).ok_or("there is no host device")?;
+    let device = crate::host::host()
+        .map(|h| h.device.clone())
+        .ok_or("there is no host device")?;
     let resources = std::array::from_fn(|i| match &textures[i] {
         Some((texture, state)) => Resource::texture(texture, *state),
         None => Resource::NONE,
@@ -430,14 +529,24 @@ pub(crate) fn record(
         header: Header::new(DISPATCH_UPSCALE),
         list: list.as_raw(),
         resources,
-        jitter: Floats { x: camera.jitter[0], y: camera.jitter[1] },
-        motion_scale: Floats { x: camera.motion_scale[0], y: camera.motion_scale[1] },
+        jitter: Floats {
+            x: camera.jitter[0],
+            y: camera.jitter[1],
+        },
+        motion_scale: Floats {
+            x: camera.motion_scale[0],
+            y: camera.motion_scale[1],
+        },
         render: camera.render,
         output: camera.output,
         sharpening: sharpness.is_some(),
         sharpness: sharpness.unwrap_or(0.0),
         frame_ms,
-        pre_exposure: if pre_exposure > 0.0 { pre_exposure } else { 1.0 },
+        pre_exposure: if pre_exposure > 0.0 {
+            pre_exposure
+        } else {
+            1.0
+        },
         reset: camera.reset,
         near: camera.near,
         far: camera.far,
@@ -493,16 +602,32 @@ mod tests {
     use super::*;
 
     fn offered(names: &[&str]) -> Vec<(u64, String)> {
-        names.iter().zip(1..).map(|(n, id)| (id, n.to_string())).collect()
+        names
+            .iter()
+            .zip(1..)
+            .map(|(n, id)| (id, n.to_string()))
+            .collect()
     }
 
     /// FSR 4 where offered (the newest), else the newest FSR 3.1.
     #[test]
     fn the_provider_is_fsr_4_else_the_newest_3_1() {
-        assert_eq!(choose(offered(&["3.1.5", "4.1.2", "2.3.4"])), Ok((2, "4.1.2".into())));
-        assert_eq!(choose(offered(&["4.0.3", "4.1.2 (ML)", "3.1.5"])), Ok((2, "4.1.2 (ML)".into())));
-        assert_eq!(choose(offered(&["2.3.4", "3.1.4", "3.1.5"])), Ok((3, "3.1.5".into())));
-        assert_eq!(choose(offered(&["3.1.10", "3.1.9"])), Ok((1, "3.1.10".into())));
+        assert_eq!(
+            choose(offered(&["3.1.5", "4.1.2", "2.3.4"])),
+            Ok((2, "4.1.2".into()))
+        );
+        assert_eq!(
+            choose(offered(&["4.0.3", "4.1.2 (ML)", "3.1.5"])),
+            Ok((2, "4.1.2 (ML)".into()))
+        );
+        assert_eq!(
+            choose(offered(&["2.3.4", "3.1.4", "3.1.5"])),
+            Ok((3, "3.1.5".into()))
+        );
+        assert_eq!(
+            choose(offered(&["3.1.10", "3.1.9"])),
+            Ok((1, "3.1.10".into()))
+        );
         assert!(choose(offered(&["2.3.4"])).unwrap_err().contains("2.3.4"));
     }
 

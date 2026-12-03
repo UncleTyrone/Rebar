@@ -208,13 +208,24 @@ fn provider_version(api: &Api, context: *mut *mut c_void) -> Option<String> {
         name: *const std::ffi::c_char,
     }
     const _: () = assert!(size_of::<ProviderVersion>() == 32);
-    let mut asked = ProviderVersion { header: Header { kind: GET_PROVIDER_VERSION, next: null_mut() }, id: 0, name: null() };
+    let mut asked = ProviderVersion {
+        header: Header {
+            kind: GET_PROVIDER_VERSION,
+            next: null_mut(),
+        },
+        id: 0,
+        name: null(),
+    };
     // SAFETY: a live context just made and a descriptor to fill, as ffx_api.h gives them.
     if unsafe { (api.query)(context, &mut asked.header) } != OK || asked.name.is_null() {
         return None;
     }
     // SAFETY: the SDK returns a static, NUL-terminated name.
-    Some(unsafe { CStr::from_ptr(asked.name) }.to_string_lossy().into_owned())
+    Some(
+        unsafe { CStr::from_ptr(asked.name) }
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 fn get(slot: *mut *mut c_void) -> Option<(usize, Arc<Context>)> {

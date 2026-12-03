@@ -41,7 +41,10 @@ fn table() -> &'static HashMap<String, Role> {
                             entry.hashes.push(format!("{h:016x}"));
                         }
                     }
-                    ShaderId::Name { len, fnv } => entry.names.push(crate::ambient::Name { len: len as usize, fnv }),
+                    ShaderId::Name { len, fnv } => entry.names.push(crate::ambient::Name {
+                        len: len as usize,
+                        fnv,
+                    }),
                     ShaderId::Digest(_) => {}
                 }
             }
@@ -52,7 +55,11 @@ fn table() -> &'static HashMap<String, Role> {
 
 /// A shader's id from the 16 hex digits the frame listings print.
 fn hash_id(hash: &str) -> Option<u64> {
-    if hash.len() == 16 { u64::from_str_radix(hash, 16).ok() } else { None }
+    if hash.len() == 16 {
+        u64::from_str_radix(hash, 16).ok()
+    } else {
+        None
+    }
 }
 
 /// Whether the shader whose listed hash is `hash` plays `role`.
@@ -86,7 +93,9 @@ pub(crate) fn without(feature: &'static str) {
 /// Whether the profile names any shader for `role`; if not, says once (from
 /// the caller's `OnceLock`) that `feature` is off.
 pub(crate) fn has(role: &str, feature: &'static str) -> bool {
-    let any = table().get(role).is_some_and(|r| !r.ids.is_empty() || !r.names.is_empty());
+    let any = table()
+        .get(role)
+        .is_some_and(|r| !r.ids.is_empty() || !r.names.is_empty());
     if !any {
         without(feature);
     }

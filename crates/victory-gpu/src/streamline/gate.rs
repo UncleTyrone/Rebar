@@ -46,42 +46,72 @@ impl Gate {
         if let Some(last) = self.last.replace(now) {
             self.frames.push_back((now, now.saturating_sub(last)));
         }
-        while self.frames.front().is_some_and(|&(at, _)| now.saturating_sub(at) > ON_WINDOW_US) {
+        while self
+            .frames
+            .front()
+            .is_some_and(|&(at, _)| now.saturating_sub(at) > ON_WINDOW_US)
+        {
             self.frames.pop_front();
         }
         if min_fps == 0 {
-            return Decision { on: true, switched: None };
+            return Decision {
+                on: true,
+                switched: None,
+            };
         }
         if self.switched != 0 && now.saturating_sub(self.switched) < HOLD_US {
-            return Decision { on: self.on, switched: None };
+            return Decision {
+                on: self.on,
+                switched: None,
+            };
         }
         let fast = 1_000_000 / u64::from(min_fps);
         let slow = 1_000_000 / u64::from(min_fps.saturating_sub(2).max(1));
         let next = if self.on {
             // Off when the median of the last 2 seconds is slower than `slow`.
-            let mut recent: Vec<u64> =
-                self.frames.iter().filter(|&&(at, _)| now.saturating_sub(at) <= OFF_WINDOW_US).map(|&(_, d)| d).collect();
+            let mut recent: Vec<u64> = self
+                .frames
+                .iter()
+                .filter(|&&(at, _)| now.saturating_sub(at) <= OFF_WINDOW_US)
+                .map(|&(_, d)| d)
+                .collect();
             recent.sort_unstable();
             !(recent.len() >= 4 && recent[recent.len() / 2] > slow)
         } else {
             // On when the window is (nearly) full and 90 % of it is at `fast` or quicker.
-            let span = self.frames.back().map_or(0, |&(at, _)| at) - self.frames.front().map_or(0, |&(at, d)| at - d);
+            let span = self.frames.back().map_or(0, |&(at, _)| at)
+                - self.frames.front().map_or(0, |&(at, d)| at - d);
             let quick = self.frames.iter().filter(|&&(_, d)| d <= fast).count();
             span >= ON_WINDOW_US * 9 / 10 && quick * 10 >= self.frames.len() * 9
         };
         if next == self.on {
-            return Decision { on: next, switched: None };
+            return Decision {
+                on: next,
+                switched: None,
+            };
         }
         self.on = next;
         self.switched = now;
-        Decision { on: next, switched: Some(self.rendered_fps(now)) }
+        Decision {
+            on: next,
+            switched: Some(self.rendered_fps(now)),
+        }
     }
 
     /// The title's frames a second over the last 2 seconds.
     fn rendered_fps(&self, now: u64) -> f64 {
-        let recent: Vec<u64> = self.frames.iter().filter(|&&(at, _)| now.saturating_sub(at) <= OFF_WINDOW_US).map(|&(_, d)| d).collect();
+        let recent: Vec<u64> = self
+            .frames
+            .iter()
+            .filter(|&&(at, _)| now.saturating_sub(at) <= OFF_WINDOW_US)
+            .map(|&(_, d)| d)
+            .collect();
         let sum: u64 = recent.iter().sum();
-        if sum == 0 { 0.0 } else { recent.len() as f64 * 1e6 / sum as f64 }
+        if sum == 0 {
+            0.0
+        } else {
+            recent.len() as f64 * 1e6 / sum as f64
+        }
     }
 }
 
@@ -106,10 +136,19 @@ static HELD: AtomicU64 = AtomicU64::new(0);
 /// the log): whether frame generation may run on it.
 pub(crate) fn allow(path: &str) -> bool {
     let now = crate::host::now_us();
-    let decision = GATE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Gate::default).present(now, min_fps());
+    let decision = GATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(Gate::default)
+        .present(now, min_fps());
     if let Some(fps) = decision.switched {
         SWITCHES.fetch_add(1, Relaxed);
-        tracing::info!(on = decision.on, rendered_fps = format_args!("{fps:.1}"), min_fps = min_fps(), "{path}: switched by the frame rate (on while the title's frames hold it)");
+        tracing::info!(
+            on = decision.on,
+            rendered_fps = format_args!("{fps:.1}"),
+            min_fps = min_fps(),
+            "{path}: switched by the frame rate (on while the title's frames hold it)"
+        );
     }
     if !decision.on {
         HELD.fetch_add(1, Relaxed);
@@ -160,7 +199,11 @@ mod tests {
         assert!(gate.on);
         // Half a second of 22 fps within steady 40: the 2 s median stays fast.
         run(&mut gate, &mut now, 11, 45.0);
-        assert!(run(&mut gate, &mut now, 80, 25.0).iter().all(|d| d.on && d.switched.is_none()));
+        assert!(
+            run(&mut gate, &mut now, 80, 25.0)
+                .iter()
+                .all(|d| d.on && d.switched.is_none())
+        );
     }
 
     #[test]
@@ -178,6 +221,12 @@ mod tests {
     fn zero_means_always() {
         let (mut gate, mut now) = (Gate::default(), 0);
         now += 100_000;
-        assert_eq!(gate.present(now, 0), Decision { on: true, switched: None });
+        assert_eq!(
+            gate.present(now, 0),
+            Decision {
+                on: true,
+                switched: None
+            }
+        );
     }
 }

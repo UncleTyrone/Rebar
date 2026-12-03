@@ -10,11 +10,16 @@ include!(concat!(env!("OUT_DIR"), "/precompiled.rs"));
 /// The bytes compiled ahead of time for this form, if any.
 pub(crate) fn find(source: &str, entry: &str, target: &str) -> Option<&'static [u8]> {
     static AT_RUNTIME: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *AT_RUNTIME.get_or_init(|| std::env::var_os("VICTORY_SHADERS_AT_RUNTIME").is_some_and(|v| v == "1")) {
+    if *AT_RUNTIME
+        .get_or_init(|| std::env::var_os("VICTORY_SHADERS_AT_RUNTIME").is_some_and(|v| v == "1"))
+    {
         return None;
     }
     let key = crate::shader_sources::form_key(source, entry, target);
-    PRECOMPILED.iter().find(|(k, _)| *k == key).map(|(_, bytes)| *bytes)
+    PRECOMPILED
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, bytes)| *bytes)
 }
 
 #[cfg(test)]
@@ -24,10 +29,16 @@ mod tests {
     #[test]
     fn every_form_is_precompiled_and_the_same_as_at_run_time() {
         let forms = crate::shader_sources::forms();
-        assert_eq!(super::PRECOMPILED.len(), forms.len(), "one compiled form per form");
+        assert_eq!(
+            super::PRECOMPILED.len(),
+            forms.len(),
+            "one compiled form per form"
+        );
         for (source, entry, target) in forms {
-            let built = super::find(&source, entry, target).unwrap_or_else(|| panic!("{entry} ({target}) not precompiled"));
-            let now = crate::hlsl::compile_for("a shader of ours", &source, entry, target).expect("compiles at run time");
+            let built = super::find(&source, entry, target)
+                .unwrap_or_else(|| panic!("{entry} ({target}) not precompiled"));
+            let now = crate::hlsl::compile_for("a shader of ours", &source, entry, target)
+                .expect("compiles at run time");
             assert_eq!(built, &now[..], "{entry} ({target}): the same bytes");
         }
     }

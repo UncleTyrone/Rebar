@@ -56,8 +56,16 @@ impl CpuFeatures {
             ("popcnt", self.popcnt),
             ("erms", self.erms),
         ];
-        let there: Vec<&str> = all.iter().filter(|(_, on)| *on).map(|(name, _)| *name).collect();
-        if there.is_empty() { "none".into() } else { there.join(" ") }
+        let there: Vec<&str> = all
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(name, _)| *name)
+            .collect();
+        if there.is_empty() {
+            "none".into()
+        } else {
+            there.join(" ")
+        }
     }
 }
 

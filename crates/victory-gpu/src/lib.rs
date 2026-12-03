@@ -18,44 +18,44 @@
 #[cfg(windows)]
 mod ahead;
 // Thread-locals of the recording threads' hot paths (GNU target: Win32 TLS).
-mod hot_local;
 #[cfg(windows)]
 mod alias_rt;
+mod ambient;
+#[cfg(windows)]
+mod arena;
 #[cfg(windows)]
 mod barstat;
-mod ambient;
 mod bench;
-#[cfg(windows)]
-mod mirror;
-#[cfg(windows)]
-mod pooled;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod capture;
-mod spin;
 #[cfg(windows)]
 mod cardledger;
 #[cfg(windows)]
 mod cardmeter;
 #[cfg(windows)]
-mod clobber;
-#[cfg(windows)]
 pub mod cardpool;
-pub mod memory_model;
-#[cfg(windows)]
-mod arena;
-#[cfg(windows)]
-pub mod copycount;
-#[cfg(windows)]
-mod gpureads;
 #[cfg(windows)]
 mod chain;
 #[cfg(windows)]
-pub mod screenshot;
+mod clobber;
 #[cfg(windows)]
 mod compose;
 pub mod console;
+#[cfg(windows)]
+pub mod copycount;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod copystat;
+#[cfg(windows)]
+mod gpureads;
+mod hot_local;
+pub mod memory_model;
+#[cfg(windows)]
+mod mirror;
+#[cfg(windows)]
+mod pooled;
+#[cfg(windows)]
+pub mod screenshot;
+mod spin;
 
 /// mimalloc instead of the Windows heap: our threads make and free many
 /// small blocks a frame (lists, steps, tables). Diagnostics builds count
@@ -64,21 +64,21 @@ mod copystat;
 #[cfg(not(all(windows, feature = "diagnostics")))]
 #[global_allocator]
 static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
-#[cfg(all(windows, feature = "diagnostics"))]
-mod memprobe;
-#[cfg(all(windows, feature = "diagnostics"))]
-mod faultbook;
 #[cfg(windows)]
 mod cores;
 pub mod descriptor;
 pub mod device;
 #[cfg(windows)]
 mod draw;
-#[cfg(windows)]
-pub mod dxr;
 pub mod dxgi;
 #[cfg(windows)]
+pub mod dxr;
+#[cfg(windows)]
 mod external;
+#[cfg(all(windows, feature = "diagnostics"))]
+mod faultbook;
+#[cfg(all(windows, feature = "diagnostics"))]
+mod memprobe;
 #[cfg(windows)]
 pub use external::{host_device, host_device_raw, record_at, settle, written};
 #[cfg(windows)]
@@ -90,16 +90,16 @@ mod fileback;
 pub fn cpu_mirror_files(folder: std::path::PathBuf) -> std::io::Result<()> {
     shadow::cpu_mirror_files(folder)
 }
-pub mod fence;
-pub mod frame;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod book;
+pub mod fence;
+pub mod frame;
 #[cfg(windows)]
 mod gpudetile;
 #[cfg(windows)]
-mod heap_marks;
-#[cfg(windows)]
 pub mod heap_hooks;
+#[cfg(windows)]
+mod heap_marks;
 #[cfg(windows)]
 mod host;
 #[cfg(windows)]
@@ -123,10 +123,12 @@ pub fn settings_pad_mode() -> SettingsPadMode {
 }
 /// The F1 settings menu is shown (`host/menu.rs`): the title gets no keyboard meanwhile
 /// (read by the input module).
-pub static SETTINGS_MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static SETTINGS_MENU_OPEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 /// Counts the times F1's KEY BINDINGS wrote the mouse and keyboard bindings file: the input
 /// module reads the file again when it changes.
-pub static MNK_BINDINGS_CHANGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub static MNK_BINDINGS_CHANGED: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
 /// `VICTORY_KEY_STICK_MENU` (0.1..1.0, default 0.5): stick factor for keys in menus and map.
 static KEY_STICK_MENU_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -189,6 +191,8 @@ pub fn take_settings_menu_wheel_notches() -> i32 {
         }
     }
 }
+#[cfg(windows)]
+mod hlsl;
 /// Hardware ray tracing (`VICTORY_HW_RT=1`): DXR 1.1 structures for the
 /// title's `XboxBvhBuilder` calls (`victory-hle`'s `xboxbvh` module).
 #[cfg(windows)]
@@ -196,18 +200,16 @@ pub mod hwrt;
 #[cfg(windows)]
 mod indirect;
 #[cfg(windows)]
-mod hlsl;
-#[cfg(windows)]
-mod shader_sources;
-#[cfg(windows)]
-mod shaders;
-mod mesh_rest;
-#[cfg(windows)]
 mod inplace;
+mod mesh_rest;
 #[cfg(windows)]
 mod pack;
 #[cfg(windows)]
 mod port;
+#[cfg(windows)]
+mod shader_sources;
+#[cfg(windows)]
+mod shaders;
 
 /// Whether renderer port 1 (`VICTORY_PORT_CONSTANTS`) is on, as the GPU side
 /// decides it (unset: on, except on Ampere cards). The runtime's memory side
@@ -217,74 +219,74 @@ mod port;
 pub fn port_constants_on() -> bool {
     port::on()
 }
-#[cfg(windows)]
-mod port_cbv;
+mod compilemem;
+mod fetchmem;
+mod hot;
 #[cfg(windows)]
 mod land;
 pub mod list;
+#[cfg(windows)]
+mod marks;
+#[cfg(windows)]
+pub mod memcalls;
+mod memguard;
+#[cfg(windows)]
+mod memory;
 pub mod object;
-pub mod pipeline;
+mod pagemap;
+#[cfg(windows)]
+mod pairmiss;
 #[cfg(windows)]
 mod picked;
+pub mod pipeline;
 #[cfg(windows)]
 mod pool;
-mod pagemap;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod popwatch;
 #[cfg(windows)]
-pub mod procmem;
+mod port_cbv;
 #[cfg(windows)]
 mod primitive;
+#[cfg(windows)]
+pub mod procmem;
 pub mod query;
+pub mod queue;
+#[cfg(windows)]
+mod ramtrim;
 #[cfg(windows)]
 pub mod remote;
-pub mod queue;
 #[cfg(all(windows, feature = "diagnostics"))]
 pub mod replay;
 #[cfg(windows)]
 mod residency;
-#[cfg(windows)]
-mod ramtrim;
-mod fetchmem;
-mod memguard;
-mod compilemem;
 pub mod resource;
-pub mod save_share;
 pub mod root;
 #[cfg(windows)]
 mod safecopy;
 #[cfg(windows)]
-mod sampler;
-#[cfg(windows)]
 mod sampled;
+#[cfg(windows)]
+mod sampler;
+pub mod save_share;
 #[cfg(windows)]
 pub mod shader_cache;
 #[cfg(windows)]
-mod memory;
-#[cfg(windows)]
-pub mod memcalls;
-#[cfg(windows)]
-mod pairmiss;
-#[cfg(windows)]
 mod shadow;
 #[cfg(windows)]
-mod tiles;
-#[cfg(windows)]
-mod tilepool;
-#[cfg(windows)]
-mod marks;
+mod sharpen;
 pub mod signature;
 #[cfg(windows)]
 pub mod start_notice;
 #[cfg(windows)]
 pub mod streamline;
+mod switch;
+#[cfg(windows)]
+mod tilepool;
+#[cfg(windows)]
+mod tiles;
 pub mod title_window;
 #[cfg(windows)]
 pub mod upscale_fallback;
-#[cfg(windows)]
-mod sharpen;
-mod switch;
-mod hot;
 // Also in builds with the `ab` feature alone (A/B in a release build).
 #[cfg(all(windows, any(feature = "diagnostics", feature = "ab")))]
 mod ab;
@@ -301,8 +303,21 @@ pub fn ab_pick(switch: &str) -> Option<bool> {
 pub fn ab_on_change(hook: fn(&str, bool)) {
     ab::on_change(hook);
 }
+mod askcost;
+#[cfg(windows)]
+mod askfast;
+#[cfg(windows)]
+mod askline;
+#[cfg(all(windows, feature = "diagnostics"))]
+mod facewatch;
+#[cfg(windows)]
+mod readwatch;
+#[cfg(windows)]
+mod root_args;
 #[cfg(windows)]
 mod tdr;
+#[cfg(windows)]
+mod texback;
 #[cfg(windows)]
 mod texture;
 pub mod timeline;
@@ -312,27 +327,14 @@ pub mod titlewrite;
 #[cfg(windows)]
 mod upload;
 #[cfg(windows)]
-pub mod window;
-#[cfg(all(windows, feature = "diagnostics"))]
-mod facewatch;
-#[cfg(windows)]
 mod watch;
-mod askcost;
 #[cfg(windows)]
-mod askfast;
-#[cfg(windows)]
-mod askline;
-#[cfg(windows)]
-mod texback;
-#[cfg(windows)]
-mod root_args;
-#[cfg(windows)]
-mod readwatch;
+pub mod window;
 
+pub use host::log_defrag_counters;
+pub use host::on_failure;
 #[cfg(windows)]
 pub use spin::spin_stick;
-pub use host::on_failure;
-pub use host::log_defrag_counters;
 
 /// Drops spare D3D12 upload scratch buffers to reclaim Windows committed memory.
 /// Returns the bytes freed; call before retrying a failed [`VirtualAlloc(MEM_COMMIT)`].
@@ -404,8 +406,14 @@ pub(crate) fn world_frame(drawn: u64) {
     let before = LAST.swap(drawn, Relaxed);
     // `VICTORY_FRAME_INTERVAL_DRAWS`: the clock by the frame's draws.
     crate::frame::frame_drew(drawn.saturating_sub(before));
-    if WORLD_SINCE.get().is_none() && world_reached(before, drawn) && WORLD_SINCE.set(std::time::Instant::now()).is_ok() {
-        tracing::info!(frames = frames_begun(), "the world: the first frame of 500 draws or more");
+    if WORLD_SINCE.get().is_none()
+        && world_reached(before, drawn)
+        && WORLD_SINCE.set(std::time::Instant::now()).is_ok()
+    {
+        tracing::info!(
+            frames = frames_begun(),
+            "the world: the first frame of 500 draws or more"
+        );
     }
 }
 
@@ -415,20 +423,25 @@ fn world_reached(before: u64, drawn: u64) -> bool {
 }
 
 #[cfg(windows)]
-pub use inplace::{title_memory_freeing, title_memory_section, title_memory_section_gone, title_memory_view};
-#[cfg(windows)]
-pub use shadow::{
-    title_memory_gpu_readonly, title_memory_gpu_writable, title_memory_protection, title_memory_write_combined,
-};
-#[cfg(windows)]
 pub use arena::arena_reserved;
 #[cfg(windows)]
+pub use inplace::{
+    title_memory_freeing, title_memory_section, title_memory_section_gone, title_memory_view,
+};
+#[cfg(windows)]
+pub use shadow::{
+    title_memory_gpu_readonly, title_memory_gpu_writable, title_memory_protection,
+    title_memory_write_combined,
+};
+#[cfg(windows)]
 pub use watch::{
-    SoftViews, kernel_writing, soft_view_guards, title_memory_allocated, title_memory_freed, title_memory_made_real,
-    title_memory_by_range, title_memory_notes_gathered, title_memory_reading, title_memory_reading_of, title_memory_reading_of_now,
-    title_memory_remapped, title_memory_remapping, title_memory_remapping_of, title_memory_splitting, title_memory_unmapping,
-    title_memory_written, bink_frame_written, title_placeholder_reserved, use_lazy_views, use_soft_views,
-    stream_written as stream_memory_written, writing as kernel_will_write, Remapping,
+    Remapping, SoftViews, bink_frame_written, kernel_writing, soft_view_guards,
+    stream_written as stream_memory_written, title_memory_allocated, title_memory_by_range,
+    title_memory_freed, title_memory_made_real, title_memory_notes_gathered, title_memory_reading,
+    title_memory_reading_of, title_memory_reading_of_now, title_memory_remapped,
+    title_memory_remapping, title_memory_remapping_of, title_memory_splitting,
+    title_memory_unmapping, title_memory_written, title_placeholder_reserved, use_lazy_views,
+    use_soft_views, writing as kernel_will_write,
 };
 
 #[doc(hidden)]

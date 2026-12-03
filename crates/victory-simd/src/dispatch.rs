@@ -68,7 +68,10 @@ pub enum Refused {
 impl SimdConfig {
     /// The configuration `get` (an environment) and `cpu` give, with what
     /// had to be refused.
-    pub fn read(cpu: CpuFeatures, get: impl Fn(&str) -> Option<String>) -> (SimdConfig, Vec<Refused>) {
+    pub fn read(
+        cpu: CpuFeatures,
+        get: impl Fn(&str) -> Option<String>,
+    ) -> (SimdConfig, Vec<Refused>) {
         let mut refused = Vec::new();
         let toggled = |name: &str| get(name).is_none_or(|v| v != "0");
         let asked_for = |name: &str| get(name).is_some_and(|v| v == "1");
@@ -155,11 +158,23 @@ mod tests {
     use super::*;
 
     fn all() -> CpuFeatures {
-        CpuFeatures { avx: true, avx2: true, fma: true, bmi1: true, bmi2: true, popcnt: true, erms: true }
+        CpuFeatures {
+            avx: true,
+            avx2: true,
+            fma: true,
+            bmi1: true,
+            bmi2: true,
+            popcnt: true,
+            erms: true,
+        }
     }
 
     fn read(cpu: CpuFeatures, env: &[(&str, &str)]) -> (SimdConfig, Vec<Refused>) {
-        SimdConfig::read(cpu, |name| env.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned()))
+        SimdConfig::read(cpu, |name| {
+            env.iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| (*v).to_owned())
+        })
     }
 
     #[test]
@@ -167,14 +182,27 @@ mod tests {
         let (on, refused) = read(all(), &[]);
         assert!(on.vector && on.memory && on.audio && !on.fma && !on.verify);
         assert!(refused.is_empty());
-        let (off, refused) = read(CpuFeatures { avx2: false, ..all() }, &[]);
+        let (off, refused) = read(
+            CpuFeatures {
+                avx2: false,
+                ..all()
+            },
+            &[],
+        );
         assert!(!off.vector && !off.memory && !off.audio);
         assert!(refused.is_empty());
     }
 
     #[test]
     fn baseline_overrides_every_subsystem() {
-        let (c, _) = read(all(), &[("VICTORY_SIMD", "baseline"), ("VICTORY_SIMD_MEMORY", "1"), ("VICTORY_SIMD_FMA", "1")]);
+        let (c, _) = read(
+            all(),
+            &[
+                ("VICTORY_SIMD", "baseline"),
+                ("VICTORY_SIMD_MEMORY", "1"),
+                ("VICTORY_SIMD_FMA", "1"),
+            ],
+        );
         assert!(!c.vector && !c.memory && !c.audio && !c.fma && !c.verify);
         assert!(!c.enabled(Subsystem::Memory) && !c.enabled(Subsystem::Audio));
     }
@@ -188,7 +216,10 @@ mod tests {
 
     #[test]
     fn subsystems_switch_off_with_zero_only() {
-        let (c, _) = read(all(), &[("VICTORY_SIMD_MEMORY", "0"), ("VICTORY_SIMD_AUDIO", "no")]);
+        let (c, _) = read(
+            all(),
+            &[("VICTORY_SIMD_MEMORY", "0"), ("VICTORY_SIMD_AUDIO", "no")],
+        );
         assert!(!c.memory && c.audio);
     }
 
@@ -198,7 +229,13 @@ mod tests {
         assert!(!c.fma);
         let (c, _) = read(all(), &[("VICTORY_SIMD_FMA", "1")]);
         assert!(c.fma);
-        let (c, refused) = read(CpuFeatures { fma: false, ..all() }, &[("VICTORY_SIMD_FMA", "1")]);
+        let (c, refused) = read(
+            CpuFeatures {
+                fma: false,
+                ..all()
+            },
+            &[("VICTORY_SIMD_FMA", "1")],
+        );
         assert!(!c.fma);
         assert_eq!(refused, vec![Refused::NoFma]);
     }

@@ -61,7 +61,11 @@ fn from_values(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> u32 {
         .iter()
         .filter(|(r, name)| {
             let v = get(name);
-            if OFF_BY_DEFAULT & *r as u32 != 0 { v.is_some_and(|v| v == "1") } else { v.is_none_or(|v| v != "0") }
+            if OFF_BY_DEFAULT & *r as u32 != 0 {
+                v.is_some_and(|v| v == "1")
+            } else {
+                v.is_none_or(|v| v != "0")
+            }
         })
         .fold(0, |set, (r, _)| set | *r as u32)
 }
@@ -128,7 +132,9 @@ mod tests {
     fn every_rewrite_has_a_switch_in_the_fingerprint() {
         for (r, name) in SWITCHES {
             assert!(
-                env!("VICTORY_SHADER_SWITCHES").split(',').any(|n| n == name),
+                env!("VICTORY_SHADER_SWITCHES")
+                    .split(',')
+                    .any(|n| n == name),
                 "{r:?}: {name}"
             );
         }
@@ -140,9 +146,13 @@ mod tests {
     fn the_rewrites_are_on_unless_a_switch_says_0() {
         // (the tests run without the switches set)
         assert_eq!(from_environment(), ALL & !OFF_BY_DEFAULT);
-        let one = |name: &str| (name == "VICTORY_LEGACY_MUL_FORMS").then(|| std::ffi::OsString::from("1"));
+        let one = |name: &str| {
+            (name == "VICTORY_LEGACY_MUL_FORMS").then(|| std::ffi::OsString::from("1"))
+        };
         assert_eq!(from_values(one), ALL);
-        let zero = |name: &str| (name == "VICTORY_LEGACY_MUL_FORMS").then(|| std::ffi::OsString::from("0"));
+        let zero = |name: &str| {
+            (name == "VICTORY_LEGACY_MUL_FORMS").then(|| std::ffi::OsString::from("0"))
+        };
         assert_eq!(from_values(zero), ALL & !OFF_BY_DEFAULT);
         with(Rewrite::Med3Clamp as u32, || {
             assert!(on(Rewrite::Med3Clamp));

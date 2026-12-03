@@ -26,10 +26,12 @@ use std::sync::{Mutex, Once, RwLock};
 
 use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, EXCEPTION_SINGLE_STEP, NTSTATUS};
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
+    AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
+    EXCEPTION_POINTERS,
 };
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS, VirtualProtect, VirtualQuery,
+    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, PAGE_PROTECTION_FLAGS,
+    VirtualProtect, VirtualQuery,
 };
 
 const PAGE: usize = 4096;
@@ -54,7 +56,8 @@ pub(crate) fn on() -> bool {
 const KINDS: [&str; 4] = ["loads", "stores", "read-modify-writes", "locked"];
 const WHO: [&str; 4] = ["title", "C runtime", "ours", "other"];
 
-static COUNTS: [[[AtomicU64; 4]; 4]; GROUPS] = [const { [const { [const { AtomicU64::new(0) }; 4] }; 4] }; GROUPS];
+static COUNTS: [[[AtomicU64; 4]; 4]; GROUPS] =
+    [const { [const { [const { AtomicU64::new(0) }; 4] }; 4] }; GROUPS];
 /// Sampled pages: group, protection before.
 static SAMPLED: RwLock<Option<HashMap<usize, (usize, PAGE_PROTECTION_FLAGS)>>> = RwLock::new(None);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -81,13 +84,19 @@ pub(crate) fn noted(at: u64, len: u64, alloc: u64, back: bool) {
         while b * BLOCK < at + len {
             let (lo, hi) = ((b * BLOCK).max(at), ((b + 1) * BLOCK).min(at + len));
             let e = blocks.entry(b).or_default();
-            if back { e.1 += hi - lo } else { e.0 += hi - lo }
+            if back {
+                e.1 += hi - lo
+            } else {
+                e.0 += hi - lo
+            }
             b += 1;
         }
     }
     static START: Once = Once::new();
     START.call_once(|| {
-        let _ = std::thread::Builder::new().name("victory-gpu-reads".into()).spawn(run);
+        let _ = std::thread::Builder::new()
+            .name("victory-gpu-reads".into())
+            .spawn(run);
     });
 }
 
@@ -95,7 +104,9 @@ fn run() {
     std::thread::sleep(std::time::Duration::from_secs(FIRST));
     // SAFETY: a handler of ours, first in line, for the process's life.
     unsafe { AddVectoredExceptionHandler(1, Some(on_exception)) };
-    tracing::info!("GPU reads: windows of {WINDOW} s every {PERIOD} s, a page of every 64 KiB block copied (VICTORY_GPU_READS)");
+    tracing::info!(
+        "GPU reads: windows of {WINDOW} s every {PERIOD} s, a page of every 64 KiB block copied (VICTORY_GPU_READS)"
+    );
     let mut copied_since = HashMap::new();
     loop {
         let (groups, pages, used) = open();
@@ -112,8 +123,12 @@ fn run() {
 /// sixth page closed. Returns the groups' allocations, the pages closed and
 /// per group: blocks, bytes sent up, bytes landed since the start.
 fn open() -> (Vec<u64>, Vec<usize>, Vec<(u64, u64, u64)>) {
-    let blocks: Vec<(u64, (u64, u64))> =
-        BLOCKS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|b| b.iter().map(|(&k, &v)| (k, v)).collect()).unwrap_or_default();
+    let blocks: Vec<(u64, (u64, u64))> = BLOCKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|b| b.iter().map(|(&k, &v)| (k, v)).collect())
+        .unwrap_or_default();
     let mut blocks = blocks;
     // The card pools' card part too: placed in place, no copy of ours names
     // its blocks, and it is what is asked about (whether anything reads it).
@@ -130,14 +145,22 @@ fn open() -> (Vec<u64>, Vec<usize>, Vec<(u64, u64, u64)>) {
     }
     let mut by: HashMap<u64, Vec<(u64, u64, u64)>> = HashMap::new();
     for (b, (up, back)) in blocks {
-        by.entry(crate::copycount::alloc_of(b * BLOCK)).or_default().push((b, up, back));
+        by.entry(crate::copycount::alloc_of(b * BLOCK))
+            .or_default()
+            .push((b, up, back));
     }
     let mut groups: Vec<(u64, Vec<(u64, u64, u64)>)> = by.into_iter().collect();
     groups.sort_by_key(|(_, v)| std::cmp::Reverse(v.iter().map(|x| x.1 + x.2).sum::<u64>()));
     let used: Vec<(u64, u64, u64)> = groups
         .iter()
         .take(GROUPS)
-        .map(|(_, v)| (v.len() as u64, v.iter().map(|x| x.1).sum(), v.iter().map(|x| x.2).sum()))
+        .map(|(_, v)| {
+            (
+                v.len() as u64,
+                v.iter().map(|x| x.1).sum(),
+                v.iter().map(|x| x.2).sum(),
+            )
+        })
         .collect();
     let mut chosen: Vec<(usize, usize, PAGE_PROTECTION_FLAGS)> = Vec::new();
     for (i, (_, v)) in groups.iter().enumerate() {
@@ -147,7 +170,11 @@ fn open() -> (Vec<u64>, Vec<usize>, Vec<(u64, u64, u64)>) {
             let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
             // SAFETY: a valid out pointer of the right size.
             let ok = unsafe { VirtualQuery(at as *const _, &mut m, size_of_val(&m)) } != 0;
-            if ok && m.State == MEM_COMMIT && m.Protect & (PAGE_NOACCESS | PAGE_GUARD) == 0 && m.Protect & WRITABLE != 0 {
+            if ok
+                && m.State == MEM_COMMIT
+                && m.Protect & (PAGE_NOACCESS | PAGE_GUARD) == 0
+                && m.Protect & WRITABLE != 0
+            {
                 chosen.push((at, i.min(GROUPS - 1), m.Protect));
             }
         }
@@ -166,14 +193,22 @@ fn open() -> (Vec<u64>, Vec<usize>, Vec<(u64, u64, u64)>) {
         // SAFETY: a committed page of the title's; closed for the window.
         unsafe { VirtualProtect(p as *const _, PAGE, PAGE_NOACCESS, &mut was) };
     }
-    (groups.iter().take(GROUPS).map(|(a, _)| *a).collect(), chosen.into_iter().map(|c| c.0).collect(), used)
+    (
+        groups.iter().take(GROUPS).map(|(a, _)| *a).collect(),
+        chosen.into_iter().map(|c| c.0).collect(),
+        used,
+    )
 }
 
 fn close(pages: &[usize]) {
     ACTIVE.store(false, Relaxed);
     // (Steps under way end first.)
     std::thread::sleep(std::time::Duration::from_millis(200));
-    let sampled = SAMPLED.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+    let sampled = SAMPLED
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default();
     for &p in pages {
         // SAFETY: plain data filled in by the query.
         let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
@@ -214,12 +249,30 @@ fn decode(rip: usize) -> (bool, bool) {
     let reg = |m: u8| m >> 3 & 7;
     let rmw = if op == 0x0f {
         let (op2, m) = (b[i + 1], b[(i + 2).min(14)]);
-        memory(m) && (matches!(op2, 0xb0 | 0xb1 | 0xc0 | 0xc1 | 0xab | 0xb3 | 0xbb) || op2 == 0xba && reg(m) >= 5)
+        memory(m)
+            && (matches!(op2, 0xb0 | 0xb1 | 0xc0 | 0xc1 | 0xab | 0xb3 | 0xbb)
+                || op2 == 0xba && reg(m) >= 5)
     } else {
         let m = b[(i + 1).min(14)];
         memory(m)
-            && (matches!(op, 0x00 | 0x01 | 0x08 | 0x09 | 0x10 | 0x11 | 0x18 | 0x19 | 0x20 | 0x21 | 0x28 | 0x29 | 0x30 | 0x31 | 0x86 | 0x87)
-                || matches!(op, 0x80 | 0x81 | 0x83) && reg(m) != 7
+            && (matches!(
+                op,
+                0x00 | 0x01
+                    | 0x08
+                    | 0x09
+                    | 0x10
+                    | 0x11
+                    | 0x18
+                    | 0x19
+                    | 0x20
+                    | 0x21
+                    | 0x28
+                    | 0x29
+                    | 0x30
+                    | 0x31
+                    | 0x86
+                    | 0x87
+            ) || matches!(op, 0x80 | 0x81 | 0x83) && reg(m) != 7
                 || matches!(op, 0xfe | 0xff) && reg(m) <= 1
                 || matches!(op, 0xd0..=0xd3 | 0xc0 | 0xc1)
                 || matches!(op, 0xf6 | 0xf7) && matches!(reg(m), 2 | 3))
@@ -230,12 +283,17 @@ fn decode(rip: usize) -> (bool, bool) {
 /// The module holding `rip`: its file name, lower case, and base.
 fn module(rip: usize) -> Option<(String, usize)> {
     use windows_sys::Win32::System::LibraryLoader::{
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
     };
     let mut handle = std::ptr::null_mut();
     // SAFETY: looks up the module holding the address, no reference.
     if unsafe {
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, rip as *const u16, &mut handle)
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            rip as *const u16,
+            &mut handle,
+        )
     } == 0
     {
         return None;
@@ -250,7 +308,9 @@ fn module(rip: usize) -> Option<(String, usize)> {
 
 /// Whose code `rip` is: 0 the title's, 1 the C runtime's, 2 ours, 3 other.
 fn who(rip: usize) -> usize {
-    let Some((name, _)) = module(rip) else { return 3 };
+    let Some((name, _)) = module(rip) else {
+        return 3;
+    };
     if name.contains("victory-image") || name.contains("game_scarlett") {
         0
     } else if name.contains("vcruntime") || name.contains("ucrtbase") {
@@ -288,12 +348,21 @@ unsafe extern "system" fn on_exception(info: *mut EXCEPTION_POINTERS) -> i32 {
         context.EFlags &= !0x100;
         return EXCEPTION_CONTINUE_EXECUTION;
     }
-    if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION as NTSTATUS || record.NumberParameters < 2 {
+    if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION as NTSTATUS || record.NumberParameters < 2
+    {
         return EXCEPTION_CONTINUE_SEARCH;
     }
-    let (kind, at) = (record.ExceptionInformation[0], record.ExceptionInformation[1]);
+    let (kind, at) = (
+        record.ExceptionInformation[0],
+        record.ExceptionInformation[1],
+    );
     let page = at & !(PAGE - 1);
-    let Some((group, prot)) = SAMPLED.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&page).copied()) else {
+    let Some((group, prot)) = SAMPLED
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&page).copied())
+    else {
         return EXCEPTION_CONTINUE_SEARCH;
     };
     // What the page is now decides, not what this thread opened.
@@ -305,7 +374,11 @@ unsafe extern "system" fn on_exception(info: *mut EXCEPTION_POINTERS) -> i32 {
         // Open: a store into a page the guards hold read-only is theirs;
         // anything else was opened by another thread's step meanwhile.
         let writable = m.Protect & WRITABLE != 0;
-        return if kind == 1 && !writable { EXCEPTION_CONTINUE_SEARCH } else { EXCEPTION_CONTINUE_EXECUTION };
+        return if kind == 1 && !writable {
+            EXCEPTION_CONTINUE_SEARCH
+        } else {
+            EXCEPTION_CONTINUE_EXECUTION
+        };
     }
     if !ACTIVE.load(Relaxed) {
         // Left closed after its window: opened, not counted.
@@ -331,7 +404,10 @@ unsafe extern "system" fn on_exception(info: *mut EXCEPTION_POINTERS) -> i32 {
         && k != 1
         && let Ok(mut sites) = LOAD_SITES.try_lock()
     {
-        *sites.get_or_insert_with(HashMap::new).entry(rip).or_default() += 1;
+        *sites
+            .get_or_insert_with(HashMap::new)
+            .entry(rip)
+            .or_default() += 1;
     }
     let mut was = 0;
     // SAFETY: a sampled page, opened for this one instruction.
@@ -345,19 +421,39 @@ unsafe extern "system" fn on_exception(info: *mut EXCEPTION_POINTERS) -> i32 {
     EXCEPTION_CONTINUE_EXECUTION
 }
 
-fn report(groups: &[u64], used: &[(u64, u64, u64)], pages: usize, frames: u64, copied_since: &mut HashMap<u64, (u64, u64)>) {
+fn report(
+    groups: &[u64],
+    used: &[(u64, u64, u64)],
+    pages: usize,
+    frames: u64,
+    copied_since: &mut HashMap<u64, (u64, u64)>,
+) {
     let f = frames as f64 / SCALE;
     tracing::info!(
         "GPU reads (VICTORY_GPU_READS=1): a window of {frames} frames, {pages} pages sampled (a page of each 64 KiB block copied); \
          per frame, scaled to the blocks, by the title's allocation:"
     );
     for (i, &alloc) in groups.iter().enumerate() {
-        let c: Vec<Vec<u64>> = COUNTS[i].iter().map(|k| k.iter().map(|w| w.swap(0, Relaxed)).collect()).collect();
+        let c: Vec<Vec<u64>> = COUNTS[i]
+            .iter()
+            .map(|k| k.iter().map(|w| w.swap(0, Relaxed)).collect())
+            .collect();
         let parts: Vec<String> = (0..4)
             .map(|k| {
-                let by: Vec<String> =
-                    (0..4).filter(|&w| c[k][w] > 0).map(|w| format!("{} {:.0}", WHO[w], c[k][w] as f64 / f)).collect();
-                format!("{} {:.0} ({})", KINDS[k], c[k].iter().sum::<u64>() as f64 / f, if by.is_empty() { "-".into() } else { by.join(", ") })
+                let by: Vec<String> = (0..4)
+                    .filter(|&w| c[k][w] > 0)
+                    .map(|w| format!("{} {:.0}", WHO[w], c[k][w] as f64 / f))
+                    .collect();
+                format!(
+                    "{} {:.0} ({})",
+                    KINDS[k],
+                    c[k].iter().sum::<u64>() as f64 / f,
+                    if by.is_empty() {
+                        "-".into()
+                    } else {
+                        by.join(", ")
+                    }
+                )
             })
             .collect();
         let (blocks, up, back) = used[i];
@@ -383,6 +479,9 @@ fn report(groups: &[u64], used: &[(u64, u64, u64)], pages: usize, frames: u64, c
                 None => format!("{rip:#x} x{n}"),
             })
             .collect();
-        tracing::info!("  GPU reads: the title's busiest loads and read-modify-writes in the window: {}", top.join(", "));
+        tracing::info!(
+            "  GPU reads: the title's busiest loads and read-modify-writes in the window: {}",
+            top.join(", ")
+        );
     }
 }

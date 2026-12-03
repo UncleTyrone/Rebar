@@ -120,7 +120,11 @@ fn normalize_ranges(ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
 /// Computes normalized `needed \ covered` where `covered` is already sorted
 /// and disjoint.
 fn subtract_ranges(needed: &[(usize, usize)], covered: &[(usize, usize)]) -> Vec<(usize, usize)> {
-    debug_assert!(covered.windows(2).all(|w| w[0].0 < w[0].1 && w[0].1 < w[1].0));
+    debug_assert!(
+        covered
+            .windows(2)
+            .all(|w| w[0].0 < w[0].1 && w[0].1 < w[1].0)
+    );
     let needed_norm = normalize_ranges(needed);
     if covered.is_empty() || needed_norm.is_empty() {
         return needed_norm;
@@ -151,7 +155,10 @@ fn subtract_ranges(needed: &[(usize, usize)], covered: &[(usize, usize)]) -> Vec
 /// Computes the exact sorted disjoint intersection `needed ∩ written`, so
 /// re-asking carves only the overlapping sub-ranges rather than entire large
 /// buffers.
-fn intersecting_needed(needed: &[(usize, usize)], written: &[(usize, usize)]) -> Vec<(usize, usize)> {
+fn intersecting_needed(
+    needed: &[(usize, usize)],
+    written: &[(usize, usize)],
+) -> Vec<(usize, usize)> {
     let needed_norm = normalize_ranges(needed);
     let written_norm = normalize_ranges(written);
     if needed_norm.is_empty() || written_norm.is_empty() {
@@ -446,7 +453,8 @@ impl WatchPipe {
             let (first, extra_asks) = {
                 let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
                 loop {
-                    if let Some(work) = guard.high.pop_front().or_else(|| guard.normal.pop_front()) {
+                    if let Some(work) = guard.high.pop_front().or_else(|| guard.normal.pop_front())
+                    {
                         let mut extra = Vec::new();
                         if matches!(work, PipeWork::SubmitAsk(_)) {
                             while matches!(guard.high.front(), Some(PipeWork::SubmitAsk(_))) {
@@ -539,7 +547,11 @@ impl WatchPipe {
     /// Returns the `ThreadId` of the single collector thread.
     #[cfg(test)]
     pub(crate) fn collector_thread_id(&self) -> Option<ThreadId> {
-        self.state.0.lock().unwrap_or_else(|e| e.into_inner()).collector_id
+        self.state
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .collector_id
     }
 
     /// Enqueues `ranges` onto the single collector thread asynchronously and
@@ -560,7 +572,11 @@ impl WatchPipe {
         if covered_ranges.is_empty() {
             return WatchTicket::empty();
         }
-        let epoch = if epoch_enabled { alloc_watch_epoch() } else { 0 };
+        let epoch = if epoch_enabled {
+            alloc_watch_epoch()
+        } else {
+            0
+        };
         let settle_gen = current_settle_gen();
         if is_collector_thread() {
             let hi_ep = if epoch != 0 {
@@ -716,7 +732,11 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
 /// Incrementally asks `uncovered` and re-asks `reask` on `pipe` (or inline if
 /// already on the collector thread), preserving unaffected ranges already
 /// gathered by `early_watch`.
-fn ask_once_delta_reask_on(pipe: &WatchPipe, uncovered: &[(usize, usize)], reask: &[(usize, usize)]) {
+fn ask_once_delta_reask_on(
+    pipe: &WatchPipe,
+    uncovered: &[(usize, usize)],
+    reask: &[(usize, usize)],
+) {
     if !crate::watch::once() || (uncovered.is_empty() && reask.is_empty()) {
         return;
     }
@@ -868,7 +888,10 @@ mod tests {
         assert!(!on());
         assert!(!epoch_on());
         ensure_started();
-        assert!(GLOBAL.get().is_none(), "collector must not spawn when VICTORY_SUBMIT_PIPE is off");
+        assert!(
+            GLOBAL.get().is_none(),
+            "collector must not spawn when VICTORY_SUBMIT_PIPE is off"
+        );
         let empty = begin_ask_once(vec![(0x1000, 0x2000)]);
         assert!(!empty.is_active());
     }
@@ -926,8 +949,15 @@ mod tests {
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             pipe.run(|| -> usize { panic!("intentional collector task panic") })
         }));
-        assert!(panicked.is_err(), "panic must propagate to caller instead of hanging");
-        assert_eq!(pipe.run_high(|| 99u32), 99, "collector thread must stay alive after task panic");
+        assert!(
+            panicked.is_err(),
+            "panic must propagate to caller instead of hanging"
+        );
+        assert_eq!(
+            pipe.run_high(|| 99u32),
+            99,
+            "collector thread must stay alive after task panic"
+        );
     }
 
     #[test]
@@ -935,7 +965,12 @@ mod tests {
         let empty = WatchTicket::empty();
         assert!(empty.covered_ranges().is_empty());
         assert_eq!(
-            empty.delta_ranges(&[(0x3000, 0x4000), (0x1000, 0x2000), (0x2000, 0x2800), (0x5000, 0x5000)]),
+            empty.delta_ranges(&[
+                (0x3000, 0x4000),
+                (0x1000, 0x2000),
+                (0x2000, 0x2800),
+                (0x5000, 0x5000)
+            ]),
             vec![(0x1000, 0x2800), (0x3000, 0x4000)]
         );
 
@@ -955,7 +990,11 @@ mod tests {
         );
 
         // Fully covered by `covered_ranges`: empty delta (avoids redundant ask_once).
-        assert!(ticket.delta_ranges(&[(0x1000, 0x3000), (0x5800, 0x6800)]).is_empty());
+        assert!(
+            ticket
+                .delta_ranges(&[(0x1000, 0x3000), (0x5800, 0x6800)])
+                .is_empty()
+        );
 
         // Partial overhangs and middle gaps yield only the uncovered intervals.
         assert_eq!(
@@ -975,10 +1014,7 @@ mod tests {
             vec![(0x1001_0000, 0x1001_1000), (0x1200_0000, 0x1200_2000)]
         );
         assert_eq!(
-            intersecting_needed(
-                &[(0x1000, 0x2000), (0x3000, 0x4000)],
-                &[(0x1800, 0x3800)],
-            ),
+            intersecting_needed(&[(0x1000, 0x2000), (0x3000, 0x4000)], &[(0x1800, 0x3800)],),
             vec![(0x1800, 0x2000), (0x3000, 0x3800)]
         );
     }
@@ -1006,7 +1042,10 @@ mod tests {
         assert!(s2.settle_gen >= s1.settle_gen);
         assert_eq!(t1.covered_ranges(), &[(0x1000, 0x2000)]);
         assert!(t1.delta_ranges(&[(0x1000, 0x2000)]).is_empty());
-        assert_eq!(t1.delta_ranges(&[(0x1000, 0x2000), (0x3000, 0x4000)]), vec![(0x3000, 0x4000)]);
+        assert_eq!(
+            t1.delta_ranges(&[(0x1000, 0x2000), (0x3000, 0x4000)]),
+            vec![(0x3000, 0x4000)]
+        );
 
         let g1 = bump_settle_gen();
         assert!(g1 > g0);
@@ -1077,7 +1116,11 @@ mod tests {
         assert!(s1.epoch < s2.epoch && s2.epoch < s3.epoch);
         assert_eq!(s1.hi_ep, s2.hi_ep);
         assert_eq!(s2.hi_ep, s3.hi_ep);
-        assert_eq!(pipe.stats().2, 2, "three queued SubmitAsks must coalesce into one pass");
+        assert_eq!(
+            pipe.stats().2,
+            2,
+            "three queued SubmitAsks must coalesce into one pass"
+        );
 
         // Every dirty page across all three coalesced ranges must already be
         // recorded in `JOURNAL.written` after the single coalesced pass (durable
@@ -1151,7 +1194,10 @@ mod tests {
             verified = true;
             break;
         }
-        assert!(verified, "ask_once_delta must preserve earlier ahead spans and merge delta");
+        assert!(
+            verified,
+            "ask_once_delta must preserve earlier ahead spans and merge delta"
+        );
 
         crate::watch::ask_once_end();
         // SAFETY: our allocation.
@@ -1198,14 +1244,25 @@ mod tests {
                 crate::watch::ask_once_end();
                 continue;
             }
-            finish_early_watch_on(&pipe, ticket, &[(at, at + 2 * page)], true, false, false, true);
+            finish_early_watch_on(
+                &pipe,
+                ticket,
+                &[(at, at + 2 * page)],
+                true,
+                false,
+                false,
+                true,
+            );
             if pipe.stats().0 == prev_asks {
                 fast_hit = true;
                 break;
             }
             crate::watch::ask_once_end();
         }
-        assert!(fast_hit, "unrelated write must hit incremental fast path without extra ask_once");
+        assert!(
+            fast_hit,
+            "unrelated write must hit incremental fast path without extra ask_once"
+        );
         crate::watch::ask_once_end();
 
         // Case 2: overlapping `record_write_epoch` triggers incremental reask
@@ -1244,8 +1301,20 @@ mod tests {
         unsafe { (at as *mut u8).write_volatile(0x99) };
         let _ = bump_settle_gen();
         let prev_asks3 = pipe.stats().0;
-        finish_early_watch_on(&pipe, ticket3, &[(at, at + 2 * page)], true, false, false, true);
-        assert_eq!(pipe.stats().0, prev_asks3 + 1, "settle_gen bump must trigger full fallback ask");
+        finish_early_watch_on(
+            &pipe,
+            ticket3,
+            &[(at, at + 2 * page)],
+            true,
+            false,
+            false,
+            true,
+        );
+        assert_eq!(
+            pipe.stats().0,
+            prev_asks3 + 1,
+            "settle_gen bump must trigger full fallback ask"
+        );
         assert!(crate::watch::written_asking(at / page).is_some_and(|w| w > before3));
         crate::watch::ask_once_end();
 
@@ -1258,7 +1327,15 @@ mod tests {
         assert!(!ticket4.is_active());
         // SAFETY: committed write-watched page inside `at`.
         unsafe { ((at + page) as *mut u8).write_volatile(0x77) };
-        finish_early_watch_on(&pipe, ticket4, &[(at, at + 2 * page)], true, true, false, true);
+        finish_early_watch_on(
+            &pipe,
+            ticket4,
+            &[(at, at + 2 * page)],
+            true,
+            true,
+            false,
+            true,
+        );
         assert!(crate::watch::written_asking(at / page + 1).is_some_and(|w| w > before4));
 
         crate::watch::ask_once_end();
@@ -1295,7 +1372,8 @@ mod tests {
         } as usize;
         assert!(buf_at != 0 && heap_at != 0);
 
-        let tracked = Arc::new(crate::watch::track(heap_at, 4 * page, false).expect("tracked heap"));
+        let tracked =
+            Arc::new(crate::watch::track(heap_at, 4 * page, false).expect("tracked heap"));
         // Drain initial creation-time dirty pages on `tracked`.
         let _ = tracked.take_direct(heap_at, heap_at + 4 * page);
         let _ = crate::watch::writes(buf_at, buf_at + 4 * page, false).expect("buf watched");
@@ -1334,8 +1412,17 @@ mod tests {
             // SAFETY: committed page inside `buf_at`.
             unsafe { (target as *mut u8).write_volatile((round as u8).wrapping_add(0x40)) };
             let ticket = pipe.begin_ask_once_with_epoch(vec![(buf_at, buf_at + 4 * page)], true);
-            finish_early_watch_on(&pipe, ticket, &[(buf_at, buf_at + 4 * page)], true, false, false, true);
-            let (_, written) = crate::watch::writes(target, target + page, false).expect("buf watched");
+            finish_early_watch_on(
+                &pipe,
+                ticket,
+                &[(buf_at, buf_at + 4 * page)],
+                true,
+                false,
+                false,
+                true,
+            );
+            let (_, written) =
+                crate::watch::writes(target, target + page, false).expect("buf watched");
             assert!(
                 written.iter().any(|&(p, _)| p == target / page),
                 "submit round {round} missed dirty page at {target:#x}"

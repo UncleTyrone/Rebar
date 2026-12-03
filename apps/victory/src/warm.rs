@@ -34,7 +34,9 @@ fn folder() -> Result<PathBuf> {
 /// RTX 5060 Ti while the runs played on the RTX 5070 beside it: black parts in
 /// the picture where the 5070 had not made a pipeline yet).
 fn fingerprint() -> (String, String) {
-    let card = victory_shader::emit::host::hardware_adapter().map(|(_, name, _)| name).unwrap_or_default();
+    let card = victory_shader::emit::host::hardware_adapter()
+        .map(|(_, name, _)| name)
+        .unwrap_or_default();
     let mut h = blake3::Hasher::new();
     h.update(known::fingerprint().as_bytes());
     h.update(program().as_bytes());
@@ -44,14 +46,22 @@ fn fingerprint() -> (String, String) {
 
 /// This program's path, lowercased: the driver keeps what it makes by it.
 fn program() -> String {
-    std::env::current_exe().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default()
+    std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
 }
 
 /// The names `warm-done.txt` (`text`) marks done under `marks`: lines
 /// `<marks> <name>`. Lines of builds that marked by the title's key under a
 /// fingerprint holding the translator are under other fingerprints.
 fn done_names<'a>(text: &'a str, marks: &str) -> HashSet<&'a str> {
-    text.lines().filter_map(|line| line.split_once(' ').filter(|(of, _)| *of == marks).map(|(_, name)| name)).collect()
+    text.lines()
+        .filter_map(|line| {
+            line.split_once(' ')
+                .filter(|(of, _)| *of == marks)
+                .map(|(_, name)| name)
+        })
+        .collect()
 }
 
 /// The pipelines of `candidates` (numbers in the file) to make: those whose
@@ -60,7 +70,12 @@ fn done_names<'a>(text: &'a str, marks: &str) -> HashSet<&'a str> {
 /// that has no host pipeline is not marked, so a warm with other switches
 /// still makes it). Also how many were done already and how many shared a
 /// name with an earlier one.
-fn to_make(candidates: &[usize], names: &[Option<String>], done: &HashSet<&str>, again: bool) -> (Vec<usize>, usize, usize) {
+fn to_make(
+    candidates: &[usize],
+    names: &[Option<String>],
+    done: &HashSet<&str>,
+    again: bool,
+) -> (Vec<usize>, usize, usize) {
     let (mut seen, mut all, mut reused, mut twins) = (HashSet::new(), Vec::new(), 0, 0);
     for (&n, name) in candidates.iter().zip(names) {
         match name {
@@ -89,9 +104,15 @@ fn bad_keys<'a>(text: &'a str, fingerprint: &str) -> HashSet<&'a str> {
             let second = words.next();
             let (key, recorded) = match second {
                 Some(key) if hex(first, 16) && hex(key, 32) => (key, Some(first)),
-                _ => (first, second.and_then(|word| word.strip_prefix("fp=")).filter(|fp| hex(fp, 16))),
+                _ => (
+                    first,
+                    second
+                        .and_then(|word| word.strip_prefix("fp="))
+                        .filter(|fp| hex(fp, 16)),
+                ),
             };
-            (hex(key, 32) && recorded.is_none_or(|fp| fp.eq_ignore_ascii_case(fingerprint))).then_some(key)
+            (hex(key, 32) && recorded.is_none_or(|fp| fp.eq_ignore_ascii_case(fingerprint)))
+                .then_some(key)
         })
         .collect()
 }
@@ -108,11 +129,18 @@ const USED_LIST_MIN: usize = 1000;
 const ROUNDS: usize = 5;
 
 fn used_list_min() -> usize {
-    std::env::var("VICTORY_PRELOAD_USED_MIN").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(USED_LIST_MIN)
+    std::env::var("VICTORY_PRELOAD_USED_MIN")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(USED_LIST_MIN)
 }
 
 fn used_list_has_pipelines(list: &str, at_least: usize) -> bool {
-    list.lines().filter(|line| !line.trim().is_empty()).take(at_least.max(1)).count() >= at_least.max(1)
+    list.lines()
+        .filter(|line| !line.trim().is_empty())
+        .take(at_least.max(1))
+        .count()
+        >= at_least.max(1)
 }
 
 /// Whether an earlier run left enough pipelines for `preload` to select by
@@ -128,7 +156,13 @@ pub fn used_pipelines_recorded() -> Result<bool> {
     }
 }
 
-pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>) -> Result<()> {
+pub fn run(
+    jobs: Option<usize>,
+    limit: Option<usize>,
+    again: bool,
+    used: bool,
+    these: Option<String>,
+) -> Result<()> {
     let dir = folder()?;
     if let Some(these) = these {
         return make(&dir, &these);
@@ -158,7 +192,9 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     // marks (by title key) are under other fingerprints and count for nothing.
     let marks = mark_fingerprint(&known::made_for(), &program(), &card, shared);
     if shared_on() && !used {
-        println!("VICTORY_WARM_SHARED applies to `warm --used` only: this warm keeps the driver's cache, as before");
+        println!(
+            "VICTORY_WARM_SHARED applies to `warm --used` only: this warm keeps the driver's cache, as before"
+        );
     }
     let done_file = dir.join("warm-done.txt");
     let bad_file = dir.join("warm-bad.txt");
@@ -168,9 +204,16 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let library_dir = library_folder(&dir, std::env::var_os("VICTORY_LIBRARY_DIR"));
     let library_there = !shared || library_dir.join(LIBRARY_FILE).is_file();
     if !library_there {
-        println!("VICTORY_WARM_SHARED: no {LIBRARY_FILE} in {}, earlier marks do not count", library_dir.display());
+        println!(
+            "VICTORY_WARM_SHARED: no {LIBRARY_FILE} in {}, earlier marks do not count",
+            library_dir.display()
+        );
     }
-    let done = if library_there { done_names(&listed, &marks) } else { HashSet::new() };
+    let done = if library_there {
+        done_names(&listed, &marks)
+    } else {
+        HashSet::new()
+    };
     // `--again` and `VICTORY_WARM_BAD=0`: those that ended a process are tried again too.
     let listed_bad = if again || std::env::var_os("VICTORY_WARM_BAD").is_some_and(|v| v == "0") {
         String::new()
@@ -195,8 +238,12 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let unnamed = names.iter().filter(|n| n.is_none()).count();
     let (mut all, reused, twins) = to_make(&candidates, &names, &done, again);
     all.truncate(limit.unwrap_or(usize::MAX));
-    let names: std::collections::HashMap<usize, String> =
-        candidates.iter().copied().zip(names).filter_map(|(n, name)| Some((n, name?))).collect();
+    let names: std::collections::HashMap<usize, String> = candidates
+        .iter()
+        .copied()
+        .zip(names)
+        .filter_map(|(n, name)| Some((n, name?)))
+        .collect();
     println!(
         "{} pipelines known, {} to warm, named in {:.1} s ({unnamed} have no host pipeline here); \
          {reused} made before by what is in them ({marks}, on {card}), {twins} the same as another, {} bad; {} to make, {jobs} processes",
@@ -208,11 +255,26 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     );
     let total = all.len();
     let state = Mutex::new((Vec::<f64>::new(), 0usize, 0usize));
-    let done_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&done_file)?);
+    let done_out = Mutex::new(
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&done_file)?,
+    );
     // (Read back by the runs: these are made beside the others, not before.)
     let made = Mutex::new(Vec::<usize>::new());
-    let slow_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("slow-pipelines.txt"))?);
-    let bad_out = Mutex::new(std::fs::OpenOptions::new().create(true).append(true).open(&bad_file)?);
+    let slow_out = Mutex::new(
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("slow-pipelines.txt"))?,
+    );
+    let bad_out = Mutex::new(
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&bad_file)?,
+    );
     // Rounds: a pass leaves out the pipelines of a process that ended before it
     // answered for all of them (or never started), and the preload that comes
     // after made them (discussion #3217: "I had to run the precompilation 2-3
@@ -239,7 +301,11 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                                 state.1 += usize::from(!there);
                                 let count = state.0.len();
                                 if count.is_multiple_of(1000) {
-                                    println!("{count} of {}, {:.0} s", total, began.elapsed().as_secs_f64());
+                                    println!(
+                                        "{count} of {}, {:.0} s",
+                                        total,
+                                        began.elapsed().as_secs_f64()
+                                    );
                                 }
                                 drop(state);
                                 // One with no host pipeline was left out (a
@@ -259,7 +325,11 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                                 (Some(why), Some((&n, after))) => {
                                     // The one it was at.
                                     println!("pipeline {n} {}: {why}", keys[n]);
-                                    let _ = writeln!(lock(&bad_out), "{} fp={fingerprint} {why}", keys[n]);
+                                    let _ = writeln!(
+                                        lock(&bad_out),
+                                        "{} fp={fingerprint} {why}",
+                                        keys[n]
+                                    );
                                     lock(&answered).insert(n);
                                     lock(&state).2 += 1;
                                     rest = after;
@@ -281,14 +351,26 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
             break;
         }
         if todo.len() == before || round == ROUNDS {
-            println!("{} pipelines were not made (their processes ended early); the next preload tries them again", todo.len());
+            println!(
+                "{} pipelines were not made (their processes ended early); the next preload tries them again",
+                todo.len()
+            );
             break;
         }
-        println!("{} pipelines were not made (their processes ended early); making them again, round {} of {ROUNDS}", todo.len(), round + 1);
+        println!(
+            "{} pipelines were not made (their processes ended early); making them again, round {} of {ROUNDS}",
+            todo.len(),
+            round + 1
+        );
     }
     let (mut times, refused, crashed) = state.into_inner().unwrap_or_else(|e| e.into_inner());
     times.sort_by(f64::total_cmp);
-    let at = |q: f64| times.get((times.len() as f64 * q) as usize).copied().unwrap_or(0.0);
+    let at = |q: f64| {
+        times
+            .get((times.len() as f64 * q) as usize)
+            .copied()
+            .unwrap_or(0.0)
+    };
     println!(
         "{} made in {:.0} s ({refused} have no host pipeline, {crashed} ended their process); ms each: median {:.1}, p90 {:.1}, p99 {:.1}, most {:.0}, sum {:.0} s",
         times.len(),
@@ -378,7 +460,10 @@ fn fill_library(
             let _ = writeln!(out, "{marks} {name}");
         }
     };
-    println!("host pipeline library: making {} pipelines on {threads} threads", made.len());
+    println!(
+        "host pipeline library: making {} pipelines on {threads} threads",
+        made.len()
+    );
     std::thread::scope(|s| -> Result<()> {
         for t in 0..threads {
             let these: Vec<usize> = made.iter().copied().skip(t).step_by(threads).collect();
@@ -394,7 +479,11 @@ fn fill_library(
                         }
                         let c = count.fetch_add(1, Ordering::Relaxed) + 1;
                         if c.is_multiple_of(250) {
-                            println!("{c} of {} in the library, {:.0} s", made.len(), began.elapsed().as_secs_f64());
+                            println!(
+                                "{c} of {} in the library, {:.0} s",
+                                made.len(),
+                                began.elapsed().as_secs_f64()
+                            );
                         }
                         if c.is_multiple_of(SAVE_EVERY) {
                             flush();
@@ -416,7 +505,8 @@ fn fill_library(
 }
 
 fn library_workers(jobs: Option<usize>, pipelines: usize) -> usize {
-    let requested = jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()) * 2 / 3);
+    let requested =
+        jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()) * 2 / 3);
     requested.max(1).min(pipelines)
 }
 
@@ -454,12 +544,20 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
     known::use_library(cfg.cache_subdir("shaders")?);
     let keys = known::keys(&dir);
     let read = |file: &str| std::fs::read_to_string(dir.join(file)).unwrap_or_default();
-    let (bad, early, slow) = (read("warm-bad.txt"), read("early-pipelines.txt"), read("slow-pipelines.txt"));
+    let (bad, early, slow) = (
+        read("warm-bad.txt"),
+        read("early-pipelines.txt"),
+        read("slow-pipelines.txt"),
+    );
     // As `run` took them: one that ended a process for another translator,
     // driver or card was tried again there.
     let bad = bad_keys(&bad, &fingerprint().0);
     let early: HashSet<&str> = early.lines().collect();
-    let slow: HashSet<&str> = slow.lines().filter_map(|l| l.split(' ').next()).filter(|k| !k.is_empty()).collect();
+    let slow: HashSet<&str> = slow
+        .lines()
+        .filter_map(|l| l.split(' ').next())
+        .filter(|k| !k.is_empty())
+        .collect();
     let mut all: Vec<usize> = (0..keys.len())
         .filter(|&n| {
             let key = keys[n].as_str();
@@ -468,7 +566,10 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
         .collect();
     all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
     let threads = library_workers(jobs, all.len());
-    println!("into the pipeline library: {} pipelines (loading and slow ones), {threads} threads", all.len());
+    println!(
+        "into the pipeline library: {} pipelines (loading and slow ones), {threads} threads",
+        all.len()
+    );
     let began = Instant::now();
     let (count, made) = (AtomicUsize::new(0), AtomicUsize::new(0));
     std::thread::scope(|s| -> Result<()> {
@@ -481,7 +582,10 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
                     made.fetch_add(usize::from(there), Ordering::Relaxed);
                     let n = count.fetch_add(1, Ordering::Relaxed) + 1;
                     if n.is_multiple_of(500) {
-                        println!("{n} of {total} in the library, {:.0} s", began.elapsed().as_secs_f64());
+                        println!(
+                            "{n} of {total} in the library, {:.0} s",
+                            began.elapsed().as_secs_f64()
+                        );
                     }
                 });
             })?;
@@ -516,8 +620,12 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
             .creation_flags(IDLE_PRIORITY_CLASS)
             .spawn()
     });
-    let Ok(mut process) = spawned else { return (these.len(), None) };
-    let Some(out) = process.stdout.take() else { return (these.len(), None) };
+    let Ok(mut process) = spawned else {
+        return (these.len(), None);
+    };
+    let Some(out) = process.stdout.take() else {
+        return (these.len(), None);
+    };
     let process = Mutex::new(process);
     let (heard, over) = (Mutex::new(Instant::now()), AtomicBool::new(false));
     let hung = AtomicBool::new(false);
@@ -561,7 +669,10 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
 
 /// What such a process does.
 fn make(dir: &Path, these: &str) -> Result<()> {
-    let these: Vec<usize> = these.split(',').map(|n| n.parse().context("--these")).collect::<Result<_>>()?;
+    let these: Vec<usize> = these
+        .split(',')
+        .map(|n| n.parse().context("--these"))
+        .collect::<Result<_>>()?;
     let cfg = victory_core::Config::load()?;
     victory_hle::known_pipelines::use_translations(cfg.cache_subdir("shaders")?);
     let mut out = std::io::stdout();
@@ -589,16 +700,25 @@ mod tests {
     /// whatever the fingerprint, and those with the fingerprint first are read.
     #[test]
     fn the_quarantine_follows_the_fingerprint_and_keeps_older_lines() {
-        let [current, stale, legacy, first] = ['1', '2', '3', '4'].map(|c| c.to_string().repeat(32));
+        let [current, stale, legacy, first] =
+            ['1', '2', '3', '4'].map(|c| c.to_string().repeat(32));
         let fp = "1234567890abcdef";
         let other = "ffffffffffffffff";
         let listed = format!(
             "# not a key\n\n{current} fp={fp} timed out\n{stale} fp={other} ended the process\n{legacy} timed out\n{fp} {first}\n"
         );
-        assert_eq!(bad_keys(&listed, fp), HashSet::from([current.as_str(), legacy.as_str(), first.as_str()]));
-        assert_eq!(bad_keys(&listed, other), HashSet::from([stale.as_str(), legacy.as_str()]));
+        assert_eq!(
+            bad_keys(&listed, fp),
+            HashSet::from([current.as_str(), legacy.as_str(), first.as_str()])
+        );
+        assert_eq!(
+            bad_keys(&listed, other),
+            HashSet::from([stale.as_str(), legacy.as_str()])
+        );
         // A fingerprint is compared without case; a word that is not one is a reason.
-        assert!(bad_keys(&format!("{current} fp=1234567890ABCDEF x"), fp).contains(current.as_str()));
+        assert!(
+            bad_keys(&format!("{current} fp=1234567890ABCDEF x"), fp).contains(current.as_str())
+        );
         assert!(bad_keys(&format!("{current} fp=nothex x"), other).contains(current.as_str()));
     }
 
@@ -627,7 +747,10 @@ mod tests {
         .unwrap();
         let mut names = seen.into_inner().unwrap();
         names.sort();
-        assert_eq!(names, vec!["victory-pipelines-warm-0", "victory-pipelines-warm-1"]);
+        assert_eq!(
+            names,
+            vec!["victory-pipelines-warm-0", "victory-pipelines-warm-1"]
+        );
     }
 
     #[test]
@@ -642,8 +765,14 @@ mod tests {
     fn a_short_used_list_does_not_replace_the_full_warm_up() {
         let line = "0123456789abcdef\n";
         assert!(!super::used_list_has_pipelines(line, super::USED_LIST_MIN));
-        assert!(!super::used_list_has_pipelines(&line.repeat(super::USED_LIST_MIN - 1), super::USED_LIST_MIN));
-        assert!(super::used_list_has_pipelines(&line.repeat(super::USED_LIST_MIN), super::USED_LIST_MIN));
+        assert!(!super::used_list_has_pipelines(
+            &line.repeat(super::USED_LIST_MIN - 1),
+            super::USED_LIST_MIN
+        ));
+        assert!(super::used_list_has_pipelines(
+            &line.repeat(super::USED_LIST_MIN),
+            super::USED_LIST_MIN
+        ));
     }
 
     use std::path::Path;
@@ -653,7 +782,10 @@ mod tests {
         let here = Path::new("pipelines");
         assert_eq!(library_folder(here, None), here);
         assert_eq!(library_folder(here, Some("".into())), here);
-        assert_eq!(library_folder(here, Some("shared".into())), Path::new("shared"));
+        assert_eq!(
+            library_folder(here, Some("shared".into())),
+            Path::new("shared")
+        );
     }
 
     #[test]
@@ -666,14 +798,21 @@ mod tests {
     #[test]
     fn shared_mark_follows_translator_driver_and_card() {
         let a = mark_fingerprint("base", "p", "card", true);
-        assert_ne!(a, mark_fingerprint("base2", "p", "card", true), "translator, driver, samplers");
+        assert_ne!(
+            a,
+            mark_fingerprint("base2", "p", "card", true),
+            "translator, driver, samplers"
+        );
         assert_ne!(a, mark_fingerprint("base", "p", "card2", true), "card");
     }
 
     #[test]
     fn default_mark_keeps_the_program_and_its_old_value() {
         let a = mark_fingerprint("base", r"e:\a\victory.exe", "card", false);
-        assert_ne!(a, mark_fingerprint("base", r"e:\b\victory.exe", "card", false));
+        assert_ne!(
+            a,
+            mark_fingerprint("base", r"e:\b\victory.exe", "card", false)
+        );
         // The value as it was made before VICTORY_WARM_SHARED existed.
         let mut h = blake3::Hasher::new();
         h.update(b"base");
@@ -684,7 +823,10 @@ mod tests {
 
     #[test]
     fn shared_and_default_marks_differ() {
-        assert_ne!(mark_fingerprint("base", "p", "card", true), mark_fingerprint("base", "p", "card", false));
+        assert_ne!(
+            mark_fingerprint("base", "p", "card", true),
+            mark_fingerprint("base", "p", "card", false)
+        );
     }
 
     /// Done marks are read by name under this warm's fingerprint only: those of
@@ -694,8 +836,13 @@ mod tests {
     fn done_marks_are_read_by_name_under_their_fingerprint() {
         let name_a = "a".repeat(32);
         let name_b = "b".repeat(32);
-        let text = format!("1111111111111111 {name_a}\n2222222222222222 {name_b}\n\nfffffffffffffff {name_b}\n");
-        assert_eq!(done_names(&text, "1111111111111111"), HashSet::from([name_a.as_str()]));
+        let text = format!(
+            "1111111111111111 {name_a}\n2222222222222222 {name_b}\n\nfffffffffffffff {name_b}\n"
+        );
+        assert_eq!(
+            done_names(&text, "1111111111111111"),
+            HashSet::from([name_a.as_str()])
+        );
         assert!(done_names(&text, "3333333333333333").is_empty());
     }
 

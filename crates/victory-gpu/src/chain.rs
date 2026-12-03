@@ -148,7 +148,8 @@ static TABLE: [Slot; SLOTS] = [const {
 static SUBMIT_FRAME: AtomicU64 = AtomicU64::new(1);
 
 /// Flights by host fence value: (fence value, frame).
-static FLIGHT_FRAMES: [(AtomicU64, AtomicU64); FLIGHTS] = [const { (AtomicU64::new(0), AtomicU64::new(0)) }; FLIGHTS];
+static FLIGHT_FRAMES: [(AtomicU64, AtomicU64); FLIGHTS] =
+    [const { (AtomicU64::new(0), AtomicU64::new(0)) }; FLIGHTS];
 
 /// The frame of the last flight the relay landed: tells ahead of any flight
 /// in a landing are behind it.
@@ -270,7 +271,11 @@ pub(crate) fn submit_idle(empty: bool, us: u64) {
         return;
     }
     if let Some(s) = slot(submit_frame()) {
-        let field = if empty { &s.idle_empty_us } else { &s.idle_standing_us };
+        let field = if empty {
+            &s.idle_empty_us
+        } else {
+            &s.idle_standing_us
+        };
         field.fetch_add(us, Relaxed);
     }
 }
@@ -364,18 +369,32 @@ fn read(s: &Slot) -> Read {
         gate_us: l(&s.gate_us),
         next_began: l(&s.next_began),
         submit: (l(&s.submit_first), l(&s.submit_last), l(&s.submits)),
-        go: (l(&s.go_first), l(&s.go_last), l(&s.go_busy_us), l(&s.go_jobs)),
+        go: (
+            l(&s.go_first),
+            l(&s.go_last),
+            l(&s.go_busy_us),
+            l(&s.go_jobs),
+        ),
         idle: (l(&s.idle_empty_us), l(&s.idle_standing_us)),
         sent: l(&s.sent),
         card: (l(&s.card_first), l(&s.card_last), l(&s.flights)),
-        told: (l(&s.told_first), l(&s.told_last), l(&s.told), l(&s.told_lag_us)),
+        told: (
+            l(&s.told_first),
+            l(&s.told_last),
+            l(&s.told),
+            l(&s.told_lag_us),
+        ),
     }
 }
 
 /// The line for one frame.
 fn line(r: &Read) -> String {
     let s = r.start;
-    let length = if r.present_call > s { format!("{:.1} ms", (r.present_call - s) as f64 / 1000.0) } else { "-".into() };
+    let length = if r.present_call > s {
+        format!("{:.1} ms", (r.present_call - s) as f64 / 1000.0)
+    } else {
+        "-".into()
+    };
     format!(
         "frame chain: frame {} ({length} from the present before to its own): the title submitted {} times {}..{}, called \
          present {} and stood {:.1} ms at the line's gate, began the next frame {}; our submitting thread {}..{}, busy {:.1} ms \
@@ -432,12 +451,27 @@ mod tests {
             told: (26_000, 97_000, 35, 2_600),
         };
         let text = line(&r);
-        assert!(text.starts_with("frame chain: frame 42 (56.0 ms from the present before"), "{text}");
+        assert!(
+            text.starts_with("frame chain: frame 42 (56.0 ms from the present before"),
+            "{text}"
+        );
         assert!(text.contains("submitted 28 times +1.0..+49.0"), "{text}");
-        assert!(text.contains("stood 12.5 ms at the line's gate, began the next frame +69.0"), "{text}");
-        assert!(text.contains("thread +2.0..+79.0, busy 44.0 ms in 29 jobs"), "{text}");
-        assert!(text.contains("ran 17 flights, seen done +24.0..+94.0"), "{text}");
-        assert!(text.contains("told 35 times +25.0..+96.0, at most 2.6 ms after"), "{text}");
+        assert!(
+            text.contains("stood 12.5 ms at the line's gate, began the next frame +69.0"),
+            "{text}"
+        );
+        assert!(
+            text.contains("thread +2.0..+79.0, busy 44.0 ms in 29 jobs"),
+            "{text}"
+        );
+        assert!(
+            text.contains("ran 17 flights, seen done +24.0..+94.0"),
+            "{text}"
+        );
+        assert!(
+            text.contains("told 35 times +25.0..+96.0, at most 2.6 ms after"),
+            "{text}"
+        );
     }
 
     #[test]

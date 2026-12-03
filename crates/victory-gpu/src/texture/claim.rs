@@ -43,7 +43,10 @@ pub(crate) struct SlotClaims {
 
 impl SlotClaims {
     pub(crate) fn new() -> Self {
-        SlotClaims { held: Mutex::new(HashMap::new()), runs: AtomicU64::new(0) }
+        SlotClaims {
+            held: Mutex::new(HashMap::new()),
+            runs: AtomicU64::new(0),
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<(usize, u32), u64>> {
@@ -71,14 +74,24 @@ pub(crate) struct RunClaims<'a> {
 impl<'a> RunClaims<'a> {
     pub(crate) fn new(claims: &'a SlotClaims, heap: usize) -> Self {
         let run = claims.runs.fetch_add(1, Relaxed) + 1;
-        RunClaims { claims, heap, run, mine: Vec::new(), passed: 0 }
+        RunClaims {
+            claims,
+            heap,
+            run,
+            mine: Vec::new(),
+            passed: 0,
+        }
     }
 
     /// Claims slot `index` for this run: true if it is this run's to work
     /// on (claimed now, or by this run before), false if another run holds
     /// it (counted in `passed`).
     pub(crate) fn take(&mut self, index: u32) -> bool {
-        let holder = *self.claims.lock().entry((self.heap, index)).or_insert(self.run);
+        let holder = *self
+            .claims
+            .lock()
+            .entry((self.heap, index))
+            .or_insert(self.run);
         if holder != self.run {
             self.passed += 1;
             return false;
@@ -112,7 +125,8 @@ impl Drop for RunClaims<'_> {
 }
 
 /// The claims of every run of the pass.
-pub(crate) static CLAIMS: std::sync::LazyLock<SlotClaims> = std::sync::LazyLock::new(SlotClaims::new);
+pub(crate) static CLAIMS: std::sync::LazyLock<SlotClaims> =
+    std::sync::LazyLock::new(SlotClaims::new);
 
 /// Slots passed over since the last 5-second line, as another run held them.
 pub(crate) static PASSED: AtomicU64 = AtomicU64::new(0);

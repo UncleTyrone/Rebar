@@ -140,7 +140,9 @@ impl HostList {
                 };
                 name(&buffer, || "constants filled by the card".into());
                 deferred = self.deferred();
-                if let Some((old, cap, _)) = deferred.card_ring.replace((buffer.clone(), RING, alloc)) {
+                if let Some((old, cap, _)) =
+                    deferred.card_ring.replace((buffer.clone(), RING, alloc))
+                {
                     deferred.retired_uavs.push((old, cap));
                 }
                 (buffer, 0)
@@ -172,7 +174,10 @@ impl HostList {
 /// memory at their place first, and read from there. To be called before
 /// anything looks at the lists' steps by their index.
 pub(super) fn gather(runs: &[&HostList]) -> Vec<Copy> {
-    if runs.iter().all(|list| list.deferred().card_fills.is_empty()) {
+    if runs
+        .iter()
+        .all(|list| list.deferred().card_fills.is_empty())
+    {
         return Vec::new();
     }
     // The writes of the submission to title memory, in order: the list, the
@@ -184,7 +189,9 @@ pub(super) fn gather(runs: &[&HostList]) -> Vec<Copy> {
     for (n, list) in runs.iter().enumerate() {
         for (i, step) in list.deferred().copies.iter().enumerate() {
             match step {
-                &Step::Copy(dst, _, len) => writes.push((n, i, dst, dst.saturating_add(len), copies_on_card)),
+                &Step::Copy(dst, _, len) => {
+                    writes.push((n, i, dst, dst.saturating_add(len), copies_on_card))
+                }
                 Step::Run(_) => writes.push((n, i, 0, usize::MAX, false)),
                 Step::Placed(p) => writes.push((n, i, p.dst, p.dst.saturating_add(p.len), true)),
                 _ => {}
@@ -219,7 +226,9 @@ pub(super) fn gather(runs: &[&HostList]) -> Vec<Copy> {
             };
             let mut deferred = list.deferred();
             let src = deferred.card_fills[k].src;
-            deferred.copies.insert(step, Step::Fill(data as usize, src, len as usize, None));
+            deferred
+                .copies
+                .insert(step, Step::Fill(data as usize, src, len as usize, None));
             for fill in deferred.card_fills.iter_mut() {
                 if fill.step > step {
                     fill.step += 1;
@@ -228,10 +237,29 @@ pub(super) fn gather(runs: &[&HostList]) -> Vec<Copy> {
             deferred.card_fills[k].from = Source::Upload(buffer, offset);
             COUNTS[BEHIND_WRITE].fetch_add(1, Ordering::Relaxed);
         }
-        out.extend(list.deferred().card_fills.iter().map(|fill| match &fill.from {
-            Source::InPlace(shadow, offset) => (shadow.buffer.clone(), *offset, fill.to.clone(), fill.at, fill.len, true),
-            Source::Upload(buffer, offset) => (buffer.clone(), *offset, fill.to.clone(), fill.at, fill.len, false),
-        }));
+        out.extend(
+            list.deferred()
+                .card_fills
+                .iter()
+                .map(|fill| match &fill.from {
+                    Source::InPlace(shadow, offset) => (
+                        shadow.buffer.clone(),
+                        *offset,
+                        fill.to.clone(),
+                        fill.at,
+                        fill.len,
+                        true,
+                    ),
+                    Source::Upload(buffer, offset) => (
+                        buffer.clone(),
+                        *offset,
+                        fill.to.clone(),
+                        fill.at,
+                        fill.len,
+                        false,
+                    ),
+                }),
+        );
     }
     out
 }
@@ -258,9 +286,15 @@ pub(super) unsafe fn record(list: &ID3D12GraphicsCommandList, copies: &[Copy]) {
         }
     }
     let common = D3D12_RESOURCE_STATE_COMMON;
-    let mut done: Vec<D3D12_RESOURCE_BARRIER> =
-        rings.iter().map(|b| transition(b, D3D12_RESOURCE_STATE_COPY_DEST, common)).collect();
-    done.extend(sources.iter().map(|b| transition(b, D3D12_RESOURCE_STATE_COPY_SOURCE, common)));
+    let mut done: Vec<D3D12_RESOURCE_BARRIER> = rings
+        .iter()
+        .map(|b| transition(b, D3D12_RESOURCE_STATE_COPY_DEST, common))
+        .collect();
+    done.extend(
+        sources
+            .iter()
+            .map(|b| transition(b, D3D12_RESOURCE_STATE_COPY_SOURCE, common)),
+    );
     // SAFETY: as the caller promises; each buffer is promoted by its first use
     // (a ring to the copy destination, a source to the copy source).
     unsafe {
@@ -282,7 +316,8 @@ pub(super) fn line(frames: f64) {
         return;
     }
     let [made, bytes, not_in_place, too_big, no_ring, behind] =
-        [MADE, BYTES, NOT_IN_PLACE, TOO_BIG, NO_RING, BEHIND_WRITE].map(|i| COUNTS[i].swap(0, Ordering::Relaxed) as f64 / frames);
+        [MADE, BYTES, NOT_IN_PLACE, TOO_BIG, NO_RING, BEHIND_WRITE]
+            .map(|i| COUNTS[i].swap(0, Ordering::Relaxed) as f64 / frames);
     if made + not_in_place + too_big + no_ring > 0.0 {
         tracing::info!(
             "card fills (VICTORY_CARD_FILLS=1): {made:.0} fills on the card a frame, {:.1} KB, {:.1} refused \

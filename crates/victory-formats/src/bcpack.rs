@@ -675,11 +675,7 @@ impl Lane {
         if self.phase == 5 {
             return Ok(());
         }
-        if self.phase == 3
-            && self.x < LOW
-            && self.left > 0
-            && self.latch >= 0
-        {
+        if self.phase == 3 && self.x < LOW && self.left > 0 && self.latch >= 0 {
             self.x = self.x << 8 | self.latch as u32;
             self.latch = NONE;
             self.left -= 1;
@@ -753,8 +749,7 @@ fn lanes_strip<const LANES: usize, const PER: usize, const STRIDE: usize>(
     }
     let symbols = records.len() * PER;
     let mut pos = 0;
-    let final_strip = records.len() * PER
-        == lanes[0].remaining + usize::from(lanes[0].out >= 0);
+    let final_strip = records.len() * PER == lanes[0].remaining + usize::from(lanes[0].out >= 0);
     let mut slots = 0u32;
     let mut idle = 0;
     loop {
@@ -866,9 +861,11 @@ fn lanes_strip<const LANES: usize, const PER: usize, const STRIDE: usize>(
             return Ok(());
         }
         if finished {
-            if pos != symbols || lanes.iter().any(|lane| {
-                !matches!(lane.x, LOW | 0x10000 | 0x100) || lane.remaining != 0
-            }) {
+            if pos != symbols
+                || lanes
+                    .iter()
+                    .any(|lane| !matches!(lane.x, LOW | 0x10000 | 0x100) || lane.remaining != 0)
+            {
                 return Err(Error("invalid lane terminal state"));
             }
             if src[*src_pos..].iter().any(|&b| b != 0) {
@@ -1082,7 +1079,8 @@ fn decode_bc2(src: &[u8], dst: &mut [u8], t: &Tables) -> Result<(), Error> {
                 let base = (q >> 1) * 8 + (q & 1) * 2;
                 for (k, offset) in [0, 1, 4, 5].into_iter().enumerate() {
                     let p = base + offset;
-                    state.2[p] = ix.2[p].wrapping_add(bc2_tables::RANK[usize::from(s[26 + q])][k]) & 3;
+                    state.2[p] =
+                        ix.2[p].wrapping_add(bc2_tables::RANK[usize::from(s[26 + q])][k]) & 3;
                 }
             }
             out[..8].copy_from_slice(&alpha.to_le_bytes());
@@ -2192,7 +2190,8 @@ mod tests {
                 for (j, lane) in state.iter_mut().enumerate() {
                     let bit = 1u32 << j;
                     let blocked = lane.out.is_some() && slots & bit != 0;
-                    let need = lane.latch.is_none() && (lane.phase < 3 || lane.phase == 3 && lane.left > 0);
+                    let need = lane.latch.is_none()
+                        && (lane.phase < 3 || lane.phase == 3 && lane.left > 0);
                     let byte = if need && !blocked && taken < ROUND_BYTES && exhausted & bit == 0 {
                         let b = fetch(j);
                         if b.is_none() {
@@ -2249,8 +2248,6 @@ mod tests {
                 }
             }
         }
-
-
 
         fn interleave_ref(a: u8, b: u8) -> u8 {
             let spread = |v: u8| (0..4).fold(0, |acc, k| acc | (v >> k & 1) << (2 * k));
@@ -2898,7 +2895,9 @@ mod tests {
         per: usize,
         records: &[Vec<u8>],
     ) -> Vec<u8> {
-        if records.is_empty() { return Vec::new(); }
+        if records.is_empty() {
+            return Vec::new();
+        }
         let stride = widths.len() * per;
         let mut queues: Vec<std::collections::VecDeque<u8>> = (0..widths.len())
             .map(|j| {
@@ -2931,7 +2930,9 @@ mod tests {
         records: &[Vec<u8>],
         chunk_syms: usize,
     ) -> Vec<u8> {
-        if records.is_empty() { return Vec::new(); }
+        if records.is_empty() {
+            return Vec::new();
+        }
         let stride = widths.len() * per;
         let mut queues: Vec<std::collections::VecDeque<u8>> = (0..widths.len())
             .map(|j| {
@@ -3322,7 +3323,10 @@ mod tests {
                         // Also check Lane::step_slow on representative slots.
                         if slot < 4 || slot == 0xffff {
                             let mut lane = Lane {
-                                phase: 3, model, x, left: 1,
+                                phase: 3,
+                                model,
+                                x,
+                                left: 1,
                                 ..Lane::new(1)
                             };
                             let result = lane.step_slow(7, &t);

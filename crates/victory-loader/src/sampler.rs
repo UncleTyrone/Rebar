@@ -50,7 +50,8 @@ use std::time::{Duration, Instant};
 use windows_sys::Wdk::System::Threading::{NtQueryInformationThread, ThreadBasicInformation};
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    CONTEXT_FULL_AMD64, GetThreadContext, IMAGEHLP_LINE64, ReadProcessMemory, RtlLookupFunctionEntry, SYMBOL_INFO,
+    CONTEXT_FULL_AMD64, GetThreadContext, IMAGEHLP_LINE64, ReadProcessMemory,
+    RtlLookupFunctionEntry, SYMBOL_INFO,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetThreadTimes, OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT,
@@ -94,19 +95,39 @@ struct Asked {
 /// 10 000 (else 1000), and the name prefixes (else the default), the word
 /// `title` taken out of them.
 fn asked(hz: Option<&str>, threads: Option<&str>) -> Asked {
-    let hz = hz.and_then(|v| v.trim().parse::<u32>().ok()).filter(|hz| (1..=10_000).contains(hz)).unwrap_or(1000);
-    let list = threads.filter(|v| !v.trim().is_empty()).unwrap_or(DEFAULT_THREADS);
-    let mut prefixes: Vec<String> = list.split(',').map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned).collect();
+    let hz = hz
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|hz| (1..=10_000).contains(hz))
+        .unwrap_or(1000);
+    let list = threads
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or(DEFAULT_THREADS);
+    let mut prefixes: Vec<String> = list
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect();
     let title = prefixes.iter().any(|p| p == "title");
     prefixes.retain(|p| p != "title");
-    Asked { hz, prefixes, title }
+    Asked {
+        hz,
+        prefixes,
+        title,
+    }
 }
 
 /// A thread's group: its name without the number at its end (`victory-list-3`
 /// is `victory-list`); `unnamed` for none.
 fn group_of(name: &str) -> String {
-    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches(['-', '_', ' ', '#']);
-    if stem.is_empty() { "unnamed".to_owned() } else { stem.to_owned() }
+    let stem = name
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .trim_end_matches(['-', '_', ' ', '#']);
+    if stem.is_empty() {
+        "unnamed".to_owned()
+    } else {
+        stem.to_owned()
+    }
 }
 
 /// The group a thread is sampled in, if it is sampled at all.
@@ -114,12 +135,25 @@ fn wanted(name: &str, title_thread: bool, asked: &Asked) -> Option<String> {
     if asked.title && (title_thread || name.starts_with("title-main")) {
         return Some("title".to_owned());
     }
-    asked.prefixes.iter().any(|p| name.starts_with(p.as_str())).then(|| group_of(name))
+    asked
+        .prefixes
+        .iter()
+        .any(|p| name.starts_with(p.as_str()))
+        .then(|| group_of(name))
 }
 
 /// A group's name as part of a file name.
 fn file_safe(group: &str) -> String {
-    group.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+    group
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 /// One thread's samples, by stack (innermost frame first).
@@ -151,7 +185,11 @@ struct Name {
 /// The names of a stack's frames, innermost first. Every frame but the
 /// innermost is a return address, named by the byte before it (the call).
 fn named(stack: &[u64], name: &mut impl FnMut(u64) -> Name) -> Vec<Name> {
-    stack.iter().enumerate().map(|(i, &a)| name(if i == 0 { a } else { a.saturating_sub(1) })).collect()
+    stack
+        .iter()
+        .enumerate()
+        .map(|(i, &a)| name(if i == 0 { a } else { a.saturating_sub(1) }))
+        .collect()
 }
 
 /// Folded stacks: `thread;outermost;...;innermost count`, one line for each
@@ -166,7 +204,10 @@ fn fold<'a>(stacks: impl IntoIterator<Item = (&'a str, &'a [Name], u64)>) -> Vec
         }
         *lines.entry(line).or_default() += n;
     }
-    lines.into_iter().map(|(line, n)| format!("{line} {n}")).collect()
+    lines
+        .into_iter()
+        .map(|(line, n)| format!("{line} {n}"))
+        .collect()
 }
 
 /// A frame as the folded format can hold it: no `;` (the separator) and no
@@ -209,33 +250,58 @@ fn top<'a>(stacks: impl IntoIterator<Item = (&'a [Name], u64)>, n: usize) -> Top
     let mut own: Vec<(String, u64, String)> = own
         .into_iter()
         .map(|(f, (n, lines))| {
-            let hottest = lines.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0))).map(|(l, _)| l).unwrap_or("");
+            let hottest = lines
+                .into_iter()
+                .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))
+                .map(|(l, _)| l)
+                .unwrap_or("");
             (f.to_owned(), n, hottest.to_owned())
         })
         .collect();
     own.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     own.truncate(n);
-    let mut inside: Vec<(String, u64)> = inside.into_iter().map(|(f, n)| (f.to_owned(), n)).collect();
+    let mut inside: Vec<(String, u64)> =
+        inside.into_iter().map(|(f, n)| (f.to_owned(), n)).collect();
     inside.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     inside.truncate(n);
-    Top { samples, own, inside }
+    Top {
+        samples,
+        own,
+        inside,
+    }
 }
 
 fn percent(n: u64, of: u64) -> f64 {
-    if of == 0 { 0.0 } else { n as f64 * 100.0 / of as f64 }
+    if of == 0 {
+        0.0
+    } else {
+        n as f64 * 100.0 / of as f64
+    }
 }
 
 /// A group's part of `profile-top.txt`.
 fn top_text(group: &str, threads: &[(String, u64, u64)], top: &Top) -> String {
     use std::fmt::Write as _;
     let mut s = String::new();
-    let _ = writeln!(s, "== {group}: {} samples, {} threads", top.samples, threads.len());
+    let _ = writeln!(
+        s,
+        "== {group}: {} samples, {} threads",
+        top.samples,
+        threads.len()
+    );
     for (name, samples, cpu_ms) in threads {
-        let _ = writeln!(s, "   thread {name}: {samples} samples, {cpu_ms} ms of processor time while sampled");
+        let _ = writeln!(
+            s,
+            "   thread {name}: {samples} samples, {cpu_ms} ms of processor time while sampled"
+        );
     }
     let _ = writeln!(s, "-- by samples of their own (innermost frame)");
     for (f, n, line) in &top.own {
-        let at = if line.is_empty() { String::new() } else { format!("  [{line}]") };
+        let at = if line.is_empty() {
+            String::new()
+        } else {
+            format!("  [{line}]")
+        };
         let _ = writeln!(s, "{:>7.2}% {n:>9}  {f}{at}", percent(*n, top.samples));
     }
     let _ = writeln!(s, "-- by samples inside them (anywhere on the stack)");
@@ -267,7 +333,11 @@ struct Buffers {
 
 impl Buffers {
     fn new() -> Buffers {
-        Buffers { copy: vec![0; COPY_BYTES + COPY_SLACK], frames: Vec::with_capacity(DEPTH + 1), held: Duration::ZERO }
+        Buffers {
+            copy: vec![0; COPY_BYTES + COPY_SLACK],
+            frames: Vec::with_capacity(DEPTH + 1),
+            held: Duration::ZERO,
+        }
     }
 }
 
@@ -275,7 +345,14 @@ impl Buffers {
 /// the calling thread) into `buffers.frames`: its stack, innermost first.
 fn sample(thread: HANDLE, buffers: &mut Buffers) -> bool {
     buffers.frames.clear();
-    let mut info = BasicInfo { exit_status: 0, teb: std::ptr::null(), client_id: [0; 2], affinity: 0, priority: 0, base_priority: 0 };
+    let mut info = BasicInfo {
+        exit_status: 0,
+        teb: std::ptr::null(),
+        client_id: [0; 2],
+        affinity: 0,
+        priority: 0,
+        base_priority: 0,
+    };
     // SAFETY: zeroed is a valid CONTEXT.
     let mut context = Aligned16(unsafe { std::mem::zeroed() });
     context.0.ContextFlags = CONTEXT_FULL_AMD64;
@@ -315,7 +392,13 @@ fn sample(thread: HANDLE, buffers: &mut Buffers) -> bool {
             // missing instead of faulting (stacks.rs, port-3090).
             let ok = rsp >= low
                 && want > 0
-                && ReadProcessMemory(GetCurrentProcess(), rsp as *const c_void, copy.cast(), want, &mut read) != 0;
+                && ReadProcessMemory(
+                    GetCurrentProcess(),
+                    rsp as *const c_void,
+                    copy.cast(),
+                    want,
+                    &mut read,
+                ) != 0;
             got = Some(if ok { want } else { read });
         }
         ResumeThread(thread);
@@ -369,7 +452,10 @@ struct Names {
 
 impl Names {
     fn new() -> Names {
-        Names { symbols: None, known: HashMap::new() }
+        Names {
+            symbols: None,
+            known: HashMap::new(),
+        }
     }
 
     fn of(&mut self, address: u64) -> Name {
@@ -387,15 +473,16 @@ impl Names {
 /// program.
 fn module_of(address: u64) -> Option<(String, bool)> {
     use windows_sys::Win32::System::LibraryLoader::{
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW,
-        GetModuleHandleExW, GetModuleHandleW,
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW,
     };
     let mut module = std::ptr::null_mut();
     let mut path = [0u16; 260];
     // SAFETY: looks up the module containing `address`, no reference taken;
     // the buffer's length is passed.
     unsafe {
-        let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        let flags =
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
         if GetModuleHandleExW(flags, address as usize as *const u16, &mut module) == 0 {
             return None;
         }
@@ -420,11 +507,18 @@ fn function_start(address: u64) -> Option<u32> {
 /// symbols) by its module and function start, or by its module alone where
 /// it has no unwind data (one bucket for the whole image).
 fn name_of(address: u64, symbols: Option<&Symbols>) -> Name {
-    let unnamed = |s: String| Name { function: s, line: String::new() };
+    let unnamed = |s: String| Name {
+        function: s,
+        line: String::new(),
+    };
     let Some((file, ours)) = module_of(address) else {
         return unnamed(format!("{address:#x}"));
     };
-    let module = file.strip_suffix(".dll").or_else(|| file.strip_suffix(".exe")).unwrap_or(&file).to_owned();
+    let module = file
+        .strip_suffix(".dll")
+        .or_else(|| file.strip_suffix(".exe"))
+        .unwrap_or(&file)
+        .to_owned();
     let by_start = || match function_start(address) {
         Some(start) => format!("{module}!fn_{start:x}"),
         None => module.clone(),
@@ -440,7 +534,11 @@ fn name_of(address: u64, symbols: Option<&Symbols>) -> Name {
     if !ours && offset > 0x4000 {
         return unnamed(by_start());
     }
-    let function = if ours { function } else { format!("{module}!{function}") };
+    let function = if ours {
+        function
+    } else {
+        format!("{module}!{function}")
+    };
     let line = symbols.and_then(|s| s.line(address)).unwrap_or_default();
     Name { function, line }
 }
@@ -452,7 +550,8 @@ fn name_of(address: u64, symbols: Option<&Symbols>) -> Name {
 struct Symbols {
     process: HANDLE,
     from_address: unsafe extern "system" fn(HANDLE, u64, *mut u64, *mut SYMBOL_INFO) -> i32,
-    line_from_address: unsafe extern "system" fn(HANDLE, u64, *mut u32, *mut IMAGEHLP_LINE64) -> i32,
+    line_from_address:
+        unsafe extern "system" fn(HANDLE, u64, *mut u32, *mut IMAGEHLP_LINE64) -> i32,
 }
 
 /// A `SYMBOL_INFO` with room for the name after it.
@@ -468,46 +567,72 @@ impl Symbols {
         use windows_sys::Win32::System::Diagnostics::Debug::{
             SYMOPT_DEFERRED_LOADS, SYMOPT_FAIL_CRITICAL_ERRORS, SYMOPT_LOAD_LINES, SYMOPT_UNDNAME,
         };
-        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExA};
+        use windows_sys::Win32::System::LibraryLoader::{
+            GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExA,
+        };
         type Initialize = unsafe extern "system" fn(HANDLE, *const u16, i32) -> i32;
         type Options = unsafe extern "system" fn(u32) -> u32;
         // SAFETY: the system's own library and functions, by their names and
         // the signatures dbghelp.h gives them; a duplicate of this process's
         // own handle.
         unsafe {
-            let module = LoadLibraryExA(c"dbghelp.dll".as_ptr().cast(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+            let module = LoadLibraryExA(
+                c"dbghelp.dll".as_ptr().cast(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            );
             if module.is_null() {
                 return None;
             }
-            let options: Options = std::mem::transmute(GetProcAddress(module, c"SymSetOptions".as_ptr().cast())?);
-            let initialize: Initialize = std::mem::transmute(GetProcAddress(module, c"SymInitializeW".as_ptr().cast())?);
-            let from_address = std::mem::transmute::<
-                unsafe extern "system" fn() -> isize,
-                unsafe extern "system" fn(HANDLE, u64, *mut u64, *mut SYMBOL_INFO) -> i32,
-            >(GetProcAddress(module, c"SymFromAddr".as_ptr().cast())?);
+            let options: Options =
+                std::mem::transmute(GetProcAddress(module, c"SymSetOptions".as_ptr().cast())?);
+            let initialize: Initialize =
+                std::mem::transmute(GetProcAddress(module, c"SymInitializeW".as_ptr().cast())?);
+            let from_address =
+                std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    unsafe extern "system" fn(HANDLE, u64, *mut u64, *mut SYMBOL_INFO) -> i32,
+                >(GetProcAddress(module, c"SymFromAddr".as_ptr().cast())?);
             let line_from_address = std::mem::transmute::<
                 unsafe extern "system" fn() -> isize,
                 unsafe extern "system" fn(HANDLE, u64, *mut u32, *mut IMAGEHLP_LINE64) -> i32,
-            >(GetProcAddress(module, c"SymGetLineFromAddr64".as_ptr().cast())?);
+            >(GetProcAddress(
+                module,
+                c"SymGetLineFromAddr64".as_ptr().cast(),
+            )?);
             let mut process = std::ptr::null_mut();
             let me = GetCurrentProcess();
             if DuplicateHandle(me, me, me, &mut process, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
                 return None;
             }
-            options(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS | SYMOPT_LOAD_LINES | SYMOPT_FAIL_CRITICAL_ERRORS);
+            options(
+                SYMOPT_UNDNAME
+                    | SYMOPT_DEFERRED_LOADS
+                    | SYMOPT_LOAD_LINES
+                    | SYMOPT_FAIL_CRITICAL_ERRORS,
+            );
             // The program's directory first (the diag profile's pdb lies
             // beside victory.exe), then whatever _NT_SYMBOL_PATH says.
-            let mut path = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.as_os_str().to_owned())).unwrap_or_default();
+            let mut path = std::env::current_exe()
+                .ok()
+                .and_then(|p| Some(p.parent()?.as_os_str().to_owned()))
+                .unwrap_or_default();
             if let Some(more) = std::env::var_os("_NT_SYMBOL_PATH").filter(|v| !v.is_empty()) {
                 path.push(";");
                 path.push(more);
             }
-            let path: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).chain([0]).collect();
+            let path: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str())
+                .chain([0])
+                .collect();
             if initialize(process, path.as_ptr(), 1) == 0 {
                 CloseHandle(process);
                 return None;
             }
-            Some(Symbols { process, from_address, line_from_address })
+            Some(Symbols {
+                process,
+                from_address,
+                line_from_address,
+            })
         }
     }
 
@@ -519,27 +644,36 @@ impl Symbols {
         buffer.info.MaxNameLen = buffer.room.len() as u32;
         let mut offset = 0;
         // SAFETY: the structure's size and its name's room are set as asked.
-        if unsafe { (self.from_address)(self.process, address, &mut offset, &mut buffer.info) } == 0 {
+        if unsafe { (self.from_address)(self.process, address, &mut offset, &mut buffer.info) } == 0
+        {
             return None;
         }
         let len = (buffer.info.NameLen as usize).min(buffer.room.len());
         // SAFETY: the name starts at `Name` and runs on into `room`, `len`
         // bytes in all, inside `buffer`.
-        let bytes = unsafe { std::slice::from_raw_parts((&raw const buffer.info.Name).cast::<u8>(), len) };
+        let bytes =
+            unsafe { std::slice::from_raw_parts((&raw const buffer.info.Name).cast::<u8>(), len) };
         Some((String::from_utf8_lossy(bytes).into_owned(), offset))
     }
 
     /// `file:line` of `address` (the file by its last two parts), where the
     /// pdb has lines.
     fn line(&self, address: u64) -> Option<String> {
-        let mut line = IMAGEHLP_LINE64 { SizeOfStruct: size_of::<IMAGEHLP_LINE64>() as u32, ..Default::default() };
+        let mut line = IMAGEHLP_LINE64 {
+            SizeOfStruct: size_of::<IMAGEHLP_LINE64>() as u32,
+            ..Default::default()
+        };
         let mut offset = 0;
         // SAFETY: the structure's size is set; dbghelp keeps the file name.
         let file = unsafe {
-            if (self.line_from_address)(self.process, address, &mut offset, &mut line) == 0 || line.FileName.is_null() {
+            if (self.line_from_address)(self.process, address, &mut offset, &mut line) == 0
+                || line.FileName.is_null()
+            {
                 return None;
             }
-            std::ffi::CStr::from_ptr(line.FileName.cast()).to_string_lossy().into_owned()
+            std::ffi::CStr::from_ptr(line.FileName.cast())
+                .to_string_lossy()
+                .into_owned()
         };
         let mut parts = file.rsplit(['\\', '/']);
         let last = parts.next().unwrap_or_default();
@@ -595,7 +729,13 @@ impl Sampler {
         for &id in &ids {
             // SAFETY: opens a thread of our own process; kept open while it is
             // sampled, so its id stays its own.
-            let handle = unsafe { OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, 0, id) };
+            let handle = unsafe {
+                OpenThread(
+                    THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION,
+                    0,
+                    id,
+                )
+            };
             if handle.is_null() {
                 continue;
             }
@@ -618,10 +758,28 @@ impl Sampler {
                 unsafe { CloseHandle(handle) };
                 continue;
             };
-            let shown = if name.is_empty() { format!("thread-{id}") } else { name.clone() };
+            let shown = if name.is_empty() {
+                format!("thread-{id}")
+            } else {
+                name.clone()
+            };
             let now = cpu(handle);
-            self.threads.push(Sampled { id, name: shown, group, counts: Counts::default(), cpu_first: now, cpu_last: now });
-            if let Some(old) = self.targets.insert(id, Target { handle, name, slot: self.threads.len() - 1 }) {
+            self.threads.push(Sampled {
+                id,
+                name: shown,
+                group,
+                counts: Counts::default(),
+                cpu_first: now,
+                cpu_last: now,
+            });
+            if let Some(old) = self.targets.insert(
+                id,
+                Target {
+                    handle,
+                    name,
+                    slot: self.threads.len() - 1,
+                },
+            ) {
                 // SAFETY: opened by this function.
                 unsafe { CloseHandle(old.handle) };
             }
@@ -643,7 +801,12 @@ impl Sampler {
     /// Names every stack and writes the files.
     fn write(&mut self) -> std::io::Result<()> {
         let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for (i, t) in self.threads.iter().enumerate().filter(|(_, t)| t.counts.samples > 0) {
+        for (i, t) in self
+            .threads
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.counts.samples > 0)
+        {
             groups.entry(t.group.clone()).or_default().push(i);
         }
         let seconds = self.started.elapsed().as_secs_f64();
@@ -658,7 +821,13 @@ impl Sampler {
             self.rounds as f64 / seconds.max(1e-9),
             self.cost.as_secs_f64() * 1e6 / self.rounds.max(1) as f64,
             self.cost.as_secs_f64() * 100.0 / seconds.max(1e-9),
-            self.buffers.held.as_secs_f64() * 1e6 / self.threads.iter().map(|t| t.counts.samples).sum::<u64>().max(1) as f64,
+            self.buffers.held.as_secs_f64() * 1e6
+                / self
+                    .threads
+                    .iter()
+                    .map(|t| t.counts.samples)
+                    .sum::<u64>()
+                    .max(1) as f64,
         );
         for (group, members) in &groups {
             let mut named_stacks: Vec<(usize, Vec<Name>, u64)> = Vec::new();
@@ -668,18 +837,34 @@ impl Sampler {
                     named_stacks.push((i, names, n));
                 }
             }
-            let folded = fold(named_stacks.iter().map(|(i, names, n)| (self.threads[*i].name.as_str(), names.as_slice(), *n)));
-            let mut out = std::io::BufWriter::new(std::fs::File::create(self.dir.join(format!("profile-{}.folded", file_safe(group))))?);
+            let folded = fold(
+                named_stacks
+                    .iter()
+                    .map(|(i, names, n)| (self.threads[*i].name.as_str(), names.as_slice(), *n)),
+            );
+            let mut out = std::io::BufWriter::new(std::fs::File::create(
+                self.dir
+                    .join(format!("profile-{}.folded", file_safe(group))),
+            )?);
             for line in folded {
                 writeln!(out, "{line}")?;
             }
             out.flush()?;
-            let top = top(named_stacks.iter().map(|(_, names, n)| (names.as_slice(), *n)), TOP);
+            let top = top(
+                named_stacks
+                    .iter()
+                    .map(|(_, names, n)| (names.as_slice(), *n)),
+                TOP,
+            );
             let threads: Vec<(String, u64, u64)> = members
                 .iter()
                 .map(|&i| {
                     let t = &self.threads[i];
-                    (format!("{} ({})", t.name, t.id), t.counts.samples, (t.cpu_last - t.cpu_first) / 10_000)
+                    (
+                        format!("{} ({})", t.name, t.id),
+                        t.counts.samples,
+                        (t.cpu_last - t.cpu_first) / 10_000,
+                    )
                 })
                 .collect();
             report.push_str(&top_text(group, &threads, &top));
@@ -734,7 +919,9 @@ impl Sampler {
 
 /// The calling thread above normal priority (`Sampler::run`).
 fn raise_priority() {
-    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    };
     // SAFETY: sets the calling thread's own priority.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
 }
@@ -747,8 +934,13 @@ fn threads_but_this() -> Vec<u32> {
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
     // SAFETY: plain queries and a snapshot of the threads.
-    let (me, process, snapshot) =
-        unsafe { (GetCurrentThreadId(), GetCurrentProcessId(), CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) };
+    let (me, process, snapshot) = unsafe {
+        (
+            GetCurrentThreadId(),
+            GetCurrentProcessId(),
+            CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0),
+        )
+    };
     if snapshot == INVALID_HANDLE_VALUE {
         return Vec::new();
     }
@@ -835,7 +1027,10 @@ pub fn sample_on_request(dir: impl FnOnce() -> Option<PathBuf>) {
     }
     tracing::info!(hz = asked.hz, threads = ?asked.prefixes, title = asked.title, dir = %dir.display(), "sampling profiler on");
     // (Made on its thread: its handles stay there.)
-    if let Err(e) = std::thread::Builder::new().name("victory-sampler".to_owned()).spawn(move || Sampler::new(asked, dir).run()) {
+    if let Err(e) = std::thread::Builder::new()
+        .name("victory-sampler".to_owned())
+        .spawn(move || Sampler::new(asked, dir).run())
+    {
         RUNNING.store(false, Ordering::SeqCst);
         tracing::warn!(error = %e, "VICTORY_PROFILE=1: no sampler thread");
         return;
@@ -871,17 +1066,30 @@ mod tests {
     use super::*;
 
     fn n(function: &str) -> Name {
-        Name { function: function.to_owned(), line: String::new() }
+        Name {
+            function: function.to_owned(),
+            line: String::new(),
+        }
     }
 
     #[test]
     fn asked_reads_rate_and_prefixes() {
         let a = asked(None, None);
         assert_eq!(a.hz, 1000);
-        assert_eq!(a.prefixes, ["victory-submit", "victory-list", "victory-relay"]);
+        assert_eq!(
+            a.prefixes,
+            ["victory-submit", "victory-list", "victory-relay"]
+        );
         assert!(!a.title);
         let a = asked(Some(" 250 "), Some("victory-list, title ,,victory-heap"));
-        assert_eq!(a, Asked { hz: 250, prefixes: vec!["victory-list".into(), "victory-heap".into()], title: true });
+        assert_eq!(
+            a,
+            Asked {
+                hz: 250,
+                prefixes: vec!["victory-list".into(), "victory-heap".into()],
+                title: true
+            }
+        );
         assert_eq!(asked(Some("0"), Some("  ")).hz, 1000);
         assert_eq!(asked(Some("20000"), None).hz, 1000);
         assert_eq!(asked(Some("x"), None).prefixes.len(), 3);
@@ -901,13 +1109,19 @@ mod tests {
     #[test]
     fn threads_are_chosen_by_prefix_or_as_title() {
         let a = asked(None, Some("victory-list,title"));
-        assert_eq!(wanted("victory-list-2", false, &a).as_deref(), Some("victory-list"));
+        assert_eq!(
+            wanted("victory-list-2", false, &a).as_deref(),
+            Some("victory-list")
+        );
         assert_eq!(wanted("victory-submit", false, &a), None);
         assert_eq!(wanted("RenderThread", true, &a).as_deref(), Some("title"));
         assert_eq!(wanted("title-main", false, &a).as_deref(), Some("title"));
         let b = asked(None, None);
         assert_eq!(wanted("RenderThread", true, &b), None);
-        assert_eq!(wanted("victory-relay", false, &b).as_deref(), Some("victory-relay"));
+        assert_eq!(
+            wanted("victory-relay", false, &b).as_deref(),
+            Some("victory-relay")
+        );
     }
 
     #[test]
@@ -939,8 +1153,18 @@ mod tests {
         // Another address in the same functions: the same folded line.
         let b = [n("leaf"), n("mid"), n("main")];
         let c = [n("other;x"), n("main")];
-        let lines = fold([("victory-list-0", &a[..], 3), ("victory-list-0", &b[..], 2), ("victory-list-1", &c[..], 1)]);
-        assert_eq!(lines, ["victory-list-0;main;mid;leaf 5", "victory-list-1;main;other:x 1"]);
+        let lines = fold([
+            ("victory-list-0", &a[..], 3),
+            ("victory-list-0", &b[..], 2),
+            ("victory-list-1", &c[..], 1),
+        ]);
+        assert_eq!(
+            lines,
+            [
+                "victory-list-0;main;mid;leaf 5",
+                "victory-list-1;main;other:x 1"
+            ]
+        );
     }
 
     #[test]
@@ -966,7 +1190,10 @@ mod tests {
         assert_eq!(short.own.len(), 1);
         assert_eq!(short.inside.len(), 1);
         let text = top_text("victory-list", &[("victory-list-0 (12)".into(), 10, 5)], &t);
-        assert!(text.contains(" 70.00%         7  hot  [src/a.rs:10]"), "{text}");
+        assert!(
+            text.contains(" 70.00%         7  hot  [src/a.rs:10]"),
+            "{text}"
+        );
         assert!(text.contains("100.00%        10  main"), "{text}");
     }
 
@@ -976,7 +1203,10 @@ mod tests {
         let mut x = 1u64;
         while !stop.load(Ordering::Relaxed) {
             for _ in 0..1000 {
-                x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407));
+                x = std::hint::black_box(
+                    x.wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407),
+                );
             }
         }
         x
@@ -1010,7 +1240,10 @@ mod tests {
         };
         let own = name_of(spin_for_the_sampler as *const () as u64, Some(&symbols));
         if !own.function.contains("spin_for_the_sampler") {
-            eprintln!("no symbols for this test program ({}); skipped", own.function);
+            eprintln!(
+                "no symbols for this test program ({}); skipped",
+                own.function
+            );
             stop.store(true, Ordering::Relaxed);
             busy.join().unwrap();
             return;
@@ -1021,7 +1254,12 @@ mod tests {
         // As the sampler's own thread is (the harness gives each test a
         // thread of its own).
         raise_priority();
-        assert!(sampler.threads.iter().any(|t| t.name == "victory-busy-7" && t.group == "victory-busy"));
+        assert!(
+            sampler
+                .threads
+                .iter()
+                .any(|t| t.name == "victory-busy-7" && t.group == "victory-busy")
+        );
         let began = Instant::now();
         for _ in 0..200 {
             sampler.round();
@@ -1030,7 +1268,11 @@ mod tests {
         let spent = began.elapsed();
         stop.store(true, Ordering::Relaxed);
         busy.join().unwrap();
-        let t = sampler.threads.iter().find(|t| t.name == "victory-busy-7").unwrap();
+        let t = sampler
+            .threads
+            .iter()
+            .find(|t| t.name == "victory-busy-7")
+            .unwrap();
         assert!(t.counts.samples >= 150, "{} samples", t.counts.samples);
         let mut stacks = Vec::new();
         for (stack, &count) in &t.counts.stacks {
@@ -1045,9 +1287,21 @@ mod tests {
             &found.own[..found.own.len().min(3)],
             &found.inside[..found.inside.len().min(5)]
         );
-        let inside = found.inside.iter().find(|(f, _)| f.contains("spin_for_the_sampler")).map_or(0, |(_, n)| *n);
-        assert!(inside * 10 >= found.samples * 9, "spin_for_the_sampler in {inside} of {} samples", found.samples);
-        let folded = fold(stacks.iter().map(|(s, c)| ("victory-busy-7", s.as_slice(), *c)));
+        let inside = found
+            .inside
+            .iter()
+            .find(|(f, _)| f.contains("spin_for_the_sampler"))
+            .map_or(0, |(_, n)| *n);
+        assert!(
+            inside * 10 >= found.samples * 9,
+            "spin_for_the_sampler in {inside} of {} samples",
+            found.samples
+        );
+        let folded = fold(
+            stacks
+                .iter()
+                .map(|(s, c)| ("victory-busy-7", s.as_slice(), *c)),
+        );
         assert!(folded.iter().all(|l| l.starts_with("victory-busy-7;")));
         assert!(folded.iter().any(|l| l.contains("spin_for_the_sampler")));
     }

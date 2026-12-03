@@ -72,7 +72,13 @@ const LEAST_NS: f64 = 1e6;
 /// was last shown; `mean`: the mean of the gaps, brought up to date here.
 fn hold(mean: &mut f64, gap: Option<f64>, ago: Option<f64>) -> f64 {
     match gap {
-        Some(gap) if gap > 0.0 && gap < NO_FRAME_NS => *mean = if *mean == 0.0 { gap } else { *mean + (gap - *mean) / SMOOTH },
+        Some(gap) if gap > 0.0 && gap < NO_FRAME_NS => {
+            *mean = if *mean == 0.0 {
+                gap
+            } else {
+                *mean + (gap - *mean) / SMOOTH
+            }
+        }
         _ => {
             *mean = 0.0;
             return 0.0;
@@ -104,8 +110,13 @@ pub(super) struct Pace {
 impl Pace {
     /// A present is ready at `now`: when it is to be shown, if later.
     pub(super) fn ready(&mut self, now: Instant) -> Option<Instant> {
-        let since = |at: Option<Instant>| at.map(|at| now.saturating_duration_since(at).as_nanos() as f64);
-        let hold = hold(&mut self.mean, since(self.ready.replace(now)), since(self.shown));
+        let since =
+            |at: Option<Instant>| at.map(|at| now.saturating_duration_since(at).as_nanos() as f64);
+        let hold = hold(
+            &mut self.mean,
+            since(self.ready.replace(now)),
+            since(self.shown),
+        );
         self.stats[0] += 1;
         (hold > 0.0).then(|| now + Duration::from_nanos(hold as u64))
     }
@@ -140,7 +151,11 @@ impl Pace {
         tracing::info!(
             "presents shown at an even pace (VICTORY_PRESENT_PACE=0: as they come) in the last 5 s: {held} of {all} held back, {:.1} ms each in the mean, \
              {early} of them shown when the next one came; the presents were ready {:.1} ms apart in the mean",
-            if held == 0 { 0.0 } else { ns as f64 / held as f64 / 1e6 },
+            if held == 0 {
+                0.0
+            } else {
+                ns as f64 / held as f64 / 1e6
+            },
             self.mean / 1e6,
         );
     }
@@ -153,7 +168,12 @@ static DUE: (Mutex<Option<Instant>>, Condvar) = (Mutex::new(None), Condvar::new(
 /// no such thread (the present is then shown at once, as without this).
 pub(super) fn wake_at(due: Instant) -> bool {
     static STARTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let started = *STARTED.get_or_init(|| std::thread::Builder::new().name("victory-pace".into()).spawn(serve).is_ok());
+    let started = *STARTED.get_or_init(|| {
+        std::thread::Builder::new()
+            .name("victory-pace".into())
+            .spawn(serve)
+            .is_ok()
+    });
     if started {
         *DUE.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(due);
         DUE.1.notify_one();
@@ -233,7 +253,11 @@ mod tests {
         let mut gaps = Vec::new();
         for n in 0..200 {
             now += if n % 2 == 0 { 25.0 * ms } else { 50.0 * ms };
-            let held = hold(&mut mean, ready.map(|at| now - at), shown.map(|at| now - at));
+            let held = hold(
+                &mut mean,
+                ready.map(|at| now - at),
+                shown.map(|at| now - at),
+            );
             ready = Some(now);
             // (Of the mean as it stands, which swings a little about 37.5 ms.)
             assert!(held <= 0.6 * mean + 1.0, "{held} {mean}");
@@ -245,7 +269,9 @@ mod tests {
             }
             shown = Some(at);
         }
-        let (least, most) = gaps.iter().fold((f64::MAX, 0.0f64), |(lo, hi), &g| (lo.min(g), hi.max(g)));
+        let (least, most) = gaps
+            .iter()
+            .fold((f64::MAX, 0.0f64), |(lo, hi), &g| (lo.min(g), hi.max(g)));
         assert!(least > 35.0 * ms && most < 40.0 * ms, "{least} {most}");
     }
 }

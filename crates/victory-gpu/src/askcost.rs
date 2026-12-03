@@ -57,11 +57,27 @@ pub(crate) const WARM: u64 = 256;
 /// Before the fit (and the bounds it is held to): 40 us a call (the 30-70
 /// microseconds the old notes give), 0.1 us a page walked, 1.4 us a page
 /// reset.
-pub(crate) const DEFAULT: Cost = Cost { call: 40_000.0, page: 100.0, found: 1_400.0, density: 0.0 };
+pub(crate) const DEFAULT: Cost = Cost {
+    call: 40_000.0,
+    page: 100.0,
+    found: 1_400.0,
+    density: 0.0,
+};
 
 impl Model {
     pub(crate) const fn new() -> Model {
-        Model { n: 0.0, p: 0.0, f: 0.0, pp: 0.0, pf: 0.0, ff: 0.0, t: 0.0, tp: 0.0, tf: 0.0, samples: 0 }
+        Model {
+            n: 0.0,
+            p: 0.0,
+            f: 0.0,
+            pp: 0.0,
+            pf: 0.0,
+            ff: 0.0,
+            t: 0.0,
+            tp: 0.0,
+            tf: 0.0,
+            samples: 0,
+        }
     }
 
     /// One asking: `pages` 64 KiB pages walked, `found` 4 KiB pages found
@@ -93,13 +109,20 @@ impl Model {
         }
         let density = if self.p > 0.0 { self.f / self.p } else { 0.0 };
         // [n p f; p pp pf; f pf ff] x = [t tp tf]
-        let m = [[self.n, self.p, self.f], [self.p, self.pp, self.pf], [self.f, self.pf, self.ff]];
+        let m = [
+            [self.n, self.p, self.f],
+            [self.p, self.pp, self.pf],
+            [self.f, self.pf, self.ff],
+        ];
         let r = [self.t, self.tp, self.tf];
         let det = det3(m);
         let fallback = Cost { density, ..DEFAULT };
         if !det.is_finite() || det.abs() < 1e-9 * (self.n * self.pp * self.ff).abs().max(1e-30) {
             // (All askings alike: the mean time as the call's.)
-            return Cost { call: (self.t / self.n).clamp(1_000.0, 2_000_000.0), ..fallback };
+            return Cost {
+                call: (self.t / self.n).clamp(1_000.0, 2_000_000.0),
+                ..fallback
+            };
         }
         let solve = |col: usize| {
             let mut mm = m;
@@ -122,7 +145,8 @@ impl Model {
 }
 
 fn det3(m: [[f64; 3]; 3]) -> f64 {
-    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
 }
 
@@ -135,7 +159,11 @@ impl Cost {
             return most;
         }
         let gap = (self.call / per_page).floor();
-        if gap >= most as f64 { most } else { gap.max(0.0) as usize }
+        if gap >= most as f64 {
+            most
+        } else {
+            gap.max(0.0) as usize
+        }
     }
 }
 
@@ -233,22 +261,45 @@ mod tests {
     fn the_gap_is_where_the_walk_costs_a_call() {
         // 40 us a call; 0.1 us a page walked and, at 2 written pages in 100
         // walked, 1.4 us * 0.02 = 0.028 us more: 312 pages.
-        let cost = Cost { call: 40_000.0, page: 100.0, found: 1_400.0, density: 0.02 };
+        let cost = Cost {
+            call: 40_000.0,
+            page: 100.0,
+            found: 1_400.0,
+            density: 0.02,
+        };
         assert_eq!(cost.gap(10_000), 312);
         // Held to the most.
         assert_eq!(cost.gap(128), 128);
         // Dear walks: no gap at all.
-        let dear = Cost { call: 1_000.0, page: 5_000.0, found: 0.0, density: 0.0 };
+        let dear = Cost {
+            call: 1_000.0,
+            page: 5_000.0,
+            found: 0.0,
+            density: 0.0,
+        };
         assert_eq!(dear.gap(128), 0);
         // A free walk: the most.
-        let free = Cost { call: 1_000.0, page: 0.0, found: 0.0, density: 0.0 };
+        let free = Cost {
+            call: 1_000.0,
+            page: 0.0,
+            found: 0.0,
+            density: 0.0,
+        };
         assert_eq!(free.gap(128), 128);
     }
 
     #[test]
     fn a_dear_reset_shortens_the_gap_in_written_memory() {
-        let clean = Cost { call: 40_000.0, page: 100.0, found: 1_400.0, density: 0.0 };
-        let written = Cost { density: 1.0, ..clean };
+        let clean = Cost {
+            call: 40_000.0,
+            page: 100.0,
+            found: 1_400.0,
+            density: 0.0,
+        };
+        let written = Cost {
+            density: 1.0,
+            ..clean
+        };
         assert!(written.gap(10_000) < clean.gap(10_000) / 10);
     }
 }

@@ -21,13 +21,25 @@ const HOT: &str = "191ecaed66eea3b1,ab5455fc6abb804f,65de113e23fa4fdd,b8f3f7979d
 
 fn census(dxil: &[u8]) -> HashMap<&'static str, u32> {
     super::bitcode::census::take(dxil)
-        .map(|c| super::bitcode::census::KINDS.iter().copied().zip(c.counts).collect())
+        .map(|c| {
+            super::bitcode::census::KINDS
+                .iter()
+                .copied()
+                .zip(c.counts)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
 /// Translates `bytes` with the switch as `on` says; the counts, and what the analysis found
 /// in the lowering that gave the shader.
-fn translate(bytes: &[u8], on: bool) -> (HashMap<&'static str, u32>, (Vec<usize>, Vec<(usize, u16, bool)>)) {
+fn translate(
+    bytes: &[u8],
+    on: bool,
+) -> (
+    HashMap<&'static str, u32>,
+    (Vec<usize>, Vec<(usize, u16, bool)>),
+) {
     let was = keep_old::TEST_ON.replace(Some(on));
     keep_old::LAST.set(Default::default());
     let host = super::bitcode::census::counting(|| super::translate(bytes)).expect("translates");
@@ -53,18 +65,29 @@ fn poison(found: &(Vec<usize>, Vec<(usize, u16, bool)>), all: bool) -> Poison {
         regs.dedup();
     }
     at.retain(|_, regs| !regs.is_empty());
-    Poison { at, blocks: found.0.iter().copied().collect(), ..Poison::default() }
+    Poison {
+        at,
+        blocks: found.0.iter().copied().collect(),
+        ..Poison::default()
+    }
 }
 
 /// The program `hash` of the bench folder (`KEEP_OLD_DIR`): its container and compute program.
 fn program(hash: &str) -> Option<(Vec<u8>, crate::native::NativeProgram)> {
     let dir = std::env::var_os("KEEP_OLD_DIR")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Projects\NovaGPT\projects\VIctory\target\bench\shaders"));
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(r"C:\Projects\NovaGPT\projects\VIctory\target\bench\shaders")
+        });
     let bytes = std::fs::read(dir.join(format!("{hash}.compute.cdxil"))).ok()?;
     let c = crate::dxbc::Container::parse(&bytes).ok()?;
-    let part = c.part(crate::dxbc::FourCC::DXIL).or(c.part(crate::dxbc::FourCC::ACCC))?;
-    let native = crate::native_programs(part.data).ok()?.into_iter().find(|p| p.stage == crate::HwStage::Cs)?;
+    let part = c
+        .part(crate::dxbc::FourCC::DXIL)
+        .or(c.part(crate::dxbc::FourCC::ACCC))?;
+    let native = crate::native_programs(part.data)
+        .ok()?
+        .into_iter()
+        .find(|p| p.stage == crate::HwStage::Cs)?;
     Some((bytes, native))
 }
 
@@ -78,7 +101,10 @@ fn program(hash: &str) -> Option<(Vec<u8>, crate::native::NativeProgram)> {
 fn one_half_lds_runs_hold() {
     use super::lower::lds_batch;
     let hashes = std::env::var("KEEP_OLD_HASHES").unwrap_or_else(|_| "b8f3f7979d6bbc50".into());
-    let seeds: u64 = std::env::var("KEEP_OLD_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(24);
+    let seeds: u64 = std::env::var("KEEP_OLD_SEEDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(24);
     let was = lower::TEST_HOST_WAVE.replace(Some(32));
     let mut failed = Vec::new();
     for hash in hashes.split(',').map(str::trim).filter(|h| !h.is_empty()) {
@@ -89,7 +115,8 @@ fn one_half_lds_runs_hold() {
         let count = |on: bool| {
             let before = lds_batch::TEST_ON.replace(Some(on));
             lds_batch::LAST.set(Vec::new());
-            let host = super::bitcode::census::counting(|| super::translate(&bytes)).expect("translates");
+            let host =
+                super::bitcode::census::counting(|| super::translate(&bytes)).expect("translates");
             lds_batch::TEST_ON.set(before);
             (census(&host.dxil), lds_batch::LAST.take())
         };
@@ -99,22 +126,45 @@ fn one_half_lds_runs_hold() {
         eprintln!(
             "{hash}: {} LDS accesses of one half; {}",
             halves.len(),
-            ["total", "barrier", "wave_op", "atomic", "lds_load", "lds_store", "blocks"]
-                .iter()
-                .map(|k| format!("{k} {} -> {}", pick(&off, k), pick(&on, k)))
-                .collect::<Vec<_>>()
-                .join(", ")
+            [
+                "total",
+                "barrier",
+                "wave_op",
+                "atomic",
+                "lds_load",
+                "lds_store",
+                "blocks"
+            ]
+            .iter()
+            .map(|k| format!("{k} {} -> {}", pick(&off, k), pick(&on, k)))
+            .collect::<Vec<_>>()
+            .join(", ")
         );
-        let watch = Poison { one_half: halves.iter().copied().collect(), ..Poison::default() };
-        let crate::native::StageIo::Cs(cs) = &native.io else { unreachable!() };
+        let watch = Poison {
+            one_half: halves.iter().copied().collect(),
+            ..Poison::default()
+        };
+        let crate::native::StageIo::Cs(cs) = &native.io else {
+            unreachable!()
+        };
         let (mut compared, mut runs) = (0, 0);
         for seed in 0..seeds {
-            let world = World { seed: mix(seed) & !1 | seed & 1 };
-            let user: Vec<u32> = (0..u64::from(cs.user_sgprs())).map(|i| world.value(0x5E9, i)).collect();
-            let d = Dispatch { group: [(seed % 7) as u32, (seed / 7 % 5) as u32, (seed % 3) as u32], user };
+            let world = World {
+                seed: mix(seed) & !1 | seed & 1,
+            };
+            let user: Vec<u32> = (0..u64::from(cs.user_sgprs()))
+                .map(|i| world.value(0x5E9, i))
+                .collect();
+            let d = Dispatch {
+                group: [(seed % 7) as u32, (seed / 7 % 5) as u32, (seed % 3) as u32],
+                user,
+            };
             match oracle64::run_with(&native, world, &d, 40_000_000, Some(&watch)) {
                 Ok(r) if r.strays > 0 => {
-                    failed.push(format!("{hash} seed {seed}: {} of {} runs with a lane of the other half", r.strays, r.halved));
+                    failed.push(format!(
+                        "{hash} seed {seed}: {} of {} runs with a lane of the other half",
+                        r.strays, r.halved
+                    ));
                     break;
                 }
                 Ok(r) => {
@@ -139,9 +189,14 @@ fn one_half_lds_runs_hold() {
 fn free_guards_are_exact() {
     let dir = std::env::var_os("KEEP_OLD_DIR")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Projects\NovaGPT\projects\VIctory\target\bench\shaders"));
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(r"C:\Projects\NovaGPT\projects\VIctory\target\bench\shaders")
+        });
     let hashes = std::env::var("KEEP_OLD_HASHES").unwrap_or_else(|_| HOT.into());
-    let seeds: u64 = std::env::var("KEEP_OLD_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(24);
+    let seeds: u64 = std::env::var("KEEP_OLD_SEEDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(24);
     let was = lower::TEST_HOST_WAVE.replace(Some(32));
     let mut failed = Vec::new();
     for hash in hashes.split(',').map(str::trim).filter(|h| !h.is_empty()) {
@@ -150,7 +205,10 @@ fn free_guards_are_exact() {
             continue;
         };
         let c = crate::dxbc::Container::parse(&bytes).expect("container");
-        let part = c.part(crate::dxbc::FourCC::DXIL).or(c.part(crate::dxbc::FourCC::ACCC)).expect("part");
+        let part = c
+            .part(crate::dxbc::FourCC::DXIL)
+            .or(c.part(crate::dxbc::FourCC::ACCC))
+            .expect("part");
         let native = crate::native_programs(part.data)
             .expect("programs")
             .into_iter()
@@ -175,15 +233,31 @@ fn free_guards_are_exact() {
         let folded = crate::fold::fold(&native).ok().map(|f| f.0);
         // (the folded code is several times the console's: a block past its end is folded)
         let runs_folded = folded.is_some() && found.0.iter().any(|&o| o >= native.code.len());
-        let host = if runs_folded { folded.as_ref().expect("folded") } else { &native };
-        eprintln!("{hash}: the lowering ran the {} program", if runs_folded { "folded" } else { "console's" });
-        let crate::native::StageIo::Cs(cs) = &native.io else { unreachable!() };
+        let host = if runs_folded {
+            folded.as_ref().expect("folded")
+        } else {
+            &native
+        };
+        eprintln!(
+            "{hash}: the lowering ran the {} program",
+            if runs_folded { "folded" } else { "console's" }
+        );
+        let crate::native::StageIo::Cs(cs) = &native.io else {
+            unreachable!()
+        };
         let (exact, everything) = (poison(&found, false), poison(&found, true));
         let (mut compared, mut spoilt, mut words, mut caught, mut wide_same) = (0, 0, 0, 0, 0);
         for seed in 0..seeds {
-            let world = World { seed: mix(seed) & !1 | seed & 1 };
-            let user: Vec<u32> = (0..u64::from(cs.user_sgprs())).map(|i| world.value(0x5E9, i)).collect();
-            let d = Dispatch { group: [(seed % 7) as u32, (seed / 7 % 5) as u32, (seed % 3) as u32], user };
+            let world = World {
+                seed: mix(seed) & !1 | seed & 1,
+            };
+            let user: Vec<u32> = (0..u64::from(cs.user_sgprs()))
+                .map(|i| world.value(0x5E9, i))
+                .collect();
+            let d = Dispatch {
+                group: [(seed % 7) as u32, (seed / 7 % 5) as u32, (seed % 3) as u32],
+                user,
+            };
             let reference = match oracle64::run(&native, world, &d, 40_000_000) {
                 Ok(r) => r,
                 Err(e) if e.contains("budget") => continue,
@@ -212,11 +286,18 @@ fn free_guards_are_exact() {
                 failed.push(format!("{hash} seed {seed}: differs: {diff:x?}"));
                 break;
             }
-            if run(Some(&everything)).is_ok_and(|r| r.memory != reference.memory || r.lds != reference.lds) {
+            if run(Some(&everything))
+                .is_ok_and(|r| r.memory != reference.memory || r.lds != reference.lds)
+            {
                 caught += 1;
             }
-            let wider = Poison { every: true, ..exact.clone() };
-            if run(Some(&wider)).is_ok_and(|r| r.memory == reference.memory && r.lds == reference.lds) {
+            let wider = Poison {
+                every: true,
+                ..exact.clone()
+            };
+            if run(Some(&wider))
+                .is_ok_and(|r| r.memory == reference.memory && r.lds == reference.lds)
+            {
                 wide_same += 1;
             }
             compared += 1;
@@ -243,9 +324,12 @@ fn free_guards_are_exact() {
 #[test]
 #[ignore]
 fn pair_first_takes_the_shadow_programs() {
-    let hashes =
-        std::env::var("KEEP_OLD_HASHES").unwrap_or_else(|_| "191ecaed66eea3b1,ab5455fc6abb804f,65de113e23fa4fdd".into());
-    let seeds: u64 = std::env::var("KEEP_OLD_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(24);
+    let hashes = std::env::var("KEEP_OLD_HASHES")
+        .unwrap_or_else(|_| "191ecaed66eea3b1,ab5455fc6abb804f,65de113e23fa4fdd".into());
+    let seeds: u64 = std::env::var("KEEP_OLD_SEEDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(24);
     let was = lower::TEST_HOST_WAVE.replace(Some(32));
     let mut failed = Vec::new();
     for hash in hashes.split(',').map(str::trim).filter(|h| !h.is_empty()) {
@@ -261,26 +345,47 @@ fn pair_first_takes_the_shadow_programs() {
         };
         let (folded, _) = count(false, false);
         let (pair, _) = count(true, false);
-        let trace = std::env::var("KEEP_OLD_TRACE").ok().and_then(|h| usize::from_str_radix(h.trim_start_matches("0x"), 16).ok());
+        let trace = std::env::var("KEEP_OLD_TRACE")
+            .ok()
+            .and_then(|h| usize::from_str_radix(h.trim_start_matches("0x"), 16).ok());
         keep_old::TRACE.set(trace);
         let (both, found) = count(true, true);
         keep_old::TRACE.set(None);
         let in_pair_form = !found.0.iter().any(|&o| o >= native.code.len());
         eprintln!(
             "{hash}: the pair form {}; with liveness {} of {} guarded VGPR writes free",
-            if in_pair_form { "took it" } else { "did not take it" },
+            if in_pair_form {
+                "took it"
+            } else {
+                "did not take it"
+            },
             found.1.iter().filter(|f| f.2).count(),
             found.1.len()
         );
         let pick = |m: &HashMap<&'static str, u32>, k: &str| m.get(k).copied().unwrap_or(0);
-        for (label, m) in [("folded", &folded), ("pair form", &pair), ("pair form + VICTORY_GUARD_LIVENESS", &both)] {
+        for (label, m) in [
+            ("folded", &folded),
+            ("pair form", &pair),
+            ("pair form + VICTORY_GUARD_LIVENESS", &both),
+        ] {
             eprintln!(
                 "{hash} {label}: {}",
-                ["total", "guard_select", "select", "phi", "barrier", "wave_op", "atomic", "lds_load", "lds_store", "blocks"]
-                    .iter()
-                    .map(|k| format!("{k} {}", pick(m, k)))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                [
+                    "total",
+                    "guard_select",
+                    "select",
+                    "phi",
+                    "barrier",
+                    "wave_op",
+                    "atomic",
+                    "lds_load",
+                    "lds_store",
+                    "blocks"
+                ]
+                .iter()
+                .map(|k| format!("{k} {}", pick(m, k)))
+                .collect::<Vec<_>>()
+                .join(", ")
             );
         }
         // the base: the console's branches the deep form leaves out
@@ -297,23 +402,47 @@ fn pair_first_takes_the_shadow_programs() {
             eprintln!("{hash}: no skip left out");
             continue;
         };
-        let fall: std::collections::HashSet<usize> = branches(&p).difference(&branches(&deep)).copied().collect();
-        eprintln!("{hash}: {} of {} branches left out in the base", fall.len(), branches(&p).len());
+        let fall: std::collections::HashSet<usize> =
+            branches(&p).difference(&branches(&deep)).copied().collect();
+        eprintln!(
+            "{hash}: {} of {} branches left out in the base",
+            fall.len(),
+            branches(&p).len()
+        );
         if std::env::var_os("KEEP_OLD_WHICH").is_some() {
             let mut kept: Vec<usize> = branches(&deep).into_iter().collect();
             kept.sort_unstable();
             eprintln!("{hash}: kept {:x?}", kept);
         }
-        let crate::native::StageIo::Cs(cs) = &native.io else { unreachable!() };
-        let through = Poison { fall: fall.clone(), ..Poison::default() };
+        let crate::native::StageIo::Cs(cs) = &native.io else {
+            unreachable!()
+        };
+        let through = Poison {
+            fall: fall.clone(),
+            ..Poison::default()
+        };
         // the liveness in the pair form: its free writes spoilt in the base
-        let free = Poison { fall: fall.clone(), ..poison(&found, false) };
-        let every = Poison { fall, every: true, ..poison(&found, false) };
+        let free = Poison {
+            fall: fall.clone(),
+            ..poison(&found, false)
+        };
+        let every = Poison {
+            fall,
+            every: true,
+            ..poison(&found, false)
+        };
         let (mut compared, mut words, mut spoilt, mut every_same, mut every_runs) = (0, 0, 0, 0, 0);
         for seed in 0..seeds {
-            let world = World { seed: mix(seed) & !1 | seed & 1 };
-            let user: Vec<u32> = (0..u64::from(cs.user_sgprs())).map(|i| world.value(0x5E9, i)).collect();
-            let d = Dispatch { group: [(seed % 7) as u32, (seed / 7 % 5) as u32, (seed % 3) as u32], user };
+            let world = World {
+                seed: mix(seed) & !1 | seed & 1,
+            };
+            let user: Vec<u32> = (0..u64::from(cs.user_sgprs()))
+                .map(|i| world.value(0x5E9, i))
+                .collect();
+            let d = Dispatch {
+                group: [(seed % 7) as u32, (seed / 7 % 5) as u32, (seed % 3) as u32],
+                user,
+            };
             let reference = match oracle64::run(&native, world, &d, 80_000_000) {
                 Ok(r) => r,
                 Err(e) if e.contains("budget") => continue,
@@ -328,9 +457,13 @@ fn pair_first_takes_the_shadow_programs() {
                     words += reference.memory.words.len();
                     if in_pair_form {
                         match oracle64::run_with(&native, world, &d, 160_000_000, Some(&free)) {
-                            Ok(r) if r.memory == reference.memory && r.lds == reference.lds => spoilt += r.spoilt,
+                            Ok(r) if r.memory == reference.memory && r.lds == reference.lds => {
+                                spoilt += r.spoilt
+                            }
                             Ok(_) => {
-                                failed.push(format!("{hash} seed {seed}: the pair form's free writes spoilt differ"));
+                                failed.push(format!(
+                                    "{hash} seed {seed}: the pair form's free writes spoilt differ"
+                                ));
                                 break;
                             }
                             Err(e) => {
@@ -338,7 +471,9 @@ fn pair_first_takes_the_shadow_programs() {
                                 break;
                             }
                         }
-                        if let Ok(r) = oracle64::run_with(&native, world, &d, 160_000_000, Some(&every)) {
+                        if let Ok(r) =
+                            oracle64::run_with(&native, world, &d, 160_000_000, Some(&every))
+                        {
                             every_runs += 1;
                             let same = r.memory == reference.memory && r.lds == reference.lds;
                             every_same += usize::from(same);
@@ -351,32 +486,77 @@ fn pair_first_takes_the_shadow_programs() {
                                         at: [(o, every.at[&o].clone())].into_iter().collect(),
                                         ..every.clone()
                                     };
-                                    if oracle64::run_with(&native, world, &d, 160_000_000, Some(&one))
-                                        .is_ok_and(|r| r.memory != reference.memory || r.lds != reference.lds)
-                                    {
-                                        eprintln!("{hash} seed {seed}: spoilt alone in every lane outside EXEC, {o:#x} {:?} changes it", every.at[&o]);
+                                    if oracle64::run_with(
+                                        &native,
+                                        world,
+                                        &d,
+                                        160_000_000,
+                                        Some(&one),
+                                    )
+                                    .is_ok_and(|r| {
+                                        r.memory != reference.memory || r.lds != reference.lds
+                                    }) {
+                                        eprintln!(
+                                            "{hash} seed {seed}: spoilt alone in every lane outside EXEC, {o:#x} {:?} changes it",
+                                            every.at[&o]
+                                        );
                                         // which lanes
-                                        let waves = (cs.threads.iter().product::<u32>() as usize).div_ceil(64);
+                                        let waves = (cs.threads.iter().product::<u32>() as usize)
+                                            .div_ceil(64);
                                         for wv in 0..waves {
                                             for l in 0..64 {
-                                                let lane = Poison { only: 1 << l, wave: Some(wv), ..one.clone() };
-                                                if oracle64::run_with(&native, world, &d, 160_000_000, Some(&lane))
-                                                    .is_ok_and(|r| r.memory != reference.memory || r.lds != reference.lds)
-                                                {
-                                                    let watch: Vec<usize> = std::env::var("KEEP_OLD_WATCH")
-                                                        .unwrap_or_default()
-                                                        .split(',')
-                                                        .filter_map(|h| usize::from_str_radix(h.trim().trim_start_matches("0x"), 16).ok())
-                                                        .collect();
-                                                    let seen = oracle64::run_with(&native, world, &d, 160_000_000, Some(&Poison { watch, ..through.clone() }))
-                                                        .map(|r| r.watched)
-                                                        .unwrap_or_default();
+                                                let lane = Poison {
+                                                    only: 1 << l,
+                                                    wave: Some(wv),
+                                                    ..one.clone()
+                                                };
+                                                if oracle64::run_with(
+                                                    &native,
+                                                    world,
+                                                    &d,
+                                                    160_000_000,
+                                                    Some(&lane),
+                                                )
+                                                .is_ok_and(|r| {
+                                                    r.memory != reference.memory
+                                                        || r.lds != reference.lds
+                                                }) {
+                                                    let watch: Vec<usize> =
+                                                        std::env::var("KEEP_OLD_WATCH")
+                                                            .unwrap_or_default()
+                                                            .split(',')
+                                                            .filter_map(|h| {
+                                                                usize::from_str_radix(
+                                                                    h.trim()
+                                                                        .trim_start_matches("0x"),
+                                                                    16,
+                                                                )
+                                                                .ok()
+                                                            })
+                                                            .collect();
+                                                    let seen = oracle64::run_with(
+                                                        &native,
+                                                        world,
+                                                        &d,
+                                                        160_000_000,
+                                                        Some(&Poison {
+                                                            watch,
+                                                            ..through.clone()
+                                                        }),
+                                                    )
+                                                    .map(|r| r.watched)
+                                                    .unwrap_or_default();
                                                     let path: Vec<String> = seen
                                                         .iter()
                                                         .filter(|w| w.1 == wv)
-                                                        .map(|w| format!("{:#x}:{}", w.0, w.2 >> l & 1))
+                                                        .map(|w| {
+                                                            format!("{:#x}:{}", w.0, w.2 >> l & 1)
+                                                        })
                                                         .collect();
-                                                    eprintln!("  wave {wv} lane {l}: EXEC bit along the way {}", path.join(" "));
+                                                    eprintln!(
+                                                        "  wave {wv} lane {l}: EXEC bit along the way {}",
+                                                        path.join(" ")
+                                                    );
                                                 }
                                             }
                                         }

@@ -654,11 +654,20 @@ fn parts_told() -> bool {
 static PARTS_TAKEN: std::sync::Mutex<(usize, Vec<u16>)> = std::sync::Mutex::new((0, Vec::new()));
 
 fn parts_seen(start: usize, block: usize, parts: u16) {
-    note_parts(&mut PARTS_TAKEN.lock().unwrap_or_else(|e| e.into_inner()), start, block, parts);
+    note_parts(
+        &mut PARTS_TAKEN.lock().unwrap_or_else(|e| e.into_inner()),
+        start,
+        block,
+        parts,
+    );
 }
 
 fn taken_parts(start: usize, block: usize) -> u16 {
-    take_parts(&mut PARTS_TAKEN.lock().unwrap_or_else(|e| e.into_inner()), start, block)
+    take_parts(
+        &mut PARTS_TAKEN.lock().unwrap_or_else(|e| e.into_inner()),
+        start,
+        block,
+    )
 }
 
 /// [`parts_seen`] in `t` (the heap's start, a mask per block): another
@@ -1365,7 +1374,11 @@ mod tests {
         assert_eq!(part_of(PART / SLOT - 1), 1);
         assert_eq!(part_of(PART / SLOT), 1 << 1);
         assert_eq!(part_of(SLOTS_A_BLOCK - 1), 1 << 15);
-        assert_eq!(BLOCK / PART, u16::BITS as usize, "a bit for each part of a block");
+        assert_eq!(
+            BLOCK / PART,
+            u16::BITS as usize,
+            "a bit for each part of a block"
+        );
     }
 
     /// The parts told to the watch are those of the block's written slots,
@@ -1376,10 +1389,19 @@ mod tests {
         let written = |slots: &'static [usize]| move |slot: usize| slots.contains(&slot);
         assert_eq!(parts_of_slots(0, count, |_| false), 0);
         assert_eq!(parts_of_slots(0, count, |_| true), u16::MAX);
-        assert_eq!(parts_of_slots(0, count, written(&[5, 130, SLOTS_A_BLOCK - 1])), 1 | 1 << 1 | 1 << 15);
+        assert_eq!(
+            parts_of_slots(0, count, written(&[5, 130, SLOTS_A_BLOCK - 1])),
+            1 | 1 << 1 | 1 << 15
+        );
         // another block's slots count from its own first
-        assert_eq!(parts_of_slots(1, count, written(&[5, 2 * SLOTS_A_BLOCK - 1])), 1 << 15);
-        assert_eq!(parts_of_slots(1, count, written(&[SLOTS_A_BLOCK, SLOTS_A_BLOCK + 1000])), 1 | 1 << 7);
+        assert_eq!(
+            parts_of_slots(1, count, written(&[5, 2 * SLOTS_A_BLOCK - 1])),
+            1 << 15
+        );
+        assert_eq!(
+            parts_of_slots(1, count, written(&[SLOTS_A_BLOCK, SLOTS_A_BLOCK + 1000])),
+            1 | 1 << 7
+        );
         // the heap ends 200 slots into its second block: only those are asked
         let count = SLOTS_A_BLOCK + 200;
         let below = |slot: usize| {

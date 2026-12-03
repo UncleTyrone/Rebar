@@ -71,7 +71,11 @@ pub(crate) fn range(at: usize, len: usize) -> Range {
 impl RangeLock {
     pub(crate) const fn new() -> Self {
         RangeLock {
-            state: Mutex::new(State { writing: Vec::new(), reading: Vec::new(), next: 0 }),
+            state: Mutex::new(State {
+                writing: Vec::new(),
+                reading: Vec::new(),
+                next: 0,
+            }),
             changed: Condvar::new(),
             writer: Mutex::new(()),
         }
@@ -121,7 +125,10 @@ impl RangeLock {
             s = self.changed.wait(s).unwrap_or_else(|e| e.into_inner());
         }
         drop(s);
-        RangeWrite { lock: self, _writer: writer }
+        RangeWrite {
+            lock: self,
+            _writer: writer,
+        }
     }
 
     /// Readers holding a range now (for tests and counts).
@@ -177,7 +184,10 @@ mod tests {
 
     #[test]
     fn ranges_are_joined_sorted_and_apart() {
-        assert_eq!(joined(&[(10, 20), (0, 5), (5, 7), (15, 30), (40, 40)]), vec![(0, 7), (10, 30)]);
+        assert_eq!(
+            joined(&[(10, 20), (0, 5), (5, 7), (15, 30), (40, 40)]),
+            vec![(0, 7), (10, 30)]
+        );
         assert!(meets((0, 10), (9, 11)) && !meets((0, 10), (10, 11)));
     }
 
@@ -187,7 +197,11 @@ mod tests {
         for a in 0..=65 {
             for b in a..=65 {
                 let r = (a, b);
-                assert_eq!(meets_any(&ranges, r), ranges.iter().any(|&w| meets(w, r)), "{r:?}");
+                assert_eq!(
+                    meets_any(&ranges, r),
+                    ranges.iter().any(|&w| meets(w, r)),
+                    "{r:?}"
+                );
             }
         }
         assert!(!meets_any(&[], ALL));
@@ -222,7 +236,10 @@ mod tests {
             })
         };
         std::thread::sleep(Duration::from_millis(50));
-        assert!(!done.load(Ordering::SeqCst), "the writer went on past a reader of its range");
+        assert!(
+            !done.load(Ordering::SeqCst),
+            "the writer went on past a reader of its range"
+        );
         // While it waits, new readers of its range wait too; others do not.
         assert!(lock.try_read((150, 160)).is_none());
         assert!(lock.try_read((300, 400)).is_some());
@@ -276,8 +293,13 @@ mod tests {
         let changing = Arc::new(AtomicBool::new(false));
         let readers: Vec<_> = (0..6u64)
             .map(|k| {
-                let (lock, pages, stop, during, changing) =
-                    (lock.clone(), pages.clone(), stop.clone(), during.clone(), changing.clone());
+                let (lock, pages, stop, during, changing) = (
+                    lock.clone(),
+                    pages.clone(),
+                    stop.clone(),
+                    during.clone(),
+                    changing.clone(),
+                );
                 std::thread::spawn(move || {
                     let mut s = 0x9e37_79b9_7f4a_7c15u64 ^ (k + 1);
                     let next = xorshift;
@@ -299,7 +321,11 @@ mod tests {
                         }
                         for _ in 0..2 {
                             for p in r.0..r.1 {
-                                assert_ne!(pages[p].load(Ordering::SeqCst), GAP, "page {p} read in its gap");
+                                assert_ne!(
+                                    pages[p].load(Ordering::SeqCst),
+                                    GAP,
+                                    "page {p} read in its gap"
+                                );
                             }
                             std::hint::spin_loop();
                         }
@@ -350,7 +376,10 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         let reads: u64 = readers.into_iter().map(|t| t.join().unwrap()).sum();
         assert!(reads > 600);
-        assert!(during.load(Ordering::Relaxed) > 0, "no read went on during a change apart from it");
+        assert!(
+            during.load(Ordering::Relaxed) > 0,
+            "no read went on during a change apart from it"
+        );
         assert_eq!(lock.readers(), 0);
     }
 }

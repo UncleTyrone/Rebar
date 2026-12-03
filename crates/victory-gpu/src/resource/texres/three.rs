@@ -55,9 +55,10 @@ use std::sync::{Arc, Mutex};
 use crate::descriptor::{LastUse, WatchSlot};
 
 use super::{
-    COUNTS, CENSUS_FRAMES, Candidate, Census, Evicted, MIB, N_TINY_DONE, N_TINY_FRAMES, N_TINY_MOST, NOTS, Not, PART_TWO,
-    REPORT_FRAMES, Resource, STATE, Settings, State, WAKE, Why, cutoff_frame, fills, idle, may_evict_why, plan, regrow,
-    report_two, set_evicted, settings, table_part, target, textures, why,
+    CENSUS_FRAMES, COUNTS, Candidate, Census, Evicted, MIB, N_TINY_DONE, N_TINY_FRAMES,
+    N_TINY_MOST, NOTS, Not, PART_TWO, REPORT_FRAMES, Resource, STATE, Settings, State, WAKE, Why,
+    cutoff_frame, fills, idle, may_evict_why, plan, regrow, report_two, set_evicted, settings,
+    table_part, target, textures, why,
 };
 
 /// The thread looks this often.
@@ -102,18 +103,35 @@ pub(super) struct Three {
 impl Three {
     fn read(num: impl Fn(&str) -> Option<u64>) -> Three {
         Three {
-            grow_frame: num("VICTORY_TEX_RESIDENCY_GROW_MB").unwrap_or(32).clamp(1, 1024) * MIB,
-            marks_every: num("VICTORY_TEX_RESIDENCY_MARKS_EVERY").unwrap_or(8).clamp(1, 120),
-            marks_full: num("VICTORY_TEX_RESIDENCY_MARKS_FULL").unwrap_or(2).clamp(1, 120),
-            full_frames: num("VICTORY_TEX_RESIDENCY_FULL_FRAMES").unwrap_or(240).clamp(1, 100_000),
-            scan_ms: num("VICTORY_TEX_RESIDENCY_SCAN_MS").unwrap_or(1_000).clamp(100, 60_000),
+            grow_frame: num("VICTORY_TEX_RESIDENCY_GROW_MB")
+                .unwrap_or(32)
+                .clamp(1, 1024)
+                * MIB,
+            marks_every: num("VICTORY_TEX_RESIDENCY_MARKS_EVERY")
+                .unwrap_or(8)
+                .clamp(1, 120),
+            marks_full: num("VICTORY_TEX_RESIDENCY_MARKS_FULL")
+                .unwrap_or(2)
+                .clamp(1, 120),
+            full_frames: num("VICTORY_TEX_RESIDENCY_FULL_FRAMES")
+                .unwrap_or(240)
+                .clamp(1, 100_000),
+            scan_ms: num("VICTORY_TEX_RESIDENCY_SCAN_MS")
+                .unwrap_or(1_000)
+                .clamp(100, 60_000),
         }
     }
 }
 
 fn three_settings() -> &'static Three {
     static S: std::sync::OnceLock<Three> = std::sync::OnceLock::new();
-    S.get_or_init(|| Three::read(|k| std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok())))
+    S.get_or_init(|| {
+        Three::read(|k| {
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        })
+    })
 }
 
 // --- The policy (pure, for the tests) ---------------------------------------
@@ -136,7 +154,12 @@ pub(super) fn tier(slots: Option<&LastUse>, long: Why, near: bool) -> u8 {
 /// The queue's order: by tier, the longest unused first, the larger first
 /// among equals.
 pub(super) fn order(found: &mut [(Candidate, u8)]) {
-    found.sort_by(|(a, ta), (b, tb)| ta.cmp(tb).then(a.last.cmp(&b.last)).then(b.bytes.cmp(&a.bytes)).then(a.at.cmp(&b.at)));
+    found.sort_by(|(a, ta), (b, tb)| {
+        ta.cmp(tb)
+            .then(a.last.cmp(&b.last))
+            .then(b.bytes.cmp(&a.bytes))
+            .then(a.at.cmp(&b.at))
+    });
 }
 
 /// From the front of `queue`, until their bytes cover `need`.
@@ -167,7 +190,9 @@ pub(super) enum Fate {
 /// the last frame it was sampled (or asked for by a list), the last frame
 /// anything asked for it, and the idle cutoff (`None`: too early to say).
 pub(super) fn small_fate(unknown: bool, sampled: u64, used: u64, cutoff: Option<u64>) -> Fate {
-    let Some(cutoff) = cutoff else { return Fate::Leave };
+    let Some(cutoff) = cutoff else {
+        return Fate::Leave;
+    };
     if unknown {
         Fate::Leave
     } else if sampled > cutoff {
@@ -183,7 +208,9 @@ pub(super) fn small_fate(unknown: bool, sampled: u64, used: u64, cutoff: Option<
 /// target less what grew lately and is not on the card yet, and what is
 /// left of the frame's budget.
 pub(super) fn grow_room(target: u64, weighed: u64, recent: u64, frame_left: u64) -> u64 {
-    target.saturating_sub(weighed.saturating_add(recent)).min(frame_left)
+    target
+        .saturating_sub(weighed.saturating_add(recent))
+        .min(frame_left)
 }
 
 /// The frames between two readbacks of the marks: `full` before frame
@@ -331,7 +358,9 @@ pub(crate) fn grow_three(memory: Option<[u64; 4]>, frame: u64) {
     if !super::three() || super::super::small_waiting() == 0 {
         return;
     }
-    let Some(m @ [budget, used, ..]) = memory else { return };
+    let Some(m @ [budget, used, ..]) = memory else {
+        return;
+    };
     let weighed = super::super::queue_use(Some(m), used);
     let now = crate::host::now_ms();
     let most = {
@@ -342,7 +371,12 @@ pub(crate) fn grow_three(memory: Option<[u64; 4]>, frame: u64) {
         }
         g.2.retain(|&(ms, _)| now < ms + GROWN_MS);
         let recent = g.2.iter().map(|&(_, b)| b).sum();
-        grow_room(target(budget), weighed, recent, three_settings().grow_frame.saturating_sub(g.1))
+        grow_room(
+            target(budget),
+            weighed,
+            recent,
+            three_settings().grow_frame.saturating_sub(g.1),
+        )
     };
     if most < MIB {
         return;
@@ -392,39 +426,47 @@ pub(super) fn announce(s: &Settings) {
 /// Starts the threads: one looks and evicts every [`TICK_MS`]; one brings
 /// evicted textures back after every readback of the marks.
 pub(super) fn start() {
-    let looks = std::thread::Builder::new().name("darner-texres".into()).spawn(|| {
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(TICK_MS));
-            let began = std::time::Instant::now();
-            tick();
-            add(THREAD_NS, began.elapsed().as_nanos() as u64);
-        }
-    });
-    let backs = std::thread::Builder::new().name("darner-texres-back".into()).spawn(|| {
-        loop {
-            {
-                // (While textures are on their way back: often, to see
-                // their stages.)
-                let wait = if COMING_N.load(Relaxed) > 0 { TICK_MS } else { super::TICK_MS };
-                let (lock, cv) = &WAKE;
-                let mut woken = lock.lock().unwrap_or_else(|e| e.into_inner());
-                if !*woken {
-                    woken = cv
-                        .wait_timeout(woken, std::time::Duration::from_millis(wait))
-                        .map_or_else(|e| e.into_inner().0, |(g, _)| g);
-                }
-                *woken = false;
+    let looks = std::thread::Builder::new()
+        .name("darner-texres".into())
+        .spawn(|| {
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(TICK_MS));
+                let began = std::time::Instant::now();
+                tick();
+                add(THREAD_NS, began.elapsed().as_nanos() as u64);
             }
-            let began = std::time::Instant::now();
-            let frame = crate::frame::current();
-            let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-            regrow(&mut st, frame);
-            shown(&mut st, frame);
-            COMING_N.store(st.coming.len(), Relaxed);
-            drop(st);
-            add(THREAD_NS, began.elapsed().as_nanos() as u64);
-        }
-    });
+        });
+    let backs = std::thread::Builder::new()
+        .name("darner-texres-back".into())
+        .spawn(|| {
+            loop {
+                {
+                    // (While textures are on their way back: often, to see
+                    // their stages.)
+                    let wait = if COMING_N.load(Relaxed) > 0 {
+                        TICK_MS
+                    } else {
+                        super::TICK_MS
+                    };
+                    let (lock, cv) = &WAKE;
+                    let mut woken = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if !*woken {
+                        woken = cv
+                            .wait_timeout(woken, std::time::Duration::from_millis(wait))
+                            .map_or_else(|e| e.into_inner().0, |(g, _)| g);
+                    }
+                    *woken = false;
+                }
+                let began = std::time::Instant::now();
+                let frame = crate::frame::current();
+                let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                regrow(&mut st, frame);
+                shown(&mut st, frame);
+                COMING_N.store(st.coming.len(), Relaxed);
+                drop(st);
+                add(THREAD_NS, began.elapsed().as_nanos() as u64);
+            }
+        });
     if let Err(e) = looks.and(backs) {
         tracing::warn!(error = %e, "texture residency: no thread, nothing is evicted");
     }
@@ -433,7 +475,9 @@ pub(super) fn start() {
 // --- The look and the eviction -------------------------------------------------
 
 fn tick() {
-    let Some(host) = crate::host::host() else { return };
+    let Some(host) = crate::host::host() else {
+        return;
+    };
     let frame = crate::frame::current();
     let now_ms = crate::host::now_ms();
     if super::defrag_on() {
@@ -450,7 +494,13 @@ fn tick() {
         st.ring.pop_front();
     }
     let cutoff = cutoff_frame(&st.ring, frame, now_ms, s.idle_ms, s.idle_frames);
-    let protected = cutoff_frame(&st.ring, frame, now_ms, s.idle_ms * PROTECT, s.idle_frames * PROTECT);
+    let protected = cutoff_frame(
+        &st.ring,
+        frame,
+        now_ms,
+        s.idle_ms * PROTECT,
+        s.idle_frames * PROTECT,
+    );
     let short = cutoff_frame(&st.ring, frame, now_ms, 8_000, 240);
     let near = cutoff_frame(&st.ring, frame, now_ms, s.near_ms, 0);
     if let Some(protected) = protected {
@@ -471,27 +521,53 @@ fn tick() {
             report_two(&st, frame);
         }
     }
-    let (Some([budget, ..]), Some(weighed)) = (memory, weighed) else { return };
+    let (Some([budget, ..]), Some(weighed)) = (memory, weighed) else {
+        return;
+    };
     let pending: u64 = st.pending.iter().map(|&(_, b)| b).sum();
     let debt = DEBT.swap(0, Relaxed);
     let (demand, queue_empty, scanned_ms) = {
         let p = PLAN.lock().unwrap_or_else(|e| e.into_inner());
-        let demand = if super::super::small_waiting() == 0 { 0 } else { p.demand };
+        let demand = if super::super::small_waiting() == 0 {
+            0
+        } else {
+            p.demand
+        };
         (demand, p.queue.is_empty(), p.scanned_ms)
     };
     // What the textures made small want and what came back count as use:
     // their room is made by eviction.
-    let (active, need) = plan(st.active, weighed.saturating_add(demand).saturating_add(debt), target(budget), s.band, pending, s.step);
+    let (active, need) = plan(
+        st.active,
+        weighed.saturating_add(demand).saturating_add(debt),
+        target(budget),
+        s.band,
+        pending,
+        s.step,
+    );
     st.active = active;
     let scan_due = frame >= st.last_census + CENSUS_FRAMES
-        || need > 0 && (queue_empty && now_ms >= scanned_ms + t.scan_ms || now_ms >= scanned_ms + STALE_MS)
+        || need > 0
+            && (queue_empty && now_ms >= scanned_ms + t.scan_ms || now_ms >= scanned_ms + STALE_MS)
         || super::super::small_waiting() > 0 && now_ms >= scanned_ms + STALE_MS;
     if scan_due && let Some(cutoff) = cutoff {
         let skip: HashSet<usize> = st.evicted.keys().chain(st.coming.keys()).copied().collect();
         let back: HashMap<usize, u64> = st.back.clone();
         st.last_census = frame;
         drop(st);
-        scan(&Window { frame, now_ms, cutoff, protected: protected.unwrap_or(0), short, near }, &skip, &back, &s);
+        scan(
+            &Window {
+                frame,
+                now_ms,
+                cutoff,
+                protected: protected.unwrap_or(0),
+                short,
+                near,
+            },
+            &skip,
+            &back,
+            &s,
+        );
     } else {
         drop(st);
     }
@@ -553,8 +629,14 @@ fn scan(w: &Window, skip: &HashSet<usize>, back: &HashMap<usize, u64>, s: &Setti
                     busy.0 += 1;
                     continue;
                 };
-                let Some((host, _)) = made.as_ref() else { continue };
-                (windows::core::Interface::as_raw(&host.texture) as usize, host.bytes, host.tiled.is_some())
+                let Some((host, _)) = made.as_ref() else {
+                    continue;
+                };
+                (
+                    windows::core::Interface::as_raw(&host.texture) as usize,
+                    host.bytes,
+                    host.tiled.is_some(),
+                )
             };
             if skip.contains(&at) {
                 evicted_raws.push((at, raw));
@@ -570,7 +652,8 @@ fn scan(w: &Window, skip: &HashSet<usize>, back: &HashMap<usize, u64>, s: &Setti
             let may = if small != 0 {
                 Err(Not::Other)
             } else {
-                may_evict_why(at, r, &targets, s).and_then(|(_, r2, base)| if r2 == raw { Ok(base) } else { Err(Not::Busy) })
+                may_evict_why(at, r, &targets, s)
+                    .and_then(|(_, r2, base)| if r2 == raw { Ok(base) } else { Err(Not::Busy) })
             };
             found.push(Found {
                 at,
@@ -591,11 +674,21 @@ fn scan(w: &Window, skip: &HashSet<usize>, back: &HashMap<usize, u64>, s: &Setti
             None => break,
         }
     }
-    let raws: HashSet<usize> = found.iter().map(|f| f.raw).chain(evicted_raws.iter().map(|&(_, raw)| raw)).collect();
+    let raws: HashSet<usize> = found
+        .iter()
+        .map(|f| f.raw)
+        .chain(evicted_raws.iter().map(|&(_, raw)| raw))
+        .collect();
     // The marks speak for a slot only with a readback after the cutoff.
     let uses = crate::descriptor::last_use(&raws, w.frame, w.cutoff + 1);
-    let mut census = Census { frame: w.frame, ..Census::default() };
-    let mut plan = Plan { scanned_ms: w.now_ms, ..Plan::default() };
+    let mut census = Census {
+        frame: w.frame,
+        ..Census::default()
+    };
+    let mut plan = Plan {
+        scanned_ms: w.now_ms,
+        ..Plan::default()
+    };
     plan.not[Not::Busy as usize] = busy;
     let mut candidates: Vec<(Candidate, u8)> = Vec::new();
     let mut rank: HashMap<usize, u64> = HashMap::new();
@@ -604,13 +697,23 @@ fn scan(w: &Window, skip: &HashSet<usize>, back: &HashMap<usize, u64>, s: &Setti
         let u = uses.get(&f.raw);
         if f.small != 0 {
             let sampled = u.map_or(0, LastUse::sampled).max(f.asked);
-            match small_fate(u.is_some_and(|u| u.unknown), sampled, f.used, Some(w.cutoff)) {
+            match small_fate(
+                u.is_some_and(|u| u.unknown),
+                sampled,
+                f.used,
+                Some(w.cutoff),
+            ) {
                 Fate::Grow(at) => {
                     rank.insert(f.at, at);
                     plan.demand += f.whole.saturating_sub(f.bytes);
                     plan.wanted += 1;
                 }
-                Fate::Adopt => adopt.push((f.at, f.small, f.raw, u.map(|u| u.watch.clone()).unwrap_or_default())),
+                Fate::Adopt => adopt.push((
+                    f.at,
+                    f.small,
+                    f.raw,
+                    u.map(|u| u.watch.clone()).unwrap_or_default(),
+                )),
                 Fate::Leave => {}
             }
             continue;
@@ -640,17 +743,33 @@ fn scan(w: &Window, skip: &HashSet<usize>, back: &HashMap<usize, u64>, s: &Setti
             continue;
         }
         let back_at = back.get(&f.at).copied();
-        let last = u.map_or(0, LastUse::sampled).max(f.asked).max(back_at.unwrap_or(0));
+        let last = u
+            .map_or(0, LastUse::sampled)
+            .max(f.asked)
+            .max(back_at.unwrap_or(0));
         if !idle(last, back_at.is_some(), w.cutoff, w.protected) {
             plan.used.0 += 1;
             plan.used.1 += f.bytes;
             continue;
         }
         let watch = u.map(|u| u.watch.clone()).unwrap_or_default();
-        let near = w.near.is_some_and(|n| crate::descriptor::neighbours_used(&watch, s.near, n, w.frame));
+        let near = w
+            .near
+            .is_some_and(|n| crate::descriptor::neighbours_used(&watch, s.near, n, w.frame));
         let tier = tier(u, long, near);
         census.near_kept += u64::from(tier == 3);
-        candidates.push((Candidate { at: f.at, last, back: back_at.is_some(), bytes: f.bytes, raw: f.raw, base, watch }, tier));
+        candidates.push((
+            Candidate {
+                at: f.at,
+                last,
+                back: back_at.is_some(),
+                bytes: f.bytes,
+                raw: f.raw,
+                base,
+                watch,
+            },
+            tier,
+        ));
     }
     order(&mut candidates);
     for (c, tier) in &candidates {
@@ -662,10 +781,22 @@ fn scan(w: &Window, skip: &HashSet<usize>, back: &HashMap<usize, u64>, s: &Setti
     // anew with one of them is watched too).
     let refresh: Vec<(usize, usize, Vec<WatchSlot>)> = evicted_raws
         .into_iter()
-        .filter_map(|(at, raw)| Some((at, raw, uses.get(&raw).filter(|u| !u.watch.is_empty())?.watch.clone())))
+        .filter_map(|(at, raw)| {
+            Some((
+                at,
+                raw,
+                uses.get(&raw)
+                    .filter(|u| !u.watch.is_empty())?
+                    .watch
+                    .clone(),
+            ))
+        })
         .collect();
     // Kept as evicted to their small copy: off the list of those waiting.
-    let adopt: Vec<_> = adopt.into_iter().filter(|(at, ..)| super::super::small_adopt(*at)).collect();
+    let adopt: Vec<_> = adopt
+        .into_iter()
+        .filter(|(at, ..)| super::super::small_adopt(*at))
+        .collect();
     {
         let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
         st.census = census;
@@ -686,7 +817,17 @@ fn scan(w: &Window, skip: &HashSet<usize>, back: &HashMap<usize, u64>, s: &Setti
         add(ADOPTED, adopt.len() as u64);
         for (at, base, raw, watch) in adopt {
             st.back.remove(&at);
-            st.evicted.insert(at, Evicted { base, old: raw, tiny: raw, tiny_frame: w.frame, frame: w.frame, watch });
+            st.evicted.insert(
+                at,
+                Evicted {
+                    base,
+                    old: raw,
+                    tiny: raw,
+                    tiny_frame: w.frame,
+                    frame: w.frame,
+                    watch,
+                },
+            );
             set_evicted(at, true);
         }
     }
@@ -778,11 +919,16 @@ fn shown(st: &mut State, frame: u64) {
     let done: Vec<usize> = st
         .coming
         .iter()
-        .filter(|(_, c)| c.recorded != 0 && (c.watch.is_empty() || crate::descriptor::watched_shows(&c.watch, c.whole)))
+        .filter(|(_, c)| {
+            c.recorded != 0
+                && (c.watch.is_empty() || crate::descriptor::watched_shows(&c.watch, c.whole))
+        })
         .map(|(&at, _)| at)
         .collect();
     for at in done {
-        let Some(c) = st.coming.remove(&at) else { continue };
+        let Some(c) = st.coming.remove(&at) else {
+            continue;
+        };
         let seen = c.seen.max(c.sampled);
         let made = c.made.max(seen);
         let recorded = c.recorded.max(made);
@@ -806,13 +952,25 @@ fn shown(st: &mut State, frame: u64) {
 fn report(st: &State, memory: Option<[u64; 4]>, weighed: Option<u64>, frame: u64) {
     use super::{N_BACK_EARLY, N_BYTES, N_EVICTED, N_TINY_USED};
     static LAST: Mutex<([u64; NC], [u64; 11], u64)> = Mutex::new(([0; NC], [0; 11], 0));
-    let now: [u64; NC] = std::array::from_fn(|i| if MAXIMA.contains(&i) { C[i].swap(0, Relaxed) } else { C[i].load(Relaxed) });
+    let now: [u64; NC] = std::array::from_fn(|i| {
+        if MAXIMA.contains(&i) {
+            C[i].swap(0, Relaxed)
+        } else {
+            C[i].load(Relaxed)
+        }
+    });
     let base = COUNTS.each_ref().map(|c| c.load(Relaxed));
     let (before, base_before, frame_before) = {
         let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::replace(&mut *last, (now, base, frame))
     };
-    let d = |i: usize| if MAXIMA.contains(&i) { now[i] } else { now[i].wrapping_sub(before[i]) };
+    let d = |i: usize| {
+        if MAXIMA.contains(&i) {
+            now[i]
+        } else {
+            now[i].wrapping_sub(before[i])
+        }
+    };
     let b = |i: usize| base[i].wrapping_sub(base_before[i]);
     let frames = frame.saturating_sub(frame_before).max(1);
     let avg = |sum: usize, n: u64| d(sum) as f64 / n.max(1) as f64;
@@ -843,7 +1001,11 @@ fn report(st: &State, memory: Option<[u64; 4]>, weighed: Option<u64>, frame: u64
         mb(target),
         mb(weighed.unwrap_or(0)),
         mb(budget),
-        if weighed.is_some_and(|w| w > target) { ", over it" } else { "" },
+        if weighed.is_some_and(|w| w > target) {
+            ", over it"
+        } else {
+            ""
+        },
         mb(left),
         mb(p.left[0].1),
         mb(p.left[1].1),
@@ -907,20 +1069,37 @@ mod tests {
     use super::*;
 
     fn c(at: usize, last: u64, bytes: u64) -> Candidate {
-        Candidate { at, last, back: false, bytes, raw: at + 1, base: 5, watch: Vec::new() }
+        Candidate {
+            at,
+            last,
+            back: false,
+            bytes,
+            raw: at + 1,
+            base: 5,
+            watch: Vec::new(),
+        }
     }
 
     #[test]
     fn mode_three_keeps_a_minute_has_no_floor_and_a_large_step() {
         let s = Settings::read(3, |_| None);
-        assert_eq!((s.idle_ms, s.idle_frames, s.least, s.step, s.tiny, s.near), (60_000, 120, 0, 4096 * MIB, 64 << 10, 4));
+        assert_eq!(
+            (s.idle_ms, s.idle_frames, s.least, s.step, s.tiny, s.near),
+            (60_000, 120, 0, 4096 * MIB, 64 << 10, 4)
+        );
         // Modes 1 and 2 as they were.
         let two = Settings::read(2, |_| None);
-        assert_eq!((two.idle_ms, two.idle_frames, two.least, two.step, two.near), (30_000, 450, 128 << 10, 1024 * MIB, 8));
+        assert_eq!(
+            (two.idle_ms, two.idle_frames, two.least, two.step, two.near),
+            (30_000, 450, 128 << 10, 1024 * MIB, 8)
+        );
         let one = Settings::read(1, |_| None);
         assert_eq!((one.idle_ms, one.least, one.near), (8_000, 256 << 10, 0));
         let t = Three::read(|_| None);
-        assert_eq!((t.grow_frame, t.marks_every, t.marks_full, t.full_frames), (32 * MIB, 8, 2, 240));
+        assert_eq!(
+            (t.grow_frame, t.marks_every, t.marks_full, t.full_frames),
+            (32 * MIB, 8, 2, 240)
+        );
     }
 
     #[test]
@@ -951,7 +1130,8 @@ mod tests {
     #[test]
     fn a_batch_covers_the_need_whatever_the_sizes_and_stops_there() {
         // Textures of 100 KB, the most common size: no floor, all go.
-        let mut queue: VecDeque<(Candidate, u8)> = (0..100).map(|i| (c(i, 0, 100 << 10), 1)).collect();
+        let mut queue: VecDeque<(Candidate, u8)> =
+            (0..100).map(|i| (c(i, 0, 100 << 10), 1)).collect();
         let batch = take_batch(&mut queue, MIB);
         assert_eq!(batch.len(), 11);
         assert_eq!(queue.len(), 89);
@@ -965,10 +1145,16 @@ mod tests {
     fn what_the_small_textures_want_is_evicted_for_and_the_card_goes_down_promptly() {
         let (target, band, step) = (10_000 * MIB, 256 * MIB, 4096 * MIB);
         // Run A downtown: weighed 10,698 MB: 954 MB a look, not 76 a period.
-        assert_eq!(plan(false, 10_698 * MIB, target, band, 0, step), (true, 954 * MIB));
+        assert_eq!(
+            plan(false, 10_698 * MIB, target, band, 0, step),
+            (true, 954 * MIB)
+        );
         // Under the target with 500 MB wanted by the textures made small:
         // room is made for them.
-        assert_eq!(plan(false, 9_700 * MIB + 500 * MIB, target, band, 0, step), (true, 456 * MIB));
+        assert_eq!(
+            plan(false, 9_700 * MIB + 500 * MIB, target, band, 0, step),
+            (true, 456 * MIB)
+        );
         // Nothing wanted, under the target: nothing.
         assert_eq!(plan(false, 9_700 * MIB, target, band, 0, step), (false, 0));
     }

@@ -858,7 +858,12 @@ impl Player {
                                 .enumerate()
                                 .filter(|(_, (a, b))| a != b)
                                 // (`VICTORY_REPLAY_WATCH_MAX=<n>`: more than the first 40)
-                                .take(std::env::var("VICTORY_REPLAY_WATCH_MAX").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(40))
+                                .take(
+                                    std::env::var("VICTORY_REPLAY_WATCH_MAX")
+                                        .ok()
+                                        .and_then(|v| v.trim().parse().ok())
+                                        .unwrap_or(40),
+                                )
                                 .map(|(w, (a, b))| format!("+{:#x}: {a:x} -> {b:x}", w * 4))
                                 .collect();
                             if !changed.is_empty() {
@@ -1170,14 +1175,28 @@ impl Player {
             for read in reads.split(',') {
                 let mut parts = read.split(':').map(|p| {
                     let p = p.trim();
-                    p.strip_prefix("0x").map_or_else(|| p.parse::<u64>().ok(), |h| u64::from_str_radix(h, 16).ok())
+                    p.strip_prefix("0x").map_or_else(
+                        || p.parse::<u64>().ok(),
+                        |h| u64::from_str_radix(h, 16).ok(),
+                    )
                 });
-                let (Some(Some(at)), Some(Some(byte)), Some(Some(words))) = (parts.next(), parts.next(), parts.next()) else {
-                    say(format!("VICTORY_REPLAY_READ {read}: not <slot>:<byte>:<words>"));
+                let (Some(Some(at)), Some(Some(byte)), Some(Some(words))) =
+                    (parts.next(), parts.next(), parts.next())
+                else {
+                    say(format!(
+                        "VICTORY_REPLAY_READ {read}: not <slot>:<byte>:<words>"
+                    ));
                     continue;
                 };
                 let s = self.slot_at(heap, at as u32, submit);
-                say(format!("slot {at}: {}", if s.kind == slot::EMPTY { "never written".to_owned() } else { self.slot_text(&s) }));
+                say(format!(
+                    "slot {at}: {}",
+                    if s.kind == slot::EMPTY {
+                        "never written".to_owned()
+                    } else {
+                        self.slot_text(&s)
+                    }
+                ));
                 if s.kind == slot::SRV && s.res != NONE {
                     let got = self.view_words(&s, byte / 4, words)?;
                     say(format!("  words from byte {byte:#x}: {got:x?}"));
@@ -1186,7 +1205,10 @@ impl Player {
                     // In a capture a constant buffer view holds the offset in its buffer.
                     let from = u64::from_le_bytes(s.desc[..8].try_into().unwrap_or_default());
                     let bytes = self.slice(s.res, from + byte, words * 4)?;
-                    let got: Vec<u32> = bytes.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap_or_default())).collect();
+                    let got: Vec<u32> = bytes
+                        .chunks_exact(4)
+                        .map(|c| u32::from_le_bytes(c.try_into().unwrap_or_default()))
+                        .collect();
                     say(format!("  words from byte {byte:#x} of the view: {got:x?}"));
                 }
             }
@@ -1197,7 +1219,10 @@ impl Player {
             for find in finds.split(',') {
                 let mut parts = find.split(':').map(|p| {
                     let p = p.trim();
-                    p.strip_prefix("0x").map_or_else(|| p.parse::<u64>().ok(), |h| u64::from_str_radix(h, 16).ok())
+                    p.strip_prefix("0x").map_or_else(
+                        || p.parse::<u64>().ok(),
+                        |h| u64::from_str_radix(h, 16).ok(),
+                    )
                 });
                 let (Some(Some(at)), Some(Some(word))) = (parts.next(), parts.next()) else {
                     say(format!("VICTORY_REPLAY_FIND {find}: not <slot>:<word>"));
@@ -1209,8 +1234,18 @@ impl Player {
                     continue;
                 }
                 let all = self.view_words(&s, 0, u64::MAX)?;
-                let places: Vec<usize> = all.iter().enumerate().filter(|(_, w)| u64::from(**w) == word).map(|(i, _)| i * 4).collect();
-                say(format!("slot {at}: {} words of {word:#x} in {} words; at bytes {:x?}", places.len(), all.len(), &places[..places.len().min(400)]));
+                let places: Vec<usize> = all
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, w)| u64::from(**w) == word)
+                    .map(|(i, _)| i * 4)
+                    .collect();
+                say(format!(
+                    "slot {at}: {} words of {word:#x} in {} words; at bytes {:x?}",
+                    places.len(),
+                    all.len(),
+                    &places[..places.len().min(400)]
+                ));
             }
         }
         Ok(())

@@ -78,7 +78,9 @@ impl Drop for Line {
         let bytes = std::mem::take(&mut self.bytes);
         // (Counted before the send: the writing thread may write it at once.)
         QUEUED.fetch_add(1, Ordering::Relaxed);
-        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = self.queue.try_send((self.to, bytes)) {
+        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) =
+            self.queue.try_send((self.to, bytes))
+        {
             QUEUED.fetch_sub(1, Ordering::Relaxed);
             DROPPED.fetch_add(1, Ordering::Relaxed);
         }
@@ -94,7 +96,11 @@ struct Queued {
 impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Queued {
     type Writer = Line;
     fn make_writer(&'a self) -> Line {
-        Line { to: self.to, bytes: Vec::with_capacity(256), queue: self.queue.clone() }
+        Line {
+            to: self.to,
+            bytes: Vec::with_capacity(256),
+            queue: self.queue.clone(),
+        }
     }
 }
 
@@ -150,20 +156,28 @@ pub fn init(default_level: &str) {
     let open = |path: &std::ffi::OsString| {
         let mut tries = 0;
         loop {
-            match std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            match std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
                 Ok(file) => return Some(file),
                 Err(_) if tries < 20 => {
                     tries += 1;
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
                 Err(e) => {
-                    eprintln!("VICTORY_LOG_FILE: no log file ({e}); this run logs to this window only");
+                    eprintln!(
+                        "VICTORY_LOG_FILE: no log file ({e}); this run logs to this window only"
+                    );
                     return None;
                 }
             }
         }
     };
-    let file = std::env::var_os("VICTORY_LOG_FILE").filter(|path| !path.is_empty()).and_then(|path| open(&path));
+    let file = std::env::var_os("VICTORY_LOG_FILE")
+        .filter(|path| !path.is_empty())
+        .and_then(|path| open(&path));
     let sync = std::env::var_os("VICTORY_LOG_SYNC").is_some_and(|v| v == "1");
     if !sync {
         let (queue, lines) = std::sync::mpsc::sync_channel::<(To, Vec<u8>)>(QUEUE);
@@ -178,19 +192,31 @@ pub fn init(default_level: &str) {
                 tracing_subscriber::fmt::layer()
                     .with_target(true)
                     .with_ansi(false)
-                    .with_writer(Queued { to: To::File, queue: queue.clone() })
+                    .with_writer(Queued {
+                        to: To::File,
+                        queue: queue.clone(),
+                    })
             });
             let _ = tracing_subscriber::registry()
                 .with(CAP)
                 .with(filter)
-                .with(tracing_subscriber::fmt::layer().with_target(true).with_writer(Queued { to: To::Console, queue }))
+                .with(
+                    tracing_subscriber::fmt::layer()
+                        .with_target(true)
+                        .with_writer(Queued {
+                            to: To::Console,
+                            queue,
+                        }),
+                )
                 .with(file_layer)
                 .try_init();
             return;
         }
         // No thread for the lines: written where they are logged after all
         // (the file was handed to the thread that did not start).
-        let file = std::env::var_os("VICTORY_LOG_FILE").filter(|path| !path.is_empty()).and_then(|path| open(&path));
+        let file = std::env::var_os("VICTORY_LOG_FILE")
+            .filter(|path| !path.is_empty())
+            .and_then(|path| open(&path));
         init_sync(filter, file);
         return;
     }
@@ -208,7 +234,11 @@ fn init_sync(filter: EnvFilter, file: Option<std::fs::File>) {
     let _ = tracing_subscriber::registry()
         .with(CAP)
         .with(filter)
-        .with(tracing_subscriber::fmt::layer().with_target(true).with_writer(std::io::stderr))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_target(true)
+                .with_writer(std::io::stderr),
+        )
         .with(file)
         .try_init();
 }

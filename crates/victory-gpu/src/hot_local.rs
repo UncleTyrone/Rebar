@@ -82,7 +82,10 @@ unsafe impl<T: 'static> Sync for FastLocal<T> {}
 #[cfg_attr(not(target_env = "gnu"), allow(dead_code))]
 impl<T: 'static> FastLocal<T> {
     pub(crate) const fn new(init: fn() -> T) -> Self {
-        Self { index: std::sync::atomic::AtomicU32::new(0), init }
+        Self {
+            index: std::sync::atomic::AtomicU32::new(0),
+            init,
+        }
     }
 
     #[inline]
@@ -99,7 +102,10 @@ impl<T: 'static> FastLocal<T> {
         use windows_sys::Win32::System::Threading::{TLS_OUT_OF_INDEXES, TlsAlloc, TlsFree};
         // SAFETY: plain call.
         let index = unsafe { TlsAlloc() };
-        assert_ne!(index, TLS_OUT_OF_INDEXES, "no TLS index left for a thread-local");
+        assert_ne!(
+            index, TLS_OUT_OF_INDEXES,
+            "no TLS index left for a thread-local"
+        );
         match self.index.compare_exchange(0, index + 1, AcqRel, Acquire) {
             Ok(_) => index,
             Err(won) => {

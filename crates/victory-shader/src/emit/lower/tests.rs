@@ -1,5 +1,5 @@
-use super::{Lowered, Numeric, Parts, buffer_format, code_table_start, half_shift, lower};
 use super::super::bitcode::pred;
+use super::{Lowered, Numeric, Parts, buffer_format, code_table_start, half_shift, lower};
 use crate::native::{
     ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource,
 };
@@ -11,7 +11,6 @@ thread_local! {
     pub(super) static INSPECT_OFFSETS: std::cell::Cell<Option<fn(&super::super::bitcode::Module)>> =
         const { std::cell::Cell::new(None) };
 }
-
 
 /// A program's constant table starts after its instructions, unless a
 /// load at a fixed offset reads below that.
@@ -45,10 +44,10 @@ fn the_code_table_starts_after_the_instructions() {
 #[test]
 fn half_meet_orders_a_128_thread_lds_region() {
     let words = [
-        0x7E02_0281, // v_mov_b32 v1, 1
-        0x7D88_0000, // v_cmp_gt_u32 vcc, s0, v0
-        0xBE8C_246A, // s_and_saveexec_b64 s[12:13], vcc
-        0xBF88_0004, // s_cbranch_execz past the LDS pair
+        0x7E02_0281,             // v_mov_b32 v1, 1
+        0x7D88_0000,             // v_cmp_gt_u32 vcc, s0, v0
+        0xBE8C_246A,             // s_and_saveexec_b64 s[12:13], vcc
+        0xBF88_0004,             // s_cbranch_execz past the LDS pair
         0x36 << 26 | 0x0D << 18, // ds_write_b32
         1 << 8 | 1,
         0x36 << 26 | 0x36 << 18, // ds_read_b32
@@ -82,7 +81,9 @@ fn half_meet_orders_a_128_thread_lds_region() {
         .iter()
         .enumerate()
         .filter(|(_, b)| {
-            b.insts.iter().any(|i| i.name() == "ds_write_b32" || i.name() == "ds_read_b32")
+            b.insts
+                .iter()
+                .any(|i| i.name() == "ds_write_b32" || i.name() == "ds_read_b32")
         })
         .map(|(i, _)| i)
         .collect();
@@ -114,8 +115,14 @@ fn half_meet_orders_a_128_thread_lds_region() {
     super::TEST_HOST_WAVE.set(was);
     let lowered = lowered.expect("wave 32 with a per-wave meet");
     assert_eq!(lowered.wave_size, Some(32));
-    assert!(lowered.half_meets >= 1, "the LDS region did not meet per wave");
-    assert!(lowered.group_barriers >= 1, "the entry lost its group barrier");
+    assert!(
+        lowered.half_meets >= 1,
+        "the LDS region did not meet per wave"
+    );
+    assert!(
+        lowered.group_barriers >= 1,
+        "the entry lost its group barrier"
+    );
     for b in &lds_blocks {
         assert!(
             !lowered.group_sync_blocks.contains(b),
@@ -141,7 +148,10 @@ fn half_meet_orders_a_128_thread_lds_region() {
     });
     super::TEST_HOST_WAVE.set(was);
     match plain {
-        Ok(l) => assert_eq!(l.half_meets, 0, "a meet was emitted where a half may not arrive"),
+        Ok(l) => assert_eq!(
+            l.half_meets, 0,
+            "a meet was emitted where a half may not arrive"
+        ),
         Err(e) => {
             let crate::ShaderError::Unsupported { what, .. } = e else {
                 panic!("unexpected {e}");
@@ -206,7 +216,10 @@ fn global_loads_into_lds_are_side_effects() {
     let code: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
     let program = crate::ir::build(&code, false, 256).unwrap();
     let load = &program.blocks[0].insts[4];
-    assert!(matches!(load.fields, crate::gfx10::Fields::Flat { lds: true, .. }));
+    assert!(matches!(
+        load.fields,
+        crate::gfx10::Fields::Flat { lds: true, .. }
+    ));
     assert!(super::whole_wave_side_effect(load));
 }
 
@@ -527,7 +540,12 @@ fn scalar_table_load_uses_the_base_index_and_computed_soffset() {
             .collect();
         // The loads' handle, and since #559 the size query's own one at the same index.
         assert!(!slots.is_empty());
-        assert!(slots.iter().all(|&s| s == Some((160 + (2 << 5) + (3 << 5) + 32) >> 5)), "{slots:?}");
+        assert!(
+            slots
+                .iter()
+                .all(|&s| s == Some((160 + (2 << 5) + (3 << 5) + 32) >> 5)),
+            "{slots:?}"
+        );
     }));
     lower_with(
         &resource::tests::TWO_TERM_TABLE_LOAD,
@@ -697,8 +715,14 @@ fn the_24_bit_multiplies_lower_both_halves() {
 fn buffer_cache_invalidations_lower_as_no_ops() {
     // MUBUF opcode 0x071/0x072 with no data operand: the title asks the
     // host to invalidate its cached view of a buffer.
-    assert!(lowers(&[0xE1C4_0000, 0, S_ENDPGM], 0).is_ok(), "buffer_gl0_inv");
-    assert!(lowers(&[0xE1C8_0000, 0, S_ENDPGM], 0).is_ok(), "buffer_gl1_inv");
+    assert!(
+        lowers(&[0xE1C4_0000, 0, S_ENDPGM], 0).is_ok(),
+        "buffer_gl0_inv"
+    );
+    assert!(
+        lowers(&[0xE1C8_0000, 0, S_ENDPGM], 0).is_ok(),
+        "buffer_gl1_inv"
+    );
 }
 
 #[test]
@@ -761,9 +785,7 @@ fn perm_features(selector: u32) -> u64 {
         S_ENDPGM,
     ];
 
-    let code: Vec<u8> = words.iter()
-        .flat_map(|w| w.to_le_bytes())
-        .collect();
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
 
     let native = NativeProgram {
         stage: HwStage::Cs,
@@ -780,9 +802,12 @@ fn perm_features(selector: u32) -> u64 {
 
     let p = ir::build(&native.code, false, 256).unwrap();
 
-    assert!(p.blocks.iter()
-        .flat_map(|b| &b.insts)
-        .any(|i| i.name() == "v_perm_b32"));
+    assert!(
+        p.blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .any(|i| i.name() == "v_perm_b32")
+    );
 
     let st = structure::structure(&p).unwrap();
     let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
@@ -799,13 +824,12 @@ fn perm_features(selector: u32) -> u64 {
         outputs: vec![],
         prims: vec![],
         mesh_stride: 0,
-    }).unwrap();
+    })
+    .unwrap();
 
-    let container =
-        crate::Container::parse(&emitted.dxil).unwrap();
+    let container = crate::Container::parse(&emitted.dxil).unwrap();
 
-    let features =
-        container.part(crate::FourCC::SFI0).unwrap();
+    let features = container.part(crate::FourCC::SFI0).unwrap();
 
     u64::from_le_bytes(features.data.try_into().unwrap())
 }
@@ -889,15 +913,20 @@ pub(super) fn texture_tables() -> (Vec<RootParam>, Vec<UsedResource>) {
 /// the image access live without depending on a GPU or texture contents.
 fn lower_sample_offsets(dim: u32, a16: bool, pixel: bool, offset: Option<u32>) {
     let mut words = vec![
-        0xBE84_0300, 0xBE85_0380, // s[4:5] = texture/output table at s0
-        0xBE86_0301, 0xBE87_0380, // s[6:7] = sampler table at s1
-        0xF40C_0202, 0xFA00_0000, // texture descriptor to s[8:15]
-        0xF408_0403, 0xFA00_0000, // sampler descriptor to s[16:19]
-        0xF408_0502, 0xFA00_0040, // output descriptor to s[20:23]
+        0xBE84_0300,
+        0xBE85_0380, // s[4:5] = texture/output table at s0
+        0xBE86_0301,
+        0xBE87_0380, // s[6:7] = sampler table at s1
+        0xF40C_0202,
+        0xFA00_0000, // texture descriptor to s[8:15]
+        0xF408_0403,
+        0xFA00_0000, // sampler descriptor to s[16:19]
+        0xF408_0502,
+        0xFA00_0040, // output descriptor to s[20:23]
     ];
     match offset {
         Some(word) => words.extend([0x7E00_02FF, word]), // v_mov_b32 v0, literal
-        None => words.push(0x7E00_0202), // v_mov_b32 v0, s2
+        None => words.push(0x7E00_0202),                 // v_mov_b32 v0, s2
     }
     for reg in 1..=3u32 {
         // A16 packs two half coordinates per VGPR, after the whole offset word.
@@ -908,7 +937,8 @@ fn lower_sample_offsets(dim: u32, a16: bool, pixel: bool, offset: Option<u32>) {
     words.extend([
         0xF000_0100 | opcode << 18 | dim << 3,
         0x0082_0A00 | u32::from(a16) << 30, // image_sample[_lz]_o v10, v0..., s8, s16
-        0xE070_0000, 0x8005_0A00, // buffer_store_dword v10, off, s[20:23], 0
+        0xE070_0000,
+        0x8005_0A00, // buffer_store_dword v10, off, s[20:23], 0
         S_ENDPGM,
     ]);
     let (mut layout, used) = texture_and_uav_tables();
@@ -935,9 +965,17 @@ fn lower_sample_offsets(dim: u32, a16: bool, pixel: bool, offset: Option<u32>) {
         let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
         let io = io::raise(&p, &native).unwrap();
         lower(&Parts {
-            native: &native, p: &p, st: &st, io: &io, res: &res,
-            inputs: vec![], outputs: vec![], prims: vec![], mesh_stride: 0,
-        }).unwrap();
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &io,
+            res: &res,
+            inputs: vec![],
+            outputs: vec![],
+            prims: vec![],
+            mesh_stride: 0,
+        })
+        .unwrap();
     }
     assert!(INSPECT_OFFSETS.get().is_none());
 }
@@ -958,7 +996,8 @@ fn inspect_computed_sample_offsets(m: &super::super::bitcode::Module, spatial: u
         for (axis, &want) in expected.iter().enumerate().take(spatial) {
             assert_eq!(
                 m.address_value(args[7 + axis], &[0, 0, packed]),
-                Some(want as u32), "offset axis {axis}, packed {packed:#010x}",
+                Some(want as u32),
+                "offset axis {axis}, packed {packed:#010x}",
             );
         }
         for &unused in &args[7 + spatial..10] {
@@ -1281,13 +1320,21 @@ fn divergent_broadcast_quad_read_is_guarded() {
     l.cur_ir = divergent;
     let x = l.s.m.i32(7);
     l.quad_read(x, [1, 1, 1, 1]);
-    assert_eq!(l.s.m.call_args(ballot).count(), 1, "the broadcast skipped the guard");
+    assert_eq!(
+        l.s.m.call_args(ballot).count(),
+        1,
+        "the broadcast skipped the guard"
+    );
 
     // The identity fast path in a block every lane runs stays unguarded.
     l.cur_ir = plain;
     let x = l.s.m.i32(7);
     l.quad_read(x, [0, 1, 2, 3]);
-    assert_eq!(l.s.m.call_args(ballot).count(), 1, "the identity path added a guard");
+    assert_eq!(
+        l.s.m.call_args(ballot).count(),
+        1,
+        "the identity path added a guard"
+    );
 }
 
 #[test]

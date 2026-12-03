@@ -54,12 +54,27 @@ pub const ROLES: &[&str] = &[
 
 /// The roles that decide how a shader is translated: they, and the code
 /// patches, make the profile's [`Profile::translation_key`].
-pub const TRANSLATOR_ROLES: &[&str] =
-    &["scene_kernel_64", "wave_wide", "wave_wide_refused", "meet_lowering", "tile_list_append", "tiled_light_writers", "tile_list_local_plain", "shadow_rays", "lds_unbounded"];
+pub const TRANSLATOR_ROLES: &[&str] = &[
+    "scene_kernel_64",
+    "wave_wide",
+    "wave_wide_refused",
+    "meet_lowering",
+    "tile_list_append",
+    "tiled_light_writers",
+    "tile_list_local_plain",
+    "shadow_rays",
+    "lds_unbounded",
+];
 
 /// Whether `role` is one the engine knows ([`ROLES`]).
 pub fn known_role(role: &str) -> bool {
-    ROLES.iter().any(|&known| if let Some(family) = known.strip_suffix('.') { role.len() > family.len() + 1 && role.starts_with(known) } else { role == known })
+    ROLES.iter().any(|&known| {
+        if let Some(family) = known.strip_suffix('.') {
+            role.len() > family.len() + 1 && role.starts_with(known)
+        } else {
+            role == known
+        }
+    })
 }
 
 /// How a shader is told: the engine's 16-hex hash of its program; the
@@ -160,18 +175,24 @@ pub struct Values(HashMap<&'static str, Vec<u8>>);
 
 impl Values {
     fn known(name: &str, width: Width) -> &'static str {
-        let (known, w) = VALUES.iter().find(|(n, _)| *n == name).copied().unwrap_or_else(|| panic!("{name} is not a template value"));
+        let (known, w) = VALUES
+            .iter()
+            .find(|(n, _)| *n == name)
+            .copied()
+            .unwrap_or_else(|| panic!("{name} is not a template value"));
         assert_eq!(w, width, "{name} is written as {}", w.word());
         known
     }
 
     pub fn u32(mut self, name: &str, v: u32) -> Self {
-        self.0.insert(Self::known(name, Width::U32), v.to_le_bytes().to_vec());
+        self.0
+            .insert(Self::known(name, Width::U32), v.to_le_bytes().to_vec());
         self
     }
 
     pub fn f32(mut self, name: &str, v: f32) -> Self {
-        self.0.insert(Self::known(name, Width::F32), v.to_le_bytes().to_vec());
+        self.0
+            .insert(Self::known(name, Width::F32), v.to_le_bytes().to_vec());
         self
     }
 
@@ -193,20 +214,36 @@ fn template(text: &str) -> Result<Vec<Piece>, String> {
             rest = after;
         } else if let Some(after) = rest.strip_prefix('{') {
             let end = after.find('}').ok_or("an unclosed {")?;
-            let (name, width) = after[..end].split_once(':').ok_or("a value without its width")?;
-            let (known, w) = VALUES.iter().find(|(n, _)| *n == name).copied().ok_or_else(|| format!("the value {name} is not one the engine fills in"))?;
+            let (name, width) = after[..end]
+                .split_once(':')
+                .ok_or("a value without its width")?;
+            let (known, w) = VALUES
+                .iter()
+                .find(|(n, _)| *n == name)
+                .copied()
+                .ok_or_else(|| format!("the value {name} is not one the engine fills in"))?;
             if w.word() != width {
-                return Err(format!("the value {name} is written as {}, not {width}", w.word()));
+                return Err(format!(
+                    "the value {name} is written as {}, not {width}",
+                    w.word()
+                ));
             }
             pieces.extend(std::iter::repeat_n(Piece::Value(known, w), w.len()));
             rest = &after[end + 1..];
         } else {
-            let byte = rest.get(..2).and_then(|b| u8::from_str_radix(b, 16).ok()).ok_or("not hex bytes")?;
+            let byte = rest
+                .get(..2)
+                .and_then(|b| u8::from_str_radix(b, 16).ok())
+                .ok_or("not hex bytes")?;
             pieces.push(Piece::Byte(byte));
             rest = &rest[2..];
         }
     }
-    if pieces.is_empty() { Err("empty".into()) } else { Ok(pieces) }
+    if pieces.is_empty() {
+        Err("empty".into())
+    } else {
+        Ok(pieces)
+    }
 }
 
 /// Why a profile, a group or a table was not used.
@@ -236,16 +273,31 @@ impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Refused::Unreadable(why) => write!(f, "the title profile could not be read: {why}"),
-            Refused::Format(n) => write!(f, "the title profile is of format {n}; this engine reads {FORMAT}"),
-            Refused::Image { profile, executable } => {
-                write!(f, "the title profile is for the executable {profile}, not for this one ({executable})")
+            Refused::Format(n) => write!(
+                f,
+                "the title profile is of format {n}; this engine reads {FORMAT}"
+            ),
+            Refused::Image {
+                profile,
+                executable,
+            } => {
+                write!(
+                    f,
+                    "the title profile is for the executable {profile}, not for this one ({executable})"
+                )
             }
             Refused::Entry(why) => write!(f, "a title profile entry is malformed: {why}"),
             Refused::Stock { group, offset } => {
-                write!(f, "the patch group {group} does not match this executable at {offset:#x}: not applied")
+                write!(
+                    f,
+                    "the patch group {group} does not match this executable at {offset:#x}: not applied"
+                )
             }
             Refused::Missing(what) => write!(f, "the title profile has no {what}"),
-            Refused::Value { group, value } => write!(f, "the patch group {group} needs the value {value}, which this run has not: not applied"),
+            Refused::Value { group, value } => write!(
+                f,
+                "the patch group {group} needs the value {value}, which this run has not: not applied"
+            ),
             Refused::Table(why) => write!(f, "a title profile table was refused: {why}"),
         }
     }
@@ -361,7 +413,13 @@ struct TableEntry {
 
 /// A shader's identity from an entry: exactly one of a 16-hex `hash`, a
 /// 32-hex `digest`, or `name_len` with a 16-hex `name_fnv`.
-fn shader_id(role: &str, hash: Option<&str>, digest: Option<&str>, name_len: Option<u32>, name_fnv: Option<&str>) -> Result<ShaderId, Refused> {
+fn shader_id(
+    role: &str,
+    hash: Option<&str>,
+    digest: Option<&str>,
+    name_len: Option<u32>,
+    name_fnv: Option<&str>,
+) -> Result<ShaderId, Refused> {
     let bad = |what: &str| Refused::Entry(format!("shader of role {role}: {what}"));
     match (hash, digest, name_len, name_fnv) {
         (Some(h), None, None, None) => {
@@ -369,10 +427,14 @@ fn shader_id(role: &str, hash: Option<&str>, digest: Option<&str>, name_len: Opt
             if h.len() != 16 {
                 return Err(bad("hash is not 16 hex digits"));
             }
-            Ok(ShaderId::Hash(u64::from_str_radix(h, 16).map_err(|_| bad("hash"))?))
+            Ok(ShaderId::Hash(
+                u64::from_str_radix(h, 16).map_err(|_| bad("hash"))?,
+            ))
         }
         (None, Some(d), None, None) => {
-            let d = hex(d).and_then(|b| <[u8; 16]>::try_from(b).ok()).ok_or_else(|| bad("digest is not 32 hex digits"))?;
+            let d = hex(d)
+                .and_then(|b| <[u8; 16]>::try_from(b).ok())
+                .ok_or_else(|| bad("digest is not 32 hex digits"))?;
             Ok(ShaderId::Digest(d))
         }
         (None, None, Some(len), Some(fnv)) => {
@@ -380,7 +442,10 @@ fn shader_id(role: &str, hash: Option<&str>, digest: Option<&str>, name_len: Opt
             if fnv.len() != 16 {
                 return Err(bad("name_fnv is not 16 hex digits"));
             }
-            Ok(ShaderId::Name { len, fnv: u64::from_str_radix(fnv, 16).map_err(|_| bad("name_fnv"))? })
+            Ok(ShaderId::Name {
+                len,
+                fnv: u64::from_str_radix(fnv, 16).map_err(|_| bad("name_fnv"))?,
+            })
         }
         _ => Err(bad("give one of hash, digest, or name_len with name_fnv")),
     }
@@ -392,12 +457,17 @@ fn hex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;
     }
-    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
 }
 
 /// A 32-byte hash written in hex.
 fn hash32(text: &str, what: &str) -> Result<[u8; 32], Refused> {
-    hex(text).and_then(|b| <[u8; 32]>::try_from(b).ok()).ok_or_else(|| Refused::Entry(format!("{what}: not 64 hex digits")))
+    hex(text)
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+        .ok_or_else(|| Refused::Entry(format!("{what}: not 64 hex digits")))
 }
 
 /// A hash written in hex, for the lines.
@@ -409,16 +479,23 @@ impl Profile {
     /// Reads a profile from `text`, for the executable whose file hashes to
     /// `executable`; its tables are looked for in `dir`.
     pub fn parse(text: &str, dir: &Path, executable: &[u8; 32]) -> Result<Profile, Refused> {
-        let format: FormatOnly = toml::from_str(text).map_err(|e| Refused::Unreadable(e.to_string()))?;
+        let format: FormatOnly =
+            toml::from_str(text).map_err(|e| Refused::Unreadable(e.to_string()))?;
         if format.format != FORMAT {
             return Err(Refused::Format(format.format));
         }
         let file: File = toml::from_str(text).map_err(|e| Refused::Unreadable(e.to_string()))?;
         let image = hash32(&file.image.blake3, "image")?;
         if &image != executable {
-            return Err(Refused::Image { profile: hex_of(&image), executable: hex_of(executable) });
+            return Err(Refused::Image {
+                profile: hex_of(&image),
+                executable: hex_of(executable),
+            });
         }
-        let mut profile = Profile { image, ..Profile::default() };
+        let mut profile = Profile {
+            image,
+            ..Profile::default()
+        };
         for p in file.patch {
             let what = format!("patch {} at {:#x}", p.group, p.offset);
             let replace = match template(&p.replace) {
@@ -433,21 +510,39 @@ impl Profile {
                 Err(why) => return Err(Refused::Entry(format!("{what}: replace: {why}"))),
             };
             let (stock, stock_len) = match (&p.stock_blake3, &p.stock) {
-                (Some(h), None) => (Stock::Hash(hash32(h, &what)?), p.stock_len.unwrap_or(replace.len())),
+                (Some(h), None) => (
+                    Stock::Hash(hash32(h, &what)?),
+                    p.stock_len.unwrap_or(replace.len()),
+                ),
                 (None, Some(x)) => {
-                    let bytes = hex(x).filter(|b| !b.is_empty()).ok_or_else(|| Refused::Entry(format!("{what}: stock is not hex bytes")))?;
+                    let bytes = hex(x)
+                        .filter(|b| !b.is_empty())
+                        .ok_or_else(|| Refused::Entry(format!("{what}: stock is not hex bytes")))?;
                     if p.stock_len.is_some_and(|n| n != bytes.len()) {
-                        return Err(Refused::Entry(format!("{what}: stock_len is not the length of stock")));
+                        return Err(Refused::Entry(format!(
+                            "{what}: stock_len is not the length of stock"
+                        )));
                     }
                     let n = bytes.len();
                     (Stock::Exact(bytes), n)
                 }
-                _ => return Err(Refused::Entry(format!("{what}: give stock_blake3 or stock, one of them"))),
+                _ => {
+                    return Err(Refused::Entry(format!(
+                        "{what}: give stock_blake3 or stock, one of them"
+                    )));
+                }
             };
             if stock_len < replace.len() {
-                return Err(Refused::Entry(format!("{what}: the template is longer than the stock bytes checked")));
+                return Err(Refused::Entry(format!(
+                    "{what}: the template is longer than the stock bytes checked"
+                )));
             }
-            profile.groups.entry(p.group).or_default().push(Patch { offset: p.offset, stock_len, stock, replace });
+            profile.groups.entry(p.group).or_default().push(Patch {
+                offset: p.offset,
+                stock_len,
+                stock,
+                replace,
+            });
         }
         for g in profile.refused.keys() {
             profile.groups.remove(g);
@@ -455,23 +550,43 @@ impl Profile {
         for pl in file.place {
             let at = match (pl.offset, pl.value) {
                 (Some(v), None) | (None, Some(v)) => v,
-                _ => return Err(Refused::Entry(format!("place {}: give offset or value, one of them", pl.name))),
+                _ => {
+                    return Err(Refused::Entry(format!(
+                        "place {}: give offset or value, one of them",
+                        pl.name
+                    )));
+                }
             };
             profile.places.insert(pl.name, at);
         }
         // No two sites may touch the same bytes, in one group or in two.
-        let mut sites: Vec<(u64, u64, &str)> =
-            profile.groups.iter().flat_map(|(g, ps)| ps.iter().map(move |p| (p.offset, p.offset + p.stock_len as u64, g.as_str()))).collect();
+        let mut sites: Vec<(u64, u64, &str)> = profile
+            .groups
+            .iter()
+            .flat_map(|(g, ps)| {
+                ps.iter()
+                    .map(move |p| (p.offset, p.offset + p.stock_len as u64, g.as_str()))
+            })
+            .collect();
         sites.sort_unstable();
         if let Some(w) = sites.windows(2).find(|w| w[1].0 < w[0].1) {
-            return Err(Refused::Entry(format!("patch sites at {:#x} ({}) and {:#x} ({}) overlap", w[0].0, w[0].2, w[1].0, w[1].2)));
+            return Err(Refused::Entry(format!(
+                "patch sites at {:#x} ({}) and {:#x} ({}) overlap",
+                w[0].0, w[0].2, w[1].0, w[1].2
+            )));
         }
         for s in file.shader {
             if !known_role(&s.role) {
                 tracing::warn!(role = %s.role, "a title profile shader's role is not one this engine knows: left out");
                 continue;
             }
-            let id = shader_id(&s.role, s.hash.as_deref(), s.digest.as_deref(), s.name_len, s.name_fnv.as_deref())?;
+            let id = shader_id(
+                &s.role,
+                s.hash.as_deref(),
+                s.digest.as_deref(),
+                s.name_len,
+                s.name_fnv.as_deref(),
+            )?;
             profile.shaders.entry(s.role).or_default().push(id);
         }
         for c in file.code_patch {
@@ -481,17 +596,36 @@ impl Profile {
             }
             let id = shader_id(&c.role, c.hash.as_deref(), c.digest.as_deref(), None, None)?;
             let (Some(expect), Some(replace)) = (hex(&c.expect), hex(&c.replace)) else {
-                return Err(Refused::Entry(format!("code patch of role {} at {:#x}: expect and replace must be hex", c.role, c.offset)));
+                return Err(Refused::Entry(format!(
+                    "code patch of role {} at {:#x}: expect and replace must be hex",
+                    c.role, c.offset
+                )));
             };
             if expect.len() != replace.len() || expect.is_empty() {
-                return Err(Refused::Entry(format!("code patch of role {} at {:#x}: expect and replace differ in length", c.role, c.offset)));
+                return Err(Refused::Entry(format!(
+                    "code patch of role {} at {:#x}: expect and replace differ in length",
+                    c.role, c.offset
+                )));
             }
-            profile.code.entry((c.role, id)).or_default().push(CodePatch { offset: c.offset, expect, replace });
+            profile
+                .code
+                .entry((c.role, id))
+                .or_default()
+                .push(CodePatch {
+                    offset: c.offset,
+                    expect,
+                    replace,
+                });
         }
         for t in file.table {
-            let plain = Path::new(&t.file).file_name().is_some_and(|n| n == std::ffi::OsStr::new(&t.file));
+            let plain = Path::new(&t.file)
+                .file_name()
+                .is_some_and(|n| n == std::ffi::OsStr::new(&t.file));
             if !plain || t.file.contains([':', '/', '\\']) || t.file.contains("..") {
-                return Err(Refused::Entry(format!("table {}: its file must lie beside the profile", t.name)));
+                return Err(Refused::Entry(format!(
+                    "table {}: its file must lie beside the profile",
+                    t.name
+                )));
             }
             let hash = hash32(&t.blake3, &format!("table {}", t.name))?;
             profile.tables.insert(t.name, (dir.join(t.file), hash));
@@ -522,7 +656,9 @@ impl Profile {
     /// The patches of shader `id`'s code for `role` (none if the profile has
     /// none).
     pub fn code_patches(&self, role: &str, id: ShaderId) -> &[CodePatch] {
-        self.code.get(&(role.to_string(), id)).map_or(&[], Vec::as_slice)
+        self.code
+            .get(&(role.to_string(), id))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// A digest of what in the profile decides how shaders are translated
@@ -536,7 +672,9 @@ impl Profile {
             match *id {
                 ShaderId::Hash(h) => [&[1u8][..], &h.to_le_bytes()].concat(),
                 ShaderId::Digest(d) => [&[2u8][..], &d].concat(),
-                ShaderId::Name { len, fnv } => [&[3u8][..], &len.to_le_bytes(), &fnv.to_le_bytes()].concat(),
+                ShaderId::Name { len, fnv } => {
+                    [&[3u8][..], &len.to_le_bytes(), &fnv.to_le_bytes()].concat()
+                }
             }
         }
         fn run(h: &mut blake3::Hasher, bytes: &[u8]) {
@@ -555,8 +693,11 @@ impl Profile {
                 h.update(&id);
             }
         }
-        let mut code: Vec<(&String, Vec<u8>, &Vec<CodePatch>)> =
-            self.code.iter().map(|((role, id), patches)| (role, id_bytes(id), patches)).collect();
+        let mut code: Vec<(&String, Vec<u8>, &Vec<CodePatch>)> = self
+            .code
+            .iter()
+            .map(|((role, id), patches)| (role, id_bytes(id), patches))
+            .collect();
         code.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
         for (role, id, patches) in code {
             h.update(b"C");
@@ -573,8 +714,14 @@ impl Profile {
     }
 
     /// The roles under family `family` (`"pass."`) and their shaders.
-    pub fn family<'a>(&'a self, family: &'a str) -> impl Iterator<Item = (&'a str, &'a [ShaderId])> + 'a {
-        self.shaders.iter().filter(move |(role, _)| role.starts_with(family)).map(|(role, ids)| (role.as_str(), ids.as_slice()))
+    pub fn family<'a>(
+        &'a self,
+        family: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a [ShaderId])> + 'a {
+        self.shaders
+            .iter()
+            .filter(move |(role, _)| role.starts_with(family))
+            .map(|(role, ids)| (role.as_str(), ids.as_slice()))
     }
 
     /// Patch group `group`'s sites, as read.
@@ -582,7 +729,10 @@ impl Profile {
         if let Some(why) = self.refused.get(group) {
             return Err(Refused::Entry(format!("patch group {group}: {why}")));
         }
-        self.groups.get(group).map(Vec::as_slice).ok_or_else(|| Refused::Missing(format!("patch group {group}")))
+        self.groups
+            .get(group)
+            .map(Vec::as_slice)
+            .ok_or_else(|| Refused::Missing(format!("patch group {group}")))
     }
 
     /// The bytes to write for patch group `group` with `values`, as runs
@@ -590,7 +740,12 @@ impl Profile {
     /// the `len` bytes of the image at an offset (`None` if they cannot be
     /// read). All or nothing: one site that differs, or one value not
     /// given, refuses the group, and nothing of it is to be written.
-    pub fn writes(&self, group: &str, values: &Values, read: impl Fn(u64, usize) -> Option<Vec<u8>>) -> Result<Vec<(u64, Vec<u8>)>, Refused> {
+    pub fn writes(
+        &self,
+        group: &str,
+        values: &Values,
+        read: impl Fn(u64, usize) -> Option<Vec<u8>>,
+    ) -> Result<Vec<(u64, Vec<u8>)>, Refused> {
         let sites = self.group(group)?;
         for site in sites {
             let there = read(site.offset, site.stock_len);
@@ -599,7 +754,10 @@ impl Profile {
                 Stock::Exact(x) => &bytes == x,
             });
             if !same {
-                return Err(Refused::Stock { group: group.to_string(), offset: site.offset });
+                return Err(Refused::Stock {
+                    group: group.to_string(),
+                    offset: site.offset,
+                });
             }
         }
         let mut runs = Vec::new();
@@ -616,7 +774,10 @@ impl Profile {
                     }
                     Piece::Byte(b) => vec![*b],
                     Piece::Value(name, width) => {
-                        let v = values.0.get(name).ok_or_else(|| Refused::Value { group: group.to_string(), value: (*name).to_string() })?;
+                        let v = values.0.get(name).ok_or_else(|| Refused::Value {
+                            group: group.to_string(),
+                            value: (*name).to_string(),
+                        })?;
                         debug_assert_eq!(v.len(), width.len());
                         v.clone()
                     }
@@ -646,10 +807,17 @@ impl Profile {
     /// Table `name`'s bytes, if its file is there and hashes as the profile
     /// says.
     pub fn table(&self, name: &str) -> Result<Vec<u8>, Refused> {
-        let (path, hash) = self.tables.get(name).ok_or_else(|| Refused::Missing(format!("table {name}")))?;
-        let bytes = std::fs::read(path).map_err(|e| Refused::Table(format!("{name}: {} ({e})", path.display())))?;
+        let (path, hash) = self
+            .tables
+            .get(name)
+            .ok_or_else(|| Refused::Missing(format!("table {name}")))?;
+        let bytes = std::fs::read(path)
+            .map_err(|e| Refused::Table(format!("{name}: {} ({e})", path.display())))?;
         if blake3::hash(&bytes).as_bytes() != hash {
-            return Err(Refused::Table(format!("{name}: {} does not hash as the profile says", path.display())));
+            return Err(Refused::Table(format!(
+                "{name}: {} does not hash as the profile says",
+                path.display()
+            )));
         }
         Ok(bytes)
     }
@@ -667,7 +835,12 @@ pub fn places(exe_dir: Option<&Path>, executable: &[u8; 32]) -> Vec<PathBuf> {
         out.push(dir.to_path_buf());
     }
     if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-        out.push(PathBuf::from(base).join("foxhound").join("profiles").join(hex_of(executable)));
+        out.push(
+            PathBuf::from(base)
+                .join("foxhound")
+                .join("profiles")
+                .join(hex_of(executable)),
+        );
     }
     out
 }
@@ -750,18 +923,24 @@ pub fn status(exe_dir: Option<&Path>, executable: &[u8; 32]) -> Status {
 /// table files are copied into `into` (the third of [`places`]). The folder
 /// it went to.
 pub fn install_file(chosen: &Path, executable: &[u8; 32], into: &Path) -> Result<PathBuf, Refused> {
-    let text = std::fs::read_to_string(chosen).map_err(|e| Refused::Unreadable(format!("{}: {e}", chosen.display())))?;
+    let text = std::fs::read_to_string(chosen)
+        .map_err(|e| Refused::Unreadable(format!("{}: {e}", chosen.display())))?;
     let from = chosen.parent().unwrap_or(Path::new("."));
     let profile = Profile::parse(&text, from, executable)?;
     for name in profile.tables.keys() {
         profile.table(name)?;
     }
-    std::fs::create_dir_all(into).map_err(|e| Refused::Unreadable(format!("{}: {e}", into.display())))?;
+    std::fs::create_dir_all(into)
+        .map_err(|e| Refused::Unreadable(format!("{}: {e}", into.display())))?;
     for (path, _) in profile.tables.values() {
-        let name = path.file_name().ok_or_else(|| Refused::Table(path.display().to_string()))?;
-        std::fs::copy(path, into.join(name)).map_err(|e| Refused::Table(format!("{}: {e}", path.display())))?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| Refused::Table(path.display().to_string()))?;
+        std::fs::copy(path, into.join(name))
+            .map_err(|e| Refused::Table(format!("{}: {e}", path.display())))?;
     }
-    std::fs::write(into.join(FILE), text).map_err(|e| Refused::Unreadable(format!("{}: {e}", into.display())))?;
+    std::fs::write(into.join(FILE), text)
+        .map_err(|e| Refused::Unreadable(format!("{}: {e}", into.display())))?;
     Ok(into.to_path_buf())
 }
 
@@ -843,12 +1022,25 @@ blake3 = "{}"
         let (dir, bytes, hash, text) = setup();
         let p = Profile::parse(&text, dir.path(), &hash).unwrap();
         assert!(p.plays(ShaderId::Hash(0x0123_4567_89ab_cdef), "bake"));
-        assert_eq!(p.shaders("ambient.depth"), &[ShaderId::Name { len: 12, fnv: 0xcbf2_9ce4_8422_2325 }]);
+        assert_eq!(
+            p.shaders("ambient.depth"),
+            &[ShaderId::Name {
+                len: 12,
+                fnv: 0xcbf2_9ce4_8422_2325
+            }]
+        );
         assert_eq!(p.family("pass.").count(), 1);
         // A role the engine does not know is left out, not an error.
         assert!(p.shaders("not_a_role").is_empty());
-        let read = |at: u64, len: usize| bytes.get(at as usize..at as usize + len).map(<[u8]>::to_vec);
-        assert_eq!(p.writes("wide", &Values::default(), read).unwrap(), vec![(16, vec![0x90; 4])]);
+        let read = |at: u64, len: usize| {
+            bytes
+                .get(at as usize..at as usize + len)
+                .map(<[u8]>::to_vec)
+        };
+        assert_eq!(
+            p.writes("wide", &Values::default(), read).unwrap(),
+            vec![(16, vec![0x90; 4])]
+        );
         assert_eq!(p.table("blocks").unwrap(), b"made-up table");
     }
 
@@ -856,14 +1048,20 @@ blake3 = "{}"
     fn a_profile_for_another_executable_is_refused_whole() {
         let (dir, _, _, text) = setup();
         let other = [7u8; 32];
-        assert!(matches!(Profile::parse(&text, dir.path(), &other), Err(Refused::Image { .. })));
+        assert!(matches!(
+            Profile::parse(&text, dir.path(), &other),
+            Err(Refused::Image { .. })
+        ));
     }
 
     #[test]
     fn another_format_is_refused() {
         let (dir, _, hash, text) = setup();
         let text = text.replacen("format = 1", "format = 2", 1);
-        assert_eq!(Profile::parse(&text, dir.path(), &hash).unwrap_err(), Refused::Format(2));
+        assert_eq!(
+            Profile::parse(&text, dir.path(), &hash).unwrap_err(),
+            Refused::Format(2)
+        );
     }
 
     #[test]
@@ -871,11 +1069,24 @@ blake3 = "{}"
         let (dir, mut bytes, hash, text) = setup();
         let p = Profile::parse(&text, dir.path(), &hash).unwrap();
         bytes[17] ^= 1;
-        let read = |at: u64, len: usize| bytes.get(at as usize..at as usize + len).map(<[u8]>::to_vec);
-        assert_eq!(p.writes("wide", &Values::default(), read).unwrap_err(), Refused::Stock { group: "wide".into(), offset: 16 });
+        let read = |at: u64, len: usize| {
+            bytes
+                .get(at as usize..at as usize + len)
+                .map(<[u8]>::to_vec)
+        };
+        assert_eq!(
+            p.writes("wide", &Values::default(), read).unwrap_err(),
+            Refused::Stock {
+                group: "wide".into(),
+                offset: 16
+            }
+        );
         // Bytes that cannot be read are a difference too.
         assert!(p.writes("wide", &Values::default(), |_, _| None).is_err());
-        assert!(matches!(p.writes("absent", &Values::default(), |_, _| None), Err(Refused::Missing(_))));
+        assert!(matches!(
+            p.writes("absent", &Values::default(), |_, _| None),
+            Err(Refused::Missing(_))
+        ));
     }
 
     #[test]
@@ -893,11 +1104,20 @@ blake3 = "{}"
     fn malformed_entries_are_refused() {
         let (dir, _, hash, text) = setup();
         let short = text.replacen("0123456789abcdef", "0123", 1);
-        assert!(matches!(Profile::parse(&short, dir.path(), &hash), Err(Refused::Entry(_))));
+        assert!(matches!(
+            Profile::parse(&short, dir.path(), &hash),
+            Err(Refused::Entry(_))
+        ));
         let outside = text.replacen("blocks.bin", "../blocks.bin", 1);
-        assert!(matches!(Profile::parse(&outside, dir.path(), &hash), Err(Refused::Entry(_))));
+        assert!(matches!(
+            Profile::parse(&outside, dir.path(), &hash),
+            Err(Refused::Entry(_))
+        ));
         let unknown_key = text.replacen("format = 1", "format = 1\nsurprise = 3", 1);
-        assert!(matches!(Profile::parse(&unknown_key, dir.path(), &hash), Err(Refused::Unreadable(_))));
+        assert!(matches!(
+            Profile::parse(&unknown_key, dir.path(), &hash),
+            Err(Refused::Unreadable(_))
+        ));
     }
 
     #[test]
@@ -909,15 +1129,28 @@ blake3 = "{}"
              offset = 64\nexpect = \"01020304\"\nreplace = \"05060708\"\n"
         );
         let p = Profile::parse(&text, dir.path(), &hash).unwrap();
-        let id = ShaderId::Digest([0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff]);
+        let id = ShaderId::Digest([
+            0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ]);
         assert!(p.plays(id, "wave_wide"));
-        assert_eq!(p.code_patches("tiled_light_writers", id), &[CodePatch { offset: 64, expect: vec![1, 2, 3, 4], replace: vec![5, 6, 7, 8] }]);
+        assert_eq!(
+            p.code_patches("tiled_light_writers", id),
+            &[CodePatch {
+                offset: 64,
+                expect: vec![1, 2, 3, 4],
+                replace: vec![5, 6, 7, 8]
+            }]
+        );
         // The translation key changes with what decides translations.
         let plain = Profile::parse(&setup().3, dir.path(), &hash).unwrap();
         assert_ne!(p.translation_key(), plain.translation_key());
         // Expect and replace of different lengths refuse the profile.
         let uneven = text.replacen("replace = \"05060708\"", "replace = \"0506\"", 1);
-        assert!(matches!(Profile::parse(&uneven, dir.path(), &hash), Err(Refused::Entry(_))));
+        assert!(matches!(
+            Profile::parse(&uneven, dir.path(), &hash),
+            Err(Refused::Entry(_))
+        ));
     }
 
     #[test]
@@ -929,15 +1162,28 @@ blake3 = "{}"
             hex_of(&bytes[64..68])
         );
         let p = Profile::parse(&text, dir.path(), &hash).unwrap();
-        let read = |at: u64, len: usize| bytes.get(at as usize..at as usize + len).map(<[u8]>::to_vec);
-        let values = Values::default().u32("rate", 60).f32("scene_scale", 0.5).u8("upscaler_mode", 3);
+        let read = |at: u64, len: usize| {
+            bytes
+                .get(at as usize..at as usize + len)
+                .map(<[u8]>::to_vec)
+        };
+        let values = Values::default()
+            .u32("rate", 60)
+            .f32("scene_scale", 0.5)
+            .u8("upscaler_mode", 3);
         let mut want = vec![0xb8];
         want.extend_from_slice(&60u32.to_le_bytes());
         let mut second = 0.5f32.to_le_bytes().to_vec();
         second.push(3);
-        assert_eq!(p.writes("out", &values, read).unwrap(), vec![(32, want), (39, second), (66, vec![0xff])]);
+        assert_eq!(
+            p.writes("out", &values, read).unwrap(),
+            vec![(32, want), (39, second), (66, vec![0xff])]
+        );
         // A value not given: refused, nothing written.
-        assert!(matches!(p.writes("out", &Values::default().u32("rate", 60), read), Err(Refused::Value { .. })));
+        assert!(matches!(
+            p.writes("out", &Values::default().u32("rate", 60), read),
+            Err(Refused::Value { .. })
+        ));
         assert_eq!(p.place("frame_time"), Some(0x40));
     }
 
@@ -945,13 +1191,18 @@ blake3 = "{}"
     fn a_value_the_engine_does_not_fill_in_refuses_the_group_only() {
         let (dir, _, hash, text) = setup();
         let stock = "0".repeat(64);
-        let text = format!("{text}\n[[patch]]\ngroup = \"newer\"\noffset = 80\nstock_blake3 = \"{stock}\"\nreplace = \"{{gamma:f32}}\"\n");
+        let text = format!(
+            "{text}\n[[patch]]\ngroup = \"newer\"\noffset = 80\nstock_blake3 = \"{stock}\"\nreplace = \"{{gamma:f32}}\"\n"
+        );
         let p = Profile::parse(&text, dir.path(), &hash).unwrap();
         assert!(matches!(p.group("newer"), Err(Refused::Entry(_))));
         assert!(p.group("wide").is_ok());
         // A width other than the value's own refuses the profile.
         let bad = text.replace("{gamma:f32}", "{rate:f32}");
-        assert!(matches!(Profile::parse(&bad, dir.path(), &hash), Err(Refused::Entry(_))));
+        assert!(matches!(
+            Profile::parse(&bad, dir.path(), &hash),
+            Err(Refused::Entry(_))
+        ));
     }
 
     #[test]
@@ -963,16 +1214,25 @@ blake3 = "{}"
         let target = into.path().join("profiles");
         // Another version: refused, nothing copied.
         let other = [7u8; 32];
-        assert!(matches!(install_file(&chosen, &other, &target), Err(Refused::Image { .. })));
+        assert!(matches!(
+            install_file(&chosen, &other, &target),
+            Err(Refused::Image { .. })
+        ));
         assert!(!target.exists());
         // Its own: the profile and its table go over, and it is then found there.
         assert_eq!(install_file(&chosen, &hash, &target).unwrap(), target);
         assert!(target.join(FILE).exists() && target.join("blocks.bin").exists());
         assert_eq!(status(Some(&target), &hash), Status::Loaded(target.clone()));
-        assert_eq!(status(Some(&target), &other), Status::OtherVersion(target.clone()));
+        assert_eq!(
+            status(Some(&target), &other),
+            Status::OtherVersion(target.clone())
+        );
         let empty = tempfile::tempdir().unwrap();
         if std::env::var_os("VICTORY_TITLE_PROFILE_DIR").is_none() {
-            assert!(matches!(status(Some(empty.path()), &[9u8; 32]), Status::NotLoaded | Status::OtherVersion(_) | Status::Refused(..)));
+            assert!(matches!(
+                status(Some(empty.path()), &[9u8; 32]),
+                Status::NotLoaded | Status::OtherVersion(_) | Status::Refused(..)
+            ));
         }
     }
 
@@ -980,15 +1240,23 @@ blake3 = "{}"
     fn a_newer_format_with_new_keys_is_said_as_such() {
         let (dir, _, hash, text) = setup();
         let text = text.replacen("format = 1", "format = 2\nnew_key = true", 1);
-        assert_eq!(Profile::parse(&text, dir.path(), &hash).unwrap_err(), Refused::Format(2));
+        assert_eq!(
+            Profile::parse(&text, dir.path(), &hash).unwrap_err(),
+            Refused::Format(2)
+        );
     }
 
     #[test]
     fn overlapping_patch_sites_are_refused() {
         let (dir, _, hash, text) = setup();
         let stock = "0".repeat(64);
-        let text = format!("{text}\n[[patch]]\ngroup = \"other\"\noffset = 18\nstock_blake3 = \"{stock}\"\nreplace = \"9090\"\n");
-        assert!(matches!(Profile::parse(&text, dir.path(), &hash), Err(Refused::Entry(_))));
+        let text = format!(
+            "{text}\n[[patch]]\ngroup = \"other\"\noffset = 18\nstock_blake3 = \"{stock}\"\nreplace = \"9090\"\n"
+        );
+        assert!(matches!(
+            Profile::parse(&text, dir.path(), &hash),
+            Err(Refused::Entry(_))
+        ));
     }
 
     #[test]
@@ -996,20 +1264,40 @@ blake3 = "{}"
         let (dir, _, hash, text) = setup();
         for name in ["C:blocks.bin", "blocks.bin:stream", "sub/blocks.bin"] {
             let bad = text.replacen("file = \"blocks.bin\"", &format!("file = \"{name}\""), 1);
-            assert!(matches!(Profile::parse(&bad, dir.path(), &hash), Err(Refused::Entry(_))), "{name}");
+            assert!(
+                matches!(
+                    Profile::parse(&bad, dir.path(), &hash),
+                    Err(Refused::Entry(_))
+                ),
+                "{name}"
+            );
         }
     }
 
     #[test]
     fn the_translation_key_follows_only_what_decides_translations() {
         let (dir, _, hash, text) = setup();
-        let base = Profile::parse(&text, dir.path(), &hash).unwrap().translation_key();
+        let base = Profile::parse(&text, dir.path(), &hash)
+            .unwrap()
+            .translation_key();
         // Another bake shader (not a translator's role): the same key.
-        let more_bake = format!("{text}\n[[shader]]\nrole = \"bake\"\nhash = \"fedcba9876543210\"\n");
-        assert_eq!(Profile::parse(&more_bake, dir.path(), &hash).unwrap().translation_key(), base);
+        let more_bake =
+            format!("{text}\n[[shader]]\nrole = \"bake\"\nhash = \"fedcba9876543210\"\n");
+        assert_eq!(
+            Profile::parse(&more_bake, dir.path(), &hash)
+                .unwrap()
+                .translation_key(),
+            base
+        );
         // A shader of a translator's role: another key.
-        let wide = format!("{text}\n[[shader]]\nrole = \"wave_wide\"\nhash = \"fedcba9876543210\"\n");
-        assert_ne!(Profile::parse(&wide, dir.path(), &hash).unwrap().translation_key(), base);
+        let wide =
+            format!("{text}\n[[shader]]\nrole = \"wave_wide\"\nhash = \"fedcba9876543210\"\n");
+        assert_ne!(
+            Profile::parse(&wide, dir.path(), &hash)
+                .unwrap()
+                .translation_key(),
+            base
+        );
     }
 
     #[test]
@@ -1027,9 +1315,16 @@ blake3 = "{}"
         std::fs::write(dir.path().join(FILE), &text).unwrap();
         let other = tempfile::tempdir().unwrap();
         // One for another executable in the first place is passed by.
-        std::fs::write(other.path().join(FILE), text.replace(&hex_of(&hash), &hex_of(&[9u8; 32]))).unwrap();
+        std::fs::write(
+            other.path().join(FILE),
+            text.replace(&hex_of(&hash), &hex_of(&[9u8; 32])),
+        )
+        .unwrap();
         // (The environment's place is not used here: only the folder given.)
-        assert!(find(Some(other.path()), &hash).is_none() || std::env::var_os("VICTORY_TITLE_PROFILE_DIR").is_some());
+        assert!(
+            find(Some(other.path()), &hash).is_none()
+                || std::env::var_os("VICTORY_TITLE_PROFILE_DIR").is_some()
+        );
         assert!(find(Some(dir.path()), &hash).is_some());
     }
 }

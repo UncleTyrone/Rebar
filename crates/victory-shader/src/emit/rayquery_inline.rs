@@ -74,28 +74,64 @@ pub(crate) fn emit(s: &mut Shader, block: usize, structure: V, ray: &Ray) -> Que
     let (i1, i32t, f32t, void) = (s.t.i1, s.t.i32, s.t.f32, s.t.void);
     // The constant flags known at allocation: every candidate is opaque.
     let constant_flags = s.m.i32(RAY_FLAG_FORCE_OPAQUE);
-    let handle = s.op(block, "allocateRayQuery", Attr::NoUnwind, i32t, op::ALLOCATE, &[constant_flags]);
+    let handle = s.op(
+        block,
+        "allocateRayQuery",
+        Attr::NoUnwind,
+        i32t,
+        op::ALLOCATE,
+        &[constant_flags],
+    );
     let [ox, oy, oz] = ray.origin;
     let [dx, dy, dz] = ray.direction;
     // The ray's own flags (the console's: ACCEPT_FIRST_HIT, CULL_*, passed through) with
     // FORCE_OPAQUE always among them; DXR lets the dynamic flags add to the constant ones.
-    let flags = s.m.bin(block, super::bitcode::Bin::Or, ray.flags, constant_flags);
+    let flags =
+        s.m.bin(block, super::bitcode::Bin::Or, ray.flags, constant_flags);
     s.op(
         block,
         "rayQuery_TraceRayInline",
         Attr::NoUnwind,
         void,
         op::TRACE_INLINE,
-        &[handle, structure, flags, ray.mask, ox, oy, oz, ray.t_min, dx, dy, dz, ray.t_max],
+        &[
+            handle, structure, flags, ray.mask, ox, oy, oz, ray.t_min, dx, dy, dz, ray.t_max,
+        ],
     );
     // while (q.Proceed()) {}: with every candidate opaque, nothing is to be done for one.
     let (head, exit) = (s.m.new_block(), s.m.new_block());
     s.m.terminate(block, Term::Br(head));
-    let more = s.op(head, "rayQuery_Proceed.i1", Attr::NoUnwind, i1, op::PROCEED, &[handle]);
+    let more = s.op(
+        head,
+        "rayQuery_Proceed.i1",
+        Attr::NoUnwind,
+        i1,
+        op::PROCEED,
+        &[handle],
+    );
     s.m.terminate(head, Term::CondBr(more, head, exit));
-    let status = s.op(exit, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, op::COMMITTED_STATUS, &[handle]);
-    let t = s.op(exit, "rayQuery_StateScalar.f32", Attr::ReadOnly, f32t, op::COMMITTED_RAY_T, &[handle]);
-    Query { exit, handle, status, t }
+    let status = s.op(
+        exit,
+        "rayQuery_StateScalar.i32",
+        Attr::ReadOnly,
+        i32t,
+        op::COMMITTED_STATUS,
+        &[handle],
+    );
+    let t = s.op(
+        exit,
+        "rayQuery_StateScalar.f32",
+        Attr::ReadOnly,
+        f32t,
+        op::COMMITTED_RAY_T,
+        &[handle],
+    );
+    Query {
+        exit,
+        handle,
+        status,
+        t,
+    }
 }
 
 /// The handle of the top level a lifted query traces: the root SRV at
@@ -108,7 +144,14 @@ pub(crate) fn structure(s: &mut Shader) -> V {
 /// opcodes).
 pub(crate) fn committed_index(s: &mut Shader, block: usize, query: V, which: u32) -> V {
     let i32t = s.t.i32;
-    s.op(block, "rayQuery_StateScalar.i32", Attr::ReadOnly, i32t, which, &[query])
+    s.op(
+        block,
+        "rayQuery_StateScalar.i32",
+        Attr::ReadOnly,
+        i32t,
+        which,
+        &[query],
+    )
 }
 
 #[cfg(test)]
@@ -133,7 +176,11 @@ mod tests {
         let structure = s.m.i32(0);
         let q = emit(&mut s, block, structure, &ray);
         assert_ne!(q.exit, block);
-        assert_ne!(s.flags & crate::emit::shader::flags::RAYTRACING_TIER_1_1, 0, "the feature declared");
+        assert_ne!(
+            s.flags & crate::emit::shader::flags::RAYTRACING_TIER_1_1,
+            0,
+            "the feature declared"
+        );
         let index = committed_index(&mut s, q.exit, q.handle, op::COMMITTED_INSTANCE_INDEX);
         assert_ne!(index, q.status);
         for name in [
@@ -149,8 +196,14 @@ mod tests {
 
     #[test]
     fn the_opcodes_are_dxils() {
-        assert_eq!((op::ALLOCATE, op::TRACE_INLINE, op::PROCEED), (178, 179, 180));
+        assert_eq!(
+            (op::ALLOCATE, op::TRACE_INLINE, op::PROCEED),
+            (178, 179, 180)
+        );
         assert_eq!((op::COMMITTED_STATUS, op::COMMITTED_RAY_T), (184, 200));
-        assert_eq!((op::COMMITTED_INSTANCE_INDEX, op::COMMITTED_PRIMITIVE_INDEX), (207, 210));
+        assert_eq!(
+            (op::COMMITTED_INSTANCE_INDEX, op::COMMITTED_PRIMITIVE_INDEX),
+            (207, 210)
+        );
     }
 }

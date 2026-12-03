@@ -32,7 +32,10 @@ extern "system" fn ctor(
         // SAFETY: title allocates the 24-byte XboxBvhBuilder object.
         unsafe { *this = [0, 0, 0] };
     }
-    tracing::info!(rehydrate_only, "HLE XboxBvhBuilder constructed (hardware DXR 1.1)");
+    tracing::info!(
+        rehydrate_only,
+        "HLE XboxBvhBuilder constructed (hardware DXR 1.1)"
+    );
     this
 }
 
@@ -79,13 +82,7 @@ extern "system" fn build_batched2(
 }
 
 /// `XboxBvhBuilder::CopyRaytracingAccelerationStructure(...)`.
-extern "system" fn copy_as(
-    _this: *mut c_void,
-    list: This,
-    dest_va: u64,
-    src_va: u64,
-    mode: u32,
-) {
+extern "system" fn copy_as(_this: *mut c_void, list: This, dest_va: u64, src_va: u64, mode: u32) {
     victory_gpu::hwrt::copy_as(list, dest_va, src_va, mode);
 }
 

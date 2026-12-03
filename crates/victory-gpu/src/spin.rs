@@ -12,13 +12,20 @@ use std::time::Instant;
 
 fn spin() -> Option<(f32, f64)> {
     static SPIN: OnceLock<Option<(f32, f64)>> = OnceLock::new();
-    *SPIN.get_or_init(|| parse(std::env::var("VICTORY_SPIN").ok().as_deref(), std::env::var("VICTORY_SPIN_AFTER").ok().as_deref()))
+    *SPIN.get_or_init(|| {
+        parse(
+            std::env::var("VICTORY_SPIN").ok().as_deref(),
+            std::env::var("VICTORY_SPIN_AFTER").ok().as_deref(),
+        )
+    })
 }
 
 /// The stick's X and the seconds to wait, from the two switches' values.
 fn parse(x: Option<&str>, after: Option<&str>) -> Option<(f32, f64)> {
     let x = x?.trim().parse::<f32>().ok()?.clamp(-1.0, 1.0);
-    let after = after.and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(10.0);
+    let after = after
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .unwrap_or(10.0);
     (x != 0.0).then_some((x, after))
 }
 
@@ -29,8 +36,14 @@ static WORLD_AT: OnceLock<Instant> = OnceLock::new();
 pub(crate) fn frame_drew(drawn: u64) {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let before = LAST.swap(drawn, Relaxed);
-    if spin().is_some() && drawn.saturating_sub(before) >= 500 && WORLD_AT.set(Instant::now()).is_ok() {
-        tracing::info!("VICTORY_SPIN: the world started; the right stick is held from {:.0} s on", spin().map_or(0.0, |s| s.1));
+    if spin().is_some()
+        && drawn.saturating_sub(before) >= 500
+        && WORLD_AT.set(Instant::now()).is_ok()
+    {
+        tracing::info!(
+            "VICTORY_SPIN: the world started; the right stick is held from {:.0} s on",
+            spin().map_or(0.0, |s| s.1)
+        );
     }
 }
 
@@ -42,7 +55,10 @@ fn cycle() -> Option<(f64, f64)> {
 
 fn parse_cycle(v: Option<&str>) -> Option<(f64, f64)> {
     let (on, off) = v?.split_once(',')?;
-    let (on, off) = (on.trim().parse::<f64>().ok()?, off.trim().parse::<f64>().ok()?);
+    let (on, off) = (
+        on.trim().parse::<f64>().ok()?,
+        off.trim().parse::<f64>().ok()?,
+    );
     (on > 0.0 && off >= 0.0).then_some((on, off))
 }
 
@@ -68,7 +84,11 @@ pub fn spin_stick() -> f32 {
     let t = at.elapsed().as_secs_f64();
     let now = turning(t, after, cycle());
     if WAS.swap(now, Relaxed) != now {
-        tracing::info!(seconds_after_world = format_args!("{t:.1}"), "VICTORY_SPIN: {}", if now { "turning" } else { "still" });
+        tracing::info!(
+            seconds_after_world = format_args!("{t:.1}"),
+            "VICTORY_SPIN: {}",
+            if now { "turning" } else { "still" }
+        );
     }
     if now { x } else { 0.0 }
 }

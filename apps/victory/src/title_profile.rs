@@ -34,7 +34,10 @@ pub(crate) fn profile_for(given: &Path) -> Option<victory_profile::Profile> {
     match hash_file(&exe) {
         Ok(hash) => victory_profile::find(exe.parent(), &hash),
         Err(e) => {
-            eprintln!("the executable {} could not be read for its title profile ({e}): none", exe.display());
+            eprintln!(
+                "the executable {} could not be read for its title profile ({e}): none",
+                exe.display()
+            );
             None
         }
     }
@@ -54,7 +57,12 @@ pub(crate) fn load(given: &Path) {
 pub(crate) fn bcpack_tables() -> Result<Vec<u8>, String> {
     if let Some(path) = std::env::var_os("VICTORY_BCPACK_TABLES") {
         let path = PathBuf::from(path);
-        return std::fs::read(&path).map_err(|e| format!("the BCPack table file {} (VICTORY_BCPACK_TABLES): {e}", path.display()));
+        return std::fs::read(&path).map_err(|e| {
+            format!(
+                "the BCPack table file {} (VICTORY_BCPACK_TABLES): {e}",
+                path.display()
+            )
+        });
     }
     match victory_profile::get() {
         Some(profile) => profile.table("bcpack").map_err(|e| format!("{e}")),
@@ -73,7 +81,11 @@ pub(crate) fn load_configured(paths: &[PathBuf]) {
     let given = std::env::var_os("VICTORY_TITLE_EXE")
         .map(PathBuf::from)
         .or_else(|| paths.first().cloned())
-        .or_else(|| victory_core::Config::load().ok().and_then(|cfg| cfg.game_dir));
+        .or_else(|| {
+            victory_core::Config::load()
+                .ok()
+                .and_then(|cfg| cfg.game_dir)
+        });
     match given {
         Some(given) => load(&given),
         None => victory_profile::install(None),
@@ -92,18 +104,28 @@ pub(crate) fn command(action: crate::ProfileAction) -> anyhow::Result<()> {
             let (exe, hash) = hashed(&exe)?;
             match victory_profile::status(exe.parent(), &hash) {
                 victory_profile::Status::Loaded(dir) => println!("loaded {}", dir.display()),
-                victory_profile::Status::OtherVersion(dir) => println!("other-version {}", dir.display()),
-                victory_profile::Status::Refused(dir, why) => println!("refused {}: {why}", dir.display()),
+                victory_profile::Status::OtherVersion(dir) => {
+                    println!("other-version {}", dir.display())
+                }
+                victory_profile::Status::Refused(dir, why) => {
+                    println!("refused {}: {why}", dir.display())
+                }
                 victory_profile::Status::NotLoaded => println!("not-loaded"),
             }
         }
         crate::ProfileAction::Install { profile, exe } => {
             let (_, hash) = hashed(&exe)?;
-            let base = std::env::var_os("LOCALAPPDATA").ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA is not set"))?;
-            let into = PathBuf::from(base).join("victory").join("profiles").join(victory_profile::hex_of(&hash));
+            let base = std::env::var_os("LOCALAPPDATA")
+                .ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA is not set"))?;
+            let into = PathBuf::from(base)
+                .join("victory")
+                .join("profiles")
+                .join(victory_profile::hex_of(&hash));
             match victory_profile::install_file(&profile, &hash, &into) {
                 Ok(dir) => println!("loaded {}", dir.display()),
-                Err(victory_profile::Refused::Image { .. }) => println!("other-version {}", profile.display()),
+                Err(victory_profile::Refused::Image { .. }) => {
+                    println!("other-version {}", profile.display())
+                }
                 Err(e) => println!("refused {}: {e}", profile.display()),
             }
         }
@@ -123,12 +145,19 @@ mod tests {
         let exe = dir.path().join("game.exe");
         std::fs::write(&exe, b"made-up executable bytes").unwrap();
         let hash = blake3::hash(b"made-up executable bytes");
-        std::fs::write(dir.path().join(victory_profile::FILE), format!("format = 1\n[image]\nblake3 = \"{}\"\n", hash.to_hex())).unwrap();
+        std::fs::write(
+            dir.path().join(victory_profile::FILE),
+            format!("format = 1\n[image]\nblake3 = \"{}\"\n", hash.to_hex()),
+        )
+        .unwrap();
         assert_eq!(hash_file(&exe).unwrap(), *hash.as_bytes());
         let found = profile_for(dir.path()).expect("the profile beside the executable");
         assert_eq!(found.image(), hash.as_bytes());
         // Another executable's bytes: refused, so none.
         std::fs::write(&exe, b"other bytes").unwrap();
-        assert!(profile_for(dir.path()).is_none() || std::env::var_os("VICTORY_TITLE_PROFILE_DIR").is_some());
+        assert!(
+            profile_for(dir.path()).is_none()
+                || std::env::var_os("VICTORY_TITLE_PROFILE_DIR").is_some()
+        );
     }
 }

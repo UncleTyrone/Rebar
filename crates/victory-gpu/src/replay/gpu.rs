@@ -104,7 +104,8 @@ impl Worker {
 
     pub(super) fn wait(&self, value: u64) -> Result<()> {
         let result = self.wait_for_fence(value);
-        if result.is_err() && self.wait_ms != INFINITE
+        if result.is_err()
+            && self.wait_ms != INFINITE
             && let Ok(device) = self.device.cast::<ID3D12Device5>()
         {
             // SAFETY: stop the replay device's pending work before the
@@ -133,10 +134,12 @@ impl Worker {
                             ),
                         ));
                     }
-                    status => return Err(windows::core::Error::new(
-                        windows::Win32::Foundation::E_FAIL,
-                        format!("unexpected replay fence wait status {:#x}", status.0),
-                    )),
+                    status => {
+                        return Err(windows::core::Error::new(
+                            windows::Win32::Foundation::E_FAIL,
+                            format!("unexpected replay fence wait status {:#x}", status.0),
+                        ));
+                    }
                 }
             }
             self.device.GetDeviceRemovedReason()

@@ -198,7 +198,13 @@ pub(crate) fn decide_whole(
 pub(crate) fn soft_wanted(lines: Lines, free: u64, working_set: u64, armed: bool) -> Option<Why> {
     if free < lines.short + if armed { GIB } else { 0 } {
         Some(Why::Short)
-    } else if working_set >= if armed { lines.large - lines.large / 8 } else { lines.large } {
+    } else if working_set
+        >= if armed {
+            lines.large - lines.large / 8
+        } else {
+            lines.large
+        }
+    {
         Some(Why::Large)
     } else {
         None
@@ -230,7 +236,11 @@ pub(crate) fn class_open(class: Class, why: Why, quiet_ms: u64, busy: bool) -> b
 /// alone the last time): more than a quarter back doubles it (1 to 16), less
 /// starts again at none.
 pub(crate) fn backoff(back: u64, taken: u64, skipped: u32) -> u32 {
-    if taken > 0 && back.saturating_mul(4) > taken { (skipped * 2).clamp(1, 16) } else { 0 }
+    if taken > 0 && back.saturating_mul(4) > taken {
+        (skipped * 2).clamp(1, 16)
+    } else {
+        0
+    }
 }
 
 /// Whether a mapped file of that name is a display driver's shader cache.
@@ -238,16 +248,25 @@ pub(crate) fn is_driver_cache(name: &str) -> bool {
     let lower = name.to_ascii_lowercase().replace('/', "\\");
     let file = lower.rsplit('\\').next().unwrap_or("");
     (file.len() > 5 && file.ends_with(".nvph"))
-        || ["\\nvidia\\dxcache\\", "\\nvidia\\glcache\\", "\\amd\\dxcache\\", "\\amd\\dxccache\\", "\\d3dscache\\"]
-            .iter()
-            .any(|dir| lower.contains(dir))
+        || [
+            "\\nvidia\\dxcache\\",
+            "\\nvidia\\glcache\\",
+            "\\amd\\dxcache\\",
+            "\\amd\\dxccache\\",
+            "\\d3dscache\\",
+        ]
+        .iter()
+        .any(|dir| lower.contains(dir))
 }
 
 /// Whether a mapped-file region with that protection may be taken as a
 /// plain mapped file: read-only views only, so no page of it is dirty.
 pub(crate) fn read_only_view(protect: u32) -> bool {
-    use crate::memcalls::sys::{PAGE_EXECUTE_READ, PAGE_GUARD, PAGE_NOCACHE, PAGE_READONLY, PAGE_WRITECOMBINE};
-    protect & (PAGE_GUARD | PAGE_NOCACHE | PAGE_WRITECOMBINE) == 0 && matches!(protect & 0xff, PAGE_READONLY | PAGE_EXECUTE_READ)
+    use crate::memcalls::sys::{
+        PAGE_EXECUTE_READ, PAGE_GUARD, PAGE_NOCACHE, PAGE_READONLY, PAGE_WRITECOMBINE,
+    };
+    protect & (PAGE_GUARD | PAGE_NOCACHE | PAGE_WRITECOMBINE) == 0
+        && matches!(protect & 0xff, PAGE_READONLY | PAGE_EXECUTE_READ)
 }
 
 /// The pages of a `QueryWorkingSetEx` answer that may be taken out: resident
@@ -294,7 +313,10 @@ static MADE_SEEN: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn working_set() -> u64 {
     use crate::memcalls::ps::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    let mut c = PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
+    let mut c = PROCESS_MEMORY_COUNTERS {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        ..Default::default()
+    };
     // SAFETY: our own process and a sized structure.
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
     c.WorkingSetSize as u64
@@ -307,15 +329,25 @@ fn hard_minimum() -> Option<u64> {
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let (mut min, mut max, mut flags) = (0usize, 0usize, 0u32);
     // SAFETY: our own process and out pointers.
-    let ok = unsafe { GetProcessWorkingSetSizeEx(GetCurrentProcess(), &mut min, &mut max, &mut flags) } != 0;
+    let ok =
+        unsafe { GetProcessWorkingSetSizeEx(GetCurrentProcess(), &mut min, &mut max, &mut flags) }
+            != 0;
     (ok && flags & 1 != 0).then_some(min as u64)
 }
 
 fn the_lines(total: u64) -> Lines {
     static GIVEN: OnceLock<(Option<u64>, Option<u64>)> = OnceLock::new();
     let (free, set) = *GIVEN.get_or_init(|| {
-        let mb = |k: &str| std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|v| *v > 0);
-        (mb("VICTORY_RAM_TRIM_FREE_MB"), mb("VICTORY_RAM_TRIM_SET_MB"))
+        let mb = |k: &str| {
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .filter(|v| *v > 0)
+        };
+        (
+            mb("VICTORY_RAM_TRIM_FREE_MB"),
+            mb("VICTORY_RAM_TRIM_SET_MB"),
+        )
     });
     lines(total, free, set)
 }
@@ -411,13 +443,22 @@ pub(crate) fn frame(frame: u64) {
         SET_AT_LINE.store(working_set(), Relaxed);
         return;
     }
-    if frame < next || NEXT.compare_exchange(next, frame + EVERY, Relaxed, Relaxed).is_err() {
+    if frame < next
+        || NEXT
+            .compare_exchange(next, frame + EVERY, Relaxed, Relaxed)
+            .is_err()
+    {
         return;
     }
     let set = working_set();
     let before = SET_AT_LINE.swap(set, Relaxed);
     let taken: [u64; CLASSES] = std::array::from_fn(|k| TAKEN[k].swap(0, Relaxed));
-    let classes = CLASS_NAMES.iter().zip(taken).map(|(n, b)| format!("{n} {}", b / MIB)).collect::<Vec<_>>().join(", ");
+    let classes = CLASS_NAMES
+        .iter()
+        .zip(taken)
+        .map(|(n, b)| format!("{n} {}", b / MIB))
+        .collect::<Vec<_>>()
+        .join(", ");
     tracing::info!(
         target: "victory_gpu::memory",
         "RAM trim (VICTORY_RAM_TRIM={}), frame {frame}: working set {} -> {} MB over 600 frames, {} MB free; taken out MB: {classes}, \
@@ -447,7 +488,15 @@ mod whole {
         let since = (last != 0).then(|| now.saturating_sub(last));
         // The working set is asked only when the PC is not short.
         let set = if free < lines.short { 0 } else { working_set() };
-        let Some(why) = decide_whole(lines, free, set, quiet_ms, busy, since, LAST[1].load(Relaxed)) else {
+        let Some(why) = decide_whole(
+            lines,
+            free,
+            set,
+            quiet_ms,
+            busy,
+            since,
+            LAST[1].load(Relaxed),
+        ) else {
             if busy && (free < lines.short || set >= lines.large) {
                 GATED.fetch_add(1, Relaxed);
             }
@@ -495,9 +544,13 @@ mod whole {
 /// Takes the takeable pages of `[at, at + len)` out of the working set, a
 /// `QueryWorkingSetEx` of up to 1,024 pages at a time. Returns the bytes
 /// found resident and taken. `info`: a buffer kept between calls.
-pub(crate) fn take_range(at: usize, len: usize, info: &mut Vec<crate::memcalls::ps::PSAPI_WORKING_SET_EX_INFORMATION>) -> u64 {
-    use crate::memcalls::sys::VirtualUnlock;
+pub(crate) fn take_range(
+    at: usize,
+    len: usize,
+    info: &mut Vec<crate::memcalls::ps::PSAPI_WORKING_SET_EX_INFORMATION>,
+) -> u64 {
     use crate::memcalls::ps::K32QueryWorkingSetEx;
+    use crate::memcalls::sys::VirtualUnlock;
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let first = at / PAGE;
     let last = (at + len).div_ceil(PAGE);
@@ -507,13 +560,21 @@ pub(crate) fn take_range(at: usize, len: usize, info: &mut Vec<crate::memcalls::
     while page < last {
         let n = (last - page).min(1024);
         info.clear();
-        info.extend((0..n).map(|i| crate::memcalls::ps::PSAPI_WORKING_SET_EX_INFORMATION {
-            VirtualAddress: ((page + i) * PAGE) as *mut _,
-            ..Default::default()
-        }));
+        info.extend(
+            (0..n).map(|i| crate::memcalls::ps::PSAPI_WORKING_SET_EX_INFORMATION {
+                VirtualAddress: ((page + i) * PAGE) as *mut _,
+                ..Default::default()
+            }),
+        );
         // SAFETY: a sized buffer of the structures the query fills, our own
         // process; it reads nothing of the pages.
-        let asked = unsafe { K32QueryWorkingSetEx(GetCurrentProcess(), info.as_mut_ptr().cast(), (n * size_of_val(&info[0])) as u32) } != 0;
+        let asked = unsafe {
+            K32QueryWorkingSetEx(
+                GetCurrentProcess(),
+                info.as_mut_ptr().cast(),
+                (n * size_of_val(&info[0])) as u32,
+            )
+        } != 0;
         if asked {
             flags.clear();
             // SAFETY: the union's plain-integer view.
@@ -541,12 +602,17 @@ mod soft {
         frames: Mutex<u64>,
         moved: Condvar,
     }
-    static WAKE: Wake = Wake { frames: Mutex::new(0), moved: Condvar::new() };
+    static WAKE: Wake = Wake {
+        frames: Mutex::new(0),
+        moved: Condvar::new(),
+    };
     static STARTED: std::sync::Once = std::sync::Once::new();
 
     pub(super) fn start() {
         STARTED.call_once(|| {
-            let _ = std::thread::Builder::new().name("darner-ram-trim".into()).spawn(run);
+            let _ = std::thread::Builder::new()
+                .name("darner-ram-trim".into())
+                .spawn(run);
         });
     }
 
@@ -560,7 +626,12 @@ mod soft {
     fn slice_bytes() -> u64 {
         static SLICE: OnceLock<u64> = OnceLock::new();
         *SLICE.get_or_init(|| {
-            std::env::var("VICTORY_RAM_TRIM_SLICE_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(4).clamp(1, 64) * MIB
+            std::env::var("VICTORY_RAM_TRIM_SLICE_MB")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(4)
+                .clamp(1, 64)
+                * MIB
         })
     }
     const SLICE_TIME: std::time::Duration = std::time::Duration::from_millis(2);
@@ -661,7 +732,9 @@ mod soft {
             }
             let range = &mut state.list[state.at];
             let key = (range.at, range.class as u8);
-            if !class_open(range.class, why, quiet_ms, busy) || state.past.get(&key).is_some_and(|p| p.skip > 0) {
+            if !class_open(range.class, why, quiet_ms, busy)
+                || state.past.get(&key).is_some_and(|p| p.skip > 0)
+            {
                 state.at += 1;
                 continue;
             }
@@ -694,14 +767,27 @@ mod soft {
     /// guarded, not without access (a protection of ours or the title's);
     /// and the bytes from `at` to the end of its region.
     fn title_region(at: usize) -> (bool, usize) {
-        use crate::memcalls::sys::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery};
+        use crate::memcalls::sys::{
+            MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery,
+        };
         // SAFETY: a question about our own address space.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-        if unsafe { VirtualQuery(at as *const _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
+        if unsafe {
+            VirtualQuery(
+                at as *const _,
+                &mut info,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        } == 0
+        {
             return (false, PAGE);
         }
-        let left = (info.BaseAddress as usize + info.RegionSize).saturating_sub(at).max(PAGE);
-        let ok = info.State == MEM_COMMIT && info.Protect & PAGE_GUARD == 0 && info.Protect & 0xff != PAGE_NOACCESS;
+        let left = (info.BaseAddress as usize + info.RegionSize)
+            .saturating_sub(at)
+            .max(PAGE);
+        let ok = info.State == MEM_COMMIT
+            && info.Protect & PAGE_GUARD == 0
+            && info.Protect & 0xff != PAGE_NOACCESS;
         (ok, left)
     }
 
@@ -738,34 +824,65 @@ mod soft {
     /// A new list: the walk of host addresses for mapped files, our idle
     /// mirrors, and idle title pages from the page map.
     fn make_list(state: &mut State) {
-        use crate::memcalls::sys::{MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery};
         use crate::memcalls::ps::K32GetMappedFileNameW;
+        use crate::memcalls::sys::{
+            MEM_COMMIT, MEM_MAPPED, MEMORY_BASIC_INFORMATION, VirtualQuery,
+        };
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
         let mut list: Vec<Range> = Vec::new();
-        let range = |at: usize, len: usize, class: Class| Range { at, len, class, done: 0, found: 0 };
-        let mut names: std::collections::HashMap<usize, Option<bool>> = std::collections::HashMap::new();
+        let range = |at: usize, len: usize, class: Class| Range {
+            at,
+            len,
+            class,
+            done: 0,
+            found: 0,
+        };
+        let mut names: std::collections::HashMap<usize, Option<bool>> =
+            std::collections::HashMap::new();
         let mut at = HOST;
         let mut asked = 0u32;
         // SAFETY (the loop): questions about our own address space.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-        while unsafe { VirtualQuery(at as *const _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } != 0 {
+        while unsafe {
+            VirtualQuery(
+                at as *const _,
+                &mut info,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        } != 0
+        {
             let (base, size) = (info.BaseAddress as usize, info.RegionSize);
             if info.State == MEM_COMMIT && info.Type == MEM_MAPPED {
                 // Whether the file is a driver cache (`Some(true)`), another
                 // file (`Some(false)`), or no file (the page file's).
-                let kind = *names.entry(info.AllocationBase as usize).or_insert_with(|| {
-                    let mut name = [0u16; 520];
-                    // SAFETY: our own process and a sized buffer.
-                    let n = unsafe { K32GetMappedFileNameW(GetCurrentProcess(), base as *const _, name.as_mut_ptr(), name.len() as u32) } as usize;
-                    (n > 0).then(|| is_driver_cache(&String::from_utf16_lossy(&name[..n.min(name.len())])))
-                });
+                let kind = *names
+                    .entry(info.AllocationBase as usize)
+                    .or_insert_with(|| {
+                        let mut name = [0u16; 520];
+                        // SAFETY: our own process and a sized buffer.
+                        let n = unsafe {
+                            K32GetMappedFileNameW(
+                                GetCurrentProcess(),
+                                base as *const _,
+                                name.as_mut_ptr(),
+                                name.len() as u32,
+                            )
+                        } as usize;
+                        (n > 0).then(|| {
+                            is_driver_cache(&String::from_utf16_lossy(&name[..n.min(name.len())]))
+                        })
+                    });
                 match kind {
                     Some(true) => list.push(range(base, size, Class::DriverCache)),
-                    Some(false) if size >= MAPPED_SMALLEST && read_only_view(info.Protect) => list.push(range(base, size, Class::MappedFile)),
+                    Some(false) if size >= MAPPED_SMALLEST && read_only_view(info.Protect) => {
+                        list.push(range(base, size, Class::MappedFile))
+                    }
                     _ => {}
                 }
             }
-            let Some(next) = base.checked_add(size.max(PAGE)) else { break };
+            let Some(next) = base.checked_add(size.max(PAGE)) else {
+                break;
+            };
             at = next;
             asked += 1;
             // Each question takes the address space's lock on its own; a
@@ -776,11 +893,23 @@ mod soft {
         }
         let mut mirrors = Vec::new();
         crate::shadow::idle_cpu_mirrors(30_000, 600, &mut mirrors);
-        list.extend(mirrors.into_iter().map(|(at, len)| range(at, len, Class::Own)));
+        list.extend(
+            mirrors
+                .into_iter()
+                .map(|(at, len)| range(at, len, Class::Own)),
+        );
         if crate::pagemap::on() {
-            let (runs, next) = crate::pagemap::idle_runs(state.title_from, crate::frame::current(), TITLE_IDLE, TITLE_MOST);
+            let (runs, next) = crate::pagemap::idle_runs(
+                state.title_from,
+                crate::frame::current(),
+                TITLE_IDLE,
+                TITLE_MOST,
+            );
             state.title_from = next;
-            list.extend(runs.into_iter().map(|(at, len)| range(at as usize, len as usize, Class::Title)));
+            list.extend(
+                runs.into_iter()
+                    .map(|(at, len)| range(at as usize, len as usize, Class::Title)),
+            );
         }
         list.sort_by_key(|r| (r.class as u8, r.at));
         state.list = list;
@@ -804,11 +933,41 @@ mod tests {
 
     #[test]
     fn the_lines_follow_the_pcs_memory() {
-        assert_eq!(lines(32 * GIB, None, None), Lines { short: 32 * GIB / 10, large: 32 * GIB / 5 * 2 });
-        assert_eq!(lines(16 * GIB, None, None), Lines { short: 3 * GIB, large: 16 * GIB / 5 * 2 });
-        assert_eq!(lines(8 * GIB, None, None), Lines { short: 3 * GIB, large: 6 * GIB });
-        assert_eq!(lines(128 * GIB, None, None), Lines { short: 8 * GIB, large: 20 * GIB });
-        assert_eq!(lines(64 * GIB, Some(5000), Some(12000)), Lines { short: 5000 * MIB, large: 12000 * MIB });
+        assert_eq!(
+            lines(32 * GIB, None, None),
+            Lines {
+                short: 32 * GIB / 10,
+                large: 32 * GIB / 5 * 2
+            }
+        );
+        assert_eq!(
+            lines(16 * GIB, None, None),
+            Lines {
+                short: 3 * GIB,
+                large: 16 * GIB / 5 * 2
+            }
+        );
+        assert_eq!(
+            lines(8 * GIB, None, None),
+            Lines {
+                short: 3 * GIB,
+                large: 6 * GIB
+            }
+        );
+        assert_eq!(
+            lines(128 * GIB, None, None),
+            Lines {
+                short: 8 * GIB,
+                large: 20 * GIB
+            }
+        );
+        assert_eq!(
+            lines(64 * GIB, Some(5000), Some(12000)),
+            Lines {
+                short: 5000 * MIB,
+                large: 12000 * MIB
+            }
+        );
     }
 
     #[test]
@@ -816,18 +975,45 @@ mod tests {
         let l = lines(32 * GIB, None, None);
         let quiet = 120_000;
         // Neither line: nothing.
-        assert_eq!(decide_whole(l, 8 * GIB, 10 * GIB, quiet, false, None, 0), None);
+        assert_eq!(
+            decide_whole(l, 8 * GIB, 10 * GIB, quiet, false, None, 0),
+            None
+        );
         // Short of memory, and over the size.
-        assert_eq!(decide_whole(l, 2 * GIB, 10 * GIB, quiet, false, None, 0), Some(Why::Short));
-        assert_eq!(decide_whole(l, 8 * GIB, 13 * GIB, quiet, false, None, 0), Some(Why::Large));
+        assert_eq!(
+            decide_whole(l, 2 * GIB, 10 * GIB, quiet, false, None, 0),
+            Some(Why::Short)
+        );
+        assert_eq!(
+            decide_whole(l, 8 * GIB, 13 * GIB, quiet, false, None, 0),
+            Some(Why::Large)
+        );
         // Short again 30 s after one that gave back much; not after one that gave back little.
-        assert_eq!(decide_whole(l, 2 * GIB, 0, quiet, false, Some(30_000), 4 * GIB), Some(Why::Short));
-        assert_eq!(decide_whole(l, 2 * GIB, 0, quiet, false, Some(29_999), 4 * GIB), None);
-        assert_eq!(decide_whole(l, 2 * GIB, 0, quiet, false, Some(119_999), 100 * MIB), None);
-        assert_eq!(decide_whole(l, 2 * GIB, 0, quiet, false, Some(120_000), 100 * MIB), Some(Why::Short));
+        assert_eq!(
+            decide_whole(l, 2 * GIB, 0, quiet, false, Some(30_000), 4 * GIB),
+            Some(Why::Short)
+        );
+        assert_eq!(
+            decide_whole(l, 2 * GIB, 0, quiet, false, Some(29_999), 4 * GIB),
+            None
+        );
+        assert_eq!(
+            decide_whole(l, 2 * GIB, 0, quiet, false, Some(119_999), 100 * MIB),
+            None
+        );
+        assert_eq!(
+            decide_whole(l, 2 * GIB, 0, quiet, false, Some(120_000), 100 * MIB),
+            Some(Why::Short)
+        );
         // For the size: at most every 2 minutes, whatever it gave back.
-        assert_eq!(decide_whole(l, 8 * GIB, 13 * GIB, quiet, false, Some(60_000), 4 * GIB), None);
-        assert_eq!(decide_whole(l, 8 * GIB, 13 * GIB, quiet, false, Some(120_000), 4 * GIB), Some(Why::Large));
+        assert_eq!(
+            decide_whole(l, 8 * GIB, 13 * GIB, quiet, false, Some(60_000), 4 * GIB),
+            None
+        );
+        assert_eq!(
+            decide_whole(l, 8 * GIB, 13 * GIB, quiet, false, Some(120_000), 4 * GIB),
+            Some(Why::Large)
+        );
         assert_eq!(rest(511 * MIB), 120_000);
         assert_eq!(rest(512 * MIB), 30_000);
     }
@@ -839,9 +1025,18 @@ mod tests {
         assert_eq!(decide_whole(l, 100 * MIB, 0, 600_000, true, None, 0), None);
         // Short: after 10 s quiet; the size: after a minute.
         assert_eq!(decide_whole(l, 2 * GIB, 0, 9_999, false, None, 0), None);
-        assert_eq!(decide_whole(l, 2 * GIB, 0, 10_000, false, None, 0), Some(Why::Short));
-        assert_eq!(decide_whole(l, 8 * GIB, 13 * GIB, 59_999, false, None, 0), None);
-        assert_eq!(decide_whole(l, 8 * GIB, 13 * GIB, 60_000, false, None, 0), Some(Why::Large));
+        assert_eq!(
+            decide_whole(l, 2 * GIB, 0, 10_000, false, None, 0),
+            Some(Why::Short)
+        );
+        assert_eq!(
+            decide_whole(l, 8 * GIB, 13 * GIB, 59_999, false, None, 0),
+            None
+        );
+        assert_eq!(
+            decide_whole(l, 8 * GIB, 13 * GIB, 60_000, false, None, 0),
+            Some(Why::Large)
+        );
         // The driver's cache files: a minute, whatever the reason; the rest by the gate.
         assert!(!class_open(Class::DriverCache, Why::Short, 59_999, false));
         assert!(class_open(Class::DriverCache, Why::Short, 60_000, false));
@@ -862,8 +1057,14 @@ mod tests {
         // And an eighth under the large line.
         assert_eq!(soft_wanted(l, 16 * GIB, l.large, false), Some(Why::Large));
         assert_eq!(soft_wanted(l, 16 * GIB, l.large - 1, false), None);
-        assert_eq!(soft_wanted(l, 16 * GIB, l.large - 1, true), Some(Why::Large));
-        assert_eq!(soft_wanted(l, 16 * GIB, l.large - l.large / 8 - 1, true), None);
+        assert_eq!(
+            soft_wanted(l, 16 * GIB, l.large - 1, true),
+            Some(Why::Large)
+        );
+        assert_eq!(
+            soft_wanted(l, 16 * GIB, l.large - l.large / 8 - 1, true),
+            None
+        );
     }
 
     #[test]
@@ -882,17 +1083,33 @@ mod tests {
 
     #[test]
     fn driver_caches_and_read_only_views_are_told_apart() {
-        use crate::memcalls::sys::{PAGE_EXECUTE_READ, PAGE_GUARD, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY};
-        assert!(is_driver_cache(r"\Device\HarddiskVolume3\Users\x\AppData\Local\NVIDIA\DXCache\0002a9ddd953f4b6.nvph"));
+        use crate::memcalls::sys::{
+            PAGE_EXECUTE_READ, PAGE_GUARD, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
+        };
+        assert!(is_driver_cache(
+            r"\Device\HarddiskVolume3\Users\x\AppData\Local\NVIDIA\DXCache\0002a9ddd953f4b6.nvph"
+        ));
         assert!(is_driver_cache("33CBA9DDD953F4B6.NVPH"));
-        assert!(is_driver_cache(r"\Device\HarddiskVolume3\Users\x\AppData\Local\AMD\DxcCache\abc.parc"));
-        assert!(is_driver_cache(r"\Device\HarddiskVolume3\Users\x\AppData\Local\D3DSCache\x\y.idx"));
-        assert!(!is_driver_cache(r"\Device\HarddiskVolume3\cache\host-pipelines.bin"));
-        assert!(!is_driver_cache(r"\Device\HarddiskVolume3\a.nvph\shaders.rpf"));
+        assert!(is_driver_cache(
+            r"\Device\HarddiskVolume3\Users\x\AppData\Local\AMD\DxcCache\abc.parc"
+        ));
+        assert!(is_driver_cache(
+            r"\Device\HarddiskVolume3\Users\x\AppData\Local\D3DSCache\x\y.idx"
+        ));
+        assert!(!is_driver_cache(
+            r"\Device\HarddiskVolume3\cache\host-pipelines.bin"
+        ));
+        assert!(!is_driver_cache(
+            r"\Device\HarddiskVolume3\a.nvph\shaders.rpf"
+        ));
         assert!(!is_driver_cache(".nvph"));
         assert!(!is_driver_cache(""));
         assert!(read_only_view(PAGE_READONLY) && read_only_view(PAGE_EXECUTE_READ));
-        assert!(!read_only_view(PAGE_READWRITE) && !read_only_view(PAGE_WRITECOPY) && !read_only_view(PAGE_READONLY | PAGE_GUARD));
+        assert!(
+            !read_only_view(PAGE_READWRITE)
+                && !read_only_view(PAGE_WRITECOPY)
+                && !read_only_view(PAGE_READONLY | PAGE_GUARD)
+        );
     }
 
     #[test]
@@ -900,7 +1117,10 @@ mod tests {
         let (valid, locked, large) = (1usize, 1usize << 22, 1usize << 23);
         assert!(takeable(valid) && takeable(valid | 0x1f0));
         assert!(!takeable(0) && !takeable(valid | locked) && !takeable(valid | large));
-        assert_eq!(runs(&[valid, valid, 0, valid | locked, valid, valid, valid | large]), vec![(0, 2), (4, 2)]);
+        assert_eq!(
+            runs(&[valid, valid, 0, valid | locked, valid, valid, valid | large]),
+            vec![(0, 2), (4, 2)]
+        );
         assert_eq!(runs(&[]), vec![]);
     }
 
@@ -909,14 +1129,21 @@ mod tests {
     #[test]
     fn taking_pages_out_keeps_contents_write_watch_and_locks() {
         use crate::memcalls::sys::{
-            GetWriteWatch, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualLock, VirtualUnlock,
+            GetWriteWatch, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc,
+            VirtualFree, VirtualLock, VirtualUnlock,
         };
         const MEM_WRITE_WATCH: u32 = 0x20_0000;
         let len = 64 * PAGE;
         let mut info = Vec::new();
         // SAFETY: memory of our own, used only here.
         unsafe {
-            let at = VirtualAlloc(std::ptr::null(), len, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE).cast::<u8>();
+            let at = VirtualAlloc(
+                std::ptr::null(),
+                len,
+                MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH,
+                PAGE_READWRITE,
+            )
+            .cast::<u8>();
             assert!(!at.is_null());
             for i in 0..len {
                 *at.add(i) = (i * 7) as u8;
@@ -925,11 +1152,24 @@ mod tests {
             assert!(VirtualLock(at.add(3 * PAGE).cast(), PAGE) != 0);
             let taken = take_range(at as usize, len, &mut info);
             assert!(taken > 0 && taken <= (len - PAGE) as u64, "{taken}");
-            assert!(VirtualUnlock(at.add(3 * PAGE).cast(), PAGE) != 0, "the locked page stayed locked");
+            assert!(
+                VirtualUnlock(at.add(3 * PAGE).cast(), PAGE) != 0,
+                "the locked page stayed locked"
+            );
             // Every page written still reported by write watching.
             let mut found = vec![std::ptr::null_mut(); 64];
             let (mut count, mut granularity) = (found.len(), 0u32);
-            assert_eq!(GetWriteWatch(0, at.cast(), len, found.as_mut_ptr(), &mut count, &mut granularity), 0);
+            assert_eq!(
+                GetWriteWatch(
+                    0,
+                    at.cast(),
+                    len,
+                    found.as_mut_ptr(),
+                    &mut count,
+                    &mut granularity
+                ),
+                0
+            );
             assert_eq!(count, 64, "write watching kept every written page");
             for i in 0..len {
                 assert_eq!(*at.add(i), (i * 7) as u8);

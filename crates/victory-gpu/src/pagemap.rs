@@ -7,7 +7,12 @@ pub(crate) fn on() -> bool {
 }
 
 /// Stub: full map is Wave D. Ram trim checks [`on`] and skips title idle runs.
-pub(crate) fn idle_runs(_from: usize, _frame: u64, _idle: u32, _most: usize) -> (Vec<(u64, u64)>, usize) {
+pub(crate) fn idle_runs(
+    _from: usize,
+    _frame: u64,
+    _idle: u32,
+    _most: usize,
+) -> (Vec<(u64, u64)>, usize) {
     (Vec::new(), 0)
 }
 

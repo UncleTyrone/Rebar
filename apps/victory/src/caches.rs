@@ -29,14 +29,21 @@ fn others(name: &str, current: &str, dir: bool) -> bool {
 
 /// Bytes under `path`, links not followed.
 fn bytes(path: &Path) -> u64 {
-    let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return 0;
+    };
     if meta.file_type().is_symlink() {
         return 0;
     }
     if !meta.is_dir() {
         return meta.len();
     }
-    std::fs::read_dir(path).into_iter().flatten().flatten().map(|e| bytes(&e.path())).sum()
+    std::fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| bytes(&e.path()))
+        .sum()
 }
 
 /// Whether `path` is a link or junction (a reparse point): never followed or removed through.
@@ -68,7 +75,9 @@ pub fn run(delete: bool) -> Result<()> {
     let mut found: Vec<(PathBuf, String, u64)> = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
         if reparse(&meta) || !others(&name, &current, meta.is_dir()) {
             continue;
         }
@@ -88,7 +97,11 @@ pub fn run(delete: bool) -> Result<()> {
             println!("kept {name} not where it was listed");
             continue;
         }
-        let removed = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        let removed = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
         match removed.with_context(|| format!("removing {}", path.display())) {
             Ok(()) => {
                 freed += size;

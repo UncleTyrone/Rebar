@@ -131,11 +131,17 @@ pub(crate) fn report() {
         let _ = FROM.compare_exchange(u64::MAX, frame, Relaxed, Relaxed);
         return;
     }
-    if frame < from + 600 || FROM.compare_exchange(from, frame, Relaxed, Relaxed).is_err() {
+    if frame < from + 600
+        || FROM
+            .compare_exchange(from, frame, Relaxed, Relaxed)
+            .is_err()
+    {
         return;
     }
     let frames = (frame - from) as f64;
-    let [ca, cl, va, vl] = COUNTS.each_ref().map(|c| c.swap(0, Relaxed) as f64 / frames);
+    let [ca, cl, va, vl] = COUNTS
+        .each_ref()
+        .map(|c| c.swap(0, Relaxed) as f64 / frames);
     tracing::info!(
         "graphics root arguments a frame over {frames:.0} frames (VICTORY_ROOT_ARG_SKIP): constants set {:.0} of {:.0} asked \
          ({:.0} left out as held), root views and one-view tables set {:.0} of {:.0} ({:.0} left out)",

@@ -29,19 +29,27 @@ impl Code {
             Src::Code(c) => (u32::from(c), None),
             Src::Lit(l) => (255, Some(l)),
         };
-        self.a.words.push(op(Encoding::Vop2, name) << 25 | u32::from(d) << 17 | u32::from(s1) << 9 | c);
+        self.a
+            .words
+            .push(op(Encoding::Vop2, name) << 25 | u32::from(d) << 17 | u32::from(s1) << 9 | c);
         self.a.words.extend(lit);
     }
 
     fn vopc(&mut self, name: &str, s0: Src, s1: u8) {
         let Src::Code(c) = s0 else { panic!("literal") };
-        self.a.words.push(0b011_1110 << 25 | op(Encoding::Vopc, name) << 17 | u32::from(s1) << 9 | u32::from(c));
+        self.a.words.push(
+            0b011_1110 << 25 | op(Encoding::Vopc, name) << 17 | u32::from(s1) << 9 | u32::from(c),
+        );
     }
 
     /// `buffer_store_dword v<data>, v<addr>, s[8:11], 0 offen`
     fn store(&mut self, data: u8, addr: u8) {
-        self.a.words.push(0x38 << 26 | op(Encoding::Mubuf, "buffer_store_dword") << 18 | 1 << 12);
-        self.a.words.push(0x80 << 24 | 2 << 16 | u32::from(data) << 8 | u32::from(addr));
+        self.a
+            .words
+            .push(0x38 << 26 | op(Encoding::Mubuf, "buffer_store_dword") << 18 | 1 << 12);
+        self.a
+            .words
+            .push(0x80 << 24 | 2 << 16 | u32::from(data) << 8 | u32::from(addr));
     }
 
     fn label(&mut self, name: &'static str) {
@@ -84,7 +92,10 @@ fn native(body: &[u32]) -> NativeProgram {
         stage: HwStage::Cs,
         wave64: true,
         vgprs: 16,
-        layout: vec![param(RootType::Constants, 4, 0, 0), param(RootType::Table, 1, 4, 1)],
+        layout: vec![
+            param(RootType::Constants, 4, 0, 0),
+            param(RootType::Table, 1, 4, 1),
+        ],
         used: vec![UsedResource {
             kind: ResourceType::Uav,
             root: RootType::Table,
@@ -95,7 +106,10 @@ fn native(body: &[u32]) -> NativeProgram {
             user_data: 4,
             slot: 1,
         }],
-        io: StageIo::Cs(ComputeIo { rsrc2: 5 << 1, threads: [64, 1, 1] }),
+        io: StageIo::Cs(ComputeIo {
+            rsrc2: 5 << 1,
+            threads: [64, 1, 1],
+        }),
         code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
     }
 }
@@ -144,17 +158,31 @@ pub(super) fn first_lane_loop() -> NativeProgram {
 #[test]
 fn a_folded_loop_header_reads_the_mask_join_on_its_back_edge() {
     let native = first_lane_loop();
-    let (f, _) = crate::fold::fold(&native).unwrap_or_else(|(at, why)| panic!("fold at {at:#x}: {why}"));
+    let (f, _) =
+        crate::fold::fold(&native).unwrap_or_else(|(at, why)| panic!("fold at {at:#x}: {why}"));
     let p = crate::spill::build(&f).expect("ir::build");
     let st = structure::structure(&p).expect("structure");
 
     let is_mask = |v: &crate::ir::Value| st.masks.contains_key(v) || st.highs.contains_key(v);
     let phi_of = |v: crate::ir::Value| {
-        p.blocks.iter().enumerate().find_map(|(b, block)| block.phis.iter().any(|phi| phi.value == v).then_some(b))
+        p.blocks
+            .iter()
+            .enumerate()
+            .find_map(|(b, block)| block.phis.iter().any(|phi| phi.value == v).then_some(b))
     };
     let readers = |v: crate::ir::Value| {
-        let by_phis = p.blocks.iter().flat_map(|b| &b.phis).filter(|phi| phi.args.contains(&v)).count();
-        let by_insts = p.blocks.iter().flat_map(|b| &b.insts).filter(|i| i.reads.iter().any(|r| r.1 == v)).count();
+        let by_phis = p
+            .blocks
+            .iter()
+            .flat_map(|b| &b.phis)
+            .filter(|phi| phi.args.contains(&v))
+            .count();
+        let by_insts = p
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter(|i| i.reads.iter().any(|r| r.1 == v))
+            .count();
         by_phis + by_insts
     };
     let chain = p.blocks.iter().enumerate().any(|(h, header)| {
@@ -162,11 +190,17 @@ fn a_folded_loop_header_reads_the_mask_join_on_its_back_edge() {
             latch >= h
                 && header.phis.iter().any(|phi| {
                     let arg = phi.args[n];
-                    is_mask(&phi.value) && is_mask(&arg) && phi_of(arg) == Some(latch) && readers(arg) == 1
+                    is_mask(&phi.value)
+                        && is_mask(&arg)
+                        && phi_of(arg) == Some(latch)
+                        && readers(arg) == 1
                 })
         })
     });
-    assert!(chain, "a loop header's mask join whose back edge brings a mask join only it reads");
+    assert!(
+        chain,
+        "a loop header's mask join whose back edge brings a mask join only it reads"
+    );
 
     let res = resource::track(&p, &f.layout, f.stage, Some(&st)).expect("resource::track");
     let io = io::raise(&p, &f).expect("io::raise");
@@ -186,7 +220,8 @@ fn a_folded_loop_header_reads_the_mask_join_on_its_back_edge() {
     });
     lower::TEST_HOST_WAVE.set(was);
     let lowered = lowered.expect("lower");
-    let constants = super::bitcode::census::back_edge_constants(&lowered.dxil).expect("the module written");
+    let constants =
+        super::bitcode::census::back_edge_constants(&lowered.dxil).expect("the module written");
     assert!(
         !constants.contains(&(32, 0)),
         "a 32-bit join takes zero over the back edge (the mask join left unread): {constants:?}"

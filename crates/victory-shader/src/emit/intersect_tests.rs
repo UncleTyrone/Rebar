@@ -305,7 +305,14 @@ fn scene() -> (Scene, Vec<Vec<Case>>) {
     // A child that is not there with inverted infinite bounds (the title's
     // builder leaves such slots): every ray "enters" it at minus infinity.
     let mut empty = lined;
-    empty[1] = [f32::INFINITY, f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+    empty[1] = [
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    ];
     let ids3 = [0x105, bvh::NONE, 0x304, 0x400];
     box_nodes.push((s.add(nodes::box32(ids3, empty), 32), 5));
     // Random boxes.
@@ -712,20 +719,36 @@ fn only_active_nodes_with_bounds_or_vertices_report_missing_pages() {
                 }
             }
             let out = host
-                .dispatch(&root, &pso, &Dispatch {
-                    roots: vec![
-                        (0, Root::Constants(constants)),
-                        (1, Root::Uav(vec![0; super::MEMORY_FAULTS as usize])),
-                        (2, Root::View { srv: true, data: directory.clone() }),
-                    ],
-                    views: &[
-                        View::Buffer { data: &data, stride: Stride::Raw },
-                        View::RawUav(4 * THREADS),
-                        View::Buffer { data: &[0; 32], stride: Stride::Raw },
-                    ],
-                    samplers: &[],
-                    groups: [1, 1, 1],
-                })
+                .dispatch(
+                    &root,
+                    &pso,
+                    &Dispatch {
+                        roots: vec![
+                            (0, Root::Constants(constants)),
+                            (1, Root::Uav(vec![0; super::MEMORY_FAULTS as usize])),
+                            (
+                                2,
+                                Root::View {
+                                    srv: true,
+                                    data: directory.clone(),
+                                },
+                            ),
+                        ],
+                        views: &[
+                            View::Buffer {
+                                data: &data,
+                                stride: Stride::Raw,
+                            },
+                            View::RawUav(4 * THREADS),
+                            View::Buffer {
+                                data: &[0; 32],
+                                stride: Stride::Raw,
+                            },
+                        ],
+                        samplers: &[],
+                        groups: [1, 1, 1],
+                    },
+                )
                 .expect("dispatch with unmapped pages");
             let results = [
                 [bvh::NONE; 4],
@@ -735,13 +758,26 @@ fn only_active_nodes_with_bounds_or_vertices_report_missing_pages() {
                 BEFORE,
             ];
             for (lane, want) in results.iter().enumerate() {
-                assert_eq!(&out[0][4 * lane..4 * lane + 4], want, "{label} wide={wide} lane={lane}");
+                assert_eq!(
+                    &out[0][4 * lane..4 * lane + 4],
+                    want,
+                    "{label} wide={wide} lane={lane}"
+                );
             }
-            let reported: Vec<_> = out[1].iter().copied().enumerate()
+            let reported: Vec<_> = out[1]
+                .iter()
+                .copied()
+                .enumerate()
                 .filter(|&(_, page)| page != 0)
                 .collect();
-            assert_eq!(reported, faults, "{label} wide={wide} reported pages by slot");
-            eprintln!("{label} wide={wide}: only pages {first_page} and {} reported", first_page + 1);
+            assert_eq!(
+                reported, faults,
+                "{label} wide={wide} reported pages by slot"
+            );
+            eprintln!(
+                "{label} wide={wide}: only pages {first_page} and {} reported",
+                first_page + 1
+            );
         }
     }
 }
@@ -767,8 +803,12 @@ fn bvh_no_hit_policy_is_opt_in_and_blocked_when_builder_is_on() {
 #[test]
 fn shadow_ray_programs_are_told_by_name() {
     use super::lower::intersect::occlusion_program;
-    assert!(occlusion_program(b"..CS_RaytraceShadows_Mixed_22f3acbc_Wrapped.."));
-    assert!(!occlusion_program(b"..CS_RaytraceVBuffer_0a1b2c3d_Wrapped.."));
+    assert!(occlusion_program(
+        b"..CS_RaytraceShadows_Mixed_22f3acbc_Wrapped.."
+    ));
+    assert!(!occlusion_program(
+        b"..CS_RaytraceVBuffer_0a1b2c3d_Wrapped.."
+    ));
     assert!(!occlusion_program(b"..CS_ScreenProbes_TraceRays_BVH.."));
     assert!(!occlusion_program(b"..CS_CollisionRaytraced.."));
     assert!(!occlusion_program(b"..CS_RayMiss_de6b91a6_Wrapped.."));
@@ -867,7 +907,8 @@ fn a_node_test_that_answers_no_hit_reads_nothing_on_hardware_and_warp() {
                     miss
                 };
                 assert_eq!(
-                    got, want,
+                    got,
+                    want,
                     "{label} wide={wide} thread {t} (kind={}): got {got:x?} want {want:x?}",
                     t % 8
                 );
@@ -897,11 +938,18 @@ fn a_node_test_that_misses_every_node_asks_nothing_of_title_memory() {
         let reset = Reset;
         super::lower::intersect::TEST_MISS.set(true);
         let (shader, _) = build(wide, WHOLE).expect("lowers with every node missed");
-        let (table_shader, _) = build(wide, Descriptor::Table).expect("table lowers with every node missed");
+        let (table_shader, _) =
+            build(wide, Descriptor::Table).expect("table lowers with every node missed");
         drop(reset);
         for (form, s) in [("memory", &shader), ("table", &table_shader)] {
-            assert!(!s.root_srvs.contains(&super::SLOT_MEMORY), "wide={wide} {form}: a directory load");
-            assert!(!s.root_uavs.contains(&super::SLOT_FAULTS), "wide={wide} {form}: a fault note");
+            assert!(
+                !s.root_srvs.contains(&super::SLOT_MEMORY),
+                "wide={wide} {form}: a directory load"
+            );
+            assert!(
+                !s.root_uavs.contains(&super::SLOT_FAULTS),
+                "wide={wide} {form}: a fault note"
+            );
         }
     }
 }
@@ -1124,7 +1172,13 @@ fn flat_global_stores_and_atomics_fence_uavs_at_group_barriers_across_waves() {
                 &Dispatch {
                     roots: vec![
                         (0, Root::Constants(ud.clone())),
-                        (2, Root::View { srv: true, data: directory.clone() }),
+                        (
+                            2,
+                            Root::View {
+                                srv: true,
+                                data: directory.clone(),
+                            },
+                        ),
                     ],
                     views: &[View::RawUav(1), View::RawUav(512)],
                     samplers: &[],
@@ -1137,7 +1191,11 @@ fn flat_global_stores_and_atomics_fence_uavs_at_group_barriers_across_waves() {
         for t in 0..128usize {
             let partner = t ^ 127;
             let want = (0xA500_0000u32 + 4 * partner as u32 + 3).wrapping_add(128);
-            assert_eq!(mem[256 + t], want, "{label}: thread {t} reading partner {partner}");
+            assert_eq!(
+                mem[256 + t],
+                want,
+                "{label}: thread {t} reading partner {partner}"
+            );
         }
         eprintln!("ran flat global_store/atomic + s_barrier cross-wave test on {label}");
         ran += 1;

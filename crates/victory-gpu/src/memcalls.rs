@@ -58,7 +58,12 @@ pub fn on() -> bool {
             static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
             let on = std::env::var_os("VICTORY_MEM_CALLS").is_some_and(|v| v == "1");
             if !on {
-                if START.get_or_init(std::time::Instant::now).elapsed().as_secs() >= 30 {
+                if START
+                    .get_or_init(std::time::Instant::now)
+                    .elapsed()
+                    .as_secs()
+                    >= 30
+                {
                     ON.store(1, Relaxed);
                 }
                 return false;
@@ -257,7 +262,9 @@ pub struct Table<const N: usize> {
 
 impl<const N: usize> Table<N> {
     pub const fn new() -> Self {
-        Table { sites: [const { Site::new() }; N] }
+        Table {
+            sites: [const { Site::new() }; N],
+        }
     }
 
     /// The site of `key`, placed if new; `None` when the table is full.
@@ -285,7 +292,9 @@ impl<const N: usize> Table<N> {
 
     /// Counts a call of `ns` at `key`.
     pub fn add(&self, key: usize, api: Api, ns: u64, bytes: u64, fresh: u64) {
-        let Some(site) = self.site(key, api) else { return };
+        let Some(site) = self.site(key, api) else {
+            return;
+        };
         site.count.fetch_add(1, Relaxed);
         site.ns.fetch_add(ns, Relaxed);
         site.longest.fetch_max(ns, Relaxed);
@@ -297,7 +306,9 @@ impl<const N: usize> Table<N> {
     /// Counts that `key`'s call ran `ns` of a long ask (`first`: it began
     /// before the ask), the ask's longest overlap in `longest`.
     pub fn blame(&self, key: usize, api: Api, ns: u64, first: bool) {
-        let Some(site) = self.site(key, api) else { return };
+        let Some(site) = self.site(key, api) else {
+            return;
+        };
         site.count.fetch_add(1, Relaxed);
         site.ns.fetch_add(ns, Relaxed);
         site.longest.fetch_max(ns, Relaxed);
@@ -458,17 +469,35 @@ pub struct Lanes<const N: usize> {
 
 impl<const N: usize> Lanes<N> {
     pub const fn new() -> Self {
-        Lanes { lanes: [const { Lane::new() }; N] }
+        Lanes {
+            lanes: [const { Lane::new() }; N],
+        }
     }
 
     /// A free lane for thread `thread`, or `None` if all are taken.
     pub fn take(&self, thread: u32) -> Option<usize> {
-        let i = self.lanes.iter().position(|l| l.used.compare_exchange(false, true, Acquire, Relaxed).is_ok())?;
+        let i = self.lanes.iter().position(|l| {
+            l.used
+                .compare_exchange(false, true, Acquire, Relaxed)
+                .is_ok()
+        })?;
         let lane = &self.lanes[i];
         lane.thread.store(thread, Relaxed);
-        lane.now.write(Seen { key: 0, api: Api::VirtualAlloc, bytes: 0, start: 0, end: 0 });
+        lane.now.write(Seen {
+            key: 0,
+            api: Api::VirtualAlloc,
+            bytes: 0,
+            start: 0,
+            end: 0,
+        });
         for c in &lane.recent {
-            c.write(Seen { key: 0, api: Api::VirtualAlloc, bytes: 0, start: 0, end: 0 });
+            c.write(Seen {
+                key: 0,
+                api: Api::VirtualAlloc,
+                bytes: 0,
+                start: 0,
+                end: 0,
+            });
         }
         Some(i)
     }
@@ -480,14 +509,22 @@ impl<const N: usize> Lanes<N> {
 
     /// Lane `i`'s thread begins a call.
     pub fn begin(&self, i: usize, key: usize, api: Api, bytes: u64, start: u64) {
-        self.lanes[i].now.write(Seen { key, api, bytes, start, end: 0 });
+        self.lanes[i].now.write(Seen {
+            key,
+            api,
+            bytes,
+            start,
+            end: 0,
+        });
     }
 
     /// Lane `i`'s thread's call ends; kept among the recent ones if at least
     /// `keep` ticks long.
     pub fn end(&self, i: usize, end: u64, keep: u64) {
         let lane = &self.lanes[i];
-        let Some(mut call) = lane.now.read() else { return };
+        let Some(mut call) = lane.now.read() else {
+            return;
+        };
         lane.now.ended(end);
         if end.saturating_sub(call.start) >= keep {
             call.end = end;
@@ -617,7 +654,12 @@ pub struct Started {
 /// Begins a call of `api` at `site` over `bytes` (`fresh`: newly committed
 /// or mapped); `None` while the meter is off.
 #[inline]
-pub fn begin(site: &'static Location<'static>, api: Api, bytes: usize, fresh: usize) -> Option<Started> {
+pub fn begin(
+    site: &'static Location<'static>,
+    api: Api,
+    bytes: usize,
+    fresh: usize,
+) -> Option<Started> {
     if !on() {
         return None;
     }
@@ -625,17 +667,34 @@ pub fn begin(site: &'static Location<'static>, api: Api, bytes: usize, fresh: us
 }
 
 #[inline(never)]
-fn begin_on(site: &'static Location<'static>, api: Api, bytes: usize, fresh: usize) -> Option<Started> {
+fn begin_on(
+    site: &'static Location<'static>,
+    api: Api,
+    bytes: usize,
+    fresh: usize,
+) -> Option<Started> {
     let key = site as *const Location<'static> as usize;
     let lane = own_lane();
     // (A write-watch ask notes the page faults so far, before its time
     // starts: a long one says how many the process took while it waited.)
-    let faults = if api == Api::GetWriteWatch { page_faults() } else { 0 };
+    let faults = if api == Api::GetWriteWatch {
+        page_faults()
+    } else {
+        0
+    };
     let start = ticks();
     if let Some(i) = lane {
         LANES.begin(i, key, api, bytes as u64, start);
     }
-    Some(Started { key, api, bytes: bytes as u64, fresh: fresh as u64, start, lane, faults })
+    Some(Started {
+        key,
+        api,
+        bytes: bytes as u64,
+        fresh: fresh as u64,
+        start,
+        lane,
+        faults,
+    })
 }
 
 /// Ends a call begun with [`begin`].
@@ -696,7 +755,11 @@ fn long_ask(s: &Started, end: u64, ns: u64) {
                 o.thread,
                 o.bytes >> 10,
                 to_ns(o.ahead) as f64 / 1e6,
-                if o.first { "before it" } else { "after it began" },
+                if o.first {
+                    "before it"
+                } else {
+                    "after it began"
+                },
                 to_ns(o.ticks) as f64 / 1e6,
                 if o.running { "still running" } else { "ended" },
             );
@@ -723,7 +786,10 @@ fn site_name(key: usize) -> String {
     // SAFETY: keys are the addresses of `&'static Location`s.
     let at = unsafe { &*(key as *const Location<'static>) };
     let file = at.file().replace('\\', "/");
-    let file = file.rsplit_once("crates/").map_or(file.as_str(), |(_, f)| f).to_owned();
+    let file = file
+        .rsplit_once("crates/")
+        .map_or(file.as_str(), |(_, f)| f)
+        .to_owned();
     format!("{file}:{}", at.line())
 }
 
@@ -867,8 +933,18 @@ pub fn line(frames: f64) {
         for (i, n) in fixes.iter().enumerate() {
             use std::fmt::Write;
             let mb = i == Fix::SectionZeroed as usize || i == Fix::ViewsReadWindowBytes as usize;
-            let n = if mb { *n as f64 / (1u64 << 20) as f64 } else { *n as f64 };
-            let _ = write!(said, "{}{}: {:.2} a frame", if said.is_empty() { "" } else { "; " }, FIX_NAMES[i], n / all);
+            let n = if mb {
+                *n as f64 / (1u64 << 20) as f64
+            } else {
+                *n as f64
+            };
+            let _ = write!(
+                said,
+                "{}{}: {:.2} a frame",
+                if said.is_empty() { "" } else { "; " },
+                FIX_NAMES[i],
+                n / all
+            );
         }
         tracing::info!("mem fixes, over {all:.0} frames: {said}");
     }
@@ -876,10 +952,21 @@ pub fn line(frames: f64) {
 
 /// The process's page faults since the start.
 fn page_faults() -> u64 {
-    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
-    let mut c = PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    let mut c = PROCESS_MEMORY_COUNTERS {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        ..Default::default()
+    };
     // SAFETY: the buffer and size describe a writable PROCESS_MEMORY_COUNTERS.
-    unsafe { K32GetProcessMemoryInfo(windows_sys::Win32::System::Threading::GetCurrentProcess(), &mut c, c.cb) };
+    unsafe {
+        K32GetProcessMemoryInfo(
+            windows_sys::Win32::System::Threading::GetCurrentProcess(),
+            &mut c,
+            c.cb,
+        )
+    };
     u64::from(c.PageFaultCount)
 }
 
@@ -893,15 +980,25 @@ fn report(frames: f64) {
     let per = |n: u64| n as f64 / frames;
     let ms = |ns: u64| ns as f64 / 1e6 / frames;
     let mb = |b: u64| b as f64 / (1u64 << 20) as f64 / frames;
-    let (calls, ns, bytes, fresh) = sites.iter().fold((0, 0, 0, 0), |a, s| (a.0 + s.count, a.1 + s.ns, a.2 + s.bytes, a.3 + s.fresh));
+    let (calls, ns, bytes, fresh) = sites.iter().fold((0, 0, 0, 0), |a, s| {
+        (a.0 + s.count, a.1 + s.ns, a.2 + s.bytes, a.3 + s.fresh)
+    });
     tracing::info!(
         "mem calls, over {frames:.0} frames, all: {:.1} calls a frame, {:.2} ms a frame, {:.1} MB a frame, {:.1} MB newly committed or mapped a frame, {:.0} page faults a frame{}; write-watch asks over 1 ms: {:.2} a frame, {:.2} ms a frame, {:.2} a frame with no memory call of ours running, {:.0} page faults during them a frame; {} sites",
         per(calls),
         ms(ns),
         mb(bytes),
         mb(fresh),
-        if was == 0 { 0.0 } else { per(faults.saturating_sub(was)) },
-        if was == 0 { " (from the next report on)" } else { "" },
+        if was == 0 {
+            0.0
+        } else {
+            per(faults.saturating_sub(was))
+        },
+        if was == 0 {
+            " (from the next report on)"
+        } else {
+            ""
+        },
         per(long[0]),
         ms(long[1]),
         per(long[2]),
@@ -940,7 +1037,10 @@ fn report(frames: f64) {
                 b.longest as f64 / 1e6,
             );
         }
-        tracing::info!("mem calls, long write-watch asks overlapped by, over {frames:.0} frames ({} asks){said}", long[0]);
+        tracing::info!(
+            "mem calls, long write-watch asks overlapped by, over {frames:.0} frames ({} asks){said}",
+            long[0]
+        );
     }
 }
 
@@ -959,7 +1059,11 @@ pub mod sys {
 
     /// Of a `VirtualAlloc` kind, the bytes it commits.
     fn commits(kind: u32, size: usize) -> usize {
-        if kind & (m::MEM_COMMIT | m::MEM_REPLACE_PLACEHOLDER) != 0 { size } else { 0 }
+        if kind & (m::MEM_COMMIT | m::MEM_REPLACE_PLACEHOLDER) != 0 {
+            size
+        } else {
+            0
+        }
     }
 
     macro_rules! metered {
@@ -973,8 +1077,15 @@ pub mod sys {
 
     #[track_caller]
     #[inline]
-    pub unsafe fn VirtualAlloc(at: *const c_void, size: usize, kind: VIRTUAL_ALLOCATION_TYPE, protect: PAGE_PROTECTION_FLAGS) -> *mut c_void {
-        metered!(Api::VirtualAlloc, size, commits(kind, size), unsafe { m::VirtualAlloc(at, size, kind, protect) })
+    pub unsafe fn VirtualAlloc(
+        at: *const c_void,
+        size: usize,
+        kind: VIRTUAL_ALLOCATION_TYPE,
+        protect: PAGE_PROTECTION_FLAGS,
+    ) -> *mut c_void {
+        metered!(Api::VirtualAlloc, size, commits(kind, size), unsafe {
+            m::VirtualAlloc(at, size, kind, protect)
+        })
     }
 
     #[track_caller]
@@ -988,55 +1099,100 @@ pub mod sys {
         params: *mut MEM_EXTENDED_PARAMETER,
         count: u32,
     ) -> *mut c_void {
-        metered!(Api::VirtualAlloc2, size, commits(kind, size), unsafe { m::VirtualAlloc2(process, at, size, kind, protect, params, count) })
+        metered!(Api::VirtualAlloc2, size, commits(kind, size), unsafe {
+            m::VirtualAlloc2(process, at, size, kind, protect, params, count)
+        })
     }
 
     #[track_caller]
     #[inline]
     pub unsafe fn VirtualFree(at: *mut c_void, size: usize, kind: VIRTUAL_FREE_TYPE) -> BOOL {
-        metered!(Api::VirtualFree, size, 0, unsafe { m::VirtualFree(at, size, kind) })
+        metered!(Api::VirtualFree, size, 0, unsafe {
+            m::VirtualFree(at, size, kind)
+        })
     }
 
     #[track_caller]
     #[inline]
-    pub unsafe fn VirtualProtect(at: *const c_void, size: usize, new: PAGE_PROTECTION_FLAGS, old: *mut PAGE_PROTECTION_FLAGS) -> BOOL {
-        metered!(Api::VirtualProtect, size, 0, unsafe { m::VirtualProtect(at, size, new, old) })
+    pub unsafe fn VirtualProtect(
+        at: *const c_void,
+        size: usize,
+        new: PAGE_PROTECTION_FLAGS,
+        old: *mut PAGE_PROTECTION_FLAGS,
+    ) -> BOOL {
+        metered!(Api::VirtualProtect, size, 0, unsafe {
+            m::VirtualProtect(at, size, new, old)
+        })
     }
 
     #[track_caller]
     #[inline]
-    pub unsafe fn VirtualQuery(at: *const c_void, info: *mut MEMORY_BASIC_INFORMATION, len: usize) -> usize {
-        metered!(Api::VirtualQuery, 0, 0, unsafe { m::VirtualQuery(at, info, len) })
+    pub unsafe fn VirtualQuery(
+        at: *const c_void,
+        info: *mut MEMORY_BASIC_INFORMATION,
+        len: usize,
+    ) -> usize {
+        metered!(Api::VirtualQuery, 0, 0, unsafe {
+            m::VirtualQuery(at, info, len)
+        })
     }
 
     #[track_caller]
     #[inline]
-    pub unsafe fn VirtualQueryEx(process: HANDLE, at: *const c_void, info: *mut MEMORY_BASIC_INFORMATION, len: usize) -> usize {
-        metered!(Api::VirtualQueryEx, 0, 0, unsafe { m::VirtualQueryEx(process, at, info, len) })
+    pub unsafe fn VirtualQueryEx(
+        process: HANDLE,
+        at: *const c_void,
+        info: *mut MEMORY_BASIC_INFORMATION,
+        len: usize,
+    ) -> usize {
+        metered!(Api::VirtualQueryEx, 0, 0, unsafe {
+            m::VirtualQueryEx(process, at, info, len)
+        })
     }
 
     #[track_caller]
     #[inline]
     pub unsafe fn VirtualLock(at: *const c_void, size: usize) -> BOOL {
-        metered!(Api::VirtualLock, size, 0, unsafe { m::VirtualLock(at, size) })
+        metered!(Api::VirtualLock, size, 0, unsafe {
+            m::VirtualLock(at, size)
+        })
     }
 
     #[track_caller]
     #[inline]
     pub unsafe fn VirtualUnlock(at: *const c_void, size: usize) -> BOOL {
-        metered!(Api::VirtualUnlock, size, 0, unsafe { m::VirtualUnlock(at, size) })
+        metered!(Api::VirtualUnlock, size, 0, unsafe {
+            m::VirtualUnlock(at, size)
+        })
     }
 
     #[track_caller]
     #[inline]
-    pub unsafe fn MapViewOfFile(section: HANDLE, access: FILE_MAP, high: u32, low: u32, size: usize) -> MEMORY_MAPPED_VIEW_ADDRESS {
-        metered!(Api::MapViewOfFile, size, size, unsafe { m::MapViewOfFile(section, access, high, low, size) })
+    pub unsafe fn MapViewOfFile(
+        section: HANDLE,
+        access: FILE_MAP,
+        high: u32,
+        low: u32,
+        size: usize,
+    ) -> MEMORY_MAPPED_VIEW_ADDRESS {
+        metered!(Api::MapViewOfFile, size, size, unsafe {
+            m::MapViewOfFile(section, access, high, low, size)
+        })
     }
 
     #[track_caller]
     #[inline]
-    pub unsafe fn MapViewOfFileEx(section: HANDLE, access: FILE_MAP, high: u32, low: u32, size: usize, at: *const c_void) -> MEMORY_MAPPED_VIEW_ADDRESS {
-        metered!(Api::MapViewOfFileEx, size, size, unsafe { m::MapViewOfFileEx(section, access, high, low, size, at) })
+    pub unsafe fn MapViewOfFileEx(
+        section: HANDLE,
+        access: FILE_MAP,
+        high: u32,
+        low: u32,
+        size: usize,
+        at: *const c_void,
+    ) -> MEMORY_MAPPED_VIEW_ADDRESS {
+        metered!(Api::MapViewOfFileEx, size, size, unsafe {
+            m::MapViewOfFileEx(section, access, high, low, size, at)
+        })
     }
 
     #[track_caller]
@@ -1053,26 +1209,41 @@ pub mod sys {
         count: u32,
     ) -> MEMORY_MAPPED_VIEW_ADDRESS {
         metered!(Api::MapViewOfFile3, size, size, unsafe {
-            m::MapViewOfFile3(section, process, at, offset, size, kind, protect, params, count)
+            m::MapViewOfFile3(
+                section, process, at, offset, size, kind, protect, params, count,
+            )
         })
     }
 
     #[track_caller]
     #[inline]
     pub unsafe fn UnmapViewOfFile(at: MEMORY_MAPPED_VIEW_ADDRESS) -> BOOL {
-        metered!(Api::UnmapViewOfFile, 0, 0, unsafe { m::UnmapViewOfFile(at) })
+        metered!(Api::UnmapViewOfFile, 0, 0, unsafe {
+            m::UnmapViewOfFile(at)
+        })
     }
 
     #[track_caller]
     #[inline]
-    pub unsafe fn UnmapViewOfFile2(process: HANDLE, at: MEMORY_MAPPED_VIEW_ADDRESS, flags: UNMAP_VIEW_OF_FILE_FLAGS) -> BOOL {
-        metered!(Api::UnmapViewOfFile2, 0, 0, unsafe { m::UnmapViewOfFile2(process, at, flags) })
+    pub unsafe fn UnmapViewOfFile2(
+        process: HANDLE,
+        at: MEMORY_MAPPED_VIEW_ADDRESS,
+        flags: UNMAP_VIEW_OF_FILE_FLAGS,
+    ) -> BOOL {
+        metered!(Api::UnmapViewOfFile2, 0, 0, unsafe {
+            m::UnmapViewOfFile2(process, at, flags)
+        })
     }
 
     #[track_caller]
     #[inline]
-    pub unsafe fn UnmapViewOfFileEx(at: MEMORY_MAPPED_VIEW_ADDRESS, flags: UNMAP_VIEW_OF_FILE_FLAGS) -> BOOL {
-        metered!(Api::UnmapViewOfFileEx, 0, 0, unsafe { m::UnmapViewOfFileEx(at, flags) })
+    pub unsafe fn UnmapViewOfFileEx(
+        at: MEMORY_MAPPED_VIEW_ADDRESS,
+        flags: UNMAP_VIEW_OF_FILE_FLAGS,
+    ) -> BOOL {
+        metered!(Api::UnmapViewOfFileEx, 0, 0, unsafe {
+            m::UnmapViewOfFileEx(at, flags)
+        })
     }
 
     #[track_caller]
@@ -1086,49 +1257,80 @@ pub mod sys {
         name: PCWSTR,
     ) -> HANDLE {
         let size = ((high as u64) << 32 | low as u64) as usize;
-        metered!(Api::CreateFileMapping, size, 0, unsafe { m::CreateFileMappingW(file, attributes, protect, high, low, name) })
+        metered!(Api::CreateFileMapping, size, 0, unsafe {
+            m::CreateFileMappingW(file, attributes, protect, high, low, name)
+        })
     }
 
     #[track_caller]
     #[inline]
     pub unsafe fn DiscardVirtualMemory(at: *mut c_void, size: usize) -> u32 {
-        metered!(Api::DiscardVirtualMemory, size, 0, unsafe { m::DiscardVirtualMemory(at, size) })
+        metered!(Api::DiscardVirtualMemory, size, 0, unsafe {
+            m::DiscardVirtualMemory(at, size)
+        })
     }
 
     #[track_caller]
     #[inline]
-    pub unsafe fn OfferVirtualMemory(at: *mut c_void, size: usize, priority: OFFER_PRIORITY) -> u32 {
-        metered!(Api::OfferVirtualMemory, size, 0, unsafe { m::OfferVirtualMemory(at, size, priority) })
+    pub unsafe fn OfferVirtualMemory(
+        at: *mut c_void,
+        size: usize,
+        priority: OFFER_PRIORITY,
+    ) -> u32 {
+        metered!(Api::OfferVirtualMemory, size, 0, unsafe {
+            m::OfferVirtualMemory(at, size, priority)
+        })
     }
 
     #[track_caller]
     #[inline]
     pub unsafe fn ReclaimVirtualMemory(at: *const c_void, size: usize) -> u32 {
-        metered!(Api::ReclaimVirtualMemory, size, 0, unsafe { m::ReclaimVirtualMemory(at, size) })
+        metered!(Api::ReclaimVirtualMemory, size, 0, unsafe {
+            m::ReclaimVirtualMemory(at, size)
+        })
     }
 
     #[track_caller]
     #[inline]
-    pub unsafe fn PrefetchVirtualMemory(process: HANDLE, n: usize, ranges: *const WIN32_MEMORY_RANGE_ENTRY, flags: u32) -> BOOL {
+    pub unsafe fn PrefetchVirtualMemory(
+        process: HANDLE,
+        n: usize,
+        ranges: *const WIN32_MEMORY_RANGE_ENTRY,
+        flags: u32,
+    ) -> BOOL {
         let size = if ranges.is_null() {
             0
         } else {
             // SAFETY: the caller passes `n` entries.
-            unsafe { std::slice::from_raw_parts(ranges, n) }.iter().map(|r| r.NumberOfBytes).sum()
+            unsafe { std::slice::from_raw_parts(ranges, n) }
+                .iter()
+                .map(|r| r.NumberOfBytes)
+                .sum()
         };
-        metered!(Api::PrefetchVirtualMemory, size, 0, unsafe { m::PrefetchVirtualMemory(process, n, ranges, flags) })
+        metered!(Api::PrefetchVirtualMemory, size, 0, unsafe {
+            m::PrefetchVirtualMemory(process, n, ranges, flags)
+        })
     }
 
     #[track_caller]
     #[inline]
     pub unsafe fn FlushViewOfFile(at: *const c_void, size: usize) -> BOOL {
-        metered!(Api::FlushViewOfFile, size, 0, unsafe { m::FlushViewOfFile(at, size) })
+        metered!(Api::FlushViewOfFile, size, 0, unsafe {
+            m::FlushViewOfFile(at, size)
+        })
     }
 
     #[track_caller]
     #[inline]
-    pub unsafe fn SetProcessWorkingSetSizeEx(process: HANDLE, least: usize, most: usize, flags: SETPROCESSWORKINGSETSIZEEX_FLAGS) -> BOOL {
-        metered!(Api::SetWorkingSetSize, 0, 0, unsafe { m::SetProcessWorkingSetSizeEx(process, least, most, flags) })
+    pub unsafe fn SetProcessWorkingSetSizeEx(
+        process: HANDLE,
+        least: usize,
+        most: usize,
+        flags: SETPROCESSWORKINGSETSIZEEX_FLAGS,
+    ) -> BOOL {
+        metered!(Api::SetWorkingSetSize, 0, 0, unsafe {
+            m::SetProcessWorkingSetSizeEx(process, least, most, flags)
+        })
     }
 
     #[track_caller]
@@ -1141,13 +1343,17 @@ pub mod sys {
         count: *mut usize,
         granularity: *mut u32,
     ) -> u32 {
-        metered!(Api::GetWriteWatch, size, 0, unsafe { m::GetWriteWatch(flags, at, size, found, count, granularity) })
+        metered!(Api::GetWriteWatch, size, 0, unsafe {
+            m::GetWriteWatch(flags, at, size, found, count, granularity)
+        })
     }
 
     #[track_caller]
     #[inline]
     pub unsafe fn ResetWriteWatch(at: *const c_void, size: usize) -> u32 {
-        metered!(Api::ResetWriteWatch, size, 0, unsafe { m::ResetWriteWatch(at, size) })
+        metered!(Api::ResetWriteWatch, size, 0, unsafe {
+            m::ResetWriteWatch(at, size)
+        })
     }
 }
 
@@ -1177,7 +1383,12 @@ pub mod ps {
     #[inline]
     pub unsafe fn K32QueryWorkingSetEx(process: HANDLE, info: *mut c_void, len: u32) -> BOOL {
         // (The pages asked about, 4 KiB each, as bytes.)
-        let s = begin(Location::caller(), Api::QueryWorkingSetEx, (len as usize / 16) << 12, 0);
+        let s = begin(
+            Location::caller(),
+            Api::QueryWorkingSetEx,
+            (len as usize / 16) << 12,
+            0,
+        );
         // SAFETY: the caller's own call.
         let r = unsafe { p::K32QueryWorkingSetEx(process, info, len) };
         end(s);

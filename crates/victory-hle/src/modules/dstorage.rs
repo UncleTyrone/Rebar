@@ -107,7 +107,11 @@ extern "system" fn query_factory(this: Factory, iid: *const Guid, out: Out) -> H
 
 /// `QueryInterface` of our other objects: itself, with a reference, for
 /// `IUnknown`. (Their interface ids are not public.)
-extern "system" fn query_instance<T>(this: *const Instance<T>, iid: *const Guid, out: Out) -> HRESULT {
+extern "system" fn query_instance<T>(
+    this: *const Instance<T>,
+    iid: *const Guid,
+    out: Out,
+) -> HRESULT {
     // SAFETY: as above.
     match unsafe { iid.as_ref() } {
         Some(&iid) if iid == IUNKNOWN => {
@@ -203,12 +207,19 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
     let files = Files::new(file, Io::chosen());
     let path = kept.encode_utf16().collect();
-    let file = File { files, path, name: kept.clone() };
+    let file = File {
+        files,
+        path,
+        name: kept.clone(),
+    };
     let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), file);
     if stream_log::on() {
         stream_log::line(format_args!("F\t{:x}\t{kept}", file as usize));
     }
-    WALLS_FILES.lock().unwrap_or_else(|e| e.into_inner()).push((file as usize, kept));
+    WALLS_FILES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((file as usize, kept));
     put(out, file)
 }
 
@@ -332,12 +343,18 @@ fn new_queue(desc: QueueDesc, iid: *const Guid, out: Out) -> HRESULT {
 
 /// The console pins its workers; ours are the host's to place.
 extern "system" fn set_cpu_affinity(_: Factory, affinity: u64) -> HRESULT {
-    tracing::debug!(affinity = format_args!("{affinity:#x}"), "dstorage: CPU affinity (not applied)");
+    tracing::debug!(
+        affinity = format_args!("{affinity:#x}"),
+        "dstorage: CPU affinity (not applied)"
+    );
     S_OK
 }
 
 extern "system" fn set_debug_flags(_: Factory, flags: u32) {
-    tracing::debug!(flags = format_args!("{flags:#x}"), "dstorage: debug flags (not applied)");
+    tracing::debug!(
+        flags = format_args!("{flags:#x}"),
+        "dstorage: debug flags (not applied)"
+    );
 }
 
 /// `DSTORAGE_STATS`: 0x100 bytes of counters, all zero here.
@@ -376,7 +393,10 @@ fn staging_next() -> bool {
     static NEXT: OnceLock<bool> = OnceLock::new();
     *NEXT.get_or_init(|| {
         let on = std::env::var("VICTORY_DSTORAGE_STAGING_NEXT").is_ok_and(|v| v.trim() == "1");
-        tracing::info!(on, "dstorage: other lanes past a full staging (VICTORY_DSTORAGE_STAGING_NEXT)");
+        tracing::info!(
+            on,
+            "dstorage: other lanes past a full staging (VICTORY_DSTORAGE_STAGING_NEXT)"
+        );
         on
     })
 }
@@ -429,7 +449,9 @@ fn source_path(request: &Request) -> &str {
         return "";
     }
     // SAFETY: a file object we created; the title keeps it open.
-    &unsafe { &*request.source.cast::<Instance<File>>() }.state.name
+    &unsafe { &*request.source.cast::<Instance<File>>() }
+        .state
+        .name
 }
 
 mod native_dstorage;
@@ -454,7 +476,10 @@ impl Io {
     fn chosen() -> Io {
         static CHOSEN: OnceLock<Io> = OnceLock::new();
         *CHOSEN.get_or_init(|| {
-            let io = match std::env::var("VICTORY_DSTORAGE_IO").as_deref().map(str::trim) {
+            let io = match std::env::var("VICTORY_DSTORAGE_IO")
+                .as_deref()
+                .map(str::trim)
+            {
                 Ok("one") => Io::One,
                 Ok("handles") => Io::Handles,
                 Ok("overlapped") => Io::Overlapped,
@@ -487,7 +512,12 @@ impl Files {
             Io::Overlapped => 1,
             Io::Handles | Io::Direct | Io::Windows => workers,
         };
-        Files { first, others: (0..others).map(|_| OnceLock::new()).collect(), io, native: OnceLock::new() }
+        Files {
+            first,
+            others: (0..others).map(|_| OnceLock::new()).collect(),
+            io,
+            native: OnceLock::new(),
+        }
     }
 
     #[cfg(test)]
@@ -504,8 +534,11 @@ impl Files {
         if self.io == Io::Windows && remaining.len() > MAX_NATIVE_REQUEST {
             static ANNOUNCED: AtomicBool = AtomicBool::new(false);
             if !ANNOUNCED.swap(true, Ordering::Relaxed) {
-                tracing::info!(size = remaining.len(), max = MAX_NATIVE_REQUEST,
-                    "dstorage: staging request exceeds native limit; using Win32");
+                tracing::info!(
+                    size = remaining.len(),
+                    max = MAX_NATIVE_REQUEST,
+                    "dstorage: staging request exceeds native limit; using Win32"
+                );
             }
             return self.read_at(remaining, offset);
         }
@@ -530,7 +563,9 @@ impl Files {
                 }
                 native
             }).as_ref()
-        } else { None };
+        } else {
+            None
+        };
         if let Some(native) = native {
             NATIVE_READ_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
             match native.read(remaining, offset) {
@@ -547,24 +582,35 @@ impl Files {
                         // HRESULT_FROM_WIN32(ERROR_BUSY): the native concurrency limit is full.
                         0x8007_00aa => {
                             if NATIVE_READ_BUSY.fetch_add(1, Ordering::Relaxed) == 0 {
-                                tracing::info!("dstorage: native staging busy; using Win32 fallback while slots are full");
+                                tracing::info!(
+                                    "dstorage: native staging busy; using Win32 fallback while slots are full"
+                                );
                             }
                         }
                         // HRESULT_FROM_WIN32(ERROR_TIMEOUT): bridge disabled itself and quarantined the request.
                         0x8007_05b4 => {
                             if NATIVE_READ_TIMEOUTS.fetch_add(1, Ordering::Relaxed) == 0 {
-                                tracing::warn!(hr, "dstorage: native staging timed out; disabling native reads and using Win32");
+                                tracing::warn!(
+                                    hr,
+                                    "dstorage: native staging timed out; disabling native reads and using Win32"
+                                );
                             }
                         }
                         // E_ABORT can mean either disabled after timeout or a runtime cancellation.
                         0x8000_4004 => {
                             if NATIVE_READ_ABORTS.fetch_add(1, Ordering::Relaxed) == 0 {
-                                tracing::warn!(hr, "dstorage: native staging aborted or disabled; using Win32 reads");
+                                tracing::warn!(
+                                    hr,
+                                    "dstorage: native staging aborted or disabled; using Win32 reads"
+                                );
                             }
                         }
                         _ => {
                             if NATIVE_READ_ERRORS.fetch_add(1, Ordering::Relaxed) == 0 {
-                                tracing::warn!(hr, "dstorage: native staging read failed; retrying with Win32 reads");
+                                tracing::warn!(
+                                    hr,
+                                    "dstorage: native staging read failed; retrying with Win32 reads"
+                                );
                             }
                         }
                     }
@@ -579,7 +625,9 @@ impl Files {
 
     /// Reads guest destinations through the original retryable Win32 path.
     fn read_at(&self, out: &mut [u8], offset: u64) -> std::io::Result<usize> {
-        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED,
+        };
         let flags = match self.io {
             Io::One | Io::Handles | Io::Windows => 0,
             Io::Overlapped => FILE_FLAG_OVERLAPPED,
@@ -587,7 +635,9 @@ impl Files {
         };
         let other = match self.others.len() {
             0 => None,
-            n => self.others[this_thread() % n].get_or_init(|| reopen(&self.first, flags)).as_ref(),
+            n => self.others[this_thread() % n]
+                .get_or_init(|| reopen(&self.first, flags))
+                .as_ref(),
         };
         match (other, self.io) {
             (Some(file), Io::Overlapped) => read_overlapped(file, out, offset),
@@ -619,7 +669,9 @@ fn this_thread() -> usize {
 fn reopen(file: &std::fs::File, flags: u32) -> Option<std::fs::File> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, ReOpenFile};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, ReOpenFile,
+    };
     let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     // SAFETY: a file we hold open.
     let handle = unsafe { ReOpenFile(file.as_raw_handle(), GENERIC_READ, share, flags) };
@@ -655,7 +707,10 @@ fn read_overlapped(file: &std::fs::File, out: &mut [u8], offset: u64) -> std::io
         if done.0.is_null() {
             return Err(std::io::Error::last_os_error());
         }
-        let mut overlapped = OVERLAPPED { hEvent: done.0, ..Default::default() };
+        let mut overlapped = OVERLAPPED {
+            hEvent: done.0,
+            ..Default::default()
+        };
         overlapped.Anonymous.Anonymous.Offset = offset as u32;
         overlapped.Anonymous.Anonymous.OffsetHigh = (offset >> 32) as u32;
         let len = out.len().min(1 << 30) as u32;
@@ -663,12 +718,19 @@ fn read_overlapped(file: &std::fs::File, out: &mut [u8], offset: u64) -> std::io
         // SAFETY: `out` and `overlapped` stay until the read is done, which
         // is waited for.
         let mut read = unsafe {
-            ReadFile(file.as_raw_handle(), out.as_mut_ptr(), len, std::ptr::null_mut(), &mut overlapped)
+            ReadFile(
+                file.as_raw_handle(),
+                out.as_mut_ptr(),
+                len,
+                std::ptr::null_mut(),
+                &mut overlapped,
+            )
         } != 0;
         let mut error = std::io::Error::last_os_error();
         if read || error.raw_os_error() == Some(ERROR_IO_PENDING as i32) {
             // SAFETY: as above.
-            read = unsafe { GetOverlappedResult(file.as_raw_handle(), &overlapped, &mut n, 1) } != 0;
+            read =
+                unsafe { GetOverlappedResult(file.as_raw_handle(), &overlapped, &mut n, 1) } != 0;
             error = std::io::Error::last_os_error();
         }
         match error.raw_os_error() {
@@ -688,7 +750,10 @@ fn read_direct(file: &std::fs::File, out: &mut [u8], offset: u64) -> std::io::Re
     /// Read at a time.
     const MOST: usize = 1 << 20;
     let sector = SECTOR as u64;
-    if offset.is_multiple_of(sector) && out.len().is_multiple_of(SECTOR) && (out.as_ptr() as usize).is_multiple_of(SECTOR) {
+    if offset.is_multiple_of(sector)
+        && out.len().is_multiple_of(SECTOR)
+        && (out.as_ptr() as usize).is_multiple_of(SECTOR)
+    {
         return read_overlapped(file, out, offset);
     }
     thread_local! {
@@ -726,7 +791,15 @@ extern "system" fn file_handle(this: FileRef) -> HANDLE {
     let mut out: HANDLE = std::ptr::null_mut();
     // SAFETY: our own handle, duplicated within our process.
     let ok = unsafe {
-        DuplicateHandle(GetCurrentProcess(), first, GetCurrentProcess(), &mut out, 0, 0, DUPLICATE_SAME_ACCESS)
+        DuplicateHandle(
+            GetCurrentProcess(),
+            first,
+            GetCurrentProcess(),
+            &mut out,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
     };
     if ok == 0 {
         tracing::warn!(error = %std::io::Error::last_os_error(), "dstorage: GetHandle failed");
@@ -783,8 +856,16 @@ extern "system" fn is_complete(this: Array, index: u32) -> bool {
     if done && stream_log::on() {
         // SAFETY: as above.
         let written = &unsafe { &*this }.state.written;
-        if let Some(at) = written.get(index as usize).map(|w| w.swap(0, Ordering::Relaxed)).filter(|&at| at != 0) {
-            stream_log::line(format_args!("P\t{:x}\t{at}\t{}", this as usize, stream_log::now()));
+        if let Some(at) = written
+            .get(index as usize)
+            .map(|w| w.swap(0, Ordering::Relaxed))
+            .filter(|&at| at != 0)
+        {
+            stream_log::line(format_args!(
+                "P\t{:x}\t{at}\t{}",
+                this as usize,
+                stream_log::now()
+            ));
         }
     }
     done
@@ -802,7 +883,10 @@ fn poll_wait() -> u64 {
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(0)
             .min(2000);
-        tracing::info!(us, "dstorage: a pending status poll waits (VICTORY_DSTORAGE_POLL_WAIT_US)");
+        tracing::info!(
+            us,
+            "dstorage: a pending status poll waits (VICTORY_DSTORAGE_POLL_WAIT_US)"
+        );
         us
     })
 }
@@ -828,7 +912,11 @@ fn wait_written(this: Array, index: u32, us: u64) -> bool {
         if left.is_zero() {
             return false;
         }
-        guard = WRITTEN.1.wait_timeout(guard, left).unwrap_or_else(|e| e.into_inner()).0;
+        guard = WRITTEN
+            .1
+            .wait_timeout(guard, left)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
     }
 }
 
@@ -1069,7 +1157,11 @@ fn scheduler() -> Option<&'static Scheduler> {
         // 9800X3D), "the processors nobody of the frame wants" are none: the workers are on
         // the frame's own, and a quarter of them at normal priority does better
         // ([`shared_workers`]).
-        let number = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<i32>().ok());
+        let number = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.trim().parse::<i32>().ok())
+        };
         let all = std::thread::available_parallelism().map_or(4, |n| n.get());
         let free = victory_gpu::off_the_frames_cores();
         let shared = free >= all;
@@ -1078,7 +1170,8 @@ fn scheduler() -> Option<&'static Scheduler> {
             _ if shared => shared_workers(all),
             _ => free,
         };
-        let priority = number("VICTORY_DSTORAGE_PRIORITY").map_or(if shared { 0 } else { -1 }, |p| p.clamp(-2, 2));
+        let priority = number("VICTORY_DSTORAGE_PRIORITY")
+            .map_or(if shared { 0 } else { -1 }, |p| p.clamp(-2, 2));
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()
@@ -1088,7 +1181,9 @@ fn scheduler() -> Option<&'static Scheduler> {
                         victory_gpu::keep_off_the_frames_cores("dstorage");
                         #[cfg(windows)]
                         if priority != 0 {
-                            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+                            use windows_sys::Win32::System::Threading::{
+                                GetCurrentThread, SetThreadPriority,
+                            };
                             // SAFETY: this thread's own priority.
                             unsafe { SetThreadPriority(GetCurrentThread(), priority) };
                         }
@@ -1101,7 +1196,11 @@ fn scheduler() -> Option<&'static Scheduler> {
             tracing::warn!("dstorage: no worker thread could start");
             return false;
         }
-        tracing::info!(workers = started, priority, "dstorage: workers (VICTORY_DSTORAGE_WORKERS, VICTORY_DSTORAGE_PRIORITY)");
+        tracing::info!(
+            workers = started,
+            priority,
+            "dstorage: workers (VICTORY_DSTORAGE_WORKERS, VICTORY_DSTORAGE_PRIORITY)"
+        );
         stuck::watch(scheduler);
         true
     });
@@ -1121,7 +1220,10 @@ impl Scheduler {
 fn walls_trace() -> u8 {
     static ON: OnceLock<u8> = OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("VICTORY_WALLS_TRACE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0)
+        std::env::var("VICTORY_WALLS_TRACE")
+            .ok()
+            .and_then(|v| v.trim().parse::<u8>().ok())
+            .unwrap_or(0)
     })
 }
 
@@ -1140,7 +1242,10 @@ fn walls_request(request: &Request, result: &Result<(), HRESULT>, started: std::
     } else {
         let files = WALLS_FILES.lock().unwrap_or_else(|e| e.into_inner());
         let source = request.source as usize;
-        files.iter().find(|f| f.0 == source).map_or_else(|| "?".to_string(), |f| f.1.clone())
+        files
+            .iter()
+            .find(|f| f.0 == source)
+            .map_or_else(|| "?".to_string(), |f| f.1.clone())
     };
     let hr = match result {
         Ok(()) => 0,
@@ -1173,7 +1278,10 @@ mod stuck {
     pub(super) fn limit() -> u64 {
         static MS: OnceLock<u64> = OnceLock::new();
         *MS.get_or_init(|| {
-            std::env::var("VICTORY_DSTORAGE_STUCK_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+            std::env::var("VICTORY_DSTORAGE_STUCK_MS")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0)
         })
     }
 
@@ -1232,7 +1340,10 @@ mod stuck {
             return;
         }
         let limit = limit();
-        tracing::info!(ms = limit, "dstorage: stuck watch (VICTORY_DSTORAGE_STUCK_MS)");
+        tracing::info!(
+            ms = limit,
+            "dstorage: stuck watch (VICTORY_DSTORAGE_STUCK_MS)"
+        );
         let _ = std::thread::Builder::new().name("dstorage stuck".into()).spawn(move || {
             // Queue, sequence number (0 for the unsubmitted list), stage:
             // when it got there.
@@ -1398,7 +1509,8 @@ pub(crate) mod stream_log {
             return;
         }
         let now = now();
-        let ago = |t: Option<std::time::Instant>| now - t.map_or(0, |t| t.elapsed().as_millis() as u64);
+        let ago =
+            |t: Option<std::time::Instant>| now - t.map_or(0, |t| t.elapsed().as_millis() as u64);
         let r = &job.request;
         line(format_args!(
             "R\t{}\t{}\t{:x}\t{}\t{}\t{}\t{:x}\t{}\t{}\t{}\t{now}\t{:x}",
@@ -1455,7 +1567,10 @@ fn work(scheduler: &'static Scheduler) {
     let mut lanes = scheduler.lock();
     loop {
         let Some(mut job) = lanes.start() else {
-            lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
+            lanes = scheduler
+                .work
+                .wait(lanes)
+                .unwrap_or_else(|e| e.into_inner());
             continue;
         };
         drop(lanes);
@@ -1513,16 +1628,24 @@ impl Lanes {
             let native_attempts = NATIVE_READ_ATTEMPTS.load(Ordering::Relaxed);
             if native_attempts != 0 {
                 static REPORT_TICKS: AtomicU64 = AtomicU64::new(0);
-                if REPORT_TICKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(12) {
-                    tracing::info!(native_staging_attempts_total = native_attempts,
-                        native_staging_successes_total = NATIVE_READ_SUCCESSES.load(Ordering::Relaxed),
-                        native_staging_fallbacks_total = NATIVE_READ_FALLBACKS.load(Ordering::Relaxed),
+                if REPORT_TICKS
+                    .fetch_add(1, Ordering::Relaxed)
+                    .is_multiple_of(12)
+                {
+                    tracing::info!(
+                        native_staging_attempts_total = native_attempts,
+                        native_staging_successes_total =
+                            NATIVE_READ_SUCCESSES.load(Ordering::Relaxed),
+                        native_staging_fallbacks_total =
+                            NATIVE_READ_FALLBACKS.load(Ordering::Relaxed),
                         native_staging_busy_total = NATIVE_READ_BUSY.load(Ordering::Relaxed),
-                        native_staging_timeouts_total = NATIVE_READ_TIMEOUTS.load(Ordering::Relaxed),
+                        native_staging_timeouts_total =
+                            NATIVE_READ_TIMEOUTS.load(Ordering::Relaxed),
                         native_staging_aborts_total = NATIVE_READ_ABORTS.load(Ordering::Relaxed),
                         native_staging_errors_total = NATIVE_READ_ERRORS.load(Ordering::Relaxed),
                         guest_win32_reads_total = GUEST_WIN32_READS.load(Ordering::Relaxed),
-                        "dstorage: native bridge counters");
+                        "dstorage: native bridge counters"
+                    );
                 }
             }
             tracing::debug!(
@@ -1534,13 +1657,14 @@ impl Lanes {
                 native_staging_attempts_total = NATIVE_READ_ATTEMPTS.load(Ordering::Relaxed),
                 native_staging_successes_total = NATIVE_READ_SUCCESSES.load(Ordering::Relaxed),
                 native_staging_fallbacks_total = NATIVE_READ_FALLBACKS.load(Ordering::Relaxed),
-                        native_staging_busy_total = NATIVE_READ_BUSY.load(Ordering::Relaxed),
-                        native_staging_timeouts_total = NATIVE_READ_TIMEOUTS.load(Ordering::Relaxed),
-                        native_staging_aborts_total = NATIVE_READ_ABORTS.load(Ordering::Relaxed),
-                        native_staging_errors_total = NATIVE_READ_ERRORS.load(Ordering::Relaxed),
+                native_staging_busy_total = NATIVE_READ_BUSY.load(Ordering::Relaxed),
+                native_staging_timeouts_total = NATIVE_READ_TIMEOUTS.load(Ordering::Relaxed),
+                native_staging_aborts_total = NATIVE_READ_ABORTS.load(Ordering::Relaxed),
+                native_staging_errors_total = NATIVE_READ_ERRORS.load(Ordering::Relaxed),
                 guest_win32_reads_total = GUEST_WIN32_READS.load(Ordering::Relaxed),
                 bcpack_mb = self.bcpack.0 / 1_000_000,
-                bcpack_workers = format_args!("{:.2}", self.bcpack.1.as_secs_f64() / elapsed.as_secs_f64()),
+                bcpack_workers =
+                    format_args!("{:.2}", self.bcpack.1.as_secs_f64() / elapsed.as_secs_f64()),
                 waiting,
                 "dstorage: last {:.1} s",
                 elapsed.as_secs_f64()
@@ -1578,10 +1702,18 @@ impl Lanes {
             self.refused += 1;
             return None;
         }
-        let (seq, Read { request, note, file }) = lane.reads.pop_front()?;
+        let (
+            seq,
+            Read {
+                request,
+                note,
+                file,
+            },
+        ) = lane.reads.pop_front()?;
         lane.running.insert(seq);
         if stuck::on() {
-            self.running_since.insert((id, seq), stuck::Started::new(&request));
+            self.running_since
+                .insert((id, seq), stuck::Started::new(&request));
         }
         self.staged += staging;
         let size = u64::from(request.destination_size.max(request.source_size)).max(1);
@@ -1611,7 +1743,12 @@ impl Lanes {
     fn fitting(&self) -> Option<u64> {
         self.lanes
             .iter()
-            .filter_map(|(&id, l)| Some(((self.clock[l.class], l.class, l.clock, l.reads.front()?.0), id)))
+            .filter_map(|(&id, l)| {
+                Some((
+                    (self.clock[l.class], l.class, l.clock, l.reads.front()?.0),
+                    id,
+                ))
+            })
             .filter(|&(_, id)| self.fits(id))
             .min()
             .map(|(_, id)| id)
@@ -1727,7 +1864,11 @@ impl Lane {
     fn flush(&mut self) {
         while let Some(&(seq, _)) = self.statuses.front() {
             let waiting = self.reads.front().map(|r| r.0);
-            if waiting.into_iter().chain(self.running.first().copied()).any(|s| s < seq) {
+            if waiting
+                .into_iter()
+                .chain(self.running.first().copied())
+                .any(|s| s < seq)
+            {
                 return;
             }
             let Some((_, mark)) = self.statuses.pop_front() else {
@@ -1751,7 +1892,10 @@ impl Lane {
                 .next();
             if stream_log::on() {
                 let at = stream_log::now();
-                stream_log::line(format_args!("S\t{:x}\t{seq}\t{}\t{at}", status.array as usize, status.enqueued));
+                stream_log::line(format_args!(
+                    "S\t{:x}\t{seq}\t{}\t{at}",
+                    status.array as usize, status.enqueued
+                ));
                 status.written().store(at, Ordering::Relaxed);
             }
             status
@@ -1884,7 +2028,10 @@ impl Signal {
             unsafe { std::mem::transmute(self.method(Self::SIGNAL)) };
         let hr = signal(self.fence, self.value);
         if hr < 0 {
-            tracing::warn!(hr = format_args!("{:#010x}", hr as u32), "dstorage: a fence signal failed");
+            tracing::warn!(
+                hr = format_args!("{:#010x}", hr as u32),
+                "dstorage: a fence signal failed"
+            );
         }
     }
 }
@@ -1899,12 +2046,14 @@ fn signal_later(signal: Signal) {
     static LINE: OnceLock<std::sync::mpsc::Sender<Signal>> = OnceLock::new();
     let line = LINE.get_or_init(|| {
         let (line, signals) = std::sync::mpsc::channel::<Signal>();
-        let _ = std::thread::Builder::new().name("dstorage signals".into()).spawn(move || {
-            for signal in signals {
-                // The reference goes with `signal`, once it has fired.
-                signal.fire();
-            }
-        });
+        let _ = std::thread::Builder::new()
+            .name("dstorage signals".into())
+            .spawn(move || {
+                for signal in signals {
+                    // The reference goes with `signal`, once it has fired.
+                    signal.fire();
+                }
+            });
         line
     });
     // Without the thread the signal is dropped, and its reference with it.
@@ -1972,7 +2121,10 @@ impl Read {
 fn trace() -> u8 {
     static ON: OnceLock<u8> = OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("VICTORY_DSTORAGE_TRACE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0)
+        std::env::var("VICTORY_DSTORAGE_TRACE")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0)
     })
 }
 
@@ -1992,7 +2144,10 @@ struct Note {
 impl Note {
     fn enqueued(request: &Request) -> Note {
         match trace() {
-            0 if stream_log::on() || stuck::on() => Note { enqueued: Some(std::time::Instant::now()), ..Note::default() },
+            0 if stream_log::on() || stuck::on() => Note {
+                enqueued: Some(std::time::Instant::now()),
+                ..Note::default()
+            },
             0 => Note::default(),
             _ => Note {
                 enqueued: Some(std::time::Instant::now()),
@@ -2017,7 +2172,9 @@ impl Note {
 fn list_hash(request: &Request) -> u64 {
     list_of(request).map_or(0, |pages| {
         // FNV-1a; never 0.
-        pages.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &p| (h ^ p as u64).wrapping_mul(0x100_0000_01b3)) | 1
+        pages.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &p| {
+            (h ^ p as u64).wrapping_mul(0x100_0000_01b3)
+        }) | 1
     })
 }
 
@@ -2055,7 +2212,10 @@ fn trace_batch(queue: u64, commands: &[Command], early: bool) {
         to_pages,
         lists_filled_since_enqueued = filled,
         lists_not_filled = empty,
-        oldest_ms = reads().next().and_then(|r| r.note.enqueued).map_or(0, |t| t.elapsed().as_millis() as u64),
+        oldest_ms = reads()
+            .next()
+            .and_then(|r| r.note.enqueued)
+            .map_or(0, |t| t.elapsed().as_millis() as u64),
         "dstorage trace: a batch"
     );
 }
@@ -2103,12 +2263,19 @@ impl Traced {
             }
         }
         let shown = super::xmem::pages_shown(&pages, offset, len);
-        Some(Traced { pages, at_start, shown })
+        Some(Traced {
+            pages,
+            at_start,
+            shown,
+        })
     }
 
     /// Where in its first page a request's destination starts, and its size.
     fn bytes(request: &Request) -> (usize, usize) {
-        ((request.page_offset & 0xffff) as usize, request.destination_size as usize)
+        (
+            (request.page_offset & 0xffff) as usize,
+            request.destination_size as usize,
+        )
     }
 
     fn end(self, job: &Job, result: &Result<(), HRESULT>) {
@@ -2204,7 +2371,14 @@ extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
     entry.store(E_PENDING, Ordering::Release);
     add_ref_instance(array);
     let enqueued = stream_log::now();
-    queue(this, Command::Status(Status { array, index, enqueued }));
+    queue(
+        this,
+        Command::Status(Status {
+            array,
+            index,
+            enqueued,
+        }),
+    );
 }
 
 /// Whether a queue submits itself once half of it is enqueued
@@ -2257,8 +2431,15 @@ fn queue(this: QueueRef, command: Command) {
             .wait(lanes)
             .unwrap_or_else(|e| e.into_inner());
     }
-    if let Some(ms) = full.map(|t| t.elapsed().as_millis() as u64).filter(|&ms| ms >= stuck::limit()) {
-        tracing::warn!(queue = id, ms, "dstorage stuck: an enqueue waited for room in a full queue");
+    if let Some(ms) = full
+        .map(|t| t.elapsed().as_millis() as u64)
+        .filter(|&ms| ms >= stuck::limit())
+    {
+        tracing::warn!(
+            queue = id,
+            ms,
+            "dstorage stuck: an enqueue waited for room in a full queue"
+        );
     }
     let Some(lane) = lanes.lanes.get_mut(&id) else {
         return;
@@ -2380,7 +2561,9 @@ fn queue_info(this: QueueRef) -> (QueueDesc, u16, u16) {
     {
         empty = lane.capacity.max(2).saturating_sub(lane.entries() + 1);
         until = if lane.auto_submit || half_submits() {
-            (lane.capacity / 2).max(1).saturating_sub(lane.unsubmitted.len())
+            (lane.capacity / 2)
+                .max(1)
+                .saturating_sub(lane.unsubmitted.len())
         } else {
             empty + 1
         };
@@ -2457,7 +2640,11 @@ fn execute(request: &Request, landed: impl FnOnce()) -> Result<(), HRESULT> {
         return into_destination(request, size, |out| read_into(request, out).map(|()| size))
             .map_err(|hr| fail(hr, "copying"));
     }
-    let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
+    let tables = if bc != 0 {
+        Some(bcpack_tables()?)
+    } else {
+        None
+    };
     let source = read_source(request).map_err(|hr| fail(hr, "reading the source"))?;
     landed();
     // The console's order: zlib first, then BCPack.
@@ -2566,7 +2753,9 @@ fn use_bcpack_tables(dir: std::path::PathBuf) {
 
 #[cfg(test)]
 fn load_bcpack_tables() -> Result<Tables, String> {
-    let dir = BCPACK_DIR.get().ok_or("no folder set for the test tables")?;
+    let dir = BCPACK_DIR
+        .get()
+        .ok_or("no folder set for the test tables")?;
     let bytes = std::fs::read(dir.join("tables.bin")).map_err(|e| e.to_string())?;
     Tables::parse(&bytes).map_err(|e| e.to_string())
 }
@@ -2656,7 +2845,8 @@ fn scratch_keep(kept: &AtomicU64, capacity: u64, budget: u64) -> bool {
         if !within(now, capacity, budget) {
             return false;
         }
-        match kept.compare_exchange_weak(now, now + capacity, Ordering::Relaxed, Ordering::Relaxed) {
+        match kept.compare_exchange_weak(now, now + capacity, Ordering::Relaxed, Ordering::Relaxed)
+        {
             Ok(_) => return true,
             Err(seen) => now = seen,
         }
@@ -2694,11 +2884,16 @@ impl Scratch {
     /// `len` zero bytes.
     fn zeroed(len: usize) -> Scratch {
         if !buffers_on() || len > SPARE_MAX {
-            return Scratch { bytes: vec![0; len], keep: false };
+            return Scratch {
+                bytes: vec![0; len],
+                keep: false,
+            };
         }
         let spare = SPARE.with_borrow_mut(|spare| {
             let spare = &mut spare.0;
-            let best = (0..spare.len()).filter(|&i| spare[i].capacity() >= len).min_by_key(|&i| spare[i].capacity());
+            let best = (0..spare.len())
+                .filter(|&i| spare[i].capacity() >= len)
+                .min_by_key(|&i| spare[i].capacity());
             best.map(|i| spare.swap_remove(i))
         });
         if let Some(bytes) = &spare {
@@ -2773,8 +2968,11 @@ static GUEST_WIN32_READS: AtomicU64 = AtomicU64::new(0);
 // Counter reads are approximate under concurrency and may include in-flight work.
 fn log_native_completion() {
     let completed = NATIVE_READ_COMPLETED.fetch_add(1, Ordering::Relaxed) + 1;
-    if matches!(completed, 1 | 16 | 64 | 256 | 1024 | 4096) || (completed >= 8192 && completed.is_multiple_of(8192)) {
-        tracing::info!(native_completed_total = completed,
+    if matches!(completed, 1 | 16 | 64 | 256 | 1024 | 4096)
+        || (completed >= 8192 && completed.is_multiple_of(8192))
+    {
+        tracing::info!(
+            native_completed_total = completed,
             native_attempts_total = NATIVE_READ_ATTEMPTS.load(Ordering::Relaxed),
             native_successes_total = NATIVE_READ_SUCCESSES.load(Ordering::Relaxed),
             native_fallbacks_total = NATIVE_READ_FALLBACKS.load(Ordering::Relaxed),
@@ -2783,7 +2981,8 @@ fn log_native_completion() {
             native_aborts_total = NATIVE_READ_ABORTS.load(Ordering::Relaxed),
             native_errors_total = NATIVE_READ_ERRORS.load(Ordering::Relaxed),
             guest_win32_reads_total = GUEST_WIN32_READS.load(Ordering::Relaxed),
-            "dstorage: native completed-attempt snapshot");
+            "dstorage: native completed-attempt snapshot"
+        );
     }
 }
 
@@ -2792,10 +2991,16 @@ const READ_RETRIES: u32 = 8;
 
 /// Only the owned Vec branch is eligible for the native bridge. Guest
 /// destinations retain the existing Win32 guarded-memory retry behavior.
-enum ReadBuffer<'a> { Guest(&'a mut [u8]), Owned(&'a mut Vec<u8>) }
+enum ReadBuffer<'a> {
+    Guest(&'a mut [u8]),
+    Owned(&'a mut Vec<u8>),
+}
 impl ReadBuffer<'_> {
     fn slice(&mut self) -> &mut [u8] {
-        match self { Self::Guest(out) => out, Self::Owned(out) => out.as_mut_slice() }
+        match self {
+            Self::Guest(out) => out,
+            Self::Owned(out) => out.as_mut_slice(),
+        }
     }
 }
 fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
@@ -2811,31 +3016,44 @@ fn read_into_buffer(request: &Request, mut out: ReadBuffer<'_>) -> Result<(), HR
     if request.options & MEMORY_SOURCE != 0 {
         let bytes = out.slice();
         // SAFETY: the title's source holds `bytes.len()` bytes until completion.
-        bytes.copy_from_slice(unsafe { std::slice::from_raw_parts(request.source.cast(), bytes.len()) });
+        bytes.copy_from_slice(unsafe {
+            std::slice::from_raw_parts(request.source.cast(), bytes.len())
+        });
         return Ok(());
     }
     // SAFETY: the queued request holds a reference to this file object.
-    let files = &unsafe { &*request.source.cast::<Instance<File>>() }.state.files;
+    let files = &unsafe { &*request.source.cast::<Instance<File>>() }
+        .state
+        .files;
     let started = std::time::Instant::now();
     let (mut done, mut tries) = (0, 0);
     let len = out.slice().len();
     let result = loop {
-        if done == len { break Ok(()); }
+        if done == len {
+            break Ok(());
+        }
         let read = match &mut out {
             ReadBuffer::Guest(bytes) => {
                 GUEST_WIN32_READS.fetch_add(1, Ordering::Relaxed);
                 files.read_at(&mut bytes[done..], request.offset + done as u64)
             }
-            ReadBuffer::Owned(bytes) => files.read_owned_at(bytes, done, request.offset + done as u64),
+            ReadBuffer::Owned(bytes) => {
+                files.read_owned_at(bytes, done, request.offset + done as u64)
+            }
         };
         let error = match read {
             Ok(0) => break Err(END_OF_FILE),
-            Ok(n) => { done += n; continue; }
+            Ok(n) => {
+                done += n;
+                continue;
+            }
             Err(error) => error,
         };
         tracing::warn!(%error, offset = request.offset, size = len, done, tries,
             "dstorage: a read of the file failed");
-        if tries == READ_RETRIES { break Err(from_win32(&error)); }
+        if tries == READ_RETRIES {
+            break Err(from_win32(&error));
+        }
         std::thread::sleep(std::time::Duration::from_millis(1 << tries));
         tries += 1;
         victory_gpu::kernel_will_write(out.slice().as_ptr() as usize + done, len - done);
@@ -2940,24 +3158,38 @@ fn into_pages(
     // about 1.5 s in all).
     static RETRIES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let retries = *RETRIES.get_or_init(|| {
-        std::env::var("VICTORY_DSTORAGE_RETRIES").ok().and_then(|v| v.parse().ok()).unwrap_or(12)
+        std::env::var("VICTORY_DSTORAGE_RETRIES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(12)
     });
     let mut written = super::xmem::write_physical(pages, offset, &data[..n]);
     let mut tries = 0;
     while !written && tries < retries {
-        std::thread::sleep(std::time::Duration::from_millis((2u64 << tries.min(6)).min(128)));
+        std::thread::sleep(std::time::Duration::from_millis(
+            (2u64 << tries.min(6)).min(128),
+        ));
         tries += 1;
         written = super::xmem::write_physical(pages, offset, &data[..n]);
     }
     if written {
         super::xmem::pages_written(pages, offset, n);
         if tries > 0 {
-            tracing::info!(offset, len, tries, "dstorage: a destination's physical pages written after a retry");
+            tracing::info!(
+                offset,
+                len,
+                tries,
+                "dstorage: a destination's physical pages written after a retry"
+            );
         }
         Ok(())
     } else {
         let known = super::xmem::pages_known(pages, offset, len);
-        tracing::warn!(known, last_error = std::io::Error::last_os_error().raw_os_error(), "dstorage: retries used up");
+        tracing::warn!(
+            known,
+            last_error = std::io::Error::last_os_error().raw_os_error(),
+            "dstorage: retries used up"
+        );
         // Said aloud: the title never reads a request's result
         // (it only polls for completion), so a destination left unwritten
         // is a model or texture that silently holds whatever its pages
@@ -3195,8 +3427,7 @@ mod tests {
 
     fn compress_zlib(plain: &[u8]) -> Vec<u8> {
         let mut buf = vec![0u8; zlib_rs::compress_bound(plain.len())];
-        let (packed, rc) =
-            zlib_rs::compress_slice(&mut buf, plain, zlib_rs::DeflateConfig::new(6));
+        let (packed, rc) = zlib_rs::compress_slice(&mut buf, plain, zlib_rs::DeflateConfig::new(6));
         assert_eq!(rc, zlib_rs::ReturnCode::Ok);
         packed.to_vec()
     }
@@ -3241,12 +3472,22 @@ mod tests {
         let (dir, file) = file_with(b"these bytes are no zlib stream");
         let mut out = vec![0u8; 64];
         let r = request(ZLIB, out.as_mut_ptr().cast(), out.len(), file, 0, 30);
-        assert_eq!(source_path(&r), dir.path().join("data.bin").to_string_lossy());
+        assert_eq!(
+            source_path(&r),
+            dir.path().join("data.bin").to_string_lossy()
+        );
         let mut landed = false;
         assert_eq!(execute(&r, || landed = true), Err(INVALID_DATA));
         assert!(landed, "the source was read before zlib failed");
         let source = [0u8; 4];
-        let memory = request(ZLIB | MEMORY_SOURCE, out.as_mut_ptr().cast(), out.len(), source.as_ptr().cast(), 0, 4);
+        let memory = request(
+            ZLIB | MEMORY_SOURCE,
+            out.as_mut_ptr().cast(),
+            out.len(),
+            source.as_ptr().cast(),
+            0,
+            4,
+        );
         assert_eq!(source_path(&memory), "");
     }
 
@@ -3280,7 +3521,8 @@ mod tests {
         // Requests in flight together run in any order, so none of them
         // shares a destination (failed ones leave theirs undefined).
         let mut buffers = [[0u8; 16]; 5];
-        let [failed, failed_too, out, other, bcpack] = buffers.each_mut().map(|b| b.as_mut_ptr().cast());
+        let [failed, failed_too, out, other, bcpack] =
+            buffers.each_mut().map(|b| b.as_mut_ptr().cast());
 
         // Segment 0: a read past the end, then a bad stream; the first wins.
         enqueue(queue, &request(0, failed, 16, file, 4090, 16));
@@ -3384,7 +3626,10 @@ mod tests {
         // earlier, and the one it maps for this batch when it submits.
         let mut pages = [0usize; 2];
         let mut n = 2;
-        assert_eq!(xmem::XMemAllocatePhysicalPages(0, &mut n, pages.as_mut_ptr()), 1);
+        assert_eq!(
+            xmem::XMemAllocatePhysicalPages(0, &mut n, pages.as_mut_ptr()),
+            1
+        );
         let [stale, right] = pages;
         let plain = pattern(64);
         let mut list = [stale];
@@ -3409,10 +3654,19 @@ mod tests {
         void(queue, 0x30);
         assert_eq!(wait(array, 0), S_OK);
         let bytes = |page: usize| -> Vec<u8> {
-            xmem::page_window(&[page], 0, 6400).unwrap().bytes().to_vec()
+            xmem::page_window(&[page], 0, 6400)
+                .unwrap()
+                .bytes()
+                .to_vec()
         };
-        assert!(bytes(stale) == [0; 6400], "written to the page the list named before");
-        assert!(bytes(right) == plain.repeat(100), "not written to the page the list names");
+        assert!(
+            bytes(stale) == [0; 6400],
+            "written to the page the list named before"
+        );
+        assert!(
+            bytes(right) == plain.repeat(100),
+            "not written to the page the list names"
+        );
     }
 
     #[test]
@@ -3498,7 +3752,11 @@ mod tests {
         set_event(queue, event);
         assert_eq!(fence.refs.load(Ordering::Relaxed), 2, "held while queued");
         std::thread::sleep(Duration::from_millis(20));
-        assert_eq!(fence.value.load(Ordering::Acquire), 0, "signalled before the submit");
+        assert_eq!(
+            fence.value.load(Ordering::Acquire),
+            0,
+            "signalled before the submit"
+        );
         void(queue, 0x30);
         // SAFETY: our event.
         assert_eq!(unsafe { WaitForSingleObject(event, 10_000) }, WAIT_OBJECT_0);
@@ -3509,7 +3767,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(fence.value.load(Ordering::Acquire), 5);
-        assert_eq!(out[..], pattern(64)[8..24], "the event came before the read finished");
+        assert_eq!(
+            out[..],
+            pattern(64)[8..24],
+            "the event came before the read finished"
+        );
         void(queue, 0x40);
         // SAFETY: our event.
         unsafe { CloseHandle(event) };
@@ -3599,7 +3861,10 @@ mod tests {
         use crate::modules::xmem;
         let mut pages = [0usize; 4];
         let mut n = 4;
-        assert_eq!(xmem::XMemAllocatePhysicalPages(0, &mut n, pages.as_mut_ptr()), 1);
+        assert_eq!(
+            xmem::XMemAllocatePhysicalPages(0, &mut n, pages.as_mut_ptr()),
+            1
+        );
         // In place (consecutive pages) and through a buffer.
         for old in [[pages[0], pages[1]], [pages[1], pages[0]]] {
             let new = [pages[3], pages[2]];
@@ -3616,8 +3881,20 @@ mod tests {
                 Ok(out.len())
             });
             assert_eq!((written, runs), (Ok(()), 2));
-            assert!(xmem::page_window(&new[..1], 0, PAGE).unwrap().bytes().iter().all(|&b| b == 0xa5));
-            assert!(xmem::page_window(&new[1..], 0, 100).unwrap().bytes().iter().all(|&b| b == 0xa5));
+            assert!(
+                xmem::page_window(&new[..1], 0, PAGE)
+                    .unwrap()
+                    .bytes()
+                    .iter()
+                    .all(|&b| b == 0xa5)
+            );
+            assert!(
+                xmem::page_window(&new[1..], 0, 100)
+                    .unwrap()
+                    .bytes()
+                    .iter()
+                    .all(|&b| b == 0xa5)
+            );
             for page in new {
                 xmem::page_window(&[page], 0, PAGE).unwrap().bytes().fill(0);
             }
@@ -3627,14 +3904,19 @@ mod tests {
     #[test]
     fn a_read_into_memory_guarded_for_a_moment_is_tried_again() {
         use windows_sys::Win32::System::Memory::{
-            MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, PAGE_READONLY, VirtualAlloc, VirtualProtect,
+            MEM_COMMIT, MEM_RESERVE, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc, VirtualProtect,
         };
         let plain = pattern(3 * 4096);
         let (_dir, file) = file_with(&plain);
         // SAFETY: a fresh allocation; its middle page is read-only until the
         // thread opens it, as a guard of the GPU side's would be.
         let at = unsafe {
-            VirtualAlloc(std::ptr::null(), plain.len(), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+            VirtualAlloc(
+                std::ptr::null(),
+                plain.len(),
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
         } as usize;
         assert_ne!(at, 0);
         let protect = move |to| {
@@ -3651,7 +3933,10 @@ mod tests {
         assert_eq!(execute(&r, || ()), Ok(()));
         assert_ne!(opener.join().unwrap(), 0);
         // SAFETY: as above, all of it readable.
-        assert_eq!(unsafe { std::slice::from_raw_parts(at as *const u8, plain.len()) }, plain);
+        assert_eq!(
+            unsafe { std::slice::from_raw_parts(at as *const u8, plain.len()) },
+            plain
+        );
     }
 
     /// What ways of reading a file give, at `VICTORY_BENCH_FILE` (a file of
@@ -3667,7 +3952,11 @@ mod tests {
         const READS: usize = 12_000;
         let path = std::env::var("VICTORY_BENCH_FILE").expect("VICTORY_BENCH_FILE");
         let len = std::fs::metadata(&path).unwrap().len();
-        let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 | 1;
+        let mut seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64
+            | 1;
         let mut random = move || {
             seed ^= seed << 13;
             seed ^= seed >> 7;
@@ -3675,9 +3964,17 @@ mod tests {
             seed
         };
         for round in 0..2 {
-            for mode in [Io::One, Io::Handles, Io::Overlapped, Io::Direct, Io::Windows] {
+            for mode in [
+                Io::One,
+                Io::Handles,
+                Io::Overlapped,
+                Io::Direct,
+                Io::Windows,
+            ] {
                 let file = Files::open_for_test(&path, mode);
-                let at: Vec<u64> = (0..READS).map(|_| (random() % (len - SIZE as u64)) & !15).collect();
+                let at: Vec<u64> = (0..READS)
+                    .map(|_| (random() % (len - SIZE as u64)) & !15)
+                    .collect();
                 for pass in ["cold", "again"] {
                     let next = std::sync::atomic::AtomicUsize::new(0);
                     let busy = AtomicU64::new(0);
@@ -3690,9 +3987,14 @@ mod tests {
                                     let began = Instant::now();
                                     let mut done = 0;
                                     while done < SIZE {
-                                        done += file.read_at(&mut out[done..], at + done as u64).unwrap();
+                                        done += file
+                                            .read_at(&mut out[done..], at + done as u64)
+                                            .unwrap();
                                     }
-                                    busy.fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+                                    busy.fetch_add(
+                                        began.elapsed().as_micros() as u64,
+                                        Ordering::Relaxed,
+                                    );
                                 }
                             });
                         }
@@ -3716,14 +4018,19 @@ mod tests {
     #[test]
     #[ignore = "a benchmark"]
     fn decode_bench() {
-        let dir = std::path::PathBuf::from(std::env::var("VICTORY_BENCH_CHUNKS").expect("VICTORY_BENCH_CHUNKS"));
+        let dir = std::path::PathBuf::from(
+            std::env::var("VICTORY_BENCH_CHUNKS").expect("VICTORY_BENCH_CHUNKS"),
+        );
         let blob = std::fs::read(dir.join("chunks.bin")).unwrap();
         let index = std::fs::read_to_string(dir.join("chunks.tsv")).unwrap();
         let tables = Tables::builtin().unwrap();
         let mut kinds: BTreeMap<u32, Vec<(usize, usize, usize)>> = BTreeMap::new();
         for line in index.lines() {
             let v: Vec<usize> = line.split('\t').map(|f| f.parse().unwrap()).collect();
-            kinds.entry(v[0] as u32).or_default().push((v[1], v[2], v[3]));
+            kinds
+                .entry(v[0] as u32)
+                .or_default()
+                .push((v[1], v[2], v[3]));
         }
         let mut out = Vec::new();
         for (kind, chunks) in &kinds {
@@ -3760,7 +4067,9 @@ mod tests {
     fn a_file_another_handle_writes_and_may_delete_is_opened_again() {
         use std::os::windows::fs::{FileExt, OpenOptionsExt};
         use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
-        use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
         let every = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("archive.bin");
@@ -3773,7 +4082,11 @@ mod tests {
             .share_mode(every)
             .open(&path)
             .unwrap();
-        let first = std::fs::OpenOptions::new().read(true).share_mode(every).open(&path).unwrap();
+        let first = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(every)
+            .open(&path)
+            .unwrap();
         let again = reopen(&first, 0).expect("opened again beside a writer");
         let mut out = [0u8; 16];
         assert_eq!(again.seek_read(&mut out, 100).unwrap(), 16);
@@ -3787,9 +4100,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("data.bin");
         std::fs::write(&path, &plain).unwrap();
-        for mode in [Io::One, Io::Handles, Io::Overlapped, Io::Direct, Io::Windows] {
+        for mode in [
+            Io::One,
+            Io::Handles,
+            Io::Overlapped,
+            Io::Direct,
+            Io::Windows,
+        ] {
             let file = Files::open_for_test(path.to_str().unwrap(), mode);
-            for (at, len) in [(0, 4096), (1, 100), (4095, 2), (8192, 200_000), (12_345, 250_000), (299_990, 11), (300_000, 1)] {
+            for (at, len) in [
+                (0, 4096),
+                (1, 100),
+                (4095, 2),
+                (8192, 200_000),
+                (12_345, 250_000),
+                (299_990, 11),
+                (300_000, 1),
+            ] {
                 let mut out = vec![0u8; len];
                 let mut done = 0;
                 while done < len {
@@ -3818,7 +4145,10 @@ mod tests {
         assert!(file.native.get().is_none(), "native must open lazily");
         let mut valid = vec![0u8; 100];
         assert_eq!(file.read_owned_at(&mut valid, 0, 239).unwrap(), valid.len());
-        assert!(file.native.get().is_some_and(Option::is_some), "native bridge did not load");
+        assert!(
+            file.native.get().is_some_and(Option::is_some),
+            "native bridge did not load"
+        );
         assert_eq!(&valid[..], &data[239..339]);
         let mut eof = vec![0u8; 16];
         assert_eq!(file.read_owned_at(&mut eof, 0, 299_999).unwrap(), 2);
@@ -3836,7 +4166,10 @@ mod tests {
         let mut actual = vec![0; data.len()];
         assert_eq!(file.read_owned_at(&mut actual, 0, 0).unwrap(), data.len());
         assert!(actual == data, "Win32 read changed the bytes");
-        assert!(file.native.get().is_none(), "oversized read must not open the native bridge");
+        assert!(
+            file.native.get().is_none(),
+            "oversized read must not open the native bridge"
+        );
     }
 
     #[test]
@@ -3856,19 +4189,26 @@ mod tests {
                     for i in 0..50 {
                         let at = worker * 50_000 + i * 239;
                         let mut actual = vec![0; 8193];
-                        assert_eq!(file.read_owned_at(&mut actual, 0, at as u64).unwrap(), actual.len());
+                        assert_eq!(
+                            file.read_owned_at(&mut actual, 0, at as u64).unwrap(),
+                            actual.len()
+                        );
                         assert_eq!(&actual[..], &data[at..at + actual.len()]);
                     }
                 });
             }
         });
-        assert!(file.native.get().is_some_and(Option::is_some), "native bridge did not load");
+        assert!(
+            file.native.get().is_some_and(Option::is_some),
+            "native bridge did not load"
+        );
     }
 
     #[test]
     #[ignore = "requires test-only simulated-stall bridge, never use in production"]
     fn native_dispatch_falls_back_after_simulated_stall() {
-        let path = std::env::temp_dir().join(format!("victory-files-timeout-{}", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("victory-files-timeout-{}", std::process::id()));
         let data = pattern(300_001);
         std::fs::write(&path, &data).unwrap();
         println!("FILE={}", path.display());
@@ -3878,16 +4218,25 @@ mod tests {
         let start = std::time::Instant::now();
         assert_eq!(file.read_owned_at(&mut actual, 0, 239).unwrap(), 100);
         assert!(start.elapsed().as_millis() >= 90 && start.elapsed().as_secs() < 3);
-        assert!(file.native.get().is_some_and(Option::is_some), "test bridge did not load");
+        assert!(
+            file.native.get().is_some_and(Option::is_some),
+            "test bridge did not load"
+        );
         assert_eq!(&actual[..], &data[239..339]);
         let start = std::time::Instant::now();
         assert_eq!(file.read_owned_at(&mut actual, 0, 239).unwrap(), 100);
-        assert!(start.elapsed().as_millis() < 90, "native must disable after a timeout");
+        assert!(
+            start.elapsed().as_millis() < 90,
+            "native must disable after a timeout"
+        );
         assert_eq!(&actual[..], &data[239..339]);
         let reopened = Files::open_for_test(path.to_str().unwrap(), Io::Windows);
         assert!(reopened.native.get().is_none(), "native must open lazily");
         assert_eq!(reopened.read_owned_at(&mut actual, 0, 239).unwrap(), 100);
-        assert!(reopened.native.get().is_some_and(Option::is_none), "new native opens must stop after a timeout");
+        assert!(
+            reopened.native.get().is_some_and(Option::is_none),
+            "new native opens must stop after a timeout"
+        );
         assert_eq!(&actual[..], &data[239..339]);
         // The process invoking this test cleans up after exit; the quarantine
         // intentionally retains the file while a queued request may be live.
@@ -3902,27 +4251,54 @@ mod tests {
         contents.extend_from_slice(&packed);
         let (_dir, source) = file_with(&contents);
         let files = &unsafe { &*source.cast::<Instance<File>>() }.state.files;
-        assert!(files.native.get().is_none(), "raw-only file must not open native bridge");
+        assert!(
+            files.native.get().is_none(),
+            "raw-only file must not open native bridge"
+        );
         let attempts = NATIVE_READ_ATTEMPTS.load(Ordering::Relaxed);
         let guest_reads = GUEST_WIN32_READS.load(Ordering::Relaxed);
         let mut raw = vec![0u8; 1000];
-        let r = request(0, raw.as_mut_ptr().cast(), raw.len(), source, 5000, raw.len());
+        let r = request(
+            0,
+            raw.as_mut_ptr().cast(),
+            raw.len(),
+            source,
+            5000,
+            raw.len(),
+        );
         assert_eq!(execute(&r, || ()), Ok(()));
         assert_eq!(&raw[..], &plain[5000..6000]);
-        assert_eq!(NATIVE_READ_ATTEMPTS.load(Ordering::Relaxed), attempts,
-            "raw guest destination must never use native memcpy");
+        assert_eq!(
+            NATIVE_READ_ATTEMPTS.load(Ordering::Relaxed),
+            attempts,
+            "raw guest destination must never use native memcpy"
+        );
         assert!(GUEST_WIN32_READS.load(Ordering::Relaxed) > guest_reads);
-        assert!(files.native.get().is_none(), "raw guest read must not initialize native bridge");
+        assert!(
+            files.native.get().is_none(),
+            "raw guest read must not initialize native bridge"
+        );
         let mut inflated = vec![0u8; plain.len()];
-        let r = request(ZLIB, inflated.as_mut_ptr().cast(), inflated.len(), source,
-            plain.len() as u64, packed.len());
+        let r = request(
+            ZLIB,
+            inflated.as_mut_ptr().cast(),
+            inflated.len(),
+            source,
+            plain.len() as u64,
+            packed.len(),
+        );
         let successes = NATIVE_READ_SUCCESSES.load(Ordering::Relaxed);
         assert_eq!(execute(&r, || ()), Ok(()));
         assert_eq!(inflated, plain);
-        assert!(files.native.get().is_some_and(Option::is_some), "native bridge not loaded");
+        assert!(
+            files.native.get().is_some_and(Option::is_some),
+            "native bridge not loaded"
+        );
         assert!(NATIVE_READ_ATTEMPTS.load(Ordering::Relaxed) > attempts);
-        assert!(NATIVE_READ_SUCCESSES.load(Ordering::Relaxed) > successes,
-            "compressed owned source must actually use native reads");
+        assert!(
+            NATIVE_READ_SUCCESSES.load(Ordering::Relaxed) > successes,
+            "compressed owned source must actually use native reads"
+        );
     }
 
     #[test]
@@ -3936,20 +4312,30 @@ mod tests {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
                 self.0.lock().unwrap().write(bytes)
             }
-            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
         }
         let captured = Arc::new(Mutex::new(Vec::new()));
         let writer = captured.clone();
-        let subscriber = tracing_subscriber::fmt().without_time().with_ansi(false)
-            .with_max_level(tracing::Level::INFO).with_writer(move || Sink(writer.clone())).finish();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || Sink(writer.clone()))
+            .finish();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("native-errors.bin");
         let data = pattern(4096);
         std::fs::write(&path, &data).unwrap();
         let file = Files::open_for_test(path.to_str().unwrap(), Io::Windows);
-        let before = [NATIVE_READ_BUSY.load(Ordering::Relaxed), NATIVE_READ_ERRORS.load(Ordering::Relaxed),
-            NATIVE_READ_TIMEOUTS.load(Ordering::Relaxed), NATIVE_READ_ABORTS.load(Ordering::Relaxed),
-            NATIVE_READ_FALLBACKS.load(Ordering::Relaxed)];
+        let before = [
+            NATIVE_READ_BUSY.load(Ordering::Relaxed),
+            NATIVE_READ_ERRORS.load(Ordering::Relaxed),
+            NATIVE_READ_TIMEOUTS.load(Ordering::Relaxed),
+            NATIVE_READ_ABORTS.load(Ordering::Relaxed),
+            NATIVE_READ_FALLBACKS.load(Ordering::Relaxed),
+        ];
         tracing::subscriber::with_default(subscriber, || {
             for _ in 0..4 {
                 let mut out = vec![0; 100];
@@ -3958,15 +4344,40 @@ mod tests {
             }
         });
         assert!(file.native.get().is_some_and(Option::is_some));
-        let after = [NATIVE_READ_BUSY.load(Ordering::Relaxed), NATIVE_READ_ERRORS.load(Ordering::Relaxed),
-            NATIVE_READ_TIMEOUTS.load(Ordering::Relaxed), NATIVE_READ_ABORTS.load(Ordering::Relaxed),
-            NATIVE_READ_FALLBACKS.load(Ordering::Relaxed)];
-        assert_eq!(after, [before[0]+1, before[1]+1, before[2]+1, before[3]+1, before[4]+4]);
+        let after = [
+            NATIVE_READ_BUSY.load(Ordering::Relaxed),
+            NATIVE_READ_ERRORS.load(Ordering::Relaxed),
+            NATIVE_READ_TIMEOUTS.load(Ordering::Relaxed),
+            NATIVE_READ_ABORTS.load(Ordering::Relaxed),
+            NATIVE_READ_FALLBACKS.load(Ordering::Relaxed),
+        ];
+        assert_eq!(
+            after,
+            [
+                before[0] + 1,
+                before[1] + 1,
+                before[2] + 1,
+                before[3] + 1,
+                before[4] + 4
+            ]
+        );
         let log = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
-        assert!(log.contains("INFO") && log.contains("native staging busy"), "{log}");
-        assert!(log.contains("WARN") && log.contains("native staging read failed"), "{log}");
-        assert!(log.contains("WARN") && log.contains("native staging timed out"), "{log}");
-        assert!(log.contains("WARN") && log.contains("native staging aborted or disabled"), "{log}");
+        assert!(
+            log.contains("INFO") && log.contains("native staging busy"),
+            "{log}"
+        );
+        assert!(
+            log.contains("WARN") && log.contains("native staging read failed"),
+            "{log}"
+        );
+        assert!(
+            log.contains("WARN") && log.contains("native staging timed out"),
+            "{log}"
+        );
+        assert!(
+            log.contains("WARN") && log.contains("native staging aborted or disabled"),
+            "{log}"
+        );
     }
 
     #[test]
@@ -3993,9 +4404,15 @@ mod tests {
                     for i in 0..100usize {
                         let at = (worker * 71_113 + i * 47_119) % (data.len() - out.len());
                         let start = std::time::Instant::now();
-                        assert_eq!(file.read_owned_at(&mut out, 0, at as u64).unwrap(), out.len());
-                        durations.lock().unwrap().push(start.elapsed().as_micros() as u64);
-                        assert_eq!(&out[..], &data[at..at+out.len()]);
+                        assert_eq!(
+                            file.read_owned_at(&mut out, 0, at as u64).unwrap(),
+                            out.len()
+                        );
+                        durations
+                            .lock()
+                            .unwrap()
+                            .push(start.elapsed().as_micros() as u64);
+                        assert_eq!(&out[..], &data[at..at + out.len()]);
                     }
                 });
             }
@@ -4005,11 +4422,19 @@ mod tests {
         let mut samples = durations.into_inner().unwrap();
         samples.sort_unstable();
         assert_eq!(samples.len(), 1200);
-        assert!(file.native.get().is_some_and(Option::is_some), "native bridge unavailable");
-        println!("BENCH elapsed_ms={elapsed_ms} p50_us={} p95_us={} attempts={} success={} busy={} other_errors={}",
-            samples[600], samples[1140], NATIVE_READ_ATTEMPTS.load(Ordering::Relaxed),
-            NATIVE_READ_SUCCESSES.load(Ordering::Relaxed), NATIVE_READ_BUSY.load(Ordering::Relaxed),
-            NATIVE_READ_ERRORS.load(Ordering::Relaxed));
+        assert!(
+            file.native.get().is_some_and(Option::is_some),
+            "native bridge unavailable"
+        );
+        println!(
+            "BENCH elapsed_ms={elapsed_ms} p50_us={} p95_us={} attempts={} success={} busy={} other_errors={}",
+            samples[600],
+            samples[1140],
+            NATIVE_READ_ATTEMPTS.load(Ordering::Relaxed),
+            NATIVE_READ_SUCCESSES.load(Ordering::Relaxed),
+            NATIVE_READ_BUSY.load(Ordering::Relaxed),
+            NATIVE_READ_ERRORS.load(Ordering::Relaxed)
+        );
     }
 
     #[test]
@@ -4023,12 +4448,18 @@ mod tests {
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
                 self.0.lock().unwrap().write(bytes)
             }
-            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
         }
         let captured = Arc::new(Mutex::new(Vec::new()));
         let writer = captured.clone();
-        let subscriber = tracing_subscriber::fmt().without_time().with_ansi(false)
-            .with_max_level(tracing::Level::INFO).with_writer(move || Sink(writer.clone())).finish();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || Sink(writer.clone()))
+            .finish();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("native-snapshots.bin");
         let data = pattern(4096);
@@ -4044,10 +4475,18 @@ mod tests {
         assert!(file.native.get().is_some_and(Option::is_some));
         let log = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
         for threshold in [1, 16, 64, 256] {
-            assert!(log.contains(&format!("native_completed_total={threshold}")), "{log}");
+            assert!(
+                log.contains(&format!("native_completed_total={threshold}")),
+                "{log}"
+            );
         }
         if std::env::var("VICTORY_DS_EXPECT_LIMITS").as_deref() == Ok("1") {
-            assert!(log.contains("slots=12") && log.contains("wait_ms=0") && log.contains("staging_bytes=67108864"), "{log}");
+            assert!(
+                log.contains("slots=12")
+                    && log.contains("wait_ms=0")
+                    && log.contains("staging_bytes=67108864"),
+                "{log}"
+            );
         } else {
             assert!(log.contains("effective limits unavailable"), "{log}");
         }
@@ -4243,7 +4682,11 @@ mod tests {
         let array = status_array(2).cast::<Instance<StatusArray>>();
         let status = |index| {
             add_ref_instance(array);
-            Command::Status(Status { array, index, enqueued: 0 })
+            Command::Status(Status {
+                array,
+                index,
+                enqueued: 0,
+            })
         };
         read(&mut l, 0, 0, 16);
         read(&mut l, 0, 0, 16);
@@ -4334,7 +4777,10 @@ mod tests {
         let (_dir, file) = file_with(&contents);
         let (queue, array) = (new_queue(0), status_array(1));
         let mut out = [0u8; 16];
-        enqueue(queue, &request(4 << 1, out.as_mut_ptr().cast(), 16, file, 100, 88));
+        enqueue(
+            queue,
+            &request(4 << 1, out.as_mut_ptr().cast(), 16, file, 100, 88),
+        );
         enqueue_status(queue, array, 0);
         void(queue, 0x30);
         assert_eq!(wait(array, 0), S_OK);
@@ -4348,26 +4794,35 @@ mod tests {
     fn bc2_requests_support_file_memory_and_zlib_sources() {
         with_test_tables();
         let packed = [
-            0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4,
-            1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
-            2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1,
-            2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 4,
-            4, 4, 4, 4, 5, 5, 1, 1, 4, 16, 4, 1, 1, 0, 0, 1,
-            8, 1, 2, 2, 2, 2, 0, 0, 0, 0, 0, 1, 1, 2, 9, 2,
-            3, 3, 2, 2, 5, 17, 5, 2, 2, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0,
+            0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0,
+            0, 0, 0, 0, 0, 4, 4, 4, 4, 4, 5, 5, 1, 1, 4, 16, 4, 1, 1, 0, 0, 1, 8, 1, 2, 2, 2, 2, 0,
+            0, 0, 0, 0, 1, 1, 2, 9, 2, 3, 3, 2, 2, 5, 17, 5, 2, 2, 0, 0,
         ];
-        let expected = [0x88u8, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88,
-                        0, 0, 0, 0, 0xaa, 0xaa, 0xaa, 0xaa];
+        let expected = [
+            0x88u8, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0, 0, 0, 0, 0xaa, 0xaa, 0xaa, 0xaa,
+        ];
         for memory in [false, true] {
             for zlib in [false, true] {
-                let source = if zlib { compress_zlib(&packed) } else { packed.to_vec() };
+                let source = if zlib {
+                    compress_zlib(&packed)
+                } else {
+                    packed.to_vec()
+                };
                 let (_dir, file) = file_with(&source);
                 let (queue, array) = (new_queue(u64::from(memory)), status_array(1));
                 let mut out = [0xa5u8; 16];
-                let options = (2 << 1) | if memory { MEMORY_SOURCE } else { 0 }
-                    | if zlib { ZLIB } else { 0 };
+                let options =
+                    (2 << 1) | if memory { MEMORY_SOURCE } else { 0 } | if zlib { ZLIB } else { 0 };
                 let origin = if memory { source.as_ptr().cast() } else { file };
-                let mut r = request(options, out.as_mut_ptr().cast(), out.len(), origin, 0, source.len());
+                let mut r = request(
+                    options,
+                    out.as_mut_ptr().cast(),
+                    out.len(),
+                    origin,
+                    0,
+                    source.len(),
+                );
                 r.intermediate_size = packed.len() as u32;
                 enqueue(queue, &r);
                 enqueue_status(queue, array, 0);
@@ -4557,13 +5012,17 @@ mod tests {
     fn the_legacy_queue_creation_and_query_interface() {
         let data = pattern(64);
         let (_dir, file) = file_with(&data);
-        let create: extern "system" fn(*mut c_void, *const u8, *const Guid, Out) -> HRESULT = call(factory(), 0x18);
+        let create: extern "system" fn(*mut c_void, *const u8, *const Guid, Out) -> HRESULT =
+            call(factory(), 0x18);
         // DSTORAGE_QUEUE_DESC: source type, capacity, priority, name.
         let mut desc = [0u8; 0x18];
         desc[8..10].copy_from_slice(&64u16.to_le_bytes());
         desc[16..].copy_from_slice(&(c"old".as_ptr() as usize).to_le_bytes());
         let mut queue = std::ptr::null_mut();
-        assert_eq!(create(factory(), desc.as_ptr(), std::ptr::null(), &mut queue), S_OK);
+        assert_eq!(
+            create(factory(), desc.as_ptr(), std::ptr::null(), &mut queue),
+            S_OK
+        );
         let array = status_array(1);
         let mut out = [0u8; 16];
         enqueue(queue, &request(0, out.as_mut_ptr().cast(), 16, file, 0, 16));
@@ -4576,10 +5035,16 @@ mod tests {
         let other = Guid::new(1, 2, 3, [4; 8]);
         for object in [factory(), queue, array] {
             let mut found = std::ptr::null_mut();
-            assert_eq!(call::<Query>(object, 0)(object, &IUNKNOWN, &mut found), S_OK);
+            assert_eq!(
+                call::<Query>(object, 0)(object, &IUNKNOWN, &mut found),
+                S_OK
+            );
             assert_eq!(found, object);
             let mut found = object;
-            assert_eq!(call::<Query>(object, 0)(object, &other, &mut found), E_NOINTERFACE);
+            assert_eq!(
+                call::<Query>(object, 0)(object, &other, &mut found),
+                E_NOINTERFACE
+            );
             assert!(found.is_null());
         }
         let mut found = factory();
@@ -4632,7 +5097,10 @@ mod tests {
             let capacity = first.bytes.capacity();
             drop(first);
             assert_eq!(spare(), 1, "kept");
-            assert!(KEPT.load(Ordering::Relaxed) >= capacity as u64, "and counted");
+            assert!(
+                KEPT.load(Ordering::Relaxed) >= capacity as u64,
+                "and counted"
+            );
             let second = Scratch::zeroed(90_000);
             assert_eq!(second.as_ptr(), at, "the same memory");
             assert_eq!(second.len(), 90_000);
@@ -4659,7 +5127,9 @@ mod tests {
     #[test]
     fn a_worker_keeps_three_spare_buffers_at_most() {
         std::thread::spawn(|| {
-            let held: Vec<Scratch> = (0..SPARE_COUNT + 2).map(|_| Scratch::zeroed(70_000)).collect();
+            let held: Vec<Scratch> = (0..SPARE_COUNT + 2)
+                .map(|_| Scratch::zeroed(70_000))
+                .collect();
             drop(held);
             assert_eq!(SPARE.with_borrow(|s| s.0.len()), SPARE_COUNT);
         })

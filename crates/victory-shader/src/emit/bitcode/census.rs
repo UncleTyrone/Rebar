@@ -113,7 +113,12 @@ pub(crate) fn note(m: &Module, bitcode: &[u8]) {
         if b.len() >= 32 {
             b.drain(..16);
         }
-        b.push((bitcode.len(), fnv(bitcode), m.barrier_modes(), m.back_edge_constants()));
+        b.push((
+            bitcode.len(),
+            fnv(bitcode),
+            m.barrier_modes(),
+            m.back_edge_constants(),
+        ));
     });
     if !enabled() {
         return;
@@ -229,7 +234,9 @@ impl Module {
                 c.counts[at] += 1;
                 if let Op::Call(f, _) = &self.insts[i as usize].op {
                     let name = self.funcs[*f as usize].name.as_str();
-                    *calls.entry(name.strip_prefix("dx.op.").unwrap_or(name)).or_default() += 1;
+                    *calls
+                        .entry(name.strip_prefix("dx.op.").unwrap_or(name))
+                        .or_default() += 1;
                 }
                 match self.tags.get(&i) {
                     Some(Tag::Guard) => c.counts[k("guard_select")] += 1,
@@ -240,7 +247,10 @@ impl Module {
                 let _ = V::Inst(i);
             }
         }
-        c.calls = calls.into_iter().map(|(name, n)| (name.to_owned(), n)).collect();
+        c.calls = calls
+            .into_iter()
+            .map(|(name, n)| (name.to_owned(), n))
+            .collect();
         c
     }
 
@@ -309,10 +319,14 @@ impl Module {
         let mut found = Vec::new();
         for (b, blk) in self.blocks.iter().enumerate() {
             for &i in blk.phis.iter().filter(|&&i| seen[b] && live[i as usize]) {
-                let Op::Phi(incoming) = &self.insts[i as usize].op else { continue };
+                let Op::Phi(incoming) = &self.insts[i as usize].op else {
+                    continue;
+                };
                 for &(v, from) in incoming {
-                    if let (true, V::Const(c), Some(x)) = (back.contains(&(from, b)), v, self.int_value(v))
-                        && let super::TypeDef::Int(bits) = self.types[self.consts[c as usize].0.0 as usize]
+                    if let (true, V::Const(c), Some(x)) =
+                        (back.contains(&(from, b)), v, self.int_value(v))
+                        && let super::TypeDef::Int(bits) =
+                            self.types[self.consts[c as usize].0.0 as usize]
                     {
                         found.push((bits, x));
                     }

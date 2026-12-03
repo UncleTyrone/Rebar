@@ -24,8 +24,8 @@
 //! queries and a resolve a list. The frame-rate line is followed by the
 //! per-kind totals ([`line`]).
 
-use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
@@ -127,14 +127,20 @@ fn make() -> Option<Meter> {
     let device = &host.device;
     let mut heap: Option<ID3D12QueryHeap> = None;
     let mut back: Option<ID3D12Resource> = None;
-    let readback = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+    let readback = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_READBACK,
+        ..Default::default()
+    };
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
         Width: u64::from(PAIRS) * 16,
         Height: 1,
         DepthOrArraySize: 1,
         MipLevels: 1,
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
         ..Default::default()
     };
@@ -142,12 +148,23 @@ fn make() -> Option<Meter> {
     unsafe {
         device
             .CreateQueryHeap(
-                &D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: PAIRS * 2, NodeMask: 0 },
+                &D3D12_QUERY_HEAP_DESC {
+                    Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+                    Count: PAIRS * 2,
+                    NodeMask: 0,
+                },
                 &mut heap,
             )
             .ok()?;
         device
-            .CreateCommittedResource(&readback, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut back)
+            .CreateCommittedResource(
+                &readback,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                None,
+                &mut back,
+            )
             .ok()?;
         let (heap, back) = (heap?, back?);
         let mut mapped = std::ptr::null_mut();
@@ -248,7 +265,14 @@ pub(crate) fn end(list: &ID3D12GraphicsCommandList, span: Span) {
     // own sixteen bytes of it.
     unsafe {
         list.EndQuery(&m.heap, D3D12_QUERY_TYPE_TIMESTAMP, span.0 * 2 + 1);
-        list.ResolveQueryData(&m.heap, D3D12_QUERY_TYPE_TIMESTAMP, span.0 * 2, 2, &m.back, u64::from(span.0) * 16);
+        list.ResolveQueryData(
+            &m.heap,
+            D3D12_QUERY_TYPE_TIMESTAMP,
+            span.0 * 2,
+            2,
+            &m.back,
+            u64::from(span.0) * 16,
+        );
     }
 }
 
@@ -257,7 +281,9 @@ pub(crate) fn end(list: &ID3D12GraphicsCommandList, span: Span) {
 /// more queries and a resolve at every change of pipeline).
 pub(crate) fn pipelines() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| on() && std::env::var_os("VICTORY_CARD_METER_PIPELINES").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| {
+        on() && std::env::var_os("VICTORY_CARD_METER_PIPELINES").is_some_and(|v| v == "1")
+    })
 }
 
 /// The pipeline `name` is bound on `list` here: the first timestamp of a
@@ -282,7 +308,11 @@ pub(crate) fn begin_named(list: &ID3D12GraphicsCommandList, name: &str) -> Span 
 /// passes the card's time goes to, in a run like any other (the timing run
 /// that names every command sends each list alone and needs the
 /// device-removed notes).
-pub(crate) fn end_named(list: &ID3D12GraphicsCommandList, span: Span, names: &std::collections::BTreeSet<String>) {
+pub(crate) fn end_named(
+    list: &ID3D12GraphicsCommandList,
+    span: Span,
+    names: &std::collections::BTreeSet<String>,
+) {
     if span.0 == u32::MAX {
         return;
     }
@@ -385,7 +415,11 @@ pub(crate) fn collect() {
             table.len()
         );
         for (name, (n, us)) in table.into_iter().take(24) {
-            tracing::info!("  card {:6.2} ms a frame in {:5.1} lists: {name}", us as f64 / 1e3 / frames, n as f64 / frames);
+            tracing::info!(
+                "  card {:6.2} ms a frame in {:5.1} lists: {name}",
+                us as f64 / 1e3 / frames,
+                n as f64 / frames
+            );
         }
         if !m.by_pipeline.is_empty() {
             let mut table: Vec<(String, (u64, u64))> = m.by_pipeline.drain().collect();
@@ -423,7 +457,10 @@ mod tests {
         assert_eq!(name_of(&names), "1 pipeline: compute CS_Blur");
         names.insert("mesh VS_A, pixel PS_B".to_string());
         names.insert("a".repeat(100));
-        assert_eq!(name_of(&names), format!("3 pipelines: {} / compute CS_Blur", "a".repeat(60)));
+        assert_eq!(
+            name_of(&names),
+            format!("3 pipelines: {} / compute CS_Blur", "a".repeat(60))
+        );
     }
 
     #[test]

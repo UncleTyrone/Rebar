@@ -26,9 +26,15 @@ pub fn copies_on() -> bool {
 /// Which part of a reservation in the card's memory (`crate::cardpool`)
 /// `at` lies in.
 fn part_of(at: u64) -> &'static str {
-    let Some((front, front_end)) = crate::cardpool::front().filter(|_| crate::cardpool::in_reservation(at, 1)) else {
+    let Some((front, front_end)) =
+        crate::cardpool::front().filter(|_| crate::cardpool::in_reservation(at, 1))
+    else {
         // A whole allocation in the card's memory (`VICTORY_CARD_WC_POOL`).
-        return if crate::cardpool::in_front(at, 1) { "CARD" } else { "-" };
+        return if crate::cardpool::in_front(at, 1) {
+            "CARD"
+        } else {
+            "-"
+        };
     };
     match at {
         _ if at < front => "before",
@@ -42,7 +48,8 @@ type CopyKey = (&'static str, u32, &'static str, &'static str);
 /// The title's allocations of 64 KiB or more ([`copies_on`]), by base: size,
 /// kind, protection. A later call at the same base (a commit in a
 /// reservation) takes its place.
-static ALLOCS: Mutex<std::collections::BTreeMap<u64, (u64, u32, u32)>> = Mutex::new(std::collections::BTreeMap::new());
+static ALLOCS: Mutex<std::collections::BTreeMap<u64, (u64, u32, u32)>> =
+    Mutex::new(std::collections::BTreeMap::new());
 
 /// The kind [`noted_alloc`] is given for a run of physical pages the title
 /// mapped (`XMemMapPhysicalPages`), not an allocation.
@@ -55,12 +62,21 @@ pub fn noted_alloc(base: u64, size: u64, kind: u32, protect: u32) {
     }
     if kind == MAPPED {
         // (A run mapped at an allocation's base leaves the allocation.)
-        if !ALLOCS.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&base) {
-            RUNS.lock().unwrap_or_else(|e| e.into_inner()).insert(base, size);
+        if !ALLOCS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&base)
+        {
+            RUNS.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(base, size);
         }
         return;
     }
-    ALLOCS.lock().unwrap_or_else(|e| e.into_inner()).insert(base, (size, kind, protect));
+    ALLOCS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(base, (size, kind, protect));
 }
 
 /// Runs of physical pages the title mapped, by base: bytes. Kept apart from
@@ -68,19 +84,29 @@ pub fn noted_alloc(base: u64, size: u64, kind: u32, protect: u32) {
 /// them in every copy, under one lock for all copying threads, halved the
 /// frame rate of every counted run from 2026-12-01's "writers" on (15 to 7
 /// fps).
-static RUNS: Mutex<std::collections::BTreeMap<u64, u64>> = Mutex::new(std::collections::BTreeMap::new());
+static RUNS: Mutex<std::collections::BTreeMap<u64, u64>> =
+    Mutex::new(std::collections::BTreeMap::new());
 
 /// The innermost allocation noted that holds `at`: its base (0: none). A
 /// mapped run first (they do not overlap: the nearest one below is the only
 /// one), then the allocations (few, nested: a short walk).
 pub(crate) fn alloc_of(at: u64) -> u64 {
-    if let Some((&b, &size)) = RUNS.lock().unwrap_or_else(|e| e.into_inner()).range(..=at).next_back()
+    if let Some((&b, &size)) = RUNS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .range(..=at)
+        .next_back()
         && at < b + size
     {
         return b;
     }
     let allocs = ALLOCS.lock().unwrap_or_else(|e| e.into_inner());
-    allocs.range(..=at).rev().take(16).find(|&(&b, &(size, _, _))| at < b + size).map_or(0, |(&b, _)| b)
+    allocs
+        .range(..=at)
+        .rev()
+        .take(16)
+        .find(|&(&b, &(size, _, _))| at < b + size)
+        .map_or(0, |(&b, _)| b)
 }
 
 /// Copies counted by the allocation of their source and the place that
@@ -95,11 +121,18 @@ static BY_MIB: Mutex<Option<std::collections::HashMap<u64, (u64, u64)>>> = Mutex
 /// Refresh copies (`Shadow::copy`) by the allocation of their source:
 /// copies, bytes, bytes in dwords that changed, in 64-byte lines, in 4 KiB
 /// pages, copies that changed nothing.
-static REFRESHED: Mutex<Option<(std::collections::HashMap<(u64, &'static str), [u64; 6]>, std::time::Instant, u64)>> = Mutex::new(None);
+static REFRESHED: Mutex<
+    Option<(
+        std::collections::HashMap<(u64, &'static str), [u64; 6]>,
+        std::time::Instant,
+        u64,
+    )>,
+> = Mutex::new(None);
 
 /// Bytes written into title memory by each channel we see (`crate::watch`'s
 /// notices, our own copies), by allocation ([`copies_on`]).
-static WRITES: Mutex<std::collections::BTreeMap<(u64, &'static str), u64>> = Mutex::new(std::collections::BTreeMap::new());
+static WRITES: Mutex<std::collections::BTreeMap<(u64, &'static str), u64>> =
+    Mutex::new(std::collections::BTreeMap::new());
 
 /// First writes to guarded blocks ([`copies_on`]): by (MiB of the address,
 /// instruction), how many. Taken without waiting (from the guards' fault
@@ -111,7 +144,11 @@ static GUARD_FAULTS_MISSED: AtomicU64 = AtomicU64::new(0);
 /// on a guarded block ([`copies_on`]).
 pub(crate) fn noted_guard_fault(at: u64, rip: u64) {
     match GUARD_FAULTS.try_lock() {
-        Ok(mut f) => *f.get_or_insert_with(|| std::collections::HashMap::with_capacity(4096)).entry((at >> 20, rip)).or_default() += 1,
+        Ok(mut f) => {
+            *f.get_or_insert_with(|| std::collections::HashMap::with_capacity(4096))
+                .entry((at >> 20, rip))
+                .or_default() += 1
+        }
         Err(_) => {
             GUARD_FAULTS_MISSED.fetch_add(1, Relaxed);
         }
@@ -124,12 +161,17 @@ pub(crate) fn noted_guard_fault(at: u64, rip: u64) {
 /// the video codec's, `Bink2Scarlett.dll`), so none is called "title".
 fn code_at(rip: u64) -> String {
     use windows_sys::Win32::System::LibraryLoader::{
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
     };
     let mut handle = std::ptr::null_mut();
     // SAFETY: looks up the module holding the address, no reference.
     if unsafe {
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, rip as *const u16, &mut handle)
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            rip as *const u16,
+            &mut handle,
+        )
     } == 0
     {
         return format!("{rip:#x}");
@@ -145,7 +187,8 @@ fn code_at(rip: u64) -> String {
 /// Blocks of 64 KiB of title memory a channel we see wrote, by number: the
 /// count of the notice that last did and its channel ([`copies_on`]). For
 /// telling whether a texture's new bytes came through a notice.
-static NOTICED: Mutex<Option<std::collections::HashMap<u64, (u64, &'static str)>>> = Mutex::new(None);
+static NOTICED: Mutex<Option<std::collections::HashMap<u64, (u64, &'static str)>>> =
+    Mutex::new(None);
 static NOTICES: AtomicU64 = AtomicU64::new(0);
 
 fn note_range(channel: &'static str, at: u64, len: u64) {
@@ -182,7 +225,9 @@ pub(crate) fn texture_changed(memory: u64, size: u64) {
     let newest = {
         let noticed = NOTICED.lock().unwrap_or_else(|e| e.into_inner());
         noticed.as_ref().and_then(|m| {
-            (memory / BLOCK..(memory + size.max(1)).div_ceil(BLOCK)).filter_map(|b| m.get(&b).copied()).max_by_key(|e| e.0)
+            (memory / BLOCK..(memory + size.max(1)).div_ceil(BLOCK))
+                .filter_map(|b| m.get(&b).copied())
+                .max_by_key(|e| e.0)
         })
     };
     let last = TEXTURE_SEEN
@@ -194,7 +239,13 @@ pub(crate) fn texture_changed(memory: u64, size: u64) {
     let explained = newest.filter(|e| e.0 > last);
     let alloc = alloc_of(memory);
     let mut t = TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
-    let (stats, since, frame) = t.get_or_insert_with(|| (TextureNotices::default(), std::time::Instant::now(), crate::frame::current()));
+    let (stats, since, frame) = t.get_or_insert_with(|| {
+        (
+            TextureNotices::default(),
+            std::time::Instant::now(),
+            crate::frame::current(),
+        )
+    });
     let e = stats.by_alloc.entry(alloc).or_default();
     e[0] += 1;
     e[1] += size;
@@ -232,10 +283,19 @@ pub(crate) fn texture_changed(memory: u64, size: u64) {
             )
         })
         .collect();
-    let channels: Vec<String> = taken.by_channel.iter().map(|(c, n)| format!("{c} {:.1}", *n as f64 / frames)).collect();
+    let channels: Vec<String> = taken
+        .by_channel
+        .iter()
+        .map(|(c, n)| format!("{c} {:.1}", *n as f64 / frames))
+        .collect();
     taken.unexplained.sort_by_key(|u| std::cmp::Reverse(u.1));
     taken.unexplained.dedup_by_key(|u| u.0);
-    let worst: Vec<String> = taken.unexplained.iter().take(8).map(|&(m, s)| format!("{m:#x}+{s:#x} ({})", label_of(alloc_of(m)))).collect();
+    let worst: Vec<String> = taken
+        .unexplained
+        .iter()
+        .take(8)
+        .map(|&(m, s)| format!("{m:#x}+{s:#x} ({})", label_of(alloc_of(m))))
+        .collect();
     tracing::info!(
         "textures with new bytes per frame against the notices that wrote them (VICTORY_CARD_COPIES=1): {}; explained by channel: {}; biggest unexplained: {}",
         rows.join("; "),
@@ -250,24 +310,39 @@ pub(crate) fn texture_changed(memory: u64, size: u64) {
 /// when it was sent, and the ranges its lists refreshed (what the card
 /// reads). When the title is told, each range is asked whether it was
 /// written since.
-static RULE: Mutex<Option<std::collections::HashMap<u64, (u64, Vec<(usize, usize)>)>>> = Mutex::new(None);
+static RULE: Mutex<Option<std::collections::HashMap<u64, (u64, Vec<(usize, usize)>)>>> =
+    Mutex::new(None);
 /// Since the last line, by allocation: ranges looked at, their bytes,
 /// ranges written before the title was told, their bytes.
-static RULE_SEEN: Mutex<Option<(std::collections::HashMap<u64, [u64; 4]>, std::time::Instant, u64)>> = Mutex::new(None);
+static RULE_SEEN: Mutex<
+    Option<(
+        std::collections::HashMap<u64, [u64; 4]>,
+        std::time::Instant,
+        u64,
+    )>,
+> = Mutex::new(None);
 
 /// Submission `number` was sent; its lists refreshed `ranges`.
 pub(crate) fn rule_submitted(number: u64, mut ranges: Vec<(usize, usize)>) {
     ranges.sort_unstable();
     ranges.dedup();
     let asked = crate::watch::asking_now();
-    RULE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(std::collections::HashMap::new).insert(number, (asked, ranges));
+    RULE.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(number, (asked, ranges));
 }
 
 /// The title is told submission `number` is done: were its ranges written
 /// meanwhile? Ranges the submission's own shaders write (`gpu_written`,
 /// title addresses) are left out: their landing, just before, is a write.
 pub(crate) fn rule_told(number: u64, gpu_written: &[(usize, usize)]) {
-    let Some((asked, ranges)) = RULE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|m| m.remove(&number)) else {
+    let Some((asked, ranges)) = RULE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .and_then(|m| m.remove(&number))
+    else {
         return;
     };
     let mut found: Vec<(u64, u64, bool)> = Vec::with_capacity(ranges.len());
@@ -275,11 +350,18 @@ pub(crate) fn rule_told(number: u64, gpu_written: &[(usize, usize)]) {
         if gpu_written.iter().any(|&(a, b)| a < at + len && b > at) {
             continue;
         }
-        let written = crate::watch::writes_since(at, at + len, false, asked).is_some_and(|(_, w)| w);
+        let written =
+            crate::watch::writes_since(at, at + len, false, asked).is_some_and(|(_, w)| w);
         found.push((alloc_of(at as u64), len as u64, written));
     }
     let mut r = RULE_SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    let (map, since, frame) = r.get_or_insert_with(|| (std::collections::HashMap::new(), std::time::Instant::now(), crate::frame::current()));
+    let (map, since, frame) = r.get_or_insert_with(|| {
+        (
+            std::collections::HashMap::new(),
+            std::time::Instant::now(),
+            crate::frame::current(),
+        )
+    });
     for (alloc, len, written) in found {
         let e = map.entry(alloc).or_default();
         e[0] += 1;
@@ -335,7 +417,12 @@ pub(crate) fn rule_told(number: u64, gpu_written: &[(usize, usize)]) {
 pub(crate) fn noted_write(channel: &'static str, at: u64, len: u64) {
     note_range(channel, at, len);
     let alloc = alloc_of(at);
-    WRITES.lock().unwrap_or_else(|e| e.into_inner()).entry((alloc, channel)).and_modify(|n| *n += len).or_insert(len);
+    WRITES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry((alloc, channel))
+        .and_modify(|n| *n += len)
+        .or_insert(len);
 }
 
 thread_local! {
@@ -385,8 +472,13 @@ pub(crate) fn noted_refresh(src: u64, before: &[u8], now: &[u8]) {
     let alloc = alloc_of(src);
     let why = REASON.with(|r| r.get());
     let mut r = REFRESHED.lock().unwrap_or_else(|e| e.into_inner());
-    let (map, since, frame) =
-        r.get_or_insert_with(|| (std::collections::HashMap::new(), std::time::Instant::now(), crate::frame::current()));
+    let (map, since, frame) = r.get_or_insert_with(|| {
+        (
+            std::collections::HashMap::new(),
+            std::time::Instant::now(),
+            crate::frame::current(),
+        )
+    });
     let e = map.entry((alloc, why)).or_default();
     e[0] += 1;
     e[1] += len as u64;
@@ -431,8 +523,11 @@ pub(crate) fn noted_refresh(src: u64, before: &[u8], now: &[u8]) {
             v[5] as f64 / frames
         )
     };
-    let top: Vec<String> =
-        list.iter().take(10).map(|((b, why), v)| format!("{} [{why}]: {}", alloc_label(&allocs, *b), line(v))).collect();
+    let top: Vec<String> = list
+        .iter()
+        .take(10)
+        .map(|((b, why), v)| format!("{} [{why}]: {}", alloc_label(&allocs, *b), line(v)))
+        .collect();
     // Changed bytes found by refreshes, against what the channels we see
     // wrote, by allocation.
     let writes = std::mem::take(&mut *WRITES.lock().unwrap_or_else(|e| e.into_inner()));
@@ -443,13 +538,16 @@ pub(crate) fn noted_refresh(src: u64, before: &[u8], now: &[u8]) {
         e[1] += v[4];
         e[2] += v[1];
     }
-    let mut seen: std::collections::BTreeMap<u64, Vec<(&str, u64)>> = std::collections::BTreeMap::new();
+    let mut seen: std::collections::BTreeMap<u64, Vec<(&str, u64)>> =
+        std::collections::BTreeMap::new();
     for (&(b, ch), &n) in &writes {
         seen.entry(b).or_default().push((ch, n));
         changed.entry(b).or_default();
     }
     let mut rows: Vec<(u64, [u64; 3])> = changed.into_iter().collect();
-    rows.sort_by_key(|(b, v)| std::cmp::Reverse(v[2] + seen.get(b).map_or(0, |s| s.iter().map(|x| x.1).sum())));
+    rows.sort_by_key(|(b, v)| {
+        std::cmp::Reverse(v[2] + seen.get(b).map_or(0, |s| s.iter().map(|x| x.1).sum()))
+    });
     let against: Vec<String> = rows
         .iter()
         .take(10)
@@ -466,18 +564,32 @@ pub(crate) fn noted_refresh(src: u64, before: &[u8], now: &[u8]) {
         })
         .collect();
     drop(allocs);
-    tracing::info!("card pools: refresh copies per frame (Shadow::copy, VICTORY_CARD_COPIES=1), all: {}", line(&all));
-    let by_reason: Vec<String> = reasons.iter().map(|(why, v)| format!("[{why}] {}", line(v))).collect();
-    tracing::info!("card pools: refresh copies per frame by why they were made (VICTORY_CARD_COPIES=1): {}", by_reason.join("; "));
+    tracing::info!(
+        "card pools: refresh copies per frame (Shadow::copy, VICTORY_CARD_COPIES=1), all: {}",
+        line(&all)
+    );
+    let by_reason: Vec<String> = reasons
+        .iter()
+        .map(|(why, v)| format!("[{why}] {}", line(v)))
+        .collect();
+    tracing::info!(
+        "card pools: refresh copies per frame by why they were made (VICTORY_CARD_COPIES=1): {}",
+        by_reason.join("; ")
+    );
     tracing::info!(
         "card pools: title memory per frame, changed bytes the refreshes found against bytes written by the channels we see (MB, VICTORY_CARD_COPIES=1): {}",
         against.join("; ")
     );
     // Guard faults: by allocation, then by module, with the busiest
     // instructions.
-    let faults = GUARD_FAULTS.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    let faults = GUARD_FAULTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_default();
     let missed = GUARD_FAULTS_MISSED.swap(0, Relaxed);
-    let mut by_alloc: std::collections::HashMap<u64, (u64, std::collections::HashMap<u64, u64>)> = std::collections::HashMap::new();
+    let mut by_alloc: std::collections::HashMap<u64, (u64, std::collections::HashMap<u64, u64>)> =
+        std::collections::HashMap::new();
     for (&(mib, rip), &n) in &faults {
         let e = by_alloc.entry(alloc_of(mib << 20)).or_default();
         e.0 += n;
@@ -490,16 +602,32 @@ pub(crate) fn noted_refresh(src: u64, before: &[u8], now: &[u8]) {
         .iter()
         .take(8)
         .map(|(b, (n, rips))| {
-            let mut modules: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+            let mut modules: std::collections::BTreeMap<String, u64> =
+                std::collections::BTreeMap::new();
             let mut sites: Vec<(u64, u64)> = rips.iter().map(|(&r, &c)| (r, c)).collect();
             sites.sort_by_key(|s| std::cmp::Reverse(s.1));
             for &(r, c) in &sites {
                 let m = code_at(r);
-                *modules.entry(m.split('+').next().unwrap_or("?").to_owned()).or_default() += c;
+                *modules
+                    .entry(m.split('+').next().unwrap_or("?").to_owned())
+                    .or_default() += c;
             }
-            let top: Vec<String> = sites.iter().take(4).map(|&(r, c)| format!("{} x{:.1}", code_at(r), c as f64 / frames)).collect();
-            let m: Vec<String> = modules.iter().map(|(k, c)| format!("{k} {:.1}", *c as f64 / frames)).collect();
-            format!("{}: {:.1} faults ({}; busiest {})", alloc_label(&allocs, *b), *n as f64 / frames, m.join(", "), top.join(", "))
+            let top: Vec<String> = sites
+                .iter()
+                .take(4)
+                .map(|&(r, c)| format!("{} x{:.1}", code_at(r), c as f64 / frames))
+                .collect();
+            let m: Vec<String> = modules
+                .iter()
+                .map(|(k, c)| format!("{k} {:.1}", *c as f64 / frames))
+                .collect();
+            format!(
+                "{}: {:.1} faults ({}; busiest {})",
+                alloc_label(&allocs, *b),
+                *n as f64 / frames,
+                m.join(", "),
+                top.join(", ")
+            )
         })
         .collect();
     drop(allocs);
@@ -508,7 +636,10 @@ pub(crate) fn noted_refresh(src: u64, before: &[u8], now: &[u8]) {
         missed as f64 / frames,
         rows.join("; ")
     );
-    tracing::info!("card pools: refresh copies per frame by the title's allocation of their source (VICTORY_CARD_COPIES=1): {}", top.join("; "));
+    tracing::info!(
+        "card pools: refresh copies per frame by the title's allocation of their source (VICTORY_CARD_COPIES=1): {}",
+        top.join("; ")
+    );
 }
 
 /// What a copy that held landed bytes is ([`noted_landed`]): its kind
@@ -520,7 +651,13 @@ pub(crate) type Held = (&'static str, u64, u8);
 /// the copy, write-combined): pieces, bytes landed, bytes in dwords changed,
 /// bytes in 4 KiB pages changed.
 type LandKey = (u64, &'static str, &'static str, &'static str, u8);
-static LANDED: Mutex<Option<(std::collections::HashMap<LandKey, [u64; 4]>, std::time::Instant, u64)>> = Mutex::new(None);
+static LANDED: Mutex<
+    Option<(
+        std::collections::HashMap<LandKey, [u64; 4]>,
+        std::time::Instant,
+        u64,
+    )>,
+> = Mutex::new(None);
 
 /// The size class of a copy of `len` bytes, for the landing line.
 fn size_class(len: u64) -> &'static str {
@@ -561,12 +698,27 @@ pub(crate) fn changed_of(at: u64, was: &[u8], now: &[u8]) -> (u64, u64) {
 /// new ([`copies_on`]). Paths that begin with "refresh" are refreshes of
 /// landed pages, not landings: kept out of the totals. Every 5 s: the top 12
 /// and a line of totals, per frame.
-pub(crate) fn noted_landed(path: &'static str, held: Held, at: u64, bytes: u64, changed: u64, pages: u64) {
+pub(crate) fn noted_landed(
+    path: &'static str,
+    held: Held,
+    at: u64,
+    bytes: u64,
+    changed: u64,
+    pages: u64,
+) {
     note_range("our landings", at, bytes);
     let alloc = alloc_of(at);
     let mut l = LANDED.lock().unwrap_or_else(|e| e.into_inner());
-    let (map, since, frame) = l.get_or_insert_with(|| (std::collections::HashMap::new(), std::time::Instant::now(), crate::frame::current()));
-    let e = map.entry((alloc, path, held.0, size_class(held.1), held.2)).or_default();
+    let (map, since, frame) = l.get_or_insert_with(|| {
+        (
+            std::collections::HashMap::new(),
+            std::time::Instant::now(),
+            crate::frame::current(),
+        )
+    });
+    let e = map
+        .entry((alloc, path, held.0, size_class(held.1), held.2))
+        .or_default();
     e[0] += 1;
     e[1] += bytes;
     e[2] += changed;
@@ -581,7 +733,15 @@ pub(crate) fn noted_landed(path: &'static str, held: Held, at: u64, bytes: u64, 
     *frame = now_frame;
     drop(l);
     let mb = |b: u64| b as f64 / frames / (1u64 << 20) as f64;
-    let line = |v: &[u64; 4]| format!("{:.1} pieces {:.2} MB, changed {:.2} MB by dword, {:.2} by page", v[0] as f64 / frames, mb(v[1]), mb(v[2]), mb(v[3]));
+    let line = |v: &[u64; 4]| {
+        format!(
+            "{:.1} pieces {:.2} MB, changed {:.2} MB by dword, {:.2} by page",
+            v[0] as f64 / frames,
+            mb(v[1]),
+            mb(v[2]),
+            mb(v[3])
+        )
+    };
     let wc = |w: u8| match w {
         2 => " WC",
         1 => "",
@@ -590,7 +750,8 @@ pub(crate) fn noted_landed(path: &'static str, held: Held, at: u64, bytes: u64, 
     let add = |into: &mut [u64; 4], v: &[u64; 4]| (0..4).for_each(|i| into[i] += v[i]);
     let (mut all, mut refreshed) = ([0u64; 4], [0u64; 4]);
     let mut by_path: std::collections::BTreeMap<&str, [u64; 4]> = std::collections::BTreeMap::new();
-    let mut by_kind: std::collections::BTreeMap<(&str, u8), [u64; 4]> = std::collections::BTreeMap::new();
+    let mut by_kind: std::collections::BTreeMap<(&str, u8), [u64; 4]> =
+        std::collections::BTreeMap::new();
     let mut by_alloc: std::collections::HashMap<u64, [u64; 4]> = std::collections::HashMap::new();
     for (&(alloc, path, kind, _, w), v) in &taken {
         if path.starts_with("refresh") {
@@ -610,12 +771,29 @@ pub(crate) fn noted_landed(path: &'static str, held: Held, at: u64, bytes: u64, 
     let top: Vec<String> = rows
         .iter()
         .take(12)
-        .map(|((b, path, kind, size, w), v)| format!("{} [{path}; {kind} {size}{}]: {}", alloc_label(&allocs, *b), wc(*w), line(v)))
+        .map(|((b, path, kind, size, w), v)| {
+            format!(
+                "{} [{path}; {kind} {size}{}]: {}",
+                alloc_label(&allocs, *b),
+                wc(*w),
+                line(v)
+            )
+        })
         .collect();
-    let allocs_top: Vec<String> = by_alloc.iter().take(8).map(|(b, v)| format!("{}: {}", alloc_label(&allocs, *b), line(v))).collect();
+    let allocs_top: Vec<String> = by_alloc
+        .iter()
+        .take(8)
+        .map(|(b, v)| format!("{}: {}", alloc_label(&allocs, *b), line(v)))
+        .collect();
     drop(allocs);
-    let paths: Vec<String> = by_path.iter().map(|(p, v)| format!("[{p}] {}", line(v))).collect();
-    let kinds: Vec<String> = by_kind.iter().map(|((k, w), v)| format!("[{k}{}] {}", wc(*w), line(v))).collect();
+    let paths: Vec<String> = by_path
+        .iter()
+        .map(|(p, v)| format!("[{p}] {}", line(v)))
+        .collect();
+    let kinds: Vec<String> = by_kind
+        .iter()
+        .map(|((k, w), v)| format!("[{k}{}] {}", wc(*w), line(v)))
+        .collect();
     tracing::info!(
         "landing split per frame (VICTORY_CARD_COPIES=1), all: {}; by path: {}; by copy kind: {}; by allocation: {}; refreshes of landed pages (take_landed, not landings): {}",
         line(&all),
@@ -624,7 +802,10 @@ pub(crate) fn noted_landed(path: &'static str, held: Held, at: u64, bytes: u64, 
         allocs_top.join("; "),
         line(&refreshed)
     );
-    tracing::info!("landing split per frame by allocation, path and copy (VICTORY_CARD_COPIES=1), most pieces first: {}", top.join("; "));
+    tracing::info!(
+        "landing split per frame by allocation, path and copy (VICTORY_CARD_COPIES=1), most pieces first: {}",
+        top.join("; ")
+    );
 }
 
 /// [`alloc_label`] of the allocation at `base`, for other modules.
@@ -634,19 +815,39 @@ pub(crate) fn label_of(base: u64) -> String {
 
 /// What [`alloc_of`] found, for a line.
 fn alloc_label(allocs: &std::collections::BTreeMap<u64, (u64, u32, u32)>, base: u64) -> String {
-    let run = RUNS.lock().unwrap_or_else(|e| e.into_inner()).get(&base).copied();
-    match run.map(|size| (size, MAPPED, 0)).or_else(|| allocs.get(&base).copied()).as_ref() {
+    let run = RUNS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&base)
+        .copied();
+    match run
+        .map(|size| (size, MAPPED, 0))
+        .or_else(|| allocs.get(&base).copied())
+        .as_ref()
+    {
         Some(&(size, MAPPED, _)) => {
             let within = allocs
                 .range(..base)
                 .rev()
                 .take(4096)
                 .find(|&(&b, &(n, kind, _))| kind != MAPPED && base < b + n)
-                .map_or_else(|| "no allocation".to_string(), |(&b, &(n, kind, protect))| format!("{b:#x}+{} MiB kind {kind:#x} protect {protect:#x}", n >> 20));
-            format!("{base:#x}+{:.1} MiB mapped run in {within}", size as f64 / (1u64 << 20) as f64)
+                .map_or_else(
+                    || "no allocation".to_string(),
+                    |(&b, &(n, kind, protect))| {
+                        format!("{b:#x}+{} MiB kind {kind:#x} protect {protect:#x}", n >> 20)
+                    },
+                );
+            format!(
+                "{base:#x}+{:.1} MiB mapped run in {within}",
+                size as f64 / (1u64 << 20) as f64
+            )
         }
         Some(&(size, kind, protect)) => {
-            format!("{base:#x}+{} MiB kind {kind:#x} protect {protect:#x} part {}", size >> 20, part_of(base))
+            format!(
+                "{base:#x}+{} MiB kind {kind:#x} protect {protect:#x} part {}",
+                size >> 20,
+                part_of(base)
+            )
         }
         None => "not in a title allocation noted".into(),
     }
@@ -654,7 +855,13 @@ fn alloc_label(allocs: &std::collections::BTreeMap<u64, (u64, u32, u32)>, base: 
 
 /// Copies counted, by (file, line, source part, destination part): copies,
 /// bytes.
-static COPIES: Mutex<Option<(std::collections::HashMap<CopyKey, (u64, u64)>, std::time::Instant, u64)>> = Mutex::new(None);
+static COPIES: Mutex<
+    Option<(
+        std::collections::HashMap<CopyKey, (u64, u64)>,
+        std::time::Instant,
+        u64,
+    )>,
+> = Mutex::new(None);
 
 /// Time of the CPU copies by the part of the reservation their source lies
 /// in (before, card, behind, outside): nanoseconds, copies.
@@ -680,7 +887,12 @@ pub(crate) fn noted_copy(dst: u64, src: u64, len: u64, at: &'static std::panic::
     let into = alloc_of(dst);
     if into != 0 {
         note_range("our copies into title memory", dst, len);
-        WRITES.lock().unwrap_or_else(|e| e.into_inner()).entry((into, "our copies into title memory")).and_modify(|n| *n += len).or_insert(len);
+        WRITES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry((into, "our copies into title memory"))
+            .and_modify(|n| *n += len)
+            .or_insert(len);
     }
     if crate::gpureads::on() {
         crate::gpureads::noted(src, len, alloc, false);
@@ -688,18 +900,29 @@ pub(crate) fn noted_copy(dst: u64, src: u64, len: u64, at: &'static std::panic::
     }
     {
         let mut by = BY_ALLOC.lock().unwrap_or_else(|e| e.into_inner());
-        let e = by.get_or_insert_with(std::collections::HashMap::new).entry((alloc, file, at.line())).or_default();
+        let e = by
+            .get_or_insert_with(std::collections::HashMap::new)
+            .entry((alloc, file, at.line()))
+            .or_default();
         e.0 += 1;
         e.1 += len;
         drop(by);
         let mut mib = BY_MIB.lock().unwrap_or_else(|e| e.into_inner());
-        let e = mib.get_or_insert_with(std::collections::HashMap::new).entry(src >> 20).or_default();
+        let e = mib
+            .get_or_insert_with(std::collections::HashMap::new)
+            .entry(src >> 20)
+            .or_default();
         e.0 += 1;
         e.1 += len;
     }
     let mut copies = COPIES.lock().unwrap_or_else(|e| e.into_inner());
-    let (map, since, frame) =
-        copies.get_or_insert_with(|| (std::collections::HashMap::new(), std::time::Instant::now(), crate::frame::current()));
+    let (map, since, frame) = copies.get_or_insert_with(|| {
+        (
+            std::collections::HashMap::new(),
+            std::time::Instant::now(),
+            crate::frame::current(),
+        )
+    });
     let e = map.entry((file, at.line(), from, to)).or_default();
     e.0 += 1;
     e.1 += len;
@@ -713,34 +936,78 @@ pub(crate) fn noted_copy(dst: u64, src: u64, len: u64, at: &'static std::panic::
     *frame = now;
     drop(copies);
     let mb = |b: u64| b as f64 / frames / (1u64 << 20) as f64;
-    let mut by_part: std::collections::BTreeMap<(&str, &str), (u64, u64)> = std::collections::BTreeMap::new();
+    let mut by_part: std::collections::BTreeMap<(&str, &str), (u64, u64)> =
+        std::collections::BTreeMap::new();
     for (&(_, _, f, t), &(n, b)) in &taken {
         let e = by_part.entry((f, t)).or_default();
         e.0 += n;
         e.1 += b;
     }
-    let parts: Vec<String> =
-        by_part.iter().map(|(&(f, t), &(n, b))| format!("{f} -> {t}: {:.0} copies {:.2} MB", n as f64 / frames, mb(b))).collect();
-    tracing::info!("card pools: CPU copies per frame by part, source -> destination (VICTORY_CARD_COPIES=1): {}", parts.join("; "));
+    let parts: Vec<String> = by_part
+        .iter()
+        .map(|(&(f, t), &(n, b))| {
+            format!(
+                "{f} -> {t}: {:.0} copies {:.2} MB",
+                n as f64 / frames,
+                mb(b)
+            )
+        })
+        .collect();
+    tracing::info!(
+        "card pools: CPU copies per frame by part, source -> destination (VICTORY_CARD_COPIES=1): {}",
+        parts.join("; ")
+    );
     let times: Vec<String> = ["before", "CARD", "behind", "outside"]
         .iter()
         .enumerate()
         .map(|(i, name)| {
-            let (ns, n) = (COPY_TIME[i][0].swap(0, Relaxed), COPY_TIME[i][1].swap(0, Relaxed));
-            format!("from {name}: {:.2} ms in {:.0} copies ({:.2} us each)", ns as f64 / frames / 1e6, n as f64 / frames, if n == 0 { 0.0 } else { ns as f64 / n as f64 / 1e3 })
+            let (ns, n) = (
+                COPY_TIME[i][0].swap(0, Relaxed),
+                COPY_TIME[i][1].swap(0, Relaxed),
+            );
+            format!(
+                "from {name}: {:.2} ms in {:.0} copies ({:.2} us each)",
+                ns as f64 / frames / 1e6,
+                n as f64 / frames,
+                if n == 0 {
+                    0.0
+                } else {
+                    ns as f64 / n as f64 / 1e3
+                }
+            )
         })
         .collect();
-    tracing::info!("card pools: CPU copy time per frame by the part their source lies in, all threads (VICTORY_CARD_COPIES=1): {}", times.join("; "));
-    let mut sites: Vec<(&CopyKey, &(u64, u64))> = taken.iter().filter(|((_, _, f, t), _)| *f != "-" || *t != "-").collect();
+    tracing::info!(
+        "card pools: CPU copy time per frame by the part their source lies in, all threads (VICTORY_CARD_COPIES=1): {}",
+        times.join("; ")
+    );
+    let mut sites: Vec<(&CopyKey, &(u64, u64))> = taken
+        .iter()
+        .filter(|((_, _, f, t), _)| *f != "-" || *t != "-")
+        .collect();
     sites.sort_by_key(|(_, (_, b))| std::cmp::Reverse(*b));
     let sites: Vec<String> = sites
         .iter()
         .take(16)
-        .map(|&(&(file, line, f, t), &(n, b))| format!("{file}:{line} {f} -> {t} {:.0} copies {:.2} MB", n as f64 / frames, mb(b)))
+        .map(|&(&(file, line, f, t), &(n, b))| {
+            format!(
+                "{file}:{line} {f} -> {t} {:.0} copies {:.2} MB",
+                n as f64 / frames,
+                mb(b)
+            )
+        })
         .collect();
-    tracing::info!("card pools: CPU copies touching the reservation per frame, most bytes first (VICTORY_CARD_COPIES=1): {}", sites.join("; "));
-    let by = BY_ALLOC.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
-    let mut alloc: std::collections::HashMap<u64, (u64, u64, Vec<(&str, u32, u64)>)> = std::collections::HashMap::new();
+    tracing::info!(
+        "card pools: CPU copies touching the reservation per frame, most bytes first (VICTORY_CARD_COPIES=1): {}",
+        sites.join("; ")
+    );
+    let by = BY_ALLOC
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_default();
+    let mut alloc: std::collections::HashMap<u64, (u64, u64, Vec<(&str, u32, u64)>)> =
+        std::collections::HashMap::new();
     for (&(base, file, line), &(n, b)) in &by {
         let e = alloc.entry(base).or_default();
         e.0 += n;
@@ -755,30 +1022,55 @@ pub(crate) fn noted_copy(dst: u64, src: u64, len: u64, at: &'static std::panic::
         .take(16)
         .map(|(base, (n, b, sites))| {
             sites.sort_by_key(|s| std::cmp::Reverse(s.2));
-            let top: Vec<String> = sites.iter().take(2).map(|(f, l, b)| format!("{f}:{l} {:.2}", mb(*b))).collect();
+            let top: Vec<String> = sites
+                .iter()
+                .take(2)
+                .map(|(f, l, b)| format!("{f}:{l} {:.2}", mb(*b)))
+                .collect();
             let what = alloc_label(&allocs, *base);
-            format!("{what}: {:.0} copies {:.2} MB (by {})", *n as f64 / frames, mb(*b), top.join(", "))
+            format!(
+                "{what}: {:.0} copies {:.2} MB (by {})",
+                *n as f64 / frames,
+                mb(*b),
+                top.join(", ")
+            )
         })
         .collect();
-    let mib = BY_MIB.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    let mib = BY_MIB
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_default();
     let mut mib: Vec<(u64, (u64, u64))> = mib.into_iter().collect();
     mib.sort_by_key(|(_, (_, b))| std::cmp::Reverse(*b));
     let all: u64 = mib.iter().map(|(_, (_, b))| b).sum();
     let mut running = 0u64;
-    let half = mib.iter().take_while(|(_, (_, b))| {
-        running += b;
-        running - b < all / 2
-    }).count();
+    let half = mib
+        .iter()
+        .take_while(|(_, (_, b))| {
+            running += b;
+            running - b < all / 2
+        })
+        .count();
     let busiest: Vec<String> = mib
         .iter()
         .take(16)
         .map(|&(m, (n, b))| {
             let at = m << 20;
             let base = {
-                let a = allocs.range(..=at).rev().take(256).find(|&(&b, &(size, _, _))| at < b + size).map_or(0, |(&b, _)| b);
+                let a = allocs
+                    .range(..=at)
+                    .rev()
+                    .take(256)
+                    .find(|&(&b, &(size, _, _))| at < b + size)
+                    .map_or(0, |(&b, _)| b);
                 alloc_label(&allocs, a)
             };
-            format!("{at:#x} {:.0} copies {:.2} MB (in {base})", n as f64 / frames, mb(b))
+            format!(
+                "{at:#x} {:.0} copies {:.2} MB (in {base})",
+                n as f64 / frames,
+                mb(b)
+            )
         })
         .collect();
     drop(allocs);

@@ -178,7 +178,9 @@ const RETIRE_AFTER: u64 = 16;
 /// by default, so nothing is drawn over the picture unasked.
 fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("VICTORY_FPS_OVERLAY") || crate::switch::on("VICTORY_PANEL"))
+    *ON.get_or_init(|| {
+        crate::switch::on("VICTORY_FPS_OVERLAY") || crate::switch::on("VICTORY_PANEL")
+    })
 }
 
 impl Overlay {
@@ -258,13 +260,19 @@ impl Overlay {
                 self.retired.push((self.draws, buffers));
             }
             if colours(format).is_none() {
-                tracing::warn!(format = format.0, "the FPS counter cannot draw into this display format: not shown");
+                tracing::warn!(
+                    format = format.0,
+                    "the FPS counter cannot draw into this display format: not shown"
+                );
                 self.failed = true;
                 return;
             }
             self.buffers = Buffers::new(host, format, scale);
             if self.buffers.is_none() {
-                tracing::warn!(format = format.0, "could not allocate the FPS counter's upload buffers: not shown");
+                tracing::warn!(
+                    format = format.0,
+                    "could not allocate the FPS counter's upload buffers: not shown"
+                );
                 self.failed = true;
                 return;
             }

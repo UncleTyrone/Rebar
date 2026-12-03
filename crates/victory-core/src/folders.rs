@@ -29,7 +29,9 @@ pub const MOVE_CACHE_FROM: &str = "MOVE_CACHE_FROM";
 
 /// `%LOCALAPPDATA%\victory\folders.txt`.
 pub fn file() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|base| PathBuf::from(base).join("victory").join(FILE))
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(|base| PathBuf::from(base).join("victory").join(FILE))
 }
 
 /// The file's `KEY=value` lines (the last of a key wins).
@@ -47,7 +49,10 @@ pub fn parse(text: &str) -> Vec<(String, String)> {
 }
 
 pub fn value<'a>(lines: &'a [(String, String)], key: &str) -> Option<&'a str> {
-    lines.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    lines
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
 }
 
 /// Whether `VICTORY_CACHE_DIR` names a folder someone set for this run (a bench, a test, the
@@ -72,13 +77,20 @@ fn outside(var: &str, marker: &str) -> bool {
 /// # Safety
 /// Sets environment variables: call before any other thread is started.
 pub unsafe fn apply() -> Vec<String> {
-    let Some(file) = file() else { return Vec::new() };
-    let Ok(text) = std::fs::read_to_string(&file) else { return Vec::new() };
+    let Some(file) = file() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return Vec::new();
+    };
     let lines = parse(&text);
     let mut said = Vec::new();
     let home_outside = outside(HOME, PICKED_HOME);
     let cache_outside = outside(CACHE, PICKED_CACHE);
-    for (var, marker, from_outside) in [(HOME, PICKED_HOME, home_outside), (CACHE, PICKED_CACHE, cache_outside)] {
+    for (var, marker, from_outside) in [
+        (HOME, PICKED_HOME, home_outside),
+        (CACHE, PICKED_CACHE, cache_outside),
+    ] {
         if from_outside {
             continue;
         }
@@ -94,8 +106,12 @@ pub unsafe fn apply() -> Vec<String> {
             },
         }
     }
-    let home_from = value(&lines, MOVE_HOME_FROM).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let cache_from = value(&lines, MOVE_CACHE_FROM).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let home_from = value(&lines, MOVE_HOME_FROM)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let cache_from = value(&lines, MOVE_CACHE_FROM)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
     if home_from.is_none() && cache_from.is_none() {
         return said;
     }
@@ -104,17 +120,34 @@ pub unsafe fn apply() -> Vec<String> {
     let cache_picked = value(&lines, CACHE).is_some_and(|v| !v.is_empty());
     let home_from = home_from.filter(|_| !home_outside);
     let cache_from = cache_from.filter(|_| !cache_outside && (cache_picked || !home_outside));
-    let Some(home) = crate::config::home_override().or_else(|| file.parent().map(Path::to_path_buf)) else { return said };
-    let cache = std::env::var_os(CACHE).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join("cache"));
+    let Some(home) =
+        crate::config::home_override().or_else(|| file.parent().map(Path::to_path_buf))
+    else {
+        return said;
+    };
+    let cache = std::env::var_os(CACHE)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("cache"));
     let (home_tried, cache_tried) = (home_from.is_some(), cache_from.is_some());
     if !home_tried && !cache_tried {
         return said;
     }
     if let Some(from) = home_from.filter(|from| !same(from, &home) && from.is_dir()) {
-        said.push(format!("Victory folder: copying settings, saves and downloads from {} to {} ...", from.display(), home.display()));
+        said.push(format!(
+            "Victory folder: copying settings, saves and downloads from {} to {} ...",
+            from.display(),
+            home.display()
+        ));
         match copy_home(&from, &home) {
-            Ok(()) => said.push(format!("Victory folder: done. The old folder {} is kept; delete it once all is well.", from.display())),
-            Err(e) => said.push(format!("Victory folder: not all was copied ({e}); the old folder {} is kept.", from.display())),
+            Ok(()) => said.push(format!(
+                "Victory folder: done. The old folder {} is kept; delete it once all is well.",
+                from.display()
+            )),
+            Err(e) => said.push(format!(
+                "Victory folder: not all was copied ({e}); the old folder {} is kept.",
+                from.display()
+            )),
         }
     }
     if let Some(from) = cache_from.filter(|from| !same(from, &cache) && from.is_dir()) {
@@ -123,21 +156,38 @@ pub unsafe fn apply() -> Vec<String> {
     // Done (or said why not): the next start moves nothing. A move that waits stays.
     let kept: String = lines
         .iter()
-        .filter(|(k, _)| !(home_tried && k == MOVE_HOME_FROM) && !(cache_tried && k == MOVE_CACHE_FROM))
+        .filter(|(k, _)| {
+            !(home_tried && k == MOVE_HOME_FROM) && !(cache_tried && k == MOVE_CACHE_FROM)
+        })
         .map(|(k, v)| format!("{k}={v}\r\n"))
         .collect();
-    let _ = std::fs::write(&file, format!("# The folders picked in F1 (TOOLS). Empty: the default.\r\n{kept}"));
+    let _ = std::fs::write(
+        &file,
+        format!("# The folders picked in F1 (TOOLS). Empty: the default.\r\n{kept}"),
+    );
     said
 }
 
 fn same(a: &Path, b: &Path) -> bool {
-    let norm = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_ascii_lowercase()
+    };
     norm(a) == norm(b)
 }
 
 /// One folder inside the other: nothing can be moved between them.
 fn nested(a: &Path, b: &Path) -> bool {
-    let norm = |p: &Path| format!("{}\\", p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase());
+    let norm = |p: &Path| {
+        format!(
+            "{}\\",
+            p.to_string_lossy()
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_ascii_lowercase()
+        )
+    };
     let (a, b) = (norm(a), norm(b));
     a.starts_with(&b) || b.starts_with(&a)
 }
@@ -194,10 +244,18 @@ fn is_empty_dir(p: &Path) -> bool {
 /// as it is and the old one kept.
 fn move_cache(from: &Path, to: &Path) -> String {
     if nested(from, to) {
-        return format!("Shader cache: {} and {} are one inside the other; not moved.", from.display(), to.display());
+        return format!(
+            "Shader cache: {} and {} are one inside the other; not moved.",
+            from.display(),
+            to.display()
+        );
     }
     if to.exists() && !is_empty_dir(to) {
-        return format!("Shader cache: {} already holds files and is used as it is; the old cache {} is kept.", to.display(), from.display());
+        return format!(
+            "Shader cache: {} already holds files and is used as it is; the old cache {} is kept.",
+            to.display(),
+            from.display()
+        );
     }
     if let Some(parent) = to.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -208,17 +266,33 @@ fn move_cache(from: &Path, to: &Path) -> String {
     let same_drive = |a: &Path, b: &Path| a.components().next() == b.components().next();
     for _ in 0..if same_drive(from, to) { 20 } else { 1 } {
         if std::fs::rename(from, to).is_ok() {
-            return format!("Shader cache: moved from {} to {}.", from.display(), to.display());
+            return format!(
+                "Shader cache: moved from {} to {}.",
+                from.display(),
+                to.display()
+            );
         }
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
-    println!("Shader cache: copying {} to {} (other drive, this can take a few minutes) ...", from.display(), to.display());
+    println!(
+        "Shader cache: copying {} to {} (other drive, this can take a few minutes) ...",
+        from.display(),
+        to.display()
+    );
     match copy_tree(from, to) {
         Ok(()) => match std::fs::remove_dir_all(from) {
             Ok(()) => format!("Shader cache: moved to {}.", to.display()),
-            Err(e) => format!("Shader cache: copied to {}; the old one at {} could not all be deleted ({e}).", to.display(), from.display()),
+            Err(e) => format!(
+                "Shader cache: copied to {}; the old one at {} could not all be deleted ({e}).",
+                to.display(),
+                from.display()
+            ),
         },
-        Err(e) => format!("Shader cache: copying to {} failed ({e}); shaders the new folder lacks are made again. The old cache {} is kept.", to.display(), from.display()),
+        Err(e) => format!(
+            "Shader cache: copying to {} failed ({e}); shaders the new folder lacks are made again. The old cache {} is kept.",
+            to.display(),
+            from.display()
+        ),
     }
 }
 
@@ -228,7 +302,9 @@ mod tests {
 
     #[test]
     fn the_last_line_of_a_key_wins_and_comments_are_skipped() {
-        let lines = parse("# x\r\nVICTORY_HOME=C:\\a\r\nVICTORY_HOME=D:\\victory\r\nVICTORY_CACHE_DIR=\r\n");
+        let lines = parse(
+            "# x\r\nVICTORY_HOME=C:\\a\r\nVICTORY_HOME=D:\\victory\r\nVICTORY_CACHE_DIR=\r\n",
+        );
         assert_eq!(value(&lines, HOME), Some("D:\\victory"));
         assert_eq!(value(&lines, CACHE), Some(""));
         assert_eq!(lines.len(), 2);
@@ -237,8 +313,14 @@ mod tests {
     #[test]
     fn folders_compare_without_case_or_a_last_slash() {
         assert!(same(Path::new(r"D:\Victory\"), Path::new(r"d:\victory")));
-        assert!(nested(Path::new(r"D:\victory"), Path::new(r"D:\victory\cache")));
-        assert!(!nested(Path::new(r"D:\victory"), Path::new(r"D:\victory-cache")));
+        assert!(nested(
+            Path::new(r"D:\victory"),
+            Path::new(r"D:\victory\cache")
+        ));
+        assert!(!nested(
+            Path::new(r"D:\victory"),
+            Path::new(r"D:\victory-cache")
+        ));
     }
 
     #[test]
@@ -254,13 +336,25 @@ mod tests {
         std::fs::create_dir_all(&new).unwrap();
         std::fs::write(new.join("victory-settings.txt"), "new").unwrap();
         copy_home(&old, &new).unwrap();
-        assert_eq!(std::fs::read_to_string(new.join("victory-settings.txt")).unwrap(), "new");
-        assert_eq!(std::fs::read_to_string(new.join("data/saves/1.sav")).unwrap(), "save");
+        assert_eq!(
+            std::fs::read_to_string(new.join("victory-settings.txt")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            std::fs::read_to_string(new.join("data/saves/1.sav")).unwrap(),
+            "save"
+        );
         assert!(!new.join("cache").exists() && !new.join("logs").exists());
-        assert!(old.join("data/saves/1.sav").is_file(), "a home is copied, not moved");
+        assert!(
+            old.join("data/saves/1.sav").is_file(),
+            "a home is copied, not moved"
+        );
         let said = move_cache(&old.join("cache"), &new.join("cache"));
         assert!(said.contains("moved"), "{said}");
-        assert_eq!(std::fs::read_to_string(new.join("cache/shaders/a.bin")).unwrap(), "shader");
+        assert_eq!(
+            std::fs::read_to_string(new.join("cache/shaders/a.bin")).unwrap(),
+            "shader"
+        );
         assert!(!old.join("cache").exists());
         // A new folder that already holds a cache is used as it is.
         std::fs::create_dir_all(old.join("cache2")).unwrap();

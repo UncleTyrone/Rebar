@@ -138,7 +138,8 @@ fn pool_textures() -> bool {
 
 pub(crate) fn textures() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    on() && *ON.get_or_init(|| std::env::var_os("VICTORY_ARENA_MIRROR_TEXTURES").is_some_and(|v| v == "1"))
+    on() && *ON
+        .get_or_init(|| std::env::var_os("VICTORY_ARENA_MIRROR_TEXTURES").is_some_and(|v| v == "1"))
 }
 
 /// `VICTORY_ARENA_COVER_STATS=1`: the due blocks' line ([`due`]).
@@ -154,15 +155,23 @@ fn stats_on() -> bool {
 /// frame off the recording threads.
 fn too_big(len: usize) -> bool {
     static MAX: OnceLock<Option<usize>> = OnceLock::new();
-    MAX.get_or_init(|| std::env::var("VICTORY_ARENA_MIRROR_MAX_MB").ok().and_then(|v| v.trim().parse::<usize>().ok()).map(|mb| mb << 20))
-        .is_some_and(|max| len > max)
+    MAX.get_or_init(|| {
+        std::env::var("VICTORY_ARENA_MIRROR_MAX_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map(|mb| mb << 20)
+    })
+    .is_some_and(|max| len > max)
 }
 
 /// The most tiles given memory (`VICTORY_ARENA_MIRROR_MB`, MiB; 6144).
 fn most_tiles() -> u64 {
     static MOST: OnceLock<u64> = OnceLock::new();
     *MOST.get_or_init(|| {
-        let mb = std::env::var("VICTORY_ARENA_MIRROR_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(6144);
+        let mb = std::env::var("VICTORY_ARENA_MIRROR_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(6144);
         (mb << 20) / TILE as u64
     })
 }
@@ -217,7 +226,12 @@ struct Heaps {
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Heaps {}
 
-static HEAPS: Mutex<Heaps> = Mutex::new(Heaps { heaps: Vec::new(), used: 0, tiles: 0, pending: Vec::new() });
+static HEAPS: Mutex<Heaps> = Mutex::new(Heaps {
+    heaps: Vec::new(),
+    used: 0,
+    tiles: 0,
+    pending: Vec::new(),
+});
 
 /// The ranges to send, start to end, apart and not touching; every one in
 /// committed tiles.
@@ -252,7 +266,17 @@ pub(crate) enum Refused {
 }
 
 const REFUSED: usize = Refused::TooBig as usize + 1;
-const REFUSED_NAMES: [&str; REFUSED] = ["across the arena's edge", "no mirror", "mirror full", "no heap", "across a 1 GiB window", "texture not detiled on the card", "pool memory shaders write (or the census)", "no upload memory (sent later)", "in the arena, bigger than VICTORY_ARENA_MIRROR_MAX_MB"];
+const REFUSED_NAMES: [&str; REFUSED] = [
+    "across the arena's edge",
+    "no mirror",
+    "mirror full",
+    "no heap",
+    "across a 1 GiB window",
+    "texture not detiled on the card",
+    "pool memory shaders write (or the census)",
+    "no upload memory (sent later)",
+    "in the arena, bigger than VICTORY_ARENA_MIRROR_MAX_MB",
+];
 
 /// Since the last frame line.
 static REFUSALS: [AtomicU64; REFUSED] = [const { AtomicU64::new(0) }; REFUSED];
@@ -341,7 +365,11 @@ fn region(idx: u8, at: usize, len: usize) -> Made {
     Made {
         idx,
         asked: AtomicU64::new(0),
-        sent: if idx == 1 { (0..len.div_ceil(4096)).map(|_| AtomicU64::new(0)).collect() } else { Box::new([]) },
+        sent: if idx == 1 {
+            (0..len.div_ceil(4096)).map(|_| AtomicU64::new(0)).collect()
+        } else {
+            Box::new([])
+        },
         at,
         len,
         windows: (0..len.div_ceil(WINDOW)).map(|_| OnceLock::new()).collect(),
@@ -358,26 +386,37 @@ static POOL: OnceLock<Option<Made>> = OnceLock::new();
 fn pool_size() -> Option<usize> {
     static SIZE: OnceLock<Option<usize>> = OnceLock::new();
     *SIZE.get_or_init(|| {
-        std::env::var("VICTORY_POOL_MIRROR").ok().as_deref().and_then(pool_bytes)
+        std::env::var("VICTORY_POOL_MIRROR")
+            .ok()
+            .as_deref()
+            .and_then(pool_bytes)
     })
 }
 
 /// [`pool_size`]'s reading of `VICTORY_POOL_MIRROR` (MiB), without the
 /// environment: its bytes, `None` for 0 or not a number.
 fn pool_bytes(v: &str) -> Option<usize> {
-    v.trim().parse::<usize>().ok().filter(|&mb| mb > 0).map(|mb| mb << 20)
+    v.trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|&mb| mb > 0)
+        .map(|mb| mb << 20)
 }
 
 /// Whether title address `at` lies in the pool's mirror.
 #[inline]
 pub(crate) fn in_pool(at: usize) -> bool {
-    POOL.get().and_then(Option::as_ref).is_some_and(|m| (m.at..m.at + m.len).contains(&at))
+    POOL.get()
+        .and_then(Option::as_ref)
+        .is_some_and(|m| (m.at..m.at + m.len).contains(&at))
 }
 
 /// Whether `[at, end)` meets the pool's mirror.
 #[inline]
 pub(crate) fn meets_pool(at: usize, end: usize) -> bool {
-    POOL.get().and_then(Option::as_ref).is_some_and(|m| at < m.at + m.len && end > m.at)
+    POOL.get()
+        .and_then(Option::as_ref)
+        .is_some_and(|m| at < m.at + m.len && end > m.at)
 }
 
 /// A texture over `[at, at + len)` of the pool is refreshed from title
@@ -400,7 +439,10 @@ pub(crate) fn texture_read(at: usize, len: usize) {
 /// it on (2026-12-01): not yet to be relied on.
 pub(crate) fn skips_refresh(at: usize, len: usize) -> bool {
     static SKIP: OnceLock<bool> = OnceLock::new();
-    if !pool_on() || !*SKIP.get_or_init(|| std::env::var_os("VICTORY_POOL_REFRESH_SKIP").is_some_and(|v| v == "1")) {
+    if !pool_on()
+        || !*SKIP
+            .get_or_init(|| std::env::var_os("VICTORY_POOL_REFRESH_SKIP").is_some_and(|v| v == "1"))
+    {
         return false;
     }
     let Some(made) = POOL.get().and_then(Option::as_ref) else {
@@ -417,7 +459,14 @@ pub(crate) fn skips_refresh(at: usize, len: usize) -> bool {
 /// The write watch made `[from, to)` read-only (a guard): its bytes in the
 /// pool (28) and elsewhere (29) counted.
 pub(crate) fn guarded_blocks(from: usize, to: usize) {
-    let (pool, len) = (pool_share(from, to, POOL.get().and_then(Option::as_ref).map(|m| (m.at, m.len))), to - from);
+    let (pool, len) = (
+        pool_share(
+            from,
+            to,
+            POOL.get().and_then(Option::as_ref).map(|m| (m.at, m.len)),
+        ),
+        to - from,
+    );
     COUNTS[28].fetch_add(pool as u64, Relaxed);
     COUNTS[29].fetch_add((len - pool) as u64, Relaxed);
 }
@@ -450,12 +499,21 @@ fn elsewhere_line(frames: f64) -> String {
     // (By time: the many small ones count.)
     all.sort_unstable_by_key(|c| std::cmp::Reverse(c.1.2));
     all.truncate(8);
-    let mut out = format!(" {buckets} buckets, {:.0} refreshes;", n_all as f64 / frames);
+    let mut out = format!(
+        " {buckets} buckets, {:.0} refreshes;",
+        n_all as f64 / frames
+    );
     for (bucket, (n, bytes, us, seen)) in all {
         use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery};
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: a query of our own process's address space into a local.
-        let got = unsafe { VirtualQuery(seen as *const _, &mut info, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) };
+        let got = unsafe {
+            VirtualQuery(
+                seen as *const _,
+                &mut info,
+                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
         let what = if got == 0 {
             String::from("?")
         } else {
@@ -530,7 +588,12 @@ pub(crate) fn pool_allocated(at: usize, len: usize) {
 /// `VICTORY_POOL_MIRROR_LIST`.
 fn census_path() -> Option<&'static std::path::Path> {
     static PATH: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
-    PATH.get_or_init(|| std::env::var_os("VICTORY_POOL_CENSUS").filter(|p| !p.is_empty()).map(Into::into)).as_deref()
+    PATH.get_or_init(|| {
+        std::env::var_os("VICTORY_POOL_CENSUS")
+            .filter(|p| !p.is_empty())
+            .map(Into::into)
+    })
+    .as_deref()
 }
 
 /// The census's ranges, offsets from the pool's start.
@@ -544,7 +607,8 @@ fn written_list() -> &'static BTreeMap<usize, usize> {
     static LIST: OnceLock<BTreeMap<usize, usize>> = OnceLock::new();
     LIST.get_or_init(|| {
         let mut list = BTreeMap::new();
-        let Some(path) = std::env::var_os("VICTORY_POOL_MIRROR_LIST").filter(|p| !p.is_empty()) else {
+        let Some(path) = std::env::var_os("VICTORY_POOL_MIRROR_LIST").filter(|p| !p.is_empty())
+        else {
             return list;
         };
         let text = match std::fs::read_to_string(&path) {
@@ -556,7 +620,10 @@ fn written_list() -> &'static BTreeMap<usize, usize> {
         };
         let hex = |s: &str| usize::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok();
         for line in text.lines() {
-            if let Some((at, len)) = line.split('#').next().and_then(|l| l.trim().split_once('+'))
+            if let Some((at, len)) = line
+                .split('#')
+                .next()
+                .and_then(|l| l.trim().split_once('+'))
                 && let (Some(at), Some(len)) = (hex(at), hex(len))
             {
                 insert(&mut list, at, at + len);
@@ -580,9 +647,18 @@ pub(crate) fn census_wrote(at: u64, len: u64) {
     let Some(made) = POOL.get().and_then(Option::as_ref) else {
         return;
     };
-    let (from, to) = ((at as usize).max(made.at), (at as usize).saturating_add(len as usize).min(made.at + made.len));
+    let (from, to) = (
+        (at as usize).max(made.at),
+        (at as usize)
+            .saturating_add(len as usize)
+            .min(made.at + made.len),
+    );
     if from < to {
-        insert(&mut CENSUS.lock().unwrap_or_else(|e| e.into_inner()), from - made.at, to - made.at);
+        insert(
+            &mut CENSUS.lock().unwrap_or_else(|e| e.into_inner()),
+            from - made.at,
+            to - made.at,
+        );
     }
 }
 
@@ -592,7 +668,11 @@ fn census_write() {
         return;
     };
     let census = CENSUS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut text = format!("# pool memory shaders were declared to write: {} ranges, {} MiB\n", census.len(), census.iter().map(|(a, b)| b - a).sum::<usize>() >> 20);
+    let mut text = format!(
+        "# pool memory shaders were declared to write: {} ranges, {} MiB\n",
+        census.len(),
+        census.iter().map(|(a, b)| b - a).sum::<usize>() >> 20
+    );
     for (a, b) in census.iter() {
         text.push_str(&format!("{a:#x}+{:#x}\n", b - a));
     }
@@ -612,7 +692,10 @@ fn made_by(idx: u8) -> Option<&'static Made> {
 
 /// The mirror (made) holding title address `at`.
 fn region_of(at: usize) -> Option<&'static Made> {
-    [0, 1].into_iter().filter_map(made_by).find(|m| (m.at..m.at + m.len).contains(&at))
+    [0, 1]
+        .into_iter()
+        .filter_map(made_by)
+        .find(|m| (m.at..m.at + m.len).contains(&at))
 }
 
 impl Made {
@@ -654,7 +737,9 @@ impl Made {
     }
 
     fn is_committed(&self, tile: usize) -> bool {
-        self.committed.get(tile / 64).is_some_and(|w| w.load(SeqCst) & (1 << (tile % 64)) != 0)
+        self.committed
+            .get(tile / 64)
+            .is_some_and(|w| w.load(SeqCst) & (1 << (tile % 64)) != 0)
     }
 
     /// The tiles of `[from, to)` (tile numbers) with memory, as runs.
@@ -702,7 +787,9 @@ fn runs(bits: &[AtomicU64], from: usize, to: usize) -> Vec<(usize, usize)> {
 fn commit(made: &Made, at: usize, len: usize) -> Result<ID3D12Heap, Refused> {
     let (from, to) = ((at - made.at) / TILE, (at + len - made.at).div_ceil(TILE));
     let mut heaps = HEAPS.lock().unwrap_or_else(|e| e.into_inner());
-    let missing: Vec<usize> = (from..to).filter(|&tile| !made.is_committed(tile)).collect();
+    let missing: Vec<usize> = (from..to)
+        .filter(|&tile| !made.is_committed(tile))
+        .collect();
     if heaps.tiles + missing.len() as u64 > most_tiles() {
         return Err(Refused::Full);
     }
@@ -712,7 +799,10 @@ fn commit(made: &Made, at: usize, len: usize) -> Result<ID3D12Heap, Refused> {
         if heaps.heaps.is_empty() || heaps.used == CHUNK_TILES {
             let desc = D3D12_HEAP_DESC {
                 SizeInBytes: CHUNK,
-                Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                Properties: D3D12_HEAP_PROPERTIES {
+                    Type: D3D12_HEAP_TYPE_DEFAULT,
+                    ..Default::default()
+                },
                 Alignment: 0,
                 Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
             };
@@ -740,7 +830,9 @@ fn commit(made: &Made, at: usize, len: usize) -> Result<ID3D12Heap, Refused> {
         }
         let heap = heaps.heaps.last().expect("a heap was made above").clone();
         let offset = heaps.used;
-        heaps.pending.push((made.idx, first as u32, n as u32, heap, offset));
+        heaps
+            .pending
+            .push((made.idx, first as u32, n as u32, heap, offset));
         for tile in first..first + n {
             made.committed[tile / 64].fetch_or(1 << (tile % 64), SeqCst);
         }
@@ -765,8 +857,11 @@ pub(crate) fn map_pending(device: &ID3D12Device, queue: &ID3D12CommandQueue) {
         return;
     }
     for idx in [0, 1] {
-        let of: Vec<(u32, u32, ID3D12Heap, u32)> =
-            pending.iter().filter(|p| p.0 == idx).map(|p| (p.1, p.2, p.3.clone(), p.4)).collect();
+        let of: Vec<(u32, u32, ID3D12Heap, u32)> = pending
+            .iter()
+            .filter(|p| p.0 == idx)
+            .map(|p| (p.1, p.2, p.3.clone(), p.4))
+            .collect();
         if let Some(made) = made_by(idx).filter(|_| !of.is_empty()) {
             map_region(device, queue, made, of);
         }
@@ -774,7 +869,12 @@ pub(crate) fn map_pending(device: &ID3D12Device, queue: &ID3D12CommandQueue) {
 }
 
 /// [`map_pending`] for one region's mappings.
-fn map_region(device: &ID3D12Device, queue: &ID3D12CommandQueue, made: &Made, mut pending: Vec<(u32, u32, ID3D12Heap, u32)>) {
+fn map_region(
+    device: &ID3D12Device,
+    queue: &ID3D12CommandQueue,
+    made: &Made,
+    mut pending: Vec<(u32, u32, ID3D12Heap, u32)>,
+) {
     let tiles = made.len.div_ceil(TILE);
     // Checked, and the tiles' mapped bits set (each tile once).
     pending.retain(|(first, count, _, offset)| {
@@ -784,20 +884,39 @@ fn map_region(device: &ID3D12Device, queue: &ID3D12CommandQueue, made: &Made, mu
             && first / WINDOW_TILES == (first + count - 1) / WINDOW_TILES
             && *offset as usize + count <= CHUNK_TILES as usize;
         if !fits {
-            tracing::error!(first, count, offset, tiles, "arena mirror: a tile mapping out of range left out");
+            tracing::error!(
+                first,
+                count,
+                offset,
+                tiles,
+                "arena mirror: a tile mapping out of range left out"
+            );
             return false;
         }
         let twice = (first..first + count)
-            .filter(|&tile| made.mapped[tile / 64].fetch_or(1 << (tile % 64), SeqCst) & (1 << (tile % 64)) != 0)
+            .filter(|&tile| {
+                made.mapped[tile / 64].fetch_or(1 << (tile % 64), SeqCst) & (1 << (tile % 64)) != 0
+            })
             .count();
         if twice != 0 {
-            tracing::error!(first, count, twice, "arena mirror: tiles given out to be mapped again left out");
+            tracing::error!(
+                first,
+                count,
+                twice,
+                "arena mirror: tiles given out to be mapped again left out"
+            );
             return false;
         }
         true
     });
     // By window, then heap, then place: runs next to each other joined.
-    pending.sort_by_key(|(first, _, heap, offset)| (*first as usize / WINDOW_TILES, heap.as_raw() as usize, *offset));
+    pending.sort_by_key(|(first, _, heap, offset)| {
+        (
+            *first as usize / WINDOW_TILES,
+            heap.as_raw() as usize,
+            *offset,
+        )
+    });
     let mut joined: Vec<(u32, u32, ID3D12Heap, u32)> = Vec::with_capacity(pending.len());
     for (first, count, heap, offset) in pending {
         if let Some(last) = joined.last_mut()
@@ -817,21 +936,41 @@ fn map_region(device: &ID3D12Device, queue: &ID3D12CommandQueue, made: &Made, mu
         let w = joined[i].0 as usize / WINDOW_TILES;
         let heap = joined[i].2.clone();
         let mut end = i + 1;
-        while end < joined.len() && end - i < REGIONS && joined[end].0 as usize / WINDOW_TILES == w && joined[end].2.as_raw() == heap.as_raw() {
+        while end < joined.len()
+            && end - i < REGIONS
+            && joined[end].0 as usize / WINDOW_TILES == w
+            && joined[end].2.as_raw() == heap.as_raw()
+        {
             end += 1;
         }
         let group = &joined[i..end];
         i = end;
         let Some(window) = made.window(w) else {
-            tracing::error!(window = w, "arena mirror: tiles given out in a window without a buffer left out");
+            tracing::error!(
+                window = w,
+                "arena mirror: tiles given out in a window without a buffer left out"
+            );
             continue;
         };
         let coordinates: Vec<D3D12_TILED_RESOURCE_COORDINATE> = group
             .iter()
-            .map(|g| D3D12_TILED_RESOURCE_COORDINATE { X: g.0 % WINDOW_TILES as u32, Y: 0, Z: 0, Subresource: 0 })
+            .map(|g| D3D12_TILED_RESOURCE_COORDINATE {
+                X: g.0 % WINDOW_TILES as u32,
+                Y: 0,
+                Z: 0,
+                Subresource: 0,
+            })
             .collect();
-        let regions: Vec<D3D12_TILE_REGION_SIZE> =
-            group.iter().map(|g| D3D12_TILE_REGION_SIZE { NumTiles: g.1, UseBox: false.into(), Width: g.1, Height: 1, Depth: 1 }).collect();
+        let regions: Vec<D3D12_TILE_REGION_SIZE> = group
+            .iter()
+            .map(|g| D3D12_TILE_REGION_SIZE {
+                NumTiles: g.1,
+                UseBox: false.into(),
+                Width: g.1,
+                Height: 1,
+                Depth: 1,
+            })
+            .collect();
         let flags = vec![D3D12_TILE_RANGE_FLAG_NONE; group.len()];
         let offsets: Vec<u32> = group.iter().map(|g| g.3).collect();
         let counts: Vec<u32> = group.iter().map(|g| g.1).collect();
@@ -885,8 +1024,15 @@ fn take(start: u64, len: u64) -> Option<(&'static Window, u64, ID3D12Heap)> {
     }
     let (start, len) = (start as usize, len as usize);
     let touches = |lo: usize, hi: usize| start < hi && start.saturating_add(len) > lo;
-    let arena = if on() { super::range().filter(|&(lo, hi)| touches(lo, hi)) } else { None };
-    let pool = POOL.get().and_then(Option::as_ref).filter(|m| touches(m.at, m.at + m.len));
+    let arena = if on() {
+        super::range().filter(|&(lo, hi)| touches(lo, hi))
+    } else {
+        None
+    };
+    let pool = POOL
+        .get()
+        .and_then(Option::as_ref)
+        .filter(|m| touches(m.at, m.at + m.len));
     let (lo, hi) = match (arena, pool) {
         (Some(r), _) => r,
         (None, Some(m)) => (m.at, m.at + m.len),
@@ -909,7 +1055,10 @@ fn take(start: u64, len: u64) -> Option<(&'static Window, u64, ID3D12Heap)> {
         return None;
     };
     // The pool: not over memory shaders write, nor while the census is taken.
-    if made.idx == 1 && (census_path().is_some() || meets(written_list(), start - made.at, start + len - made.at)) {
+    if made.idx == 1
+        && (census_path().is_some()
+            || meets(written_list(), start - made.at, start + len - made.at))
+    {
         refused(Refused::Written);
         return None;
     }
@@ -932,7 +1081,11 @@ fn take(start: u64, len: u64) -> Option<(&'static Window, u64, ID3D12Heap)> {
         mark(made, start, len);
     }
     if stats_on() {
-        insert(&mut USED.lock().unwrap_or_else(|e| e.into_inner()), start, start + len);
+        insert(
+            &mut USED.lock().unwrap_or_else(|e| e.into_inner()),
+            start,
+            start + len,
+        );
     }
     let offset = ((start - made.at) % WINDOW) as u64;
     Some((window, offset, heap))
@@ -944,7 +1097,13 @@ pub(crate) fn placed(start: u64, len: u64) -> Option<crate::inplace::Placed> {
     let (window, bias, heap) = take(start, len)?;
     COUNTS[BUFFERS].fetch_add(1, Relaxed);
     note_kind(&BUFFER_TILES, start, len);
-    Some(crate::inplace::Placed { buffer: window.buffer.clone(), heap, gpu: window.gpu + bias, bias, keep: None })
+    Some(crate::inplace::Placed {
+        buffer: window.buffer.clone(),
+        heap,
+        gpu: window.gpu + bias,
+        bias,
+        keep: None,
+    })
 }
 
 /// A texture's memory `[start, start + len)` in the arena: the card's
@@ -995,10 +1154,22 @@ pub(crate) fn made_over(texture: bool, start: u64, len: u64) {
     if start < lo || end > hi {
         return;
     }
-    let set = if texture { &ARENA_TEXTURES } else { &ARENA_BUFFERS };
-    insert(&mut set.lock().unwrap_or_else(|e| e.into_inner()), (start - lo) / TILE, (end - lo).div_ceil(TILE));
+    let set = if texture {
+        &ARENA_TEXTURES
+    } else {
+        &ARENA_BUFFERS
+    };
+    insert(
+        &mut set.lock().unwrap_or_else(|e| e.into_inner()),
+        (start - lo) / TILE,
+        (end - lo).div_ceil(TILE),
+    );
     if kinds_file().is_some() {
-        MADE_OVER.lock().unwrap_or_else(|e| e.into_inner()).insert((start - lo, end - start, texture));
+        MADE_OVER.lock().unwrap_or_else(|e| e.into_inner()).insert((
+            start - lo,
+            end - start,
+            texture,
+        ));
     }
 }
 
@@ -1007,14 +1178,17 @@ pub(crate) fn made_over(texture: bool, start: u64, len: u64) {
 /// start and length (hex), one a line, written again every tenth line.
 fn kinds_file() -> Option<&'static std::path::Path> {
     static PATH: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
-    PATH.get_or_init(|| std::env::var_os("VICTORY_TILE_KINDS_FILE").map(Into::into)).as_deref()
+    PATH.get_or_init(|| std::env::var_os("VICTORY_TILE_KINDS_FILE").map(Into::into))
+        .as_deref()
 }
 
 /// Root views bound over the arena, with [`kinds_file`]: (shader hash, root
 /// slot, a shader resource view (else a constant buffer)) -> binds and the
 /// distinct offsets from the arena's start they named.
 #[allow(clippy::type_complexity)]
-static ROOT_ASKS: Mutex<BTreeMap<(String, u8, &'static str), (u64, std::collections::BTreeSet<usize>)>> = Mutex::new(BTreeMap::new());
+static ROOT_ASKS: Mutex<
+    BTreeMap<(String, u8, &'static str), (u64, std::collections::BTreeSet<usize>)>,
+> = Mutex::new(BTreeMap::new());
 
 /// A draw or dispatch bound a root view at title `address` for shader `hash`,
 /// root slot `slot`, of `kind` (cbv, srv or uav).
@@ -1038,7 +1212,8 @@ pub(crate) fn root_asked(address: u64, hash: &str, slot: u8, kind: &'static str)
 }
 
 /// What [`kinds_file`] writes: (offset, length, texture), each once.
-static MADE_OVER: Mutex<std::collections::BTreeSet<(usize, usize, bool)>> = Mutex::new(std::collections::BTreeSet::new());
+static MADE_OVER: Mutex<std::collections::BTreeSet<(usize, usize, bool)>> =
+    Mutex::new(std::collections::BTreeSet::new());
 
 /// Writes [`kinds_file`] every tenth call.
 fn kinds_write() {
@@ -1055,7 +1230,9 @@ fn kinds_write() {
         use std::fmt::Write;
         let _ = writeln!(text, "{} {at:x} {len:x}", if texture { 'T' } else { 'B' });
     }
-    for ((hash, slot, kind), (binds, offsets)) in ROOT_ASKS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+    for ((hash, slot, kind), (binds, offsets)) in
+        ROOT_ASKS.lock().unwrap_or_else(|e| e.into_inner()).iter()
+    {
         use std::fmt::Write;
         let _ = write!(text, "R {hash} {slot} {kind} {binds}");
         for o in offsets {
@@ -1074,13 +1251,20 @@ const ARENA_CHUNK_TILES: usize = (64 << 20) / TILE;
 /// The arena's map: per 64 MiB part one letter (`.` nothing made, `B`
 /// buffers or views only, `T` textures only, `M` both in the part but on
 /// tiles apart, `X` both on some tile), and the tiles of each kind.
-fn arena_map(textures: &BTreeMap<usize, usize>, buffers: &BTreeMap<usize, usize>, tiles: usize) -> (String, [usize; 3]) {
+fn arena_map(
+    textures: &BTreeMap<usize, usize>,
+    buffers: &BTreeMap<usize, usize>,
+    tiles: usize,
+) -> (String, [usize; 3]) {
     let mut map = String::new();
     let mut counts = [0; 3];
     for part in 0..tiles.div_ceil(ARENA_CHUNK_TILES) {
         let (mut t, mut b, mut x) = (false, false, false);
         for tile in part * ARENA_CHUNK_TILES..((part + 1) * ARENA_CHUNK_TILES).min(tiles) {
-            match (meets(textures, tile, tile + 1), meets(buffers, tile, tile + 1)) {
+            match (
+                meets(textures, tile, tile + 1),
+                meets(buffers, tile, tile + 1),
+            ) {
                 (true, true) => {
                     x = true;
                     counts[2] += 1;
@@ -1120,7 +1304,11 @@ fn note_kind(kind: &Mutex<BTreeMap<usize, usize>>, start: u64, len: u64) {
         return;
     }
     let (from, to) = ((start - made.at) / TILE, (end - made.at).div_ceil(TILE));
-    insert(&mut kind.lock().unwrap_or_else(|e| e.into_inner()), from, to);
+    insert(
+        &mut kind.lock().unwrap_or_else(|e| e.into_inner()),
+        from,
+        to,
+    );
 }
 
 /// MB of the pool's committed tiles by what they were taken for: textures
@@ -1137,12 +1325,20 @@ struct Kinds {
 
 /// [`Kinds`] of the committed tile runs `runs`, given the kinds' tile ranges
 /// and whether a tile was written by shaders.
-fn kinds_of(runs: &[(usize, usize)], textures: &BTreeMap<usize, usize>, buffers: &BTreeMap<usize, usize>, written: impl Fn(usize) -> bool) -> Kinds {
+fn kinds_of(
+    runs: &[(usize, usize)],
+    textures: &BTreeMap<usize, usize>,
+    buffers: &BTreeMap<usize, usize>,
+    written: impl Fn(usize) -> bool,
+) -> Kinds {
     let mut k = Kinds::default();
     for &(from, to) in runs {
         for tile in from..to {
             k.committed += 1;
-            match (meets(textures, tile, tile + 1), meets(buffers, tile, tile + 1)) {
+            match (
+                meets(textures, tile, tile + 1),
+                meets(buffers, tile, tile + 1),
+            ) {
                 (true, true) => k.both += 1,
                 (true, false) => {
                     k.textures += 1;
@@ -1165,8 +1361,14 @@ fn kinds_line() {
     }
     kinds_write();
     if let Some((lo, hi)) = super::range() {
-        let textures = ARENA_TEXTURES.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let buffers = ARENA_BUFFERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let textures = ARENA_TEXTURES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let buffers = ARENA_BUFFERS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let (map, [t, b, x]) = arena_map(&textures, &buffers, (hi - lo).div_ceil(TILE));
         let mb = |tiles: usize| (tiles * TILE) as f64 / f64::from(1 << 20);
         tracing::info!(
@@ -1180,10 +1382,21 @@ fn kinds_line() {
         return;
     };
     let runs = made.committed_runs(0, made.len.div_ceil(TILE));
-    let textures = TEXTURE_TILES.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let buffers = BUFFER_TILES.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let gpu = GPU_WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let k = kinds_of(&runs, &textures, &buffers, |tile| meets(&gpu, made.at + tile * TILE, made.at + (tile + 1) * TILE));
+    let textures = TEXTURE_TILES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let buffers = BUFFER_TILES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let gpu = GPU_WRITTEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let k = kinds_of(&runs, &textures, &buffers, |tile| {
+        meets(&gpu, made.at + tile * TILE, made.at + (tile + 1) * TILE)
+    });
     let mb = |tiles: usize| (tiles * TILE) as f64 / f64::from(1 << 20);
     tracing::info!(
         "pool mirror tiles by kind (VICTORY_TILE_KINDS): {:.0} MB committed: textures alone {:.0} MB ({:.0} MB of it shaders write, {:.0} MB only streamed or the CPU's), buffers or views alone {:.0} MB, both {:.0} MB, neither {:.0} MB",
@@ -1199,7 +1412,11 @@ fn kinds_line() {
 
 /// Whether `[start, start + len)` lies in the mirror (made, in the arena).
 pub(crate) fn holds(start: u64, len: u64) -> bool {
-    [0, 1].into_iter().filter_map(made_by).filter(|m| m.idx == 1 || on()).any(|m| start as usize >= m.at && (start + len) as usize <= m.at + m.len)
+    [0, 1]
+        .into_iter()
+        .filter_map(made_by)
+        .filter(|m| m.idx == 1 || on())
+        .any(|m| start as usize >= m.at && (start + len) as usize <= m.at + m.len)
 }
 
 /// Adds `[from, to)` to the ranges of `set` (apart and not touching).
@@ -1208,7 +1425,12 @@ fn insert(set: &mut BTreeMap<usize, usize>, mut from: usize, mut to: usize) {
         return;
     }
     // The ranges that touch it are taken out and joined into it.
-    let touching: Vec<(usize, usize)> = set.range(..=to).rev().take_while(|&(_, &end)| end >= from).map(|(&a, &b)| (a, b)).collect();
+    let touching: Vec<(usize, usize)> = set
+        .range(..=to)
+        .rev()
+        .take_while(|&(_, &end)| end >= from)
+        .map(|(&a, &b)| (a, b))
+        .collect();
     for (a, b) in touching {
         set.remove(&a);
         from = from.min(a);
@@ -1246,7 +1468,11 @@ fn join_in(set: &mut BTreeMap<usize, usize>, pool: usize, len: usize, from: usiz
         return;
     };
     // (Inside one already: the common case, one look.)
-    if set.range(..=from).next_back().is_some_and(|(_, &end)| end >= to) {
+    if set
+        .range(..=from)
+        .next_back()
+        .is_some_and(|(_, &end)| end >= to)
+    {
         return;
     }
     insert(set, from, to);
@@ -1254,7 +1480,9 @@ fn join_in(set: &mut BTreeMap<usize, usize>, pool: usize, len: usize, from: usiz
 
 /// Whether `[from, to)` meets a range of `set`.
 fn meets(set: &BTreeMap<usize, usize>, from: usize, to: usize) -> bool {
-    set.range(..to).next_back().is_some_and(|(_, &end)| end > from)
+    set.range(..to)
+        .next_back()
+        .is_some_and(|(_, &end)| end > from)
 }
 
 /// `[at, at + len)` is to be sent: what of it lies in committed tiles.
@@ -1399,7 +1627,11 @@ fn sweep_pool() {
     if !blocks.is_empty() {
         let _marking = crate::timeline::span("sweep: marking what to send");
         let gpu = IN_AIR.lock().unwrap_or_else(|e| e.into_inner());
-        let clobbered: usize = blocks.iter().filter(|&&(a, b)| meets(&gpu, a, b)).map(|(a, b)| b - a).sum();
+        let clobbered: usize = blocks
+            .iter()
+            .filter(|&&(a, b)| meets(&gpu, a, b))
+            .map(|(a, b)| b - a)
+            .sum();
         drop(gpu);
         COUNTS[CLOBBERED].fetch_add(clobbered as u64, Relaxed);
         COUNTS[SWEPT].fetch_add(blocks.iter().map(|(a, b)| (b - a) as u64).sum(), Relaxed);
@@ -1421,7 +1653,10 @@ fn sweep_pool() {
 /// part's first); `None` if none of the block lies there ([`sweep_pool`]).
 fn pool_part_of_block(block: usize, pool: usize, len: usize) -> Option<(usize, usize, usize)> {
     const BLOCK: usize = crate::watch::PAGE;
-    let (from, to) = ((block * BLOCK).max(pool), (block * BLOCK + BLOCK).min(pool + len));
+    let (from, to) = (
+        (block * BLOCK).max(pool),
+        (block * BLOCK + BLOCK).min(pool + len),
+    );
     (from < to).then(|| (from, to, (from - pool) / 4096))
 }
 
@@ -1441,7 +1676,11 @@ pub(crate) fn shader_wrote(at: u64, len: u64) {
         return;
     }
     COUNTS[SHADER_BYTES].fetch_add(len as u64, Relaxed);
-    insert(&mut GPU_WRITTEN.lock().unwrap_or_else(|e| e.into_inner()), at, at + len);
+    insert(
+        &mut GPU_WRITTEN.lock().unwrap_or_else(|e| e.into_inner()),
+        at,
+        at + len,
+    );
 }
 
 /// What shaders wrote in the pool's mirror goes back to title memory
@@ -1548,7 +1787,10 @@ static POOL_WRITES: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 /// len)` over the pool's mirror.
 pub(crate) fn pool_wrote(at: usize, len: usize) {
     TRACE[0].fetch_add(1, Relaxed);
-    POOL_WRITES.lock().unwrap_or_else(|e| e.into_inner()).push((at, at + len));
+    POOL_WRITES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((at, at + len));
 }
 
 /// Steps the submissions noted ([`pool_wrote`]), and declarations made over
@@ -1571,7 +1813,9 @@ pub(crate) fn take_pool_writes() -> Vec<(usize, usize)> {
 /// write in the pool's mirror, widened to [`BACK_BLOCK`], merged and cut at
 /// the windows' edges: title address, bytes, the window's buffer, the offset
 /// in it, and its card address there.
-pub(crate) fn back_plan(ranges: Vec<(usize, usize)>) -> Vec<(usize, usize, ID3D12Resource, u64, u64)> {
+pub(crate) fn back_plan(
+    ranges: Vec<(usize, usize)>,
+) -> Vec<(usize, usize, ID3D12Resource, u64, u64)> {
     let Some(made) = POOL.get().and_then(Option::as_ref) else {
         return Vec::new();
     };
@@ -1584,7 +1828,13 @@ pub(crate) fn back_plan(ranges: Vec<(usize, usize)>) -> Vec<(usize, usize, ID3D1
         // none was never landed, one ending in such tiles read them).
         for (a, end) in committed_cut(made.at, a, end, &made.committed) {
             if let Some((window, offset)) = made.window_of(a) {
-                out.push((a, end - a, window.buffer.clone(), offset, window.gpu + offset));
+                out.push((
+                    a,
+                    end - a,
+                    window.buffer.clone(),
+                    offset,
+                    window.gpu + offset,
+                ));
             }
         }
     }
@@ -1634,7 +1884,13 @@ fn back_pieces(pool: usize, len: usize, mut ranges: Vec<(usize, usize)>) -> Vec<
 
 /// Submission `number`'s copy and compare were recorded: kept until its
 /// flight lands. `items`: title address, bytes, offset in the copy.
-pub(crate) fn back_sent(number: u64, keep: Box<dyn Send>, data: usize, cap: u32, items: Vec<(usize, usize, usize)>) {
+pub(crate) fn back_sent(
+    number: u64,
+    keep: Box<dyn Send>,
+    data: usize,
+    cap: u32,
+    items: Vec<(usize, usize, usize)>,
+) {
     let bytes: usize = items.iter().map(|i| i.1).sum();
     COUNTS[BACK_READ].fetch_add(bytes as u64, Relaxed);
     let mut backs = BACKS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1643,7 +1899,13 @@ pub(crate) fn back_sent(number: u64, keep: Box<dyn Send>, data: usize, cap: u32,
         backs.remove(0);
         COUNTS[BACK_LOST].fetch_add(1, Relaxed);
     }
-    backs.push(Back { number, _keep: keep, data, cap, items });
+    backs.push(Back {
+        number,
+        _keep: keep,
+        data,
+        cap,
+        items,
+    });
     rebuild_in_air(&backs);
 }
 
@@ -1676,7 +1938,9 @@ fn land_backs_now(upto: u64) {
         if backs.is_empty() {
             return;
         }
-        let (done, left): (Vec<Back>, Vec<Back>) = std::mem::take(&mut *backs).into_iter().partition(|b| b.number <= upto);
+        let (done, left): (Vec<Back>, Vec<Back>) = std::mem::take(&mut *backs)
+            .into_iter()
+            .partition(|b| b.number <= upto);
         *backs = left;
         done
     };
@@ -1700,7 +1964,11 @@ fn land_backs_now(upto: u64) {
             // SAFETY: as above; the entry lies in the buffer (`cap` of them).
             let (block, lo, hi) = unsafe {
                 let p = entry as *const u32;
-                (p.read_volatile() as usize, p.add(1).read_volatile(), p.add(2).read_volatile())
+                (
+                    p.read_volatile() as usize,
+                    p.add(1).read_volatile(),
+                    p.add(2).read_volatile(),
+                )
             };
             let off = block * BACK_BLOCK;
             let i = back.items.partition_point(|it| it.2 <= off);
@@ -1821,19 +2089,29 @@ fn tell_landed(pages: std::collections::BTreeSet<usize>) {
 /// that would take the copy-back, or page guards.
 pub(crate) fn coherent_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    pool_on() && !back_on() && *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_COHERENT").is_some_and(|v| v == "1"))
+    pool_on()
+        && !back_on()
+        && *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_COHERENT").is_some_and(|v| v == "1"))
 }
 
 /// The most bytes the coherent set holds (`VICTORY_POOL_COHERENT_MAX_MB`,
 /// MiB; 256).
 fn coherent_most() -> usize {
     static MOST: OnceLock<usize> = OnceLock::new();
-    *MOST.get_or_init(|| coherent_most_by(std::env::var("VICTORY_POOL_COHERENT_MAX_MB").ok().as_deref()))
+    *MOST.get_or_init(|| {
+        coherent_most_by(
+            std::env::var("VICTORY_POOL_COHERENT_MAX_MB")
+                .ok()
+                .as_deref(),
+        )
+    })
 }
 
 /// [`coherent_most`] for a value of `VICTORY_POOL_COHERENT_MAX_MB`.
 fn coherent_most_by(v: Option<&str>) -> usize {
-    v.and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(256) << 20
+    v.and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(256)
+        << 20
 }
 
 /// How the coherent set keeps its ranges ([`coherent_mode`]).
@@ -1861,7 +2139,10 @@ enum Mode {
 fn coherent_mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        mode_by(std::env::var("VICTORY_POOL_COHERENT_DIFF").ok().as_deref(), std::env::var("VICTORY_POOL_COHERENT_BACK").ok().as_deref())
+        mode_by(
+            std::env::var("VICTORY_POOL_COHERENT_DIFF").ok().as_deref(),
+            std::env::var("VICTORY_POOL_COHERENT_BACK").ok().as_deref(),
+        )
     })
 }
 
@@ -1898,18 +2179,29 @@ fn narrow_on() -> bool {
 /// its copy ([`Coherent::expire`]). As milliseconds.
 fn quiet_ms() -> u64 {
     static MS: OnceLock<u64> = OnceLock::new();
-    *MS.get_or_init(|| quiet_ms_by(std::env::var("VICTORY_POOL_COHERENT_QUIET_S").ok().as_deref()))
+    *MS.get_or_init(|| {
+        quiet_ms_by(
+            std::env::var("VICTORY_POOL_COHERENT_QUIET_S")
+                .ok()
+                .as_deref(),
+        )
+    })
 }
 
 /// [`quiet_ms`] for a value of `VICTORY_POOL_COHERENT_QUIET_S`.
 fn quiet_ms_by(v: Option<&str>) -> u64 {
-    v.and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0).saturating_mul(1000)
+    v.and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+        .saturating_mul(1000)
 }
 
 /// Milliseconds since the first ask (the set's clock).
 fn coherent_ms() -> u64 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
 }
 
 /// The coherent set ([`coherent_on`]): its ranges (title address, end),
@@ -1970,14 +2262,23 @@ impl Coherent {
 
     /// Whether all of `[a, b)` is synced.
     fn synced_whole(&self, a: usize, b: usize) -> bool {
-        inside(&self.synced, a, b).iter().map(|(x, y)| y - x).sum::<usize>() == b - a
+        inside(&self.synced, a, b)
+            .iter()
+            .map(|(x, y)| y - x)
+            .sum::<usize>()
+            == b - a
     }
 
     /// The blocks of the set written last before `now - quiet` (ms) leave it,
     /// with their copies; only synced ones (a joining or pulling block waits
     /// for its pull). The bytes that left.
     fn expire(&mut self, now: u64, quiet: u64) -> usize {
-        let old: Vec<(usize, usize)> = self.last.iter().filter(|(_, (_, at))| now.saturating_sub(*at) >= quiet).map(|(&a, &(b, _))| (a, b)).collect();
+        let old: Vec<(usize, usize)> = self
+            .last
+            .iter()
+            .filter(|(_, (_, at))| now.saturating_sub(*at) >= quiet)
+            .map(|(&a, &(b, _))| (a, b))
+            .collect();
         let mut gone = 0;
         for (a, b) in old {
             self.last.remove(&a);
@@ -1995,7 +2296,10 @@ impl Coherent {
     /// The parts of `[a, b)` in none of the set's ranges, in order.
     fn not_held(&self, a: usize, b: usize) -> Vec<(usize, usize)> {
         let mut parts = outside(&self.synced, a, b);
-        parts = parts.into_iter().flat_map(|(x, y)| outside(&self.joining, x, y)).collect();
+        parts = parts
+            .into_iter()
+            .flat_map(|(x, y)| outside(&self.joining, x, y))
+            .collect();
         for &(p, q) in &self.pulling {
             parts = parts
                 .into_iter()
@@ -2003,7 +2307,10 @@ impl Coherent {
                     if q <= x || p >= y {
                         vec![(x, y)]
                     } else {
-                        [(x, p.max(x)), (q.min(y), y)].into_iter().filter(|(s, e)| s < e).collect()
+                        [(x, p.max(x)), (q.min(y), y)]
+                            .into_iter()
+                            .filter(|(s, e)| s < e)
+                            .collect()
                     }
                 })
                 .collect();
@@ -2014,7 +2321,13 @@ impl Coherent {
     /// The title's CPU wrote `blocks` (title address, end): those that meet
     /// `gpu` (what shaders were ever declared to write) join, as far as
     /// `most` bytes of set go: `synced` at once, else joining (for a pull).
-    fn join(&mut self, gpu: &BTreeMap<usize, usize>, blocks: &[(usize, usize)], most: usize, synced: bool) -> Joined {
+    fn join(
+        &mut self,
+        gpu: &BTreeMap<usize, usize>,
+        blocks: &[(usize, usize)],
+        most: usize,
+        synced: bool,
+    ) -> Joined {
         let mut joined = Joined::default();
         for &(a, b) in blocks {
             if !meets(gpu, a, b) {
@@ -2030,7 +2343,15 @@ impl Coherent {
                 continue;
             }
             for (x, y) in new {
-                insert(if synced { &mut self.synced } else { &mut self.joining }, x, y);
+                insert(
+                    if synced {
+                        &mut self.synced
+                    } else {
+                        &mut self.joining
+                    },
+                    x,
+                    y,
+                );
                 joined.ranges.push((x, y));
             }
             self.bytes += n;
@@ -2046,7 +2367,12 @@ impl Coherent {
         for &(a, b) in ranges {
             out.extend(inside(&self.synced, a, b));
             out.extend(inside(&self.joining, a, b));
-            out.extend(self.pulling.iter().map(|&(p, q)| (p.max(a), q.min(b))).filter(|(x, y)| x < y));
+            out.extend(
+                self.pulling
+                    .iter()
+                    .map(|&(p, q)| (p.max(a), q.min(b)))
+                    .filter(|(x, y)| x < y),
+            );
         }
         out
     }
@@ -2087,8 +2413,12 @@ impl Coherent {
 
 /// The parts of `[at, end)` the ranges of `set` cover, in order.
 fn inside(set: &BTreeMap<usize, usize>, at: usize, end: usize) -> Vec<(usize, usize)> {
-    let mut out: Vec<(usize, usize)> =
-        set.range(..end).rev().take_while(|&(_, &e)| e > at).map(|(&a, &b)| (a.max(at), b.min(end))).collect();
+    let mut out: Vec<(usize, usize)> = set
+        .range(..end)
+        .rev()
+        .take_while(|&(_, &e)| e > at)
+        .map(|(&a, &b)| (a.max(at), b.min(end)))
+        .collect();
     out.reverse();
     out
 }
@@ -2098,7 +2428,12 @@ fn remove(set: &mut BTreeMap<usize, usize>, a: usize, b: usize) {
     if a >= b {
         return;
     }
-    let over: Vec<(usize, usize)> = set.range(..b).rev().take_while(|&(_, &e)| e > a).map(|(&x, &y)| (x, y)).collect();
+    let over: Vec<(usize, usize)> = set
+        .range(..b)
+        .rev()
+        .take_while(|&(_, &e)| e > a)
+        .map(|(&x, &y)| (x, y))
+        .collect();
     for (x, y) in over {
         set.remove(&x);
         if x < a {
@@ -2142,7 +2477,11 @@ const DIFF_GAP: usize = 256;
 /// Byte ranges `runs` (sorted, apart) joined where the gap between two is at
 /// most `gap` bytes and no shader was declared to write in it (`gpu`): there
 /// title memory is the mirror's, and sending it again changes nothing.
-fn coalesce(runs: &[(usize, usize)], gap: usize, gpu: &BTreeMap<usize, usize>) -> Vec<(usize, usize)> {
+fn coalesce(
+    runs: &[(usize, usize)],
+    gap: usize,
+    gpu: &BTreeMap<usize, usize>,
+) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize)> = Vec::with_capacity(runs.len());
     for &(a, b) in runs {
         match out.last_mut() {
@@ -2157,7 +2496,12 @@ fn coalesce(runs: &[(usize, usize)], gap: usize, gpu: &BTreeMap<usize, usize>) -
 /// read it: pages the arena does not show read as zeros).
 fn read_title(a: usize, b: usize) -> Box<[u32]> {
     let mut words = vec![0u32; (b - a) / 4].into_boxed_slice();
-    crate::host::copy_mapped(words.as_mut_ptr().cast(), a as *const u8, words.len() * 4, false);
+    crate::host::copy_mapped(
+        words.as_mut_ptr().cast(),
+        a as *const u8,
+        words.len() * 4,
+        false,
+    );
     words
 }
 
@@ -2166,7 +2510,13 @@ fn read_title(a: usize, b: usize) -> Box<[u32]> {
 /// brings). In synced ranges around what flights in the air write
 /// (`in_air`); elsewhere around all shaders were ever declared to write
 /// (`gpu`), as without the set.
-fn cpu_sends(gpu: &BTreeMap<usize, usize>, in_air: &BTreeMap<usize, usize>, synced: &BTreeMap<usize, usize>, at: usize, end: usize) -> (Vec<(usize, usize)>, usize) {
+fn cpu_sends(
+    gpu: &BTreeMap<usize, usize>,
+    in_air: &BTreeMap<usize, usize>,
+    synced: &BTreeMap<usize, usize>,
+    at: usize,
+    end: usize,
+) -> (Vec<(usize, usize)>, usize) {
     let mut out = Vec::new();
     for (a, b) in outside(synced, at, end) {
         out.extend(outside(gpu, a, b));
@@ -2191,15 +2541,32 @@ fn cpu_sends(gpu: &BTreeMap<usize, usize>, in_air: &BTreeMap<usize, usize>, sync
 fn mark_cpu_in(co: &Coherent, made: &Made, at: usize, len: usize) {
     let mode = coherent_mode();
     let none = BTreeMap::new();
-    let synced = if mode == Mode::Diff { &none } else { &co.synced };
-    let air = if mode == Mode::Back { &IN_AIR } else { &DECLARED_AIR }.lock().unwrap_or_else(|e| e.into_inner());
+    let synced = if mode == Mode::Diff {
+        &none
+    } else {
+        &co.synced
+    };
+    let air = if mode == Mode::Back {
+        &IN_AIR
+    } else {
+        &DECLARED_AIR
+    }
+    .lock()
+    .unwrap_or_else(|e| e.into_inner());
     let gpu = GPU_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     let (send, brought) = cpu_sends(&gpu, &air, synced, at, at + len);
     // A synced range is never sent where a flight in the air writes it.
-    debug_assert!(send.iter().all(|&(a, b)| !meets(&air, a, b) || !meets(synced, a, b)));
+    debug_assert!(
+        send.iter()
+            .all(|&(a, b)| !meets(&air, a, b) || !meets(synced, a, b))
+    );
     drop((gpu, air));
     COH[COH_BROUGHT].fetch_add(brought as u64, Relaxed);
-    let in_set: usize = send.iter().flat_map(|&(a, b)| inside(synced, a, b)).map(|(a, b)| b - a).sum();
+    let in_set: usize = send
+        .iter()
+        .flat_map(|&(a, b)| inside(synced, a, b))
+        .map(|(a, b)| b - a)
+        .sum();
     COH[COH_SENT].fetch_add(in_set as u64, Relaxed);
     for (from, to) in send {
         mark(made, from, to - from);
@@ -2262,7 +2629,9 @@ fn pull_mode() -> bool {
 /// without the copy-back): it only orders the join after them.
 fn join_wait_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_COHERENT_JOIN_WAIT").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| {
+        std::env::var_os("VICTORY_POOL_COHERENT_JOIN_WAIT").is_some_and(|v| v == "1")
+    })
 }
 
 /// The pool ranges each submission not yet landed declares shaders write
@@ -2313,7 +2682,11 @@ pub(crate) fn coherent_declared(number: u64, ranges: &[(usize, usize)]) {
 
 /// The newest submission in the air declared to write over `[a, b)`, if any.
 fn in_air_over(declared: &[(u64, BTreeMap<usize, usize>)], a: usize, b: usize) -> Option<u64> {
-    declared.iter().filter(|(_, set)| meets(set, a, b)).map(|(n, _)| *n).max()
+    declared
+        .iter()
+        .filter(|(_, set)| meets(set, a, b))
+        .map(|(n, _)| *n)
+        .max()
 }
 
 /// The flights up to `upto` landed: [`DECLARED`] forgets them, and a
@@ -2337,7 +2710,9 @@ fn join_wait(number: u64) {
     let started = std::time::Instant::now();
     let landed = LANDED.lock().unwrap_or_else(|e| e.into_inner());
     let (_landed, timeout) = LANDED_CV
-        .wait_timeout_while(landed, std::time::Duration::from_millis(250), |l| *l < number)
+        .wait_timeout_while(landed, std::time::Duration::from_millis(250), |l| {
+            *l < number
+        })
         .unwrap_or_else(|e| e.into_inner());
     if timeout.timed_out() {
         COH[COH_WAIT_GAVE_UP].fetch_add(1, Relaxed);
@@ -2357,10 +2732,17 @@ fn coherent_sweep(made: &Made, blocks: &[(usize, usize)]) {
         let newest = {
             let co = COHERENT.lock().unwrap_or_else(|e| e.into_inner());
             let gpu = GPU_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-            let joining: Vec<(usize, usize)> = blocks.iter().copied().filter(|&(a, b)| meets(&gpu, a, b) && !co.not_held(a, b).is_empty()).collect();
+            let joining: Vec<(usize, usize)> = blocks
+                .iter()
+                .copied()
+                .filter(|&(a, b)| meets(&gpu, a, b) && !co.not_held(a, b).is_empty())
+                .collect();
             drop((gpu, co));
             let declared = DECLARED.lock().unwrap_or_else(|e| e.into_inner());
-            joining.iter().filter_map(|&(a, b)| in_air_over(&declared, a, b)).max()
+            joining
+                .iter()
+                .filter_map(|&(a, b)| in_air_over(&declared, a, b))
+                .max()
         };
         if let Some(number) = newest {
             join_wait(number);
@@ -2388,7 +2770,10 @@ fn coherent_sweep(made: &Made, blocks: &[(usize, usize)]) {
                 read += cur.len() * 4;
                 match co.shadows.get_mut(&a) {
                     Some(old) => {
-                        let runs = diff_runs(old, &cur).into_iter().map(|(x, y)| (a + x * 4, a + y * 4)).collect();
+                        let runs = diff_runs(old, &cur)
+                            .into_iter()
+                            .map(|(x, y)| (a + x * 4, a + y * 4))
+                            .collect();
                         *old = cur;
                         diffed.push((a, runs));
                     }
@@ -2406,7 +2791,9 @@ fn coherent_sweep(made: &Made, blocks: &[(usize, usize)]) {
         }
         // Narrow: only a block over shader writes no state of the set holds,
         // and only once its CPU writes are seen to change such a dword.
-        if co.not_held(a, b).is_empty() || !meets(&GPU_WRITTEN.lock().unwrap_or_else(|e| e.into_inner()), a, b) {
+        if co.not_held(a, b).is_empty()
+            || !meets(&GPU_WRITTEN.lock().unwrap_or_else(|e| e.into_inner()), a, b)
+        {
             continue;
         }
         let cur = read_title(a, b);
@@ -2414,7 +2801,10 @@ fn coherent_sweep(made: &Made, blocks: &[(usize, usize)]) {
         match co.candidates.remove(&a) {
             Some(old) => {
                 co.candidate_bytes -= old.len() * 4;
-                let runs: Vec<(usize, usize)> = diff_runs(&old, &cur).into_iter().map(|(x, y)| (a + x * 4, a + y * 4)).collect();
+                let runs: Vec<(usize, usize)> = diff_runs(&old, &cur)
+                    .into_iter()
+                    .map(|(x, y)| (a + x * 4, a + y * 4))
+                    .collect();
                 let conflict = {
                     let gpu = GPU_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
                     runs.iter().any(|&(x, y)| meets(&gpu, x, y))
@@ -2438,11 +2828,20 @@ fn coherent_sweep(made: &Made, blocks: &[(usize, usize)]) {
     }
     let gpu = GPU_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     // (Pulls only with the copy-back: they land through it.)
-    let joined = co.join(&gpu, &joinable, coherent_most(), mode != Mode::Back || !pull_mode());
+    let joined = co.join(
+        &gpu,
+        &joinable,
+        coherent_most(),
+        mode != Mode::Back || !pull_mode(),
+    );
     drop(gpu);
     if !joined.ranges.is_empty() {
         let declared = DECLARED.lock().unwrap_or_else(|e| e.into_inner());
-        let air = joined.ranges.iter().filter(|&&(a, b)| in_air_over(&declared, a, b).is_some()).count();
+        let air = joined
+            .ranges
+            .iter()
+            .filter(|&&(a, b)| in_air_over(&declared, a, b).is_some())
+            .count();
         COH[COH_AIR_JOINS].fetch_add(air as u64, Relaxed);
     }
     for &(x, y) in &joined.ranges {
@@ -2475,14 +2874,22 @@ fn coherent_sweep(made: &Made, blocks: &[(usize, usize)]) {
             co.candidates.insert(x, cur);
         }
     }
-    let sent_here: std::collections::BTreeSet<usize> = diffed.iter().map(|d| d.0).chain(whole.iter().map(|w| w.0)).collect();
+    let sent_here: std::collections::BTreeSet<usize> = diffed
+        .iter()
+        .map(|d| d.0)
+        .chain(whole.iter().map(|w| w.0))
+        .collect();
     if !diffed.is_empty() || !whole.is_empty() {
         let (mut sent, mut brought, mut count) = (0usize, 0usize, 0usize);
         let mut send: Vec<(usize, usize)> = Vec::new();
         {
             let gpu = GPU_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
             for (_, runs) in &diffed {
-                brought += runs.iter().flat_map(|&(a, b)| inside(&gpu, a, b)).map(|(a, b)| b - a).sum::<usize>();
+                brought += runs
+                    .iter()
+                    .flat_map(|&(a, b)| inside(&gpu, a, b))
+                    .map(|(a, b)| b - a)
+                    .sum::<usize>();
                 send.extend(coalesce(runs, DIFF_GAP, &gpu));
             }
             let air = DECLARED_AIR.lock().unwrap_or_else(|e| e.into_inner());
@@ -2533,7 +2940,10 @@ fn coherent_sweep(made: &Made, blocks: &[(usize, usize)]) {
 /// The part of the submission's declared shader writes `ranges` (title
 /// address, end) that lies in the coherent set: copied back and landed.
 pub(crate) fn coherent_clip(ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
-    let clipped = COHERENT.lock().unwrap_or_else(|e| e.into_inner()).clip(&ranges);
+    let clipped = COHERENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clip(&ranges);
     COH[COH_BACK].fetch_add(clipped.iter().map(|(a, b)| (b - a) as u64).sum(), Relaxed);
     clipped
 }
@@ -2629,12 +3039,20 @@ pub(crate) fn pull_sent(number: u64, data: usize, plan: PullPlan) {
         .collect();
     COH[COH_PULLED].fetch_add(at as u64, Relaxed);
     COH[COH_PULLS].fetch_add(1, Relaxed);
-    *PULL.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pull { number, data, items, before: plan.before });
+    *PULL.lock().unwrap_or_else(|e| e.into_inner()) = Some(Pull {
+        number,
+        data,
+        items,
+        before: plan.before,
+    });
 }
 
 /// No pull went out after all: its ranges wait for the next.
 pub(crate) fn pull_dropped() {
-    COHERENT.lock().unwrap_or_else(|e| e.into_inner()).unpulled();
+    COHERENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .unpulled();
 }
 
 /// The dwords to put into title memory: where title memory (`now`) is
@@ -2676,7 +3094,9 @@ fn land_pull(upto: u64) {
             .iter()
             .flat_map(|&(title, len, off)| {
                 // (Whole dwords: the pool's ranges are on 4 KiB.)
-                inside(&gpu, title, title + len).into_iter().map(move |(a, b)| (a & !3, (b + 3) & !3, off + (a & !3) - title))
+                inside(&gpu, title, title + len)
+                    .into_iter()
+                    .map(move |(a, b)| (a & !3, (b + 3) & !3, off + (a & !3) - title))
             })
             .collect()
     };
@@ -2692,7 +3112,9 @@ fn land_pull(upto: u64) {
             unsafe { crate::safecopy::copy(now.as_mut_ptr().cast(), a as *const u8, words * 4) }
         } else {
             // SAFETY: title memory committed under the mirror's tiles; ours.
-            unsafe { std::ptr::copy_nonoverlapping(a as *const u8, now.as_mut_ptr().cast(), words * 4) };
+            unsafe {
+                std::ptr::copy_nonoverlapping(a as *const u8, now.as_mut_ptr().cast(), words * 4)
+            };
             true
         };
         if !read {
@@ -2701,9 +3123,16 @@ fn land_pull(upto: u64) {
         // SAFETY: the pull's buffer, landed (the flight ran) and ours; the
         // part lies in it (its items' offsets and bytes).
         let mirror = unsafe { std::slice::from_raw_parts((pull.data + off) as *const u32, words) };
-        let before: Vec<u32> = pull.before[off..off + words * 4].chunks_exact(4).map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]])).collect();
+        let before: Vec<u32> = pull.before[off..off + words * 4]
+            .chunks_exact(4)
+            .map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
         for (from, to) in merge_runs(&before, &now, mirror) {
-            let (src, dst, n) = ((pull.data + off + from * 4) as *const u8, (a + from * 4) as *mut u8, (to - from) * 4);
+            let (src, dst, n) = (
+                (pull.data + off + from * 4) as *const u8,
+                (a + from * 4) as *mut u8,
+                (to - from) * 4,
+            );
             let done = if safe {
                 // SAFETY: from our buffer into title memory through the
                 // guarded copy.
@@ -2742,13 +3171,38 @@ fn coherent_line(frames: f64) {
         return;
     }
     let per = |n: u64| n as f64 / frames;
-    let [joins, joined, refused, brought, back, pulled, merged, pulls, air_joins, wait_us, gave_up, land_us, sent, diff_us, diff_read, diff_runs, expired, conflicts] =
-        std::array::from_fn(|i| COH[i].swap(0, Relaxed));
+    let [
+        joins,
+        joined,
+        refused,
+        brought,
+        back,
+        pulled,
+        merged,
+        pulls,
+        air_joins,
+        wait_us,
+        gave_up,
+        land_us,
+        sent,
+        diff_us,
+        diff_read,
+        diff_runs,
+        expired,
+        conflicts,
+    ] = std::array::from_fn(|i| COH[i].swap(0, Relaxed));
     let co = COHERENT.lock().unwrap_or_else(|e| e.into_inner());
-    let mb = |set: &BTreeMap<usize, usize>| set.iter().map(|(a, b)| b - a).sum::<usize>() as f64 / f64::from(1 << 20);
-    let (synced, joining, pulling) = (mb(&co.synced), mb(&co.joining), co.pulling.iter().map(|(a, b)| b - a).sum::<usize>() as f64 / f64::from(1 << 20));
+    let mb = |set: &BTreeMap<usize, usize>| {
+        set.iter().map(|(a, b)| b - a).sum::<usize>() as f64 / f64::from(1 << 20)
+    };
+    let (synced, joining, pulling) = (
+        mb(&co.synced),
+        mb(&co.joining),
+        co.pulling.iter().map(|(a, b)| b - a).sum::<usize>() as f64 / f64::from(1 << 20),
+    );
     let ranges = co.synced.len() + co.joining.len() + co.pulling.len();
-    let shadow_mb = co.shadows.values().map(|s| s.len() * 4).sum::<usize>() as f64 / f64::from(1 << 20);
+    let shadow_mb =
+        co.shadows.values().map(|s| s.len() * 4).sum::<usize>() as f64 / f64::from(1 << 20);
     let candidate_mb = co.candidate_bytes as f64 / f64::from(1 << 20);
     drop(co);
     let mode = match coherent_mode() {
@@ -2790,7 +3244,8 @@ fn coherent_line(frames: f64) {
 /// bytes, the mirror's, or both), logged.
 pub(crate) fn verify_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    pool_on() && *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_VERIFY").is_some_and(|v| v == "1"))
+    pool_on()
+        && *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_VERIFY").is_some_and(|v| v == "1"))
 }
 
 /// The bytes a look copies.
@@ -2806,7 +3261,8 @@ struct Verify {
 // SAFETY: `data` is the mapping of a buffer kept alive by the caller.
 unsafe impl Send for Verify {}
 
-static VERIFY: Mutex<(Option<Verify>, usize, Option<std::time::Instant>)> = Mutex::new((None, 0, None));
+static VERIFY: Mutex<(Option<Verify>, usize, Option<std::time::Instant>)> =
+    Mutex::new((None, 0, None));
 
 /// The pages' hashes at the last look: title, mirror.
 static VERIFY_SEEN: Mutex<BTreeMap<usize, (u64, u64)>> = Mutex::new(BTreeMap::new());
@@ -2820,7 +3276,10 @@ pub(crate) fn verify_due() -> Option<Vec<(usize, usize, ID3D12Resource, u64)>> {
     }
     let made = POOL.get().and_then(Option::as_ref)?;
     let mut v = VERIFY.lock().unwrap_or_else(|e| e.into_inner());
-    if v.0.is_some() || v.2.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2)) {
+    if v.0.is_some()
+        || v.2
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2))
+    {
         return None;
     }
     let tiles = made.len.div_ceil(TILE);
@@ -2830,8 +3289,16 @@ pub(crate) fn verify_due() -> Option<Vec<(usize, usize, ID3D12Resource, u64)>> {
     }
     // From the cursor (a tile number) on, wrapping once.
     let cursor = v.1 % tiles;
-    let mut order: Vec<(usize, usize)> = all.iter().filter(|r| r.1 > cursor).map(|&(a, b)| (a.max(cursor), b)).collect();
-    order.extend(all.iter().filter(|r| r.0 < cursor).map(|&(a, b)| (a, b.min(cursor))));
+    let mut order: Vec<(usize, usize)> = all
+        .iter()
+        .filter(|r| r.1 > cursor)
+        .map(|&(a, b)| (a.max(cursor), b))
+        .collect();
+    order.extend(
+        all.iter()
+            .filter(|r| r.0 < cursor)
+            .map(|&(a, b)| (a, b.min(cursor))),
+    );
     let mut left = VERIFY_BYTES / TILE;
     let mut out = Vec::new();
     let mut next = cursor;
@@ -2842,7 +3309,10 @@ pub(crate) fn verify_due() -> Option<Vec<(usize, usize, ID3D12Resource, u64)>> {
         let b = b.min(a + left);
         left -= b - a;
         next = b;
-        let (mut at, end) = (made.at + a * TILE, (made.at + b * TILE).min(made.at + made.len));
+        let (mut at, end) = (
+            made.at + a * TILE,
+            (made.at + b * TILE).min(made.at + made.len),
+        );
         while at < end {
             let stop = end.min(made.at + ((at - made.at) / WINDOW + 1) * WINDOW);
             if let Some((window, offset)) = made.window_of(at) {
@@ -2897,7 +3367,10 @@ fn verify_land(upto: u64) {
     // moved only, the mirror's only, both, neither.
     let mut moved = [0usize; 4];
     let mut worst: Vec<(usize, usize)> = Vec::new();
-    let gpu = GPU_WRITTEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let gpu = GPU_WRITTEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let mut seen = VERIFY_SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let base = POOL.get().and_then(Option::as_ref).map_or(0, |m| m.at);
     for &(title, len, off) in &look.runs {
@@ -2909,7 +3382,9 @@ fn verify_land(upto: u64) {
                 unsafe { crate::safecopy::copy(title_page.as_mut_ptr(), at as *const u8, PAGE) }
             } else {
                 // SAFETY: title memory committed under the mirror's tiles.
-                unsafe { std::ptr::copy_nonoverlapping(at as *const u8, title_page.as_mut_ptr(), PAGE) };
+                unsafe {
+                    std::ptr::copy_nonoverlapping(at as *const u8, title_page.as_mut_ptr(), PAGE)
+                };
                 true
             };
             if !ok {
@@ -2919,7 +3394,12 @@ fn verify_land(upto: u64) {
             let mut d = 0;
             for i in 0..PAGE / 4 {
                 // SAFETY: both pages, 4 KiB.
-                let (a, b) = unsafe { ((title_page.as_ptr() as *const u32).add(i).read_unaligned(), (mirror as *const u32).add(i).read_volatile()) };
+                let (a, b) = unsafe {
+                    (
+                        (title_page.as_ptr() as *const u32).add(i).read_unaligned(),
+                        (mirror as *const u32).add(i).read_volatile(),
+                    )
+                };
                 d += usize::from(a != b);
             }
             let hashes = (hash_page(title_page.as_ptr()), hash_page(mirror));
@@ -2951,7 +3431,16 @@ fn verify_land(upto: u64) {
     worst.truncate(12);
     let worst: Vec<String> = worst
         .iter()
-        .map(|(o, l)| format!("{o:#x}+{l:#x}{}", if meets(&gpu, base + o, base + o + l) { " gpu" } else { "" }))
+        .map(|(o, l)| {
+            format!(
+                "{o:#x}+{l:#x}{}",
+                if meets(&gpu, base + o, base + o + l) {
+                    " gpu"
+                } else {
+                    ""
+                }
+            )
+        })
         .collect();
     tracing::info!(
         "pool verify (VICTORY_POOL_VERIFY): {} pages looked at after submission {}, {} differ from title memory ({} dwords), {} of them where shaders \
@@ -2980,7 +3469,12 @@ fn mark_cpu(made: &Made, at: usize, len: usize) {
     }
     // (Without the copy-back nothing lands: title memory is older than the
     // mirror wherever shaders were ever declared to write, for good.)
-    let gpu = if back_on() { IN_AIR.lock() } else { GPU_WRITTEN.lock() }.unwrap_or_else(|e| e.into_inner());
+    let gpu = if back_on() {
+        IN_AIR.lock()
+    } else {
+        GPU_WRITTEN.lock()
+    }
+    .unwrap_or_else(|e| e.into_inner());
     let send = outside(&gpu, at, at + len);
     drop(gpu);
     for (from, to) in send {
@@ -2992,7 +3486,12 @@ fn mark_cpu(made: &Made, at: usize, len: usize) {
 /// to) ([`mark_cpu`]).
 fn outside(set: &BTreeMap<usize, usize>, at: usize, end: usize) -> Vec<(usize, usize)> {
     let mut from = at;
-    let over: Vec<(usize, usize)> = set.range(..end).rev().take_while(|&(_, &e)| e > at).map(|(&a, &b)| (a, b)).collect();
+    let over: Vec<(usize, usize)> = set
+        .range(..end)
+        .rev()
+        .take_while(|&(_, &e)| e > at)
+        .map(|(&a, &b)| (a, b))
+        .collect();
     let mut out = Vec::new();
     for (a, b) in over.into_iter().rev() {
         if a > from {
@@ -3024,7 +3523,10 @@ pub(crate) fn take_dirty() -> Vec<(usize, usize, ID3D12Resource, u64)> {
             match made.window_of(a) {
                 Some((window, offset)) => out.push((a, end - a, window.buffer.clone(), offset)),
                 // (Marked only in committed tiles, whose window is made first.)
-                None => tracing::error!(at = format_args!("{a:#x}"), "arena mirror: a range to send in a window without a buffer dropped"),
+                None => tracing::error!(
+                    at = format_args!("{a:#x}"),
+                    "arena mirror: a range to send in a window without a buffer dropped"
+                ),
             }
             a = end;
         }
@@ -3057,13 +3559,55 @@ pub(crate) fn line(frames: f64) {
         return;
     }
     let per = |n: u64| n as f64 / frames;
-    let [buffers, textures, detiled, sent, bytes, us, submissions, mappings, sweep_us, shader, clobbered, back_read, back_put, back_us, back_lost, tex_gpu, tex_gpu_bytes, swept, send_us, pool_back_us, plan_us, take_us, record_us, parts, made_copy, made_out, skipped, skipped_bytes, guard_pool, guard_else, r0, b0, u0, r1, b1, u1, r2, b2, u2] =
-        std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed));
+    let [
+        buffers,
+        textures,
+        detiled,
+        sent,
+        bytes,
+        us,
+        submissions,
+        mappings,
+        sweep_us,
+        shader,
+        clobbered,
+        back_read,
+        back_put,
+        back_us,
+        back_lost,
+        tex_gpu,
+        tex_gpu_bytes,
+        swept,
+        send_us,
+        pool_back_us,
+        plan_us,
+        take_us,
+        record_us,
+        parts,
+        made_copy,
+        made_out,
+        skipped,
+        skipped_bytes,
+        guard_pool,
+        guard_else,
+        r0,
+        b0,
+        u0,
+        r1,
+        b1,
+        u1,
+        r2,
+        b2,
+        u2,
+    ] = std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed));
     census_write();
     coherent_line(frames);
     kinds_line();
     if pool_on() {
-        tracing::info!("refreshes elsewhere that copied, per frame, by 64 MiB of address:{}", elsewhere_line(frames));
+        tracing::info!(
+            "refreshes elsewhere that copied, per frame, by 64 MiB of address:{}",
+            elsewhere_line(frames)
+        );
         tracing::info!(
             "pool mirror (VICTORY_POOL_MIRROR): a frame, refreshes of copies that copied (count, MB, ms of all threads): in the pool {:.0} {:.2} {:.2},              the arena {:.0} {:.2} {:.2}, elsewhere {:.0} {:.2} {:.2}; guards put on {:.1} MB in the pool and {:.1} MB elsewhere; {:.0} refreshes ({:.1} MB) of copies over it left out; on the submitting thread {:.2} ms sending, {:.2} ms recording the copy-back ({:.2} planning, {:.2} its buffers, {:.2} recording; {:.0} parts, {:.1} MB copy and {:.1} MB packed buffers made); {:.2} ms looking at the write watch, {:.2} MB found written by the title's CPU; shaders declared to write {:.2} MB in it; \
              {:.2} MB of pages the title's CPU wrote sent over such bytes; landed back: {:.2} MB read out of it twice, {:.3} MB put into title memory, \
@@ -3103,10 +3647,18 @@ pub(crate) fn line(frames: f64) {
             per(tex_gpu_bytes) / 1e6,
         );
     }
-    let refusals: Vec<String> =
-        REFUSED_NAMES.iter().zip(&REFUSALS).filter_map(|(name, n)| Some(n.swap(0, Relaxed)).filter(|&n| n != 0).map(|n| format!("{name} {:.1}", per(n)))).collect();
+    let refusals: Vec<String> = REFUSED_NAMES
+        .iter()
+        .zip(&REFUSALS)
+        .filter_map(|(name, n)| {
+            Some(n.swap(0, Relaxed))
+                .filter(|&n| n != 0)
+                .map(|n| format!("{name} {:.1}", per(n)))
+        })
+        .collect();
     let windows = WINDOWS.load(Relaxed);
-    let committed_mb = (HEAPS.lock().unwrap_or_else(|e| e.into_inner()).tiles * TILE as u64) as f64 / f64::from(1 << 20);
+    let committed_mb = (HEAPS.lock().unwrap_or_else(|e| e.into_inner()).tiles * TILE as u64) as f64
+        / f64::from(1 << 20);
     tracing::info!(
         "mirror (arena VICTORY_ARENA_MIRROR, pool VICTORY_POOL_MIRROR): {committed_mb:.0} MB of tiles in {windows} reserved windows; a frame: {:.1} ranges sent ({:.2} MB, {:.2} ms reading, \
          {:.1} submissions), {:.1} buffers/views and {:.1} textures made over it, {:.1} textures detiled from it, {:.1} tile mappings; refused a frame: [{}]",
@@ -3159,11 +3711,24 @@ mod tests {
         // Tiles 0..10 committed, 20..22 too.
         let runs = [(0, 10), (20, 22)];
         // Textures over 0..6 (5 written by shaders), buffers over 4..8 and 20..21.
-        let k = kinds_of(&runs, &set(&[(0, 6)]), &set(&[(4, 8), (20, 21)]), |tile| tile == 1 || tile == 4);
-        assert_eq!(k, Kinds { committed: 12, textures: 4, textures_written: 1, buffers: 3, both: 2 });
-        assert_eq!(kinds_of(&[], &set(&[(0, 6)]), &set(&[]), |_| true), Kinds::default());
+        let k = kinds_of(&runs, &set(&[(0, 6)]), &set(&[(4, 8), (20, 21)]), |tile| {
+            tile == 1 || tile == 4
+        });
+        assert_eq!(
+            k,
+            Kinds {
+                committed: 12,
+                textures: 4,
+                textures_written: 1,
+                buffers: 3,
+                both: 2
+            }
+        );
+        assert_eq!(
+            kinds_of(&[], &set(&[(0, 6)]), &set(&[]), |_| true),
+            Kinds::default()
+        );
     }
-
 
     #[test]
     fn ranges_join_when_they_touch_or_overlap() {
@@ -3172,9 +3737,15 @@ mod tests {
         insert(&mut set, 300, 400);
         assert_eq!(set.len(), 2);
         insert(&mut set, 200, 250);
-        assert_eq!(set.iter().map(|(&a, &b)| (a, b)).collect::<Vec<_>>(), [(100, 250), (300, 400)]);
+        assert_eq!(
+            set.iter().map(|(&a, &b)| (a, b)).collect::<Vec<_>>(),
+            [(100, 250), (300, 400)]
+        );
         insert(&mut set, 50, 350);
-        assert_eq!(set.iter().map(|(&a, &b)| (a, b)).collect::<Vec<_>>(), [(50, 400)]);
+        assert_eq!(
+            set.iter().map(|(&a, &b)| (a, b)).collect::<Vec<_>>(),
+            [(50, 400)]
+        );
         insert(&mut set, 10, 10);
         assert_eq!(set.len(), 1);
         assert!(meets(&set, 399, 500));
@@ -3202,10 +3773,16 @@ mod tests {
             insert(&mut set, a, b);
         }
         insert(&mut set, 15, 55);
-        assert_eq!(set.iter().map(|(&a, &b)| (a, b)).collect::<Vec<_>>(), [(10, 60), (100, 110)]);
+        assert_eq!(
+            set.iter().map(|(&a, &b)| (a, b)).collect::<Vec<_>>(),
+            [(10, 60), (100, 110)]
+        );
         // inside one already: nothing changes
         insert(&mut set, 20, 30);
-        assert_eq!(set.iter().map(|(&a, &b)| (a, b)).collect::<Vec<_>>(), [(10, 60), (100, 110)]);
+        assert_eq!(
+            set.iter().map(|(&a, &b)| (a, b)).collect::<Vec<_>>(),
+            [(10, 60), (100, 110)]
+        );
         assert!(!meets(&BTreeMap::new(), 0, usize::MAX));
         assert!(meets(&set, 59, 60) && !meets(&set, 60, 100) && meets(&set, 0, 11));
     }
@@ -3247,25 +3824,69 @@ mod tests {
     #[test]
     fn guarded_bytes_are_split_between_the_pool_and_elsewhere() {
         let pool = Some((POOL, LEN));
-        assert_eq!(pool_share(POOL, POOL + 0x1_0000, None), 0, "no pool: all elsewhere");
+        assert_eq!(
+            pool_share(POOL, POOL + 0x1_0000, None),
+            0,
+            "no pool: all elsewhere"
+        );
         assert_eq!(pool_share(POOL, POOL + 0x1_0000, pool), 0x1_0000);
-        assert_eq!(pool_share(POOL - 0x1_0000, POOL + 0x1_0000, pool), 0x1_0000, "over its start");
-        assert_eq!(pool_share(POOL + LEN - 0x1_0000, POOL + LEN + 0x2_0000, pool), 0x1_0000, "over its end");
-        assert_eq!(pool_share(POOL - 0x1_0000, POOL + LEN + 0x1_0000, pool), LEN, "over all of it");
-        assert_eq!(pool_share(POOL - 0x2_0000, POOL - 0x1_0000, pool), 0, "before");
-        assert_eq!(pool_share(POOL + LEN, POOL + LEN + 0x1_0000, pool), 0, "behind");
+        assert_eq!(
+            pool_share(POOL - 0x1_0000, POOL + 0x1_0000, pool),
+            0x1_0000,
+            "over its start"
+        );
+        assert_eq!(
+            pool_share(POOL + LEN - 0x1_0000, POOL + LEN + 0x2_0000, pool),
+            0x1_0000,
+            "over its end"
+        );
+        assert_eq!(
+            pool_share(POOL - 0x1_0000, POOL + LEN + 0x1_0000, pool),
+            LEN,
+            "over all of it"
+        );
+        assert_eq!(
+            pool_share(POOL - 0x2_0000, POOL - 0x1_0000, pool),
+            0,
+            "before"
+        );
+        assert_eq!(
+            pool_share(POOL + LEN, POOL + LEN + 0x1_0000, pool),
+            0,
+            "behind"
+        );
     }
 
     #[test]
     fn shader_writes_are_widened_to_blocks_of_the_pool_and_cut_to_it() {
         let b = BACK_BLOCK;
-        assert_eq!(widened(POOL, LEN, POOL + 1, POOL + 2), Some((POOL, POOL + b)));
-        assert_eq!(widened(POOL, LEN, POOL + b, POOL + 2 * b), Some((POOL + b, POOL + 2 * b)));
-        assert_eq!(widened(POOL, LEN, POOL + b - 1, POOL + b + 1), Some((POOL, POOL + 2 * b)));
-        assert_eq!(widened(POOL, LEN, POOL - 100, POOL + 10), Some((POOL, POOL + b)), "cut at the start");
-        assert_eq!(widened(POOL, LEN, POOL + LEN - 10, POOL + LEN + 1000), Some((POOL + LEN - b, POOL + LEN)), "cut at the end");
+        assert_eq!(
+            widened(POOL, LEN, POOL + 1, POOL + 2),
+            Some((POOL, POOL + b))
+        );
+        assert_eq!(
+            widened(POOL, LEN, POOL + b, POOL + 2 * b),
+            Some((POOL + b, POOL + 2 * b))
+        );
+        assert_eq!(
+            widened(POOL, LEN, POOL + b - 1, POOL + b + 1),
+            Some((POOL, POOL + 2 * b))
+        );
+        assert_eq!(
+            widened(POOL, LEN, POOL - 100, POOL + 10),
+            Some((POOL, POOL + b)),
+            "cut at the start"
+        );
+        assert_eq!(
+            widened(POOL, LEN, POOL + LEN - 10, POOL + LEN + 1000),
+            Some((POOL + LEN - b, POOL + LEN)),
+            "cut at the end"
+        );
         // a pool whose size is not on blocks: never past its end
-        assert_eq!(widened(POOL, 1000, POOL + 900, POOL + 950), Some((POOL + 768, POOL + 1000)));
+        assert_eq!(
+            widened(POOL, 1000, POOL + 900, POOL + 950),
+            Some((POOL + 768, POOL + 1000))
+        );
         assert_eq!(widened(POOL, LEN, POOL - 10, POOL), None);
         assert_eq!(widened(POOL, LEN, POOL + LEN, POOL + LEN + 5), None);
         assert_eq!(widened(POOL, LEN, POOL + 5, POOL + 5), None, "empty");
@@ -3274,7 +3895,8 @@ mod tests {
     #[test]
     fn shader_writes_are_joined_into_a_lists_ranges() {
         let b = BACK_BLOCK;
-        let list = |set: &BTreeMap<usize, usize>| set.iter().map(|(&a, &b)| (a, b)).collect::<Vec<_>>();
+        let list =
+            |set: &BTreeMap<usize, usize>| set.iter().map(|(&a, &b)| (a, b)).collect::<Vec<_>>();
         let mut set = BTreeMap::new();
         join_in(&mut set, POOL, LEN, POOL + 10, POOL + 4 * b);
         assert_eq!(list(&set), [(POOL, POOL + 4 * b)]);
@@ -3286,7 +3908,10 @@ mod tests {
         assert_eq!(list(&set), [(POOL, POOL + 5 * b)]);
         // apart
         join_in(&mut set, POOL, LEN, POOL + 100 * b, POOL + 100 * b + 1);
-        assert_eq!(list(&set), [(POOL, POOL + 5 * b), (POOL + 100 * b, POOL + 101 * b)]);
+        assert_eq!(
+            list(&set),
+            [(POOL, POOL + 5 * b), (POOL + 100 * b, POOL + 101 * b)]
+        );
         // outside the pool: nothing
         join_in(&mut set, POOL, LEN, POOL - 4 * b, POOL);
         join_in(&mut set, POOL, LEN, POOL + LEN, POOL + LEN + b);
@@ -3300,26 +3925,55 @@ mod tests {
         let pieces = back_pieces(
             POOL,
             LEN,
-            vec![(POOL + 300, POOL + 400), (POOL + 10, POOL + 20), (POOL + 10 * b, POOL + 11 * b), (POOL - 100, POOL - 10), (POOL + 15, POOL + 30)],
+            vec![
+                (POOL + 300, POOL + 400),
+                (POOL + 10, POOL + 20),
+                (POOL + 10 * b, POOL + 11 * b),
+                (POOL - 100, POOL - 10),
+                (POOL + 15, POOL + 30),
+            ],
         );
-        assert_eq!(pieces, [(POOL, POOL + 2 * b), (POOL + 10 * b, POOL + 11 * b)]);
+        assert_eq!(
+            pieces,
+            [(POOL, POOL + 2 * b), (POOL + 10 * b, POOL + 11 * b)]
+        );
         // across a window's edge (counted from the pool's start): two pieces
         let edge = POOL + WINDOW;
-        assert_eq!(back_pieces(POOL, LEN, vec![(edge - b, edge + b)]), [(edge - b, edge), (edge, edge + b)]);
+        assert_eq!(
+            back_pieces(POOL, LEN, vec![(edge - b, edge + b)]),
+            [(edge - b, edge), (edge, edge + b)]
+        );
         // all of it: a piece a window, the last to the pool's end
         assert_eq!(
             back_pieces(POOL, LEN, vec![(0, usize::MAX)]),
-            [(POOL, POOL + WINDOW), (POOL + WINDOW, POOL + 2 * WINDOW), (POOL + 2 * WINDOW, POOL + LEN)]
+            [
+                (POOL, POOL + WINDOW),
+                (POOL + WINDOW, POOL + 2 * WINDOW),
+                (POOL + 2 * WINDOW, POOL + LEN)
+            ]
         );
         assert!(back_pieces(POOL, LEN, Vec::new()).is_empty());
     }
 
     #[test]
     fn what_flights_in_the_air_write_is_their_ranges_merged() {
-        let back = |items: Vec<(usize, usize, usize)>| Back { number: 1, _keep: Box::new(()), data: 0, cap: 0, items };
+        let back = |items: Vec<(usize, usize, usize)>| Back {
+            number: 1,
+            _keep: Box::new(()),
+            data: 0,
+            cap: 0,
+            items,
+        };
         assert!(in_air_of(&[]).is_empty());
-        let backs = [back(vec![(100, 50, 0), (300, 100, 50)]), back(vec![(140, 40, 0)]), back(Vec::new())];
-        assert_eq!(in_air_of(&backs).into_iter().collect::<Vec<_>>(), [(100, 180), (300, 400)]);
+        let backs = [
+            back(vec![(100, 50, 0), (300, 100, 50)]),
+            back(vec![(140, 40, 0)]),
+            back(Vec::new()),
+        ];
+        assert_eq!(
+            in_air_of(&backs).into_iter().collect::<Vec<_>>(),
+            [(100, 180), (300, 400)]
+        );
     }
 
     #[test]
@@ -3331,8 +3985,16 @@ mod tests {
         assert_eq!(outside(&set, 150, 350), [(200, 300)]);
         assert_eq!(outside(&set, 100, 200), []);
         assert_eq!(outside(&set, 120, 180), [], "inside one");
-        assert_eq!(outside(&set, 50, 100), [(50, 100)], "ending where one begins");
-        assert_eq!(outside(&set, 400, 450), [(400, 450)], "beginning where one ends");
+        assert_eq!(
+            outside(&set, 50, 100),
+            [(50, 100)],
+            "ending where one begins"
+        );
+        assert_eq!(
+            outside(&set, 400, 450),
+            [(400, 450)],
+            "beginning where one ends"
+        );
         assert_eq!(outside(&BTreeMap::new(), 5, 10), [(5, 10)]);
     }
 
@@ -3346,15 +4008,31 @@ mod tests {
         for tile in [0usize, 1, 3, 5] {
             bits[tile / 64].fetch_or(1 << (tile % 64), SeqCst);
         }
-        assert_eq!(committed_cut(POOL, POOL, POOL + 6 * t, &bits), [(POOL, POOL + 2 * t), (POOL + 3 * t, POOL + 4 * t), (POOL + 5 * t, POOL + 6 * t)]);
+        assert_eq!(
+            committed_cut(POOL, POOL, POOL + 6 * t, &bits),
+            [
+                (POOL, POOL + 2 * t),
+                (POOL + 3 * t, POOL + 4 * t),
+                (POOL + 5 * t, POOL + 6 * t)
+            ]
+        );
         // starting in a tile with none: what follows in tiles with memory stays
         // (it was dropped whole before)
-        assert_eq!(committed_cut(POOL, POOL + 2 * t + 256, POOL + 4 * t, &bits), [(POOL + 3 * t, POOL + 4 * t)]);
+        assert_eq!(
+            committed_cut(POOL, POOL + 2 * t + 256, POOL + 4 * t, &bits),
+            [(POOL + 3 * t, POOL + 4 * t)]
+        );
         // starting in one with memory: the tiles with none after it go (they
         // were read before)
-        assert_eq!(committed_cut(POOL, POOL + t + 512, POOL + 2 * t + 768, &bits), [(POOL + t + 512, POOL + 2 * t)]);
+        assert_eq!(
+            committed_cut(POOL, POOL + t + 512, POOL + 2 * t + 768, &bits),
+            [(POOL + t + 512, POOL + 2 * t)]
+        );
         // inside one tile, both ends kept
-        assert_eq!(committed_cut(POOL, POOL + 3 * t + 256, POOL + 3 * t + 1024, &bits), [(POOL + 3 * t + 256, POOL + 3 * t + 1024)]);
+        assert_eq!(
+            committed_cut(POOL, POOL + 3 * t + 256, POOL + 3 * t + 1024, &bits),
+            [(POOL + 3 * t + 256, POOL + 3 * t + 1024)]
+        );
         assert!(committed_cut(POOL, POOL + 4 * t, POOL + 5 * t, &bits).is_empty());
         assert!(committed_cut(POOL, POOL + t, POOL + t, &bits).is_empty());
     }
@@ -3382,10 +4060,18 @@ mod tests {
         const B: usize = 64 << 10;
         let gpu = set_of(&[(POOL + 100, POOL + 2 * B), (POOL + 10 * B, POOL + 11 * B)]);
         let mut co = coherent();
-        let blocks = [(POOL, POOL + B), (POOL + B, POOL + 2 * B), (POOL + 5 * B, POOL + 6 * B)];
+        let blocks = [
+            (POOL, POOL + B),
+            (POOL + B, POOL + 2 * B),
+            (POOL + 5 * B, POOL + 6 * B),
+        ];
         let j = co.join(&gpu, &blocks, 256 << 20, true);
         assert_eq!((j.blocks, j.bytes, j.refused), (2, 2 * B as u64, 0));
-        assert_eq!(list_of(&co.synced), [(POOL, POOL + 2 * B)], "the block apart from shader writes stays out");
+        assert_eq!(
+            list_of(&co.synced),
+            [(POOL, POOL + 2 * B)],
+            "the block apart from shader writes stays out"
+        );
         assert!(co.joining.is_empty());
         assert_eq!(co.bytes, 2 * B);
         // again: nothing new
@@ -3401,7 +4087,13 @@ mod tests {
         assert_eq!(list_of(&co.synced), [(POOL, POOL + 2 * B)]);
         // a joining (or pulling) range is held: it does not join twice
         assert!(co.not_held(POOL + 10 * B, POOL + 11 * B).is_empty());
-        assert_eq!(co.not_held(POOL, POOL + 12 * B), [(POOL + 2 * B, POOL + 10 * B), (POOL + 11 * B, POOL + 12 * B)]);
+        assert_eq!(
+            co.not_held(POOL, POOL + 12 * B),
+            [
+                (POOL + 2 * B, POOL + 10 * B),
+                (POOL + 11 * B, POOL + 12 * B)
+            ]
+        );
     }
 
     /// The copy-back is planned only over the set's part of a submission's
@@ -3413,8 +4105,14 @@ mod tests {
         insert(&mut co.joining, 3000, 4000);
         co.pulling.push((5000, 6000));
         let clipped = co.clip(&[(0, 1500), (1800, 3500), (5500, 9000), (7000, 8000)]);
-        assert_eq!(clipped, [(1000, 1500), (1800, 2000), (3000, 3500), (5500, 6000)]);
-        assert!(coherent().clip(&[(0, 9000)]).is_empty(), "an empty set copies nothing back");
+        assert_eq!(
+            clipped,
+            [(1000, 1500), (1800, 2000), (3000, 3500), (5500, 6000)]
+        );
+        assert!(
+            coherent().clip(&[(0, 9000)]).is_empty(),
+            "an empty set copies nothing back"
+        );
     }
 
     /// A pull takes joining ranges up to its bytes; landed they are synced,
@@ -3446,13 +4144,20 @@ mod tests {
         let (send, brought) = cpu_sends(&gpu, &in_air, &synced, 0, 1000);
         // in the set: all but 150..200; outside: all but 400..900
         assert_eq!(send, [(0, 150), (200, 400), (900, 1000)]);
-        assert_eq!(brought, (150 - 100) + (400 - 200), "the set's bytes over shader writes");
+        assert_eq!(
+            brought,
+            (150 - 100) + (400 - 200),
+            "the set's bytes over shader writes"
+        );
         // no set: as without it (around all shader writes)
         let (send, brought) = cpu_sends(&gpu, &in_air, &BTreeMap::new(), 0, 1000);
         assert_eq!(send, outside(&gpu, 0, 1000));
         assert_eq!(brought, 0);
         // all synced, nothing in the air: all of it
-        assert_eq!(cpu_sends(&gpu, &BTreeMap::new(), &set_of(&[(0, 1000)]), 0, 1000).0, [(0, 1000)]);
+        assert_eq!(
+            cpu_sends(&gpu, &BTreeMap::new(), &set_of(&[(0, 1000)]), 0, 1000).0,
+            [(0, 1000)]
+        );
     }
 
     /// Frame-ahead: a synced range is never sent where a flight in the air
@@ -3480,8 +4185,14 @@ mod tests {
             let (send, _) = cpu_sends(&gpu, &in_air, &synced, at, end);
             for &(a, b) in &send {
                 assert!(a < b && a >= at && b <= end);
-                assert!(!(meets(&synced, a, b) && meets(&in_air, a, b)), "{a}..{b} synced under a flight in the air");
-                assert!(meets(&synced, a, b) || !meets(&gpu, a, b), "{a}..{b} outside the set over shader writes");
+                assert!(
+                    !(meets(&synced, a, b) && meets(&in_air, a, b)),
+                    "{a}..{b} synced under a flight in the air"
+                );
+                assert!(
+                    meets(&synced, a, b) || !meets(&gpu, a, b),
+                    "{a}..{b} outside the set over shader writes"
+                );
             }
         }
     }
@@ -3500,7 +4211,11 @@ mod tests {
 
     #[test]
     fn joins_see_the_flights_in_the_air_over_them() {
-        let declared = vec![(7, set_of(&[(0, 100)])), (8, set_of(&[(50, 60), (500, 600)])), (9, set_of(&[(1000, 1100)]))];
+        let declared = vec![
+            (7, set_of(&[(0, 100)])),
+            (8, set_of(&[(50, 60), (500, 600)])),
+            (9, set_of(&[(1000, 1100)])),
+        ];
         assert_eq!(in_air_over(&declared, 55, 58), Some(8));
         assert_eq!(in_air_over(&declared, 0, 10), Some(7));
         assert_eq!(in_air_over(&declared, 200, 300), None);
@@ -3513,7 +4228,11 @@ mod tests {
         assert_eq!(mode_by(None, Some("1")), Mode::Back);
         assert_eq!(mode_by(None, Some("0")), Mode::SendOnly);
         assert_eq!(mode_by(Some("1"), None), Mode::Diff);
-        assert_eq!(mode_by(Some("1"), Some("1")), Mode::Diff, "the compare never copies back");
+        assert_eq!(
+            mode_by(Some("1"), Some("1")),
+            Mode::Diff,
+            "the compare never copies back"
+        );
         assert_eq!(mode_by(Some("0"), Some("0")), Mode::SendOnly);
         assert_eq!(quiet_ms_by(None), 0);
         assert_eq!(quiet_ms_by(Some(" 30 ")), 30_000);
@@ -3544,7 +4263,10 @@ mod tests {
         for i in [0usize, 1, 2, 63, 64, 65, 200, 299] {
             new[i] ^= 0xffff_ffff;
         }
-        assert_eq!(diff_runs(&old, &new), [(0, 3), (63, 66), (200, 201), (299, 300)]);
+        assert_eq!(
+            diff_runs(&old, &new),
+            [(0, 3), (63, 66), (200, 201), (299, 300)]
+        );
         // Against a brute force over random changes.
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
         for _ in 0..200 {
@@ -3565,7 +4287,10 @@ mod tests {
             for i in 0..300 {
                 assert_eq!(changed[i], old[i] != new[i], "dword {i}");
             }
-            assert!(runs.windows(2).all(|w| w[0].1 < w[1].0), "apart and not touching");
+            assert!(
+                runs.windows(2).all(|w| w[0].1 < w[1].0),
+                "apart and not touching"
+            );
         }
     }
 
@@ -3574,8 +4299,18 @@ mod tests {
     #[test]
     fn changed_runs_join_only_over_gaps_shaders_do_not_write() {
         let gpu = set_of(&[(1000, 1100)]);
-        let runs = [(0, 4), (100, 104), (500, 508), (990, 996), (1104, 1108), (2000, 2004)];
-        assert_eq!(coalesce(&runs, 256, &gpu), [(0, 104), (500, 508), (990, 996), (1104, 1108), (2000, 2004)]);
+        let runs = [
+            (0, 4),
+            (100, 104),
+            (500, 508),
+            (990, 996),
+            (1104, 1108),
+            (2000, 2004),
+        ];
+        assert_eq!(
+            coalesce(&runs, 256, &gpu),
+            [(0, 104), (500, 508), (990, 996), (1104, 1108), (2000, 2004)]
+        );
         assert_eq!(coalesce(&runs, 0, &gpu), runs);
         assert_eq!(coalesce(&runs, 4096, &BTreeMap::new()), [(0, 2004)]);
         assert!(coalesce(&[], 256, &gpu).is_empty());
@@ -3589,7 +4324,8 @@ mod tests {
         let mut co = coherent();
         for k in 0..3 {
             insert(&mut co.synced, k * B, (k + 1) * B);
-            co.shadows.insert(k * B, vec![0u32; B / 4].into_boxed_slice());
+            co.shadows
+                .insert(k * B, vec![0u32; B / 4].into_boxed_slice());
         }
         insert(&mut co.joining, 10 * B, 11 * B);
         co.bytes = 4 * B;
@@ -3600,7 +4336,11 @@ mod tests {
         assert_eq!(co.expire(10_000, 5000), 2 * B);
         assert_eq!(list_of(&co.synced), [(B, 2 * B)]);
         assert_eq!(co.shadows.keys().copied().collect::<Vec<_>>(), [B]);
-        assert_eq!(list_of(&co.joining), [(10 * B, 11 * B)], "a joining block waits for its pull");
+        assert_eq!(
+            list_of(&co.joining),
+            [(10 * B, 11 * B)],
+            "a joining block waits for its pull"
+        );
         assert_eq!(co.bytes, 2 * B);
         assert_eq!(co.last.keys().copied().collect::<Vec<_>>(), [B]);
         // Gone, it can join again.
@@ -3623,19 +4363,37 @@ mod tests {
         const BLOCK: usize = crate::watch::PAGE;
         assert_eq!(BLOCK, 64 << 10);
         let first = POOL / BLOCK;
-        assert_eq!(pool_part_of_block(first, POOL, LEN), Some((POOL, POOL + BLOCK, 0)));
-        assert_eq!(pool_part_of_block(first + 1, POOL, LEN), Some((POOL + BLOCK, POOL + 2 * BLOCK, 16)));
+        assert_eq!(
+            pool_part_of_block(first, POOL, LEN),
+            Some((POOL, POOL + BLOCK, 0))
+        );
+        assert_eq!(
+            pool_part_of_block(first + 1, POOL, LEN),
+            Some((POOL + BLOCK, POOL + 2 * BLOCK, 16))
+        );
         let last = (POOL + LEN) / BLOCK - 1;
-        assert_eq!(pool_part_of_block(last, POOL, LEN), Some((POOL + LEN - BLOCK, POOL + LEN, (LEN - BLOCK) / 4096)));
+        assert_eq!(
+            pool_part_of_block(last, POOL, LEN),
+            Some((POOL + LEN - BLOCK, POOL + LEN, (LEN - BLOCK) / 4096))
+        );
         // every page index is inside the pool's marks (one per 4 KiB)
         assert!((LEN - BLOCK) / 4096 < LEN.div_ceil(4096));
         assert_eq!(pool_part_of_block(first - 1, POOL, LEN), None);
         assert_eq!(pool_part_of_block(last + 1, POOL, LEN), None);
         // a pool not on 64 KiB: its first and last blocks are parts
         let (at, len) = (0x4000_3000, 0x2_0000);
-        assert_eq!(pool_part_of_block(0x4000, at, len), Some((at, 0x4001_0000, 0)));
-        assert_eq!(pool_part_of_block(0x4001, at, len), Some((0x4001_0000, 0x4002_0000, 13)));
-        assert_eq!(pool_part_of_block(0x4002, at, len), Some((0x4002_0000, 0x4002_3000, 29)));
+        assert_eq!(
+            pool_part_of_block(0x4000, at, len),
+            Some((at, 0x4001_0000, 0))
+        );
+        assert_eq!(
+            pool_part_of_block(0x4001, at, len),
+            Some((0x4001_0000, 0x4002_0000, 13))
+        );
+        assert_eq!(
+            pool_part_of_block(0x4002, at, len),
+            Some((0x4002_0000, 0x4002_3000, 29))
+        );
         assert_eq!(pool_part_of_block(0x4003, at, len), None);
     }
 }

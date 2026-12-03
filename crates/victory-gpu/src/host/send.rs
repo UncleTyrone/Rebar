@@ -82,7 +82,9 @@ struct Pass {
 fn away() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        ["VICTORY_SEND_PASS_AWAY", "VICTORY_SEND_PASS_ASIDE"].iter().any(|name| std::env::var_os(name).is_some_and(|v| v == "1"))
+        ["VICTORY_SEND_PASS_AWAY", "VICTORY_SEND_PASS_ASIDE"]
+            .iter()
+            .any(|name| std::env::var_os(name).is_some_and(|v| v == "1"))
     })
 }
 
@@ -223,8 +225,13 @@ impl InUse {
 
     /// Memory [`InUse::lend`] counted came back (or was let go).
     fn back(&self, size: u64, need: u64) {
-        let _ = self.now[class(size)].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
-        let _ = self.need_now.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_sub(need)));
+        let _ = self.now[class(size)]
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+        let _ = self
+            .need_now
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                Some(n.saturating_sub(need))
+            });
     }
 
     /// The most in use at once since the last call, and what is in use now;
@@ -232,7 +239,9 @@ impl InUse {
     fn roll(&self) -> Sweep {
         let out = self.need_now.load(Ordering::Relaxed);
         Sweep {
-            most: std::array::from_fn(|class| self.most[class].swap(self.now[class].load(Ordering::Relaxed), Ordering::Relaxed)),
+            most: std::array::from_fn(|class| {
+                self.most[class].swap(self.now[class].load(Ordering::Relaxed), Ordering::Relaxed)
+            }),
             need: self.need_most.swap(out, Ordering::Relaxed),
             out,
         }
@@ -251,7 +260,8 @@ struct Sweep {
 }
 
 /// The last sweeps ([`tick`]), the newest last.
-static SEEN: Mutex<std::collections::VecDeque<Sweep>> = Mutex::new(std::collections::VecDeque::new());
+static SEEN: Mutex<std::collections::VecDeque<Sweep>> =
+    Mutex::new(std::collections::VecDeque::new());
 
 /// For how many sweeps (once a second) send memory in use is remembered
 /// (`VICTORY_SEND_KEEP_SECONDS`, 10 by default): under pressure the spares
@@ -266,22 +276,37 @@ static SEEN: Mutex<std::collections::VecDeque<Sweep>> = Mutex::new(std::collecti
 fn keep_sweeps() -> usize {
     static SWEEPS: OnceLock<usize> = OnceLock::new();
     *SWEEPS.get_or_init(|| {
-        std::env::var("VICTORY_SEND_KEEP_SECONDS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(10).min(600)
+        std::env::var("VICTORY_SEND_KEEP_SECONDS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(10)
+            .min(600)
     })
 }
 
 /// Since the last sweep: send memory made, its bytes; let go, its bytes.
-static CHURN: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+static CHURN: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// Once a sweep, under pressure or not: what submissions had in use at once
 /// since the sweep before is remembered for [`trim`]; what was made and let
 /// go meanwhile is said.
 pub(super) fn tick() {
     let sweep = IN_USE.roll();
-    remember(&mut SEEN.lock().unwrap_or_else(|e| e.into_inner()), sweep, keep_sweeps());
-    let [made, made_bytes, gone, gone_bytes] = std::array::from_fn(|i| CHURN[i].swap(0, Ordering::Relaxed));
+    remember(
+        &mut SEEN.lock().unwrap_or_else(|e| e.into_inner()),
+        sweep,
+        keep_sweeps(),
+    );
+    let [made, made_bytes, gone, gone_bytes] =
+        std::array::from_fn(|i| CHURN[i].swap(0, Ordering::Relaxed));
     if made + gone > 0 {
-        let spare: u64 = SPARE.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|m| m.size).sum();
+        let spare: u64 = SPARE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|m| m.size)
+            .sum();
         tracing::info!(
             made,
             made_mib = made_bytes >> 20,
@@ -304,7 +329,9 @@ fn remember(seen: &mut std::collections::VecDeque<Sweep>, sweep: Sweep, sweeps: 
 
 /// Of each class, the most in use at once in any sweep of `seen`.
 fn wanted(seen: &std::collections::VecDeque<Sweep>) -> [u32; CLASSES] {
-    seen.iter().fold([0; CLASSES], |most, sweep| std::array::from_fn(|class| most[class].max(sweep.most[class])))
+    seen.iter().fold([0; CLASSES], |most, sweep| {
+        std::array::from_fn(|class| most[class].max(sweep.most[class]))
+    })
 }
 
 /// The bytes of spares that stay under pressure whatever was in use lately,
@@ -356,19 +383,33 @@ fn kept() -> u64 {
 /// small host the spares stay within [`kept`] as before.
 pub(super) fn trim() {
     let critical = crate::residency::critical_commit();
-    let free = if critical { 0 } else { crate::residency::physical_free() };
-    let line = trim_line(critical, &SEEN.lock().unwrap_or_else(|e| e.into_inner()), free, kept());
+    let free = if critical {
+        0
+    } else {
+        crate::residency::physical_free()
+    };
+    let line = trim_line(
+        critical,
+        &SEEN.lock().unwrap_or_else(|e| e.into_inner()),
+        free,
+        kept(),
+    );
     let going: Vec<Memory> = {
         let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
         let sizes: Vec<u64> = spare.iter().map(|m| m.size).collect();
-        let (stay, going): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut *spare).into_iter().zip(staying(&sizes, &line)).partition(|(_, stays)| *stays);
+        let (stay, going): (Vec<_>, Vec<_>) = std::mem::take(&mut *spare)
+            .into_iter()
+            .zip(staying(&sizes, &line))
+            .partition(|(_, stays)| *stays);
         *spare = stay.into_iter().map(|(m, _)| m).collect();
         going.into_iter().map(|(m, _)| m).collect()
     };
     let_go(going);
     if critical {
-        SPARE_PLANS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        SPARE_PLANS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 }
 
@@ -398,15 +439,35 @@ struct Line {
 /// RAM, which is 0.1-0.8 GB in play on a 32 GB PC, brought the churn back:
 /// 524 buffers made and 522 let go in 300 s of a walk (19.5 GiB each way),
 /// against 7 and 6 with what the window used kept.
-fn trim_line(critical: bool, seen: &std::collections::VecDeque<Sweep>, free: u64, cap: u64) -> Line {
+fn trim_line(
+    critical: bool,
+    seen: &std::collections::VecDeque<Sweep>,
+    free: u64,
+    cap: u64,
+) -> Line {
     if critical {
-        return Line { wanted: [0; CLASSES], need: 0, floor: 0, room: 0 };
+        return Line {
+            wanted: [0; CLASSES],
+            need: 0,
+            floor: 0,
+            room: 0,
+        };
     }
     let Some(last) = seen.back() else {
-        return Line { wanted: [0; CLASSES], need: 0, floor: HOT_FLOOR, room: 0 };
+        return Line {
+            wanted: [0; CLASSES],
+            need: 0,
+            floor: HOT_FLOOR,
+            room: 0,
+        };
     };
     let busiest = seen.iter().map(|sweep| sweep.need).max().unwrap_or(0);
-    Line { wanted: wanted(seen), need: busiest.saturating_sub(last.out), floor: HOT_FLOOR, room: room(cap, free) }
+    Line {
+        wanted: wanted(seen),
+        need: busiest.saturating_sub(last.out),
+        floor: HOT_FLOOR,
+        room: room(cap, free),
+    }
 }
 
 /// [`trim`]'s rule over the spares' `sizes`: which stay. Of each class the
@@ -503,7 +564,11 @@ fn writeback() -> bool {
 /// The spare of `sizes` a submission of `size` bytes takes: the least that
 /// holds it.
 fn fit(sizes: impl Iterator<Item = u64>, size: u64) -> Option<usize> {
-    sizes.enumerate().filter(|&(_, s)| s >= size).min_by_key(|&(_, s)| s).map(|(i, _)| i)
+    sizes
+        .enumerate()
+        .filter(|&(_, s)| s >= size)
+        .min_by_key(|&(_, s)| s)
+        .map(|(i, _)| i)
 }
 
 /// The size send memory for `size` bytes is made at: by doubles up to
@@ -538,7 +603,11 @@ fn memory(host: &Host, size: u64) -> Option<Memory> {
         Some(memory) => memory,
         None => {
             let size = need;
-            let mapped = if on_card() { host.mapped_card_buffer(size, false) } else { None };
+            let mapped = if on_card() {
+                host.mapped_card_buffer(size, false)
+            } else {
+                None
+            };
             let (buffer, data) = match mapped {
                 Some(made) => made,
                 None => {
@@ -591,7 +660,8 @@ pub(super) fn give_back(mut memory: Memory) {
 
 /// Since the last frame-rate line: bytes copied, runs copied, words stored,
 /// microseconds of taking them out of the CPU sides.
-pub(super) static STATS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+pub(super) static STATS: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// One copy's sends: slice bounds in [`PlanBuffers::runs`] (offset in the
 /// copy, in the memory, bytes), and its pairs (where in the memory, how many).
@@ -640,7 +710,11 @@ impl PlanBuffers {
             .unwrap_or_default();
         copies.clear();
         runs.clear();
-        Self { copies, runs, extra: Vec::new() }
+        Self {
+            copies,
+            runs,
+            extra: Vec::new(),
+        }
     }
 
     #[inline]
@@ -667,7 +741,10 @@ impl Drop for PlanBuffers {
         }
         let mut spare = SPARE_PLANS.lock().unwrap_or_else(|e| e.into_inner());
         if spare.len() < MAX_SPARE_PLANS {
-            spare.push((std::mem::take(&mut self.copies), std::mem::take(&mut self.runs)));
+            spare.push((
+                std::mem::take(&mut self.copies),
+                std::mem::take(&mut self.runs),
+            ));
         }
     }
 }
@@ -852,7 +929,9 @@ fn pack_copy_tasks_into(
 }
 
 #[cfg(test)]
-fn pack_copy_tasks(moves: &[(usize, usize, usize)]) -> (Vec<(usize, usize, usize)>, Vec<(usize, usize)>) {
+fn pack_copy_tasks(
+    moves: &[(usize, usize, usize)],
+) -> (Vec<(usize, usize, usize)>, Vec<(usize, usize)>) {
     let mut pieces = Vec::new();
     let mut tasks = Vec::new();
     pack_copy_tasks_into(moves, &mut pieces, &mut tasks);
@@ -899,7 +978,12 @@ fn plan_dirty_ranges<'a>(
             }
             if idx + 1 - chunk_start == RUNS_AT_A_TIME || idx + 1 == ranges.len() {
                 if chunk_words > 0 {
-                    chunk_plans.push((dirty_idx, chunk_start, idx + 1, (chunk_rel_words * 8) as u64));
+                    chunk_plans.push((
+                        dirty_idx,
+                        chunk_start,
+                        idx + 1,
+                        (chunk_rel_words * 8) as u64,
+                    ));
                     chunk_rel_words += chunk_words;
                     chunk_words = 0;
                 }
@@ -908,7 +992,12 @@ fn plan_dirty_ranges<'a>(
         }
         let runs_len = plan.runs.len() - runs_start;
         total_pair_words += words as u64;
-        plan.copies.push(Copy { runs_start, runs_len, pairs: (at, words as u32), extra: (0, 0) });
+        plan.copies.push(Copy {
+            runs_start,
+            runs_len,
+            pairs: (at, words as u32),
+            extra: (0, 0),
+        });
         at += (words as u64 * 8).next_multiple_of(16);
     }
     PlanSummary {
@@ -927,7 +1016,10 @@ pub(super) fn onepass_open(host: &Host) {
 /// Takes what `dirty` sends up out of the CPU sides (with
 /// `VICTORY_SEND_ONEPASS`, what the refreshes did not write into the send
 /// memory already: [`onepass::take`]).
-pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, crate::shadow::DirtyRanges)]) -> Option<Own> {
+pub(super) fn take(
+    host: &Host,
+    dirty: &[(std::sync::Arc<Shadow>, crate::shadow::DirtyRanges)],
+) -> Option<Own> {
     match crate::shadow::onepass::mode() {
         crate::shadow::onepass::Mode::Off => take_two(host, dirty),
         mode => onepass::take(host, dirty, mode),
@@ -935,14 +1027,21 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, crate::shadow:
 }
 
 /// [`take`] as before: out of the CPU sides, all of it.
-fn take_two(host: &Host, dirty: &[(std::sync::Arc<Shadow>, crate::shadow::DirtyRanges)]) -> Option<Own> {
+fn take_two(
+    host: &Host,
+    dirty: &[(std::sync::Arc<Shadow>, crate::shadow::DirtyRanges)],
+) -> Option<Own> {
     let began = std::time::Instant::now();
     pass(host)?;
     let mut scratch = TakeScratchGuard::take();
     let mut plan = PlanBuffers::take();
     // Runs of whole words of the copy: only those are pairs. (A byte beside
     // them in a word may be the card's.)
-    let summary = plan_dirty_ranges(dirty.iter().map(|(_, ranges)| ranges.as_slice()), &mut plan, &mut scratch.0.chunk_plans);
+    let summary = plan_dirty_ranges(
+        dirty.iter().map(|(_, ranges)| ranges.as_slice()),
+        &mut plan,
+        &mut scratch.0.chunk_plans,
+    );
     if summary.used == 0 {
         return None;
     }
@@ -952,7 +1051,11 @@ fn take_two(host: &Host, dirty: &[(std::sync::Arc<Shadow>, crate::shadow::DirtyR
         let copy_runs = plan.copy_runs(copy);
         if !copy_runs.is_empty() {
             let from = shadow.card_data() as usize;
-            scratch.0.moves.extend(copy_runs.iter().map(|&(a, to, n)| (from + a, memory.data + to as usize, n)));
+            scratch.0.moves.extend(
+                copy_runs
+                    .iter()
+                    .map(|&(a, to, n)| (from + a, memory.data + to as usize, n)),
+            );
         }
     }
     let chunk_plans = &scratch.0.chunk_plans;
@@ -980,10 +1083,19 @@ fn take_two(host: &Host, dirty: &[(std::sync::Arc<Shadow>, crate::shadow::DirtyR
     STATS[0].fetch_add(summary.total_run_bytes, Ordering::Relaxed);
     STATS[1].fetch_add(scratch.0.moves.len() as u64, Ordering::Relaxed);
     let beside = beside();
-    let parallelize_copies = parallel_copy_work(beside, scratch.0.moves.len(), summary.total_run_bytes, !chunk_plans.is_empty());
+    let parallelize_copies = parallel_copy_work(
+        beside,
+        scratch.0.moves.len(),
+        summary.total_run_bytes,
+        !chunk_plans.is_empty(),
+    );
     let mut copying = None;
     if parallelize_copies {
-        pack_copy_tasks_into(&scratch.0.moves, &mut scratch.0.copy_pieces, &mut scratch.0.copy_tasks);
+        pack_copy_tasks_into(
+            &scratch.0.moves,
+            &mut scratch.0.copy_pieces,
+            &mut scratch.0.copy_tasks,
+        );
         let copy_pieces = &scratch.0.copy_pieces;
         let copy_tasks = &scratch.0.copy_tasks;
         let n_scatter = chunk_plans.len();
@@ -1014,7 +1126,9 @@ fn take_two(host: &Host, dirty: &[(std::sync::Arc<Shadow>, crate::shadow::DirtyR
             }
         }
         if beside {
-            copying = Some(crate::shadow::copy_beside(std::mem::take(&mut scratch.0.moves)));
+            copying = Some(crate::shadow::copy_beside(std::mem::take(
+                &mut scratch.0.moves,
+            )));
         } else {
             for &(from, to, len) in &scratch.0.moves {
                 // SAFETY: inside the CPU-side mapping and `memory.data`.
@@ -1024,7 +1138,12 @@ fn take_two(host: &Host, dirty: &[(std::sync::Arc<Shadow>, crate::shadow::DirtyR
     }
     STATS[2].fetch_add(summary.total_pair_words, Ordering::Relaxed);
     STATS[3].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
-    Some(Own { memory, plan, used: summary.used, copying: std::sync::Mutex::new(copying) })
+    Some(Own {
+        memory,
+        plan,
+        used: summary.used,
+        copying: std::sync::Mutex::new(copying),
+    })
 }
 
 impl Own {
@@ -1038,7 +1157,11 @@ impl Own {
     /// Waits for the long runs still being copied into the memory; its time
     /// is counted with taking them.
     pub(super) fn copied(&self) {
-        let copying = self.copying.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let copying = self
+            .copying
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         if let Some(copying) = copying {
             let began = std::time::Instant::now();
             copying.join();
@@ -1065,20 +1188,30 @@ impl Own {
         dirty: &[(std::sync::Arc<Shadow>, crate::shadow::DirtyRanges)],
     ) -> Option<(Option<(usize, usize)>, usize)> {
         // SAFETY: as in `seal`; the memory is the submission's until it has run.
-        let now = unsafe { std::slice::from_raw_parts(self.memory.data as *const u8, sealed.len()) };
+        let now =
+            unsafe { std::slice::from_raw_parts(self.memory.data as *const u8, sealed.len()) };
         let differ = crate::host::split2::differing(sealed, now)?;
         let first = differ.0 as u64;
         let mut at = None;
         for (i, copy) in self.plan.copies.iter().enumerate().take(dirty.len()) {
-            if let Some(&(a, from, _)) = self.plan.copy_runs(copy).iter().find(|&&(_, from, n)| (from..from + n as u64).contains(&first)) {
+            if let Some(&(a, from, _)) = self
+                .plan
+                .copy_runs(copy)
+                .iter()
+                .find(|&&(_, from, n)| (from..from + n as u64).contains(&first))
+            {
                 at = Some((i, a + (first - from) as usize));
                 break;
             }
-            let pairs = std::iter::once(&copy.pairs).chain(&self.plan.extra[copy.extra.0 as usize..(copy.extra.0 + copy.extra.1) as usize]);
+            let pairs = std::iter::once(&copy.pairs).chain(
+                &self.plan.extra[copy.extra.0 as usize..(copy.extra.0 + copy.extra.1) as usize],
+            );
             for &(p, words) in pairs {
                 if (p..p + u64::from(words) * 8).contains(&first) {
                     let pair = ((first - p) / 8 * 8 + p) as usize;
-                    let word = sealed.get(pair..pair + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                    let word = sealed
+                        .get(pair..pair + 4)
+                        .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
                     at = Some((i, word as usize));
                 }
             }
@@ -1114,7 +1247,12 @@ impl Own {
             let copy_runs = self.plan.copy_runs(copy);
             for &(a, from, n) in copy_runs {
                 // SAFETY: the caller's; live buffers, ranges inside them.
-                { let _m = crate::marks::copy(list, "ours: send, buffer refresh"); unsafe { list.CopyBufferRegion(&shadow.buffer, a as u64, source, from, n as u64) }; }
+                {
+                    let _m = crate::marks::copy(list, "ours: send, buffer refresh");
+                    unsafe {
+                        list.CopyBufferRegion(&shadow.buffer, a as u64, source, from, n as u64)
+                    };
+                }
             }
             let mut state = (looked(shadow) || !copy_runs.is_empty()).then_some(dest);
             if copy.has_pairs() {
@@ -1142,11 +1280,17 @@ impl Own {
                 list.SetComputeRootSignature(&pass.root);
                 list.SetPipelineState(&pass.pso);
                 list.SetComputeRootShaderResourceView(1, source.GetGPUVirtualAddress());
-                for ((shadow, _), copy) in dirty.iter().zip(&self.plan.copies).filter(|(_, c)| c.has_pairs()) {
+                for ((shadow, _), copy) in dirty
+                    .iter()
+                    .zip(&self.plan.copies)
+                    .filter(|(_, c)| c.has_pairs())
+                {
                     list.SetComputeRootUnorderedAccessView(2, shadow.buffer_gpu());
                     const MOST: u32 = 64 * D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
                     let (first, more) = (copy.extra.0 as usize, copy.extra.1 as usize);
-                    for &(at, words) in std::iter::once(&copy.pairs).chain(&self.plan.extra[first..first + more]) {
+                    for &(at, words) in
+                        std::iter::once(&copy.pairs).chain(&self.plan.extra[first..first + more])
+                    {
                         let mut done = 0;
                         while done < words {
                             let n = (words - done).min(MOST);
@@ -1174,8 +1318,8 @@ impl Own {
 #[cfg(test)]
 mod tests {
     use super::{
-        COPY_TASK_BYTES, PARALLEL_COPY_MIN_BYTES, PARALLEL_COPY_MIN_RUNS, PARALLEL_COPY_SMALL_BYTES,
-        pack_copy_tasks, parallel_copy_work,
+        COPY_TASK_BYTES, PARALLEL_COPY_MIN_BYTES, PARALLEL_COPY_MIN_RUNS,
+        PARALLEL_COPY_SMALL_BYTES, pack_copy_tasks, parallel_copy_work,
     };
 
     #[test]
@@ -1200,7 +1344,12 @@ mod tests {
         ));
         assert!(parallel_copy_work(false, 1, PARALLEL_COPY_MIN_BYTES, false));
         assert!(parallel_copy_work(false, 1, 0, true));
-        assert!(!parallel_copy_work(true, PARALLEL_COPY_MIN_RUNS, u64::MAX, true));
+        assert!(!parallel_copy_work(
+            true,
+            PARALLEL_COPY_MIN_RUNS,
+            u64::MAX,
+            true
+        ));
     }
 
     #[test]
@@ -1229,8 +1378,22 @@ mod tests {
         assert_eq!(actual_bytes, expected_bytes);
         // Verify contiguous reconstruction of the large split move
         assert_eq!(reconstructed[2], (0x10_0000, 0x20_0000, COPY_TASK_BYTES));
-        assert_eq!(reconstructed[3], (0x10_0000 + COPY_TASK_BYTES, 0x20_0000 + COPY_TASK_BYTES, COPY_TASK_BYTES));
-        assert_eq!(reconstructed[4], (0x10_0000 + COPY_TASK_BYTES * 2, 0x20_0000 + COPY_TASK_BYTES * 2, 5000));
+        assert_eq!(
+            reconstructed[3],
+            (
+                0x10_0000 + COPY_TASK_BYTES,
+                0x20_0000 + COPY_TASK_BYTES,
+                COPY_TASK_BYTES
+            )
+        );
+        assert_eq!(
+            reconstructed[4],
+            (
+                0x10_0000 + COPY_TASK_BYTES * 2,
+                0x20_0000 + COPY_TASK_BYTES * 2,
+                5000
+            )
+        );
     }
 
     #[test]
@@ -1262,19 +1425,33 @@ mod tests {
 
     /// A line that keeps `wanted` and the hot floor, with `need` and `room`.
     fn line(wanted: [u32; CLASSES], need: u64, room: u64) -> Line {
-        Line { wanted, need, floor: HOT_FLOOR, room }
+        Line {
+            wanted,
+            need,
+            floor: HOT_FLOOR,
+            room,
+        }
     }
 
     /// The spares' sizes `line` leaves, as [`trim`] decides it.
     fn trimmed(spare: Vec<u64>, line: &Line) -> Vec<u64> {
         let stay = staying(&spare, line);
-        spare.into_iter().zip(stay).filter(|&(_, stays)| stays).map(|(size, _)| size).collect()
+        spare
+            .into_iter()
+            .zip(stay)
+            .filter(|&(_, stays)| stays)
+            .map(|(size, _)| size)
+            .collect()
     }
 
     /// A sweep that needed `need` bytes at once, had `out` in use at the
     /// sweep, and of the classes of `most` as many.
     fn sweep(need: u64, out: u64, most: &[(u64, u32)]) -> Sweep {
-        let mut sweep = Sweep { need, out, ..Sweep::default() };
+        let mut sweep = Sweep {
+            need,
+            out,
+            ..Sweep::default()
+        };
         for &(size, n) in most {
             sweep.most[class(size)] = n;
         }
@@ -1303,7 +1480,10 @@ mod tests {
         assert_eq!(class(4 * GIB), CLASSES - 1);
         assert_eq!(class(u64::MAX), CLASSES - 1);
         // Which spare `memory` takes.
-        assert_eq!(fit([64 * MIB, 16 * MIB, 32 * MIB].into_iter(), 12 * MIB), Some(1));
+        assert_eq!(
+            fit([64 * MIB, 16 * MIB, 32 * MIB].into_iter(), 12 * MIB),
+            Some(1)
+        );
         assert_eq!(fit([8 * MIB].into_iter(), 12 * MIB), None);
     }
 
@@ -1323,7 +1503,10 @@ mod tests {
         assert!(made_for(2 * GIB + 1) < 4 * GIB);
         // Up to `BIG`, less than a step more than asked for from the step on.
         for size in [65 * MIB, 200 * MIB + 1, BIG - 1] {
-            assert!(made_for(size) >= size && made_for(size) - size < STEP, "{size}");
+            assert!(
+                made_for(size) >= size && made_for(size) - size < STEP,
+                "{size}"
+            );
         }
     }
 
@@ -1337,14 +1520,23 @@ mod tests {
         used.back(32 * MIB, 32 * MIB);
         used.back(32 * MIB, 32 * MIB);
         used.lend(32 * MIB, 32 * MIB);
-        assert_eq!(used.roll(), sweep(72 * MIB, 40 * MIB, &[(32 * MIB, 2), (128 * MIB, 1)]));
+        assert_eq!(
+            used.roll(),
+            sweep(72 * MIB, 40 * MIB, &[(32 * MIB, 2), (128 * MIB, 1)])
+        );
         // Still in use at the sweep: counted in the next one too.
-        assert_eq!(used.roll(), sweep(40 * MIB, 40 * MIB, &[(32 * MIB, 1), (128 * MIB, 1)]));
+        assert_eq!(
+            used.roll(),
+            sweep(40 * MIB, 40 * MIB, &[(32 * MIB, 1), (128 * MIB, 1)])
+        );
         used.back(32 * MIB, 32 * MIB);
         used.back(128 * MIB, 8 * MIB);
         // More given back than lent does not wrap.
         used.back(128 * MIB, 8 * MIB);
-        assert_eq!(used.roll(), sweep(40 * MIB, 0, &[(32 * MIB, 1), (128 * MIB, 1)]));
+        assert_eq!(
+            used.roll(),
+            sweep(40 * MIB, 0, &[(32 * MIB, 1), (128 * MIB, 1)])
+        );
         assert_eq!(used.roll(), Sweep::default());
     }
 
@@ -1375,10 +1567,13 @@ mod tests {
         assert_eq!(room(CAP, 2 * GIB), 192 * MIB);
         assert_eq!(room(CAP, 0), 0);
         let walk = [(32 * MIB, 2), (16 * MIB, 2), (8 * MIB, 2)];
-        let seen: VecDeque<_> =
-            [sweep(112 * MIB, 56 * MIB, &walk), sweep(560 * MIB, 0, &[(128 * MIB, 1)]), sweep(112 * MIB, 56 * MIB, &walk)]
-                .into_iter()
-                .collect();
+        let seen: VecDeque<_> = [
+            sweep(112 * MIB, 56 * MIB, &walk),
+            sweep(560 * MIB, 0, &[(128 * MIB, 1)]),
+            sweep(112 * MIB, 56 * MIB, &walk),
+        ]
+        .into_iter()
+        .collect();
         let mut wanted = [0; CLASSES];
         for (size, n) in walk {
             wanted[class(size)] = n;
@@ -1386,12 +1581,29 @@ mod tests {
         wanted[class(128 * MIB)] = 1;
         // The window's busiest moment less what is in use at the sweep, and of
         // each class the most at once: the same whatever RAM is free.
-        assert_eq!(trim_line(false, &seen, 2 * GIB, CAP), line(wanted, 504 * MIB, 192 * MIB));
+        assert_eq!(
+            trim_line(false, &seen, 2 * GIB, CAP),
+            line(wanted, 504 * MIB, 192 * MIB)
+        );
         assert_eq!(trim_line(false, &seen, 0, CAP), line(wanted, 504 * MIB, 0));
-        assert_eq!(trim_line(false, &seen, 16 * GIB, 128 * MIB), line(wanted, 504 * MIB, 128 * MIB));
+        assert_eq!(
+            trim_line(false, &seen, 16 * GIB, 128 * MIB),
+            line(wanted, 504 * MIB, 128 * MIB)
+        );
         // Nothing seen: the hot floor alone. Critical commit: nothing.
-        assert_eq!(trim_line(false, &VecDeque::new(), 16 * GIB, CAP), line([0; CLASSES], 0, 0));
-        assert_eq!(trim_line(true, &seen, 16 * GIB, CAP), Line { wanted: [0; CLASSES], need: 0, floor: 0, room: 0 });
+        assert_eq!(
+            trim_line(false, &VecDeque::new(), 16 * GIB, CAP),
+            line([0; CLASSES], 0, 0)
+        );
+        assert_eq!(
+            trim_line(true, &seen, 16 * GIB, CAP),
+            Line {
+                wanted: [0; CLASSES],
+                need: 0,
+                floor: 0,
+                room: 0
+            }
+        );
     }
 
     #[test]
@@ -1403,23 +1615,44 @@ mod tests {
         // One of each wanted (104 MiB, past the floor), with no room: nothing
         // more.
         let sizes = [32 * MIB, 64 * MIB, 8 * MIB, 32 * MIB, 16 * MIB, 8 * MIB];
-        assert_eq!(staying(&sizes, &line(wanted, 0, 0)), [true, true, true, false, false, false]);
+        assert_eq!(
+            staying(&sizes, &line(wanted, 0, 0)),
+            [true, true, true, false, false, false]
+        );
         // What was wanted is under the floor: the smallest others fill it.
         let small = one_of_each(&[8 * MIB]);
-        assert_eq!(staying(&[16 * MIB, 8 * MIB, 8 * MIB], &line(small, 0, 0)), [false, true, true]);
+        assert_eq!(
+            staying(&[16 * MIB, 8 * MIB, 8 * MIB], &line(small, 0, 0)),
+            [false, true, true]
+        );
         // More wanted than there are: all stay.
         let mut many = [0; CLASSES];
         many[class(32 * MIB)] = 5;
-        assert_eq!(staying(&[32 * MIB, 32 * MIB], &line(many, 0, 0)), [true, true]);
+        assert_eq!(
+            staying(&[32 * MIB, 32 * MIB], &line(many, 0, 0)),
+            [true, true]
+        );
         // Of one class the biggest stays first (one made in steps is of the
         // class below it).
-        assert_eq!(staying(&[128 * MIB, 192 * MIB], &line(one_of_each(&[128 * MIB]), 0, 0)), [false, true]);
+        assert_eq!(
+            staying(
+                &[128 * MIB, 192 * MIB],
+                &line(one_of_each(&[128 * MIB]), 0, 0)
+            ),
+            [false, true]
+        );
         // Short of what the window needed at once: the smallest others until
         // the spares are at least that.
         let sizes = [64 * MIB, 32 * MIB, 16 * MIB, 8 * MIB];
-        assert_eq!(staying(&sizes, &line(small, 40 * MIB, 0)), [false, true, true, true]);
+        assert_eq!(
+            staying(&sizes, &line(small, 40 * MIB, 0)),
+            [false, true, true, true]
+        );
         // Beyond that, the smallest others within the room the free RAM gives.
-        assert_eq!(staying(&sizes, &line(small, 0, 40 * MIB)), [false, false, true, true]);
+        assert_eq!(
+            staying(&sizes, &line(small, 0, 40 * MIB)),
+            [false, false, true, true]
+        );
         assert_eq!(staying(&sizes, &line(small, 0, CAP)), [true; 4]);
     }
 
@@ -1434,7 +1667,13 @@ mod tests {
             spare
         }
         let nothing = trim_line(false, &VecDeque::new(), 16 * GIB, CAP);
-        for spare in [vec![64 * MIB, 32 * MIB, 16 * MIB, 8 * MIB], vec![8 * MIB; 5], vec![16 * MIB, 8 * MIB], vec![32 * MIB], vec![]] {
+        for spare in [
+            vec![64 * MIB, 32 * MIB, 16 * MIB, 8 * MIB],
+            vec![8 * MIB; 5],
+            vec![16 * MIB, 8 * MIB],
+            vec![32 * MIB],
+            vec![],
+        ] {
             let mut now = trimmed(spare.clone(), &nothing);
             now.sort_by_key(|&s| std::cmp::Reverse(s));
             assert_eq!(now, before(spare, HOT_FLOOR));
@@ -1444,11 +1683,26 @@ mod tests {
     #[test]
     fn critical_commit_lets_every_spare_go_and_free_ram_governs_only_the_rest() {
         let seen: VecDeque<_> = [sweep(32 * MIB, 0, &[(32 * MIB, 1)])].into_iter().collect();
-        assert!(trimmed(vec![32 * MIB, 8 * MIB], &trim_line(true, &seen, 16 * GIB, CAP)).is_empty());
+        assert!(
+            trimmed(
+                vec![32 * MIB, 8 * MIB],
+                &trim_line(true, &seen, 16 * GIB, CAP)
+            )
+            .is_empty()
+        );
         // Not critical: the one in use lately stays whatever RAM is free; the
         // other only with room for it.
-        assert_eq!(trimmed(vec![32 * MIB, 8 * MIB], &trim_line(false, &seen, 0, CAP)), [32 * MIB]);
-        assert_eq!(trimmed(vec![32 * MIB, 8 * MIB], &trim_line(false, &seen, 16 * GIB, CAP)), [32 * MIB, 8 * MIB]);
+        assert_eq!(
+            trimmed(vec![32 * MIB, 8 * MIB], &trim_line(false, &seen, 0, CAP)),
+            [32 * MIB]
+        );
+        assert_eq!(
+            trimmed(
+                vec![32 * MIB, 8 * MIB],
+                &trim_line(false, &seen, 16 * GIB, CAP)
+            ),
+            [32 * MIB, 8 * MIB]
+        );
     }
 
     /// A walk's frames: 30, 12 and 4 MB, the same every frame.
@@ -1471,7 +1725,13 @@ mod tests {
     /// each frame's memory given back once `in_air` frames have taken theirs;
     /// the first frame of second 1 also sends `burst`. For each second: the
     /// send memories made, and the MiB of spares after its sweep.
-    fn walk(sweeps: usize, in_air: usize, free: u64, frames: &[&[u64]], burst: &[u64]) -> (Vec<usize>, Vec<u64>) {
+    fn walk(
+        sweeps: usize,
+        in_air: usize,
+        free: u64,
+        frames: &[&[u64]],
+        burst: &[u64],
+    ) -> (Vec<usize>, Vec<u64>) {
         let used = InUse::new();
         let mut seen = VecDeque::new();
         let mut spare: Vec<u64> = Vec::new();
@@ -1524,11 +1784,17 @@ mod tests {
 
     #[test]
     fn under_pressure_that_never_clears_a_steady_frame_makes_nothing_again() {
-        assert_eq!(walk(10, 1, 16 * GIB, STEADY, &[]), (vec![3, 0, 0, 0, 0, 0, 0], vec![0, 56, 56, 56, 56, 56, 56]));
+        assert_eq!(
+            walk(10, 1, 16 * GIB, STEADY, &[]),
+            (vec![3, 0, 0, 0, 0, 0, 0], vec![0, 56, 56, 56, 56, 56, 56])
+        );
         // Two frames in the air: twice as many, then nothing, with RAM free
         // or none.
         for free in [16 * GIB, 0] {
-            assert_eq!(walk(10, 2, free, STEADY, &[]), (vec![6, 0, 0, 0, 0, 0, 0], vec![0, 56, 56, 56, 56, 56, 56]));
+            assert_eq!(
+                walk(10, 2, free, STEADY, &[]),
+                (vec![6, 0, 0, 0, 0, 0, 0], vec![0, 56, 56, 56, 56, 56, 56])
+            );
         }
         // `VICTORY_SEND_KEEP_SECONDS=0`, the hot floor alone (158d3177): the
         // 32 and 16 MiB ones are made again every second.
@@ -1544,7 +1810,13 @@ mod tests {
     #[test]
     fn with_no_ram_free_a_walk_whose_sends_move_makes_nothing_after_its_first_second() {
         for free in [0, 512 * MIB, 16 * GIB] {
-            assert_eq!(walk(10, 3, free, JITTER, &[]), (vec![13, 0, 0, 0, 0, 0, 0], vec![0, 352, 352, 352, 352, 352, 352]));
+            assert_eq!(
+                walk(10, 3, free, JITTER, &[]),
+                (
+                    vec![13, 0, 0, 0, 0, 0, 0],
+                    vec![0, 352, 352, 352, 352, 352, 352]
+                )
+            );
         }
         // The hot floor alone: 4 made again every second.
         assert_eq!(walk(0, 3, 0, JITTER, &[]).0, [13, 4, 4, 4, 4, 4, 4]);
@@ -1557,10 +1829,25 @@ mod tests {
         // while its class was in use in the window (3 sweeps here), then goes
         // with no RAM free, and stays with room for it.
         let burst = [300 * MIB, 100 * MIB];
-        assert_eq!(walk(3, 2, 0, STEADY, &burst), (vec![6, 2, 0, 0, 0, 0, 0], vec![0, 56, 184, 184, 184, 56, 56]));
-        assert_eq!(walk(3, 2, 16 * GIB, STEADY, &burst), (vec![6, 2, 0, 0, 0, 0, 0], vec![0, 56, 184, 184, 184, 184, 184]));
+        assert_eq!(
+            walk(3, 2, 0, STEADY, &burst),
+            (
+                vec![6, 2, 0, 0, 0, 0, 0],
+                vec![0, 56, 184, 184, 184, 56, 56]
+            )
+        );
+        assert_eq!(
+            walk(3, 2, 16 * GIB, STEADY, &burst),
+            (
+                vec![6, 2, 0, 0, 0, 0, 0],
+                vec![0, 56, 184, 184, 184, 184, 184]
+            )
+        );
         // A world load's 2112 MiB: made once, never kept.
-        assert_eq!(walk(3, 2, 0, STEADY, &[2112 * MIB]), (vec![6, 1, 0, 0, 0, 0, 0], vec![0, 56, 56, 56, 56, 56, 56]));
+        assert_eq!(
+            walk(3, 2, 0, STEADY, &[2112 * MIB]),
+            (vec![6, 1, 0, 0, 0, 0, 0], vec![0, 56, 56, 56, 56, 56, 56])
+        );
     }
 
     #[test]
@@ -1584,7 +1871,11 @@ mod tests {
         assert_eq!(left, [2, 2, 1, 1]);
     }
 
-    type RefPlan = (Vec<(Vec<(usize, u64, usize)>, (u64, u32))>, Vec<(usize, usize, usize, u64)>, PlanSummary);
+    type RefPlan = (
+        Vec<(Vec<(usize, u64, usize)>, (u64, u32))>,
+        Vec<(usize, usize, usize, u64)>,
+        PlanSummary,
+    );
 
     fn reference_plan_dirty_ranges(dirty: &[Vec<(usize, usize)>]) -> RefPlan {
         let mut at = 0u64;
@@ -1611,7 +1902,12 @@ mod tests {
                 }
                 if idx + 1 - chunk_start == RUNS_AT_A_TIME || idx + 1 == ranges.len() {
                     if chunk_words > 0 {
-                        chunk_plans.push((dirty_idx, chunk_start, idx + 1, (chunk_rel_words * 8) as u64));
+                        chunk_plans.push((
+                            dirty_idx,
+                            chunk_start,
+                            idx + 1,
+                            (chunk_rel_words * 8) as u64,
+                        ));
                         chunk_rel_words += chunk_words;
                         chunk_words = 0;
                     }
@@ -1622,7 +1918,15 @@ mod tests {
             copies.push((runs, (at, words as u32)));
             at += (words as u64 * 8).next_multiple_of(16);
         }
-        (copies, chunk_plans, PlanSummary { used: at, total_run_bytes, total_pair_words })
+        (
+            copies,
+            chunk_plans,
+            PlanSummary {
+                used: at,
+                total_run_bytes,
+                total_pair_words,
+            },
+        )
     }
 
     #[test]
@@ -1630,7 +1934,9 @@ mod tests {
         let mut plan = PlanBuffers::default();
         let mut chunk_plans = Vec::new();
 
-        let assert_matches = |plan: &mut PlanBuffers, chunk_plans: &mut Vec<(usize, usize, usize, u64)>, dirty: &[Vec<(usize, usize)>]| {
+        let assert_matches = |plan: &mut PlanBuffers,
+                              chunk_plans: &mut Vec<(usize, usize, usize, u64)>,
+                              dirty: &[Vec<(usize, usize)>]| {
             let summary = plan_dirty_ranges(dirty.iter().map(Vec::as_slice), plan, chunk_plans);
             let (ref_copies, ref_chunks, ref_summary) = reference_plan_dirty_ranges(dirty);
             assert_eq!(summary, ref_summary);
@@ -1659,12 +1965,23 @@ mod tests {
         let many_short: Vec<(usize, usize)> = (0..(RUNS_AT_A_TIME * 2 + 17))
             .map(|i| {
                 let off = i * 16;
-                if i % 13 == 0 { (off, off + 320) } else { (off, off + 8) }
+                if i % 13 == 0 {
+                    (off, off + 320)
+                } else {
+                    (off, off + 8)
+                }
             })
             .collect();
-        let exact_chunk: Vec<(usize, usize)> = (0..RUNS_AT_A_TIME).map(|i| (i * 8, i * 8 + 4)).collect();
-        let minus_one: Vec<(usize, usize)> = (0..(RUNS_AT_A_TIME - 1)).map(|i| (i * 8, i * 8 + 4)).collect();
-        assert_matches(&mut plan, &mut chunk_plans, &[minus_one, exact_chunk, many_short]);
+        let exact_chunk: Vec<(usize, usize)> =
+            (0..RUNS_AT_A_TIME).map(|i| (i * 8, i * 8 + 4)).collect();
+        let minus_one: Vec<(usize, usize)> = (0..(RUNS_AT_A_TIME - 1))
+            .map(|i| (i * 8, i * 8 + 4))
+            .collect();
+        assert_matches(
+            &mut plan,
+            &mut chunk_plans,
+            &[minus_one, exact_chunk, many_short],
+        );
 
         // PlanBuffers recycling preserves capacity for normal sizes and caps spikes.
         {
@@ -1736,7 +2053,14 @@ mod tests {
                 let ranges = match c % 5 {
                     0 => vec![(0, 64), (128, 192), (512, 2048), (4096, 4160)],
                     1 => vec![(0, 4096), (8192, 16384)],
-                    2 => vec![(0, 16), (32, 48), (64, 80), (96, 112), (256, 272), (512, 528)],
+                    2 => vec![
+                        (0, 16),
+                        (32, 48),
+                        (64, 80),
+                        (96, 112),
+                        (256, 272),
+                        (512, 528),
+                    ],
                     3 => vec![(1024, 5120), (16384, 32768), (65536, 196608)],
                     _ => vec![(0, 128), (256, 768)],
                 };
@@ -1750,7 +2074,8 @@ mod tests {
         let t0 = Instant::now();
         for _ in 0..TOTAL_SUBS {
             let mut at = 0u64;
-            let mut copies: Vec<(Vec<(usize, u64, usize)>, (u64, u32))> = Vec::with_capacity(dirty.len());
+            let mut copies: Vec<(Vec<(usize, u64, usize)>, (u64, u32))> =
+                Vec::with_capacity(dirty.len());
             let mut chunk_plans: Vec<(usize, usize, usize, u64)> = Vec::new();
             let mut total_moves = 0usize;
             for (dirty_idx, (_, ranges)) in dirty.iter().enumerate() {
@@ -1771,7 +2096,12 @@ mod tests {
                     }
                     if idx + 1 - chunk_start == RUNS_AT_A_TIME || idx + 1 == ranges.len() {
                         if chunk_words > 0 {
-                            chunk_plans.push((dirty_idx, chunk_start, idx + 1, (chunk_rel_words * 8) as u64));
+                            chunk_plans.push((
+                                dirty_idx,
+                                chunk_start,
+                                idx + 1,
+                                (chunk_rel_words * 8) as u64,
+                            ));
                             chunk_rel_words += chunk_words;
                             chunk_words = 0;
                         }
@@ -1785,7 +2115,10 @@ mod tests {
             let mut moves = Vec::with_capacity(total_moves);
             for ((from, _), (runs, _)) in dirty.iter().zip(&copies) {
                 if !runs.is_empty() {
-                    moves.extend(runs.iter().map(|&(a, to, n)| (from + a, mem_base + to as usize, n)));
+                    moves.extend(
+                        runs.iter()
+                            .map(|&(a, to, n)| (from + a, mem_base + to as usize, n)),
+                    );
                 }
             }
             let work: Vec<(usize, &[(usize, usize)], usize)> = chunk_plans
@@ -1812,15 +2145,27 @@ mod tests {
         for _ in 0..TOTAL_SUBS {
             let mut scratch = TakeScratchGuard::take();
             let mut plan = PlanBuffers::take();
-            let summary = plan_dirty_ranges(dirty.iter().map(|(_, r)| r.as_slice()), &mut plan, &mut scratch.0.chunk_plans);
+            let summary = plan_dirty_ranges(
+                dirty.iter().map(|(_, r)| r.as_slice()),
+                &mut plan,
+                &mut scratch.0.chunk_plans,
+            );
             scratch.0.moves.reserve(plan.runs.len());
             for ((from, _), copy) in dirty.iter().zip(&plan.copies) {
                 let copy_runs = plan.copy_runs(copy);
                 if !copy_runs.is_empty() {
-                    scratch.0.moves.extend(copy_runs.iter().map(|&(a, to, n)| (from + a, mem_base + to as usize, n)));
+                    scratch.0.moves.extend(
+                        copy_runs
+                            .iter()
+                            .map(|&(a, to, n)| (from + a, mem_base + to as usize, n)),
+                    );
                 }
             }
-            pack_copy_tasks_into(&scratch.0.moves, &mut scratch.0.copy_pieces, &mut scratch.0.copy_tasks);
+            pack_copy_tasks_into(
+                &scratch.0.moves,
+                &mut scratch.0.copy_pieces,
+                &mut scratch.0.copy_tasks,
+            );
             let acc = summary.used
                 ^ (scratch.0.moves.len() as u64)
                 ^ (scratch.0.chunk_plans.len() as u64)
@@ -1851,7 +2196,11 @@ mod tests {
         let host = host().expect("a real D3D12 host is required");
         let pass = pass(host).expect("the submission-owned scatter shader must be available");
         let initial: [u32; 64] = std::array::from_fn(|i| 0x1234_0000 | i as u32);
-        let updates = [(3usize, 0xdead_beefu32), (29, 0x0123_4567), (61, 0x89ab_cdef)];
+        let updates = [
+            (3usize, 0xdead_beefu32),
+            (29, 0x0123_4567),
+            (61, 0x89ab_cdef),
+        ];
         let mut expected = initial;
         for &(index, value) in &updates {
             expected[index] = value;
@@ -1863,7 +2212,8 @@ mod tests {
         // SAFETY: all mappings and copies stay inside their owned buffers.
         // Every resource remains alive until the synchronous submission ends.
         let actual = unsafe {
-            data.cast::<u32>().copy_from_nonoverlapping(initial.as_ptr(), initial.len());
+            data.cast::<u32>()
+                .copy_from_nonoverlapping(initial.as_ptr(), initial.len());
             data.add(256).write_bytes(0, 40);
             for (i, &(index, value)) in updates.iter().enumerate() {
                 let pair = data.add(272 + i * 8).cast::<u32>();
@@ -1871,31 +2221,52 @@ mod tests {
                 pair.add(1).write(value);
             }
             commands.list.ResourceBarrier(&[transition(
-                &output, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST,
+                &output,
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_COPY_DEST,
             )]);
             commands.list.CopyBufferRegion(&output, 0, &upload, 0, 256);
             commands.list.ResourceBarrier(&[transition(
-                &output, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                &output,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             )]);
             commands.list.SetComputeRootSignature(&pass.root);
             commands.list.SetPipelineState(&pass.pso);
             let constants = [16u32, updates.len() as u32];
-            commands.list.SetComputeRoot32BitConstants(0, 2, constants.as_ptr().cast(), 0);
-            commands.list.SetComputeRootShaderResourceView(1, upload.GetGPUVirtualAddress() + 256);
-            commands.list.SetComputeRootUnorderedAccessView(2, output.GetGPUVirtualAddress());
+            commands
+                .list
+                .SetComputeRoot32BitConstants(0, 2, constants.as_ptr().cast(), 0);
+            commands
+                .list
+                .SetComputeRootShaderResourceView(1, upload.GetGPUVirtualAddress() + 256);
+            commands
+                .list
+                .SetComputeRootUnorderedAccessView(2, output.GetGPUVirtualAddress());
             commands.list.Dispatch(1, 1, 1);
             commands.list.ResourceBarrier(&[transition(
-                &output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                &output,
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
-            commands.list.CopyBufferRegion(&readback, 0, &output, 0, 256);
+            commands
+                .list
+                .CopyBufferRegion(&readback, 0, &output, 0, 256);
             commands.list.Close().expect("close scatter list");
             host.execute_sync_internal(&commands);
             let mut mapped = std::ptr::null_mut();
-            readback.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 256 }), Some(&mut mapped))
+            readback
+                .Map(
+                    0,
+                    Some(&D3D12_RANGE { Begin: 0, End: 256 }),
+                    Some(&mut mapped),
+                )
                 .expect("map completed readback");
             let words = *mapped.cast::<[u32; 64]>();
             readback.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
-            host.device.GetDeviceRemovedReason().expect("device remains healthy");
+            host.device
+                .GetDeviceRemovedReason()
+                .expect("device remains healthy");
             words
         };
         assert_eq!(actual, expected, "changed words and untouched neighbors");

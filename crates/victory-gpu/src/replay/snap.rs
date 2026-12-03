@@ -110,7 +110,8 @@ pub(super) fn submit(
 
 /// The key that starts the capture, as the file `go` does (virtual-key code, and its name for
 /// the log and the start line). F6; F8 is the flush key of the panel and F9 the screenshot key.
-pub(super) const CAPTURE_KEY: (u16, &str) = (windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F6, "F6");
+pub(super) const CAPTURE_KEY: (u16, &str) =
+    (windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F6, "F6");
 
 /// A key went down since the last look: `was` is what the last look saw, and is updated.
 fn went_down(was: &mut bool, down: bool) -> bool {
@@ -121,7 +122,9 @@ fn went_down(was: &mut bool, down: bool) -> bool {
 fn capture_key_pressed() -> bool {
     use std::sync::atomic::AtomicBool;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
     static DOWN: AtomicBool = AtomicBool::new(false);
     // SAFETY: a plain query.
     let down = unsafe { GetAsyncKeyState(i32::from(CAPTURE_KEY.0)) } < 0;
@@ -178,7 +181,11 @@ pub(super) fn present(r: &Recorder, texture: &ID3D12Resource, state: u32) {
             let key = capture_key_pressed();
             if due || key || r.settings.folder.join("go").exists() {
                 if key {
-                    tracing::info!(presents, "frame recorder: {} pressed, the capture starts", CAPTURE_KEY.1);
+                    tracing::info!(
+                        presents,
+                        "frame recorder: {} pressed, the capture starts",
+                        CAPTURE_KEY.1
+                    );
                 }
                 tracing::info!(presents, "frame recorder: lists are recorded from now on");
                 r.arm(true);

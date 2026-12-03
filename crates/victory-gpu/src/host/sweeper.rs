@@ -118,7 +118,12 @@ pub(crate) struct Line {
 
 impl Line {
     pub(crate) const fn new() -> Self {
-        Self { whole: AtomicU64::new(0), census: AtomicBool::new(false), worker: OnceLock::new(), replaced: AtomicU64::new(0) }
+        Self {
+            whole: AtomicU64::new(0),
+            census: AtomicBool::new(false),
+            worker: OnceLock::new(),
+            replaced: AtomicU64::new(0),
+        }
     }
 
     /// The thread that takes the work: woken by every word.
@@ -152,7 +157,10 @@ impl Line {
     pub(crate) fn take(&self) -> Option<Due> {
         let whole = self.whole.swap(0, Ordering::AcqRel);
         let census = self.census.swap(false, Ordering::AcqRel);
-        (whole != 0 || census).then_some(Due { whole: (whole != 0).then_some(whole), census })
+        (whole != 0 || census).then_some(Due {
+            whole: (whole != 0).then_some(whole),
+            census,
+        })
     }
 
     /// What is due next, waited for: called by the thread of
@@ -173,11 +181,18 @@ static LINE: Line = Line::new();
 fn thread() -> bool {
     static MADE: OnceLock<bool> = OnceLock::new();
     *MADE.get_or_init(|| {
-        let made = std::thread::Builder::new().name("victory-sweep".into()).spawn(run).is_ok();
+        let made = std::thread::Builder::new()
+            .name("victory-sweep".into())
+            .spawn(run)
+            .is_ok();
         if made {
-            tracing::info!("the sweep's thread is made: the whole sweep runs there (VICTORY_SWEEP_OFF_THREAD)");
+            tracing::info!(
+                "the sweep's thread is made: the whole sweep runs there (VICTORY_SWEEP_OFF_THREAD)"
+            );
         } else {
-            tracing::warn!("the sweep's thread was not made; the sweep stays on the submitting thread");
+            tracing::warn!(
+                "the sweep's thread was not made; the sweep stays on the submitting thread"
+            );
         }
         made
     })
@@ -186,7 +201,9 @@ fn thread() -> bool {
 fn run() {
     crate::cores::keep_off_the_frames_cores("victory-sweep");
     {
-        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+        };
         // SAFETY: this thread's own priority.
         unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
     }
@@ -332,8 +349,12 @@ pub(crate) enum Held {
     Windows,
 }
 
-const HELD_NAMES: [&str; 4] =
-    ["the textures (slot eviction, a part)", "the heaps (slot eviction)", "the textures (sweep)", "the windows (write)"];
+const HELD_NAMES: [&str; 4] = [
+    "the textures (slot eviction, a part)",
+    "the heaps (slot eviction)",
+    "the textures (sweep)",
+    "the windows (write)",
+];
 
 /// On the sweep's thread: the lock `what` was held from `since` to now.
 pub(crate) fn held(what: Held, since: Instant) {
@@ -353,7 +374,9 @@ pub(crate) fn skipped() {
 /// gate and the word).
 pub(crate) fn submit_side(took: Duration) {
     STATS.asks.fetch_add(1, Ordering::Relaxed);
-    STATS.submit_us.fetch_add(took.as_micros() as u64, Ordering::Relaxed);
+    STATS
+        .submit_us
+        .fetch_add(took.as_micros() as u64, Ordering::Relaxed);
 }
 
 /// Since the last `sweep aside:` line.
@@ -407,7 +430,8 @@ fn line() {
     STATS.line_at.store(now, Ordering::Relaxed);
     let take = |a: &AtomicU64| a.swap(0, Ordering::Relaxed);
     let ms = |us: u64| us as f64 / 1e3;
-    let (step_took, step) = std::mem::take(&mut *STATS.longest_step.lock().unwrap_or_else(|e| e.into_inner()));
+    let (step_took, step) =
+        std::mem::take(&mut *STATS.longest_step.lock().unwrap_or_else(|e| e.into_inner()));
     let held: Vec<String> = STATS
         .held
         .iter()
@@ -429,7 +453,11 @@ fn line() {
         ms(take(&STATS.submit_us)),
         take(&STATS.asks),
         take(&STATS.skipped),
-        if held.is_empty() { "none".to_owned() } else { held.join(", ") },
+        if held.is_empty() {
+            "none".to_owned()
+        } else {
+            held.join(", ")
+        },
     );
 }
 
@@ -461,7 +489,13 @@ mod tests {
         assert!(!line.ask_whole(1234));
         let (them, due) = worker.join().unwrap();
         assert_ne!(them, me);
-        assert_eq!(due, Due { whole: Some(1234), census: false });
+        assert_eq!(
+            due,
+            Due {
+                whole: Some(1234),
+                census: false
+            }
+        );
     }
 
     /// Sweeps asked for while a pass runs do not pile up: the newest
@@ -497,7 +531,9 @@ mod tests {
             assert!(line.ask_whole(4));
             said.send(()).unwrap();
         });
-        all_said.recv_timeout(Duration::from_secs(5)).expect("asking waited for the pass");
+        all_said
+            .recv_timeout(Duration::from_secs(5))
+            .expect("asking waited for the pass");
         gate.wait();
         has_begun.recv().unwrap();
         gate.wait();
@@ -513,7 +549,13 @@ mod tests {
         line.ask_census();
         line.ask_census();
         line.ask_whole(5);
-        assert_eq!(line.take(), Some(Due { whole: Some(5), census: true }));
+        assert_eq!(
+            line.take(),
+            Some(Due {
+                whole: Some(5),
+                census: true
+            })
+        );
         assert!(line.take().is_none());
     }
 
@@ -528,7 +570,13 @@ mod tests {
             line.serve_here();
             line.next()
         });
-        assert_eq!(worker.join().unwrap(), Due { whole: None, census: true });
+        assert_eq!(
+            worker.join().unwrap(),
+            Due {
+                whole: None,
+                census: true
+            }
+        );
     }
 
     /// A pass yields once its work since the last yield passes the slice,
@@ -559,7 +607,11 @@ mod tests {
         let done = s.end();
         assert_eq!(done.yields, 1);
         assert!(done.work >= Duration::from_millis(28), "{:?}", done.work);
-        assert!(done.work < Duration::from_millis(300), "the yield counted as work: {:?}", done.work);
+        assert!(
+            done.work < Duration::from_millis(300),
+            "the yield counted as work: {:?}",
+            done.work
+        );
         assert_eq!(done.longest_step.1, "second");
     }
 }

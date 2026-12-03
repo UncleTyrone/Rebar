@@ -1,4 +1,4 @@
-﻿//! Ported from foxhound `crates/victory-gpu/src/tilepool.rs` @ 7dbcdcb
+//! Ported from foxhound `crates/victory-gpu/src/tilepool.rs` @ 7dbcdcb
 //! Diff book: docs/diffs/foxhound-vs-sandbar/tilepool.md
 //! Edits: cardpool-safe / no twin — uses Sandbar `host::` APIs (resident, mapped, retire, upcheck); no heap_twin/pagebuf.
 //! Tiles for windows (`VICTORY_WINDOWS_TILED=1`, off): a pool of 64 KiB
@@ -83,9 +83,18 @@ const WORDS: usize = MOST_TILES as usize / 64;
 fn heap_tiles() -> u32 {
     static TILES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *TILES.get_or_init(|| {
-        let mb = std::env::var("VICTORY_TILE_HEAP_MB").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(64).clamp(4, 64) / 4 * 4;
+        let mb = std::env::var("VICTORY_TILE_HEAP_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(64)
+            .clamp(4, 64)
+            / 4
+            * 4;
         if mb != 64 {
-            tracing::info!(mb, "tiles of windows: heaps of {mb} MiB (VICTORY_TILE_HEAP_MB)");
+            tracing::info!(
+                mb,
+                "tiles of windows: heaps of {mb} MiB (VICTORY_TILE_HEAP_MB)"
+            );
         }
         mb * (1 << 20) / TILE as u32
     })
@@ -168,7 +177,11 @@ fn support() -> Option<Support> {
                 size_of_val(&options) as u32,
             )
         };
-        let tier = if asked.is_ok() { options.TiledResourcesTier.0 } else { 0 };
+        let tier = if asked.is_ok() {
+            options.TiledResourcesTier.0
+        } else {
+            0
+        };
         Some(Support {
             tier,
             upload: host.mapped_card_memory(),
@@ -181,7 +194,9 @@ fn support() -> Option<Support> {
 /// tile reads zeros), and card memory the CPU maps for [`Kind::Mapped`]
 /// (`D3D12_FEATURE_D3D12_OPTIONS16.GPUUploadHeapSupported`).
 pub(crate) fn usable(kind: Kind) -> bool {
-    support().is_some_and(|s| s.tier >= D3D12_TILED_RESOURCES_TIER_2.0 && (kind == Kind::Plain || s.upload))
+    support().is_some_and(|s| {
+        s.tier >= D3D12_TILED_RESOURCES_TIER_2.0 && (kind == Kind::Plain || s.upload)
+    })
 }
 
 /// Per kind, since the start or now: tiles mapped (calls of [`map`] with
@@ -234,7 +249,9 @@ struct Pool {
 static POOLS: [Mutex<Pool>; 2] = [const { Mutex::new(Pool { heaps: Vec::new() }) }; 2];
 
 fn pool(kind: Kind) -> std::sync::MutexGuard<'static, Pool> {
-    POOLS[kind.index()].lock().unwrap_or_else(|e| e.into_inner())
+    POOLS[kind.index()]
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// One tile taken from a pool: its heap, its place in the pool, its place
@@ -320,7 +337,14 @@ fn make_heap(device: &ID3D12Device, kind: Kind) -> Option<Heap> {
     // (64 KiB aligned) to its end; mapped once, the out pointers are ours.
     let made = unsafe {
         device
-            .CreatePlacedResource(&heap, 0, &raw const desc, D3D12_RESOURCE_STATE_COMMON, None, &raw mut buffer)
+            .CreatePlacedResource(
+                &heap,
+                0,
+                &raw const desc,
+                D3D12_RESOURCE_STATE_COMMON,
+                None,
+                &raw mut buffer,
+            )
             .and_then(|()| {
                 let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
                 b.Map(0, None, Some(&mut data))
@@ -362,7 +386,10 @@ pub(crate) fn take(kind: Kind) -> Option<Tile> {
     let mut fresh: Option<Heap> = None;
     let (tile, reused) = loop {
         let mut pool = pool(kind);
-        let found = pool.heaps.iter().position(|h| h.as_ref().is_some_and(|h| h.taken < heap_tiles()));
+        let found = pool
+            .heaps
+            .iter()
+            .position(|h| h.as_ref().is_some_and(|h| h.taken < heap_tiles()));
         let index = match (found, fresh.take()) {
             // A heap made meanwhile is put in all the same (a spare, given
             // back by the one-spare rule once tiles come back).
@@ -455,7 +482,10 @@ fn put_back(tile: &Tile) {
         if h.heap.as_raw() != tile.heap.as_raw() || tile.tile_index >= heap_tiles() {
             return;
         }
-        let (word, bit) = (tile.tile_index as usize / 64, 1u64 << (tile.tile_index % 64));
+        let (word, bit) = (
+            tile.tile_index as usize / 64,
+            1u64 << (tile.tile_index % 64),
+        );
         if h.free[word] & bit != 0 {
             return;
         }
@@ -463,12 +493,15 @@ fn put_back(tile: &Tile) {
         h.taken -= 1;
         stats[2].fetch_add(1, Ordering::Relaxed);
         let empty = h.taken == 0;
-        let spare = pool
-            .heaps
-            .iter()
-            .enumerate()
-            .any(|(i, other)| i != tile.heap_index && other.as_ref().is_some_and(|o| o.taken == 0));
-        if empty && spare { pool.heaps[tile.heap_index].take() } else { None }
+        let spare =
+            pool.heaps.iter().enumerate().any(|(i, other)| {
+                i != tile.heap_index && other.as_ref().is_some_and(|o| o.taken == 0)
+            });
+        if empty && spare {
+            pool.heaps[tile.heap_index].take()
+        } else {
+            None
+        }
     };
     if let Some(h) = released {
         stats[3].fetch_sub(1, Ordering::Relaxed);
@@ -561,7 +594,11 @@ static PENDING: Mutex<Pending> = Mutex::new(Pending(Vec::new()));
 /// before that, the last asking wins.
 pub(crate) fn queue_map(resource: &ID3D12Resource, page: u32, tile: Option<&Tile>) {
     let to = tile.map(|t| (t.heap.clone(), t.tile_index, t.kind));
-    PENDING.lock().unwrap_or_else(|e| e.into_inner()).0.push((resource.clone(), page, to));
+    PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+        .push((resource.clone(), page, to));
 }
 
 /// One `UpdateTileMappings` of [`map_pending`]: the heap its tiles lie in
@@ -589,7 +626,10 @@ struct Call {
 /// every mapping ahead of the lists that read its page.
 pub(crate) fn map_pending() {
     #[cfg(debug_assertions)]
-    debug_assert!(crate::host::submitting_here(), "tile mappings issued outside the preparing of a submission");
+    debug_assert!(
+        crate::host::submitting_here(),
+        "tile mappings issued outside the preparing of a submission"
+    );
     let pending = std::mem::take(&mut PENDING.lock().unwrap_or_else(|e| e.into_inner()).0);
     if pending.is_empty() {
         return;
@@ -618,7 +658,10 @@ pub(crate) fn map_pending() {
                 unmapped.push(page);
                 continue;
             };
-            let at = match calls.iter().position(|c| c.heap.as_ref().is_some_and(|h| h.as_raw() == heap.as_raw())) {
+            let at = match calls
+                .iter()
+                .position(|c| c.heap.as_ref().is_some_and(|h| h.as_raw() == heap.as_raw()))
+            {
                 Some(at) => at,
                 None => {
                     calls.push(Call {
@@ -748,8 +791,12 @@ pub(crate) fn reserved_buffer(len: u64) -> Option<ID3D12Resource> {
     // SAFETY: plain creation of a buffer; a buffer has no clear value; the
     // out pointer is ours.
     let asked = unsafe {
-        host.device
-            .CreateReservedResource(&raw const desc, D3D12_RESOURCE_STATE_COMMON, None, &raw mut made)
+        host.device.CreateReservedResource(
+            &raw const desc,
+            D3D12_RESOURCE_STATE_COMMON,
+            None,
+            &raw mut made,
+        )
     };
     match asked {
         Ok(()) => made,
@@ -784,7 +831,13 @@ pub(crate) fn line() -> String {
         ));
     }
     let calls = get(&STATS[0]);
-    let a_call = |v: u64| if calls == 0 { 0.0 } else { v as f64 / calls as f64 };
+    let a_call = |v: u64| {
+        if calls == 0 {
+            0.0
+        } else {
+            v as f64 / calls as f64
+        }
+    };
     format!(
         "tiles of windows: {}; UpdateTileMappings: {} calls ({} unmapping), {} pages ({:.1} a call), {:.1} us a call, the longest {} us; tiles that could not be had: {}",
         kinds.join("; "),
@@ -846,7 +899,10 @@ pub(crate) fn probe_once() {
                 if pattern { "ok" } else { "wrong" },
                 if zeros { "ok" } else { "wrong" },
             ),
-            Err(why) => tracing::warn!("tiled windows probe: kind={} usable=true failed: {why}", kind.name()),
+            Err(why) => tracing::warn!(
+                "tiled windows probe: kind={} usable=true failed: {why}",
+                kind.name()
+            ),
         }
     }
     // SAFETY: a plain query of the device.
@@ -899,14 +955,21 @@ fn probe_kind(host: &crate::host::Host, kind: Kind) -> Result<(bool, bool, u64),
         };
         // SAFETY: a read-back buffer the card has finished writing (the run
         // waited for it); mapped for reading the whole of it.
-        unsafe { back.Map(0, Some(&raw const range), Some(&mut data)) }.map_err(|e| format!("no mapping of the read-back: {e}"))?;
+        unsafe { back.Map(0, Some(&raw const range), Some(&mut data)) }
+            .map_err(|e| format!("no mapping of the read-back: {e}"))?;
         if data.is_null() {
             return Err("no mapping of the read-back".into());
         }
         // SAFETY: the mapping holds `len` bytes, 4-aligned, until the Unmap.
         let read = unsafe { std::slice::from_raw_parts(data.cast::<u32>(), len as usize / 4) };
-        let pattern_ok = read[words..2 * words].iter().enumerate().all(|(i, &w)| w == pattern(i));
-        let zeros_ok = read[..words].iter().chain(&read[2 * words..]).all(|&w| w == 0);
+        let pattern_ok = read[words..2 * words]
+            .iter()
+            .enumerate()
+            .all(|(i, &w)| w == pattern(i));
+        let zeros_ok = read[..words]
+            .iter()
+            .chain(&read[2 * words..])
+            .all(|&w| w == 0);
         let nothing = D3D12_RANGE { Begin: 0, End: 0 };
         // SAFETY: mapped above; nothing written.
         unsafe { back.Unmap(0, Some(&raw const nothing)) };

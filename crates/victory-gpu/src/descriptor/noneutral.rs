@@ -111,10 +111,18 @@ impl Way {
     }
 
     fn of_code(code: u64) -> Way {
-        [Way::Ready, Way::Upload, Way::Tiny, Way::Kept, Way::Zero, Way::Null, Way::Neutral]
-            .get(code as usize)
-            .copied()
-            .unwrap_or(Way::Neutral)
+        [
+            Way::Ready,
+            Way::Upload,
+            Way::Tiny,
+            Way::Kept,
+            Way::Zero,
+            Way::Null,
+            Way::Neutral,
+        ]
+        .get(code as usize)
+        .copied()
+        .unwrap_or(Way::Neutral)
     }
 }
 
@@ -168,11 +176,19 @@ pub(crate) fn class(view: &View) -> Class {
     match view {
         View::Shader(r, desc) => {
             let null = *r == 0;
-            class_of(null, desc.map(|d| d[1]), !null && crate::resource::title_fills(*r as crate::object::This))
+            class_of(
+                null,
+                desc.map(|d| d[1]),
+                !null && crate::resource::title_fills(*r as crate::object::This),
+            )
         }
         View::Placed(false, resource, desc) => {
             let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
-            class_of(address == 0, Some(desc[1]), crate::resource::placed_fills(resource))
+            class_of(
+                address == 0,
+                Some(desc[1]),
+                crate::resource::placed_fills(resource),
+            )
         }
         _ => Class::Null,
     }
@@ -229,7 +245,12 @@ pub(crate) struct Facts {
 /// The decision ([`self`]): `tiny` makes the tiny copy and tells whether it
 /// could; called at most once, and only when (b) is what remains; `zero`
 /// the same of the zero copy, only when nothing but it remains.
-pub(crate) fn decide(mode: u8, facts: Facts, tiny: impl FnOnce() -> bool, zero: impl FnOnce() -> bool) -> Way {
+pub(crate) fn decide(
+    mode: u8,
+    facts: Facts,
+    tiny: impl FnOnce() -> bool,
+    zero: impl FnOnce() -> bool,
+) -> Way {
     if facts.ready {
         return Way::Ready;
     }
@@ -501,7 +522,11 @@ pub(crate) fn tick() {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let frame = crate::frame::current();
     let last = LAST.load(Relaxed);
-    if frame < last + 600 || LAST.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
+    if frame < last + 600
+        || LAST
+            .compare_exchange(last, frame, Relaxed, Relaxed)
+            .is_err()
+    {
         return;
     }
     ask_marks(frame, 60);
@@ -518,7 +543,9 @@ fn sum(a: &[AtomicU64]) -> u64 {
 pub(crate) fn verdict(read: u64, unchecked: u64) -> String {
     match (read, unchecked) {
         (0, 0) => "CLEAN".to_owned(),
-        (0, n) => format!("UNCHECKED: {n} title slots showed the stand-in, the marks could not say if a draw read them (VICTORY_SAMPLED_MARKS=1 tells)"),
+        (0, n) => format!(
+            "UNCHECKED: {n} title slots showed the stand-in, the marks could not say if a draw read them (VICTORY_SAMPLED_MARKS=1 tells)"
+        ),
         (n, _) => format!("{n} slots showed the stand-in where a draw read them"),
     }
 }
@@ -529,7 +556,10 @@ fn report() {
     let read = c.neutral_read.load(Relaxed) + c.neutral_marked.load(Relaxed);
     // Watched slots not asked yet are not unchecked: asked at the next one.
     let unchecked = c.neutral_unknown.load(Relaxed);
-    let minutes = START.get().map_or(0.0, |s| s.elapsed().as_secs_f64() / 60.0).max(1.0 / 60.0);
+    let minutes = START
+        .get()
+        .map_or(0.0, |s| s.elapsed().as_secs_f64() / 60.0)
+        .max(1.0 / 60.0);
     let made = c.tiny_made.load(Relaxed);
     tracing::info!(
         "textures meanwhile (VICTORY_NO_NEUTRAL={}), since the start: {}; texture slots (a texture the title fills, sampled) written {} ({:?} by site: later, at once, shown after, new later, table), ready at once {}, (a) made after their upload in the reading draw's list {}, (b) tiny copies of the right texture {} ({:?}; {} made, {} found made, {} of them checked this frame already; {} of all-zero memory), (c) kept what they showed {} ({:?}), (z) zero copies {} ({:?}; the right one unreadable: {:?}), null {}; neutral shown {} ({:?}; of title slots, what they showed: {:?} nothing, the neutral texture already, a texture not of a record, another dimension or a buffer, another texture), neutral shown and read by a draw {} (declared by its table) + {} (marked by a shader since, at most; {} not marked, {} the marks could not say); looks again at a slot whose stand-in stood {} (not counted above; {} tiny copies made again); neutral as their texture was let go {} (not read); not textures to sample, their own: written {:?} (-, the title's null views, ray-tracing structures without a host structure, multisampled, targets), shown null {}, a zero copy {}, neutral {}; why the host made no view: {:?} (null, structure, placed texture not made, host refused or put off, view the host does not allow); no tiny copy: {:?} (not a texture, dimension, layout, XOR, format, slices, too big, unmapped, zeros, not made, no view D3D12 takes); stand-in views refused (checked before writing: format, dimension, cube, slices) {}; cost: tiny copies made {:.0} a minute, (a) {:.1} ms, (b) {:.1} ms, the longest (b) {} us",
@@ -619,7 +649,11 @@ pub(crate) fn tiny_level(width: u32, height: u32, mips: u32) -> u32 {
 /// The tiny level (as `tiny_level`) of a texture `depth` deep (3D; else 1).
 pub(crate) fn tiny_level_of(width: u32, height: u32, depth: u32, mips: u32) -> u32 {
     let last = mips.max(1) - 1;
-    let fits = |l: u32| [width, height, depth].iter().all(|&s| (s >> l).max(1) <= TINY_TEXELS);
+    let fits = |l: u32| {
+        [width, height, depth]
+            .iter()
+            .all(|&s| (s >> l).max(1) <= TINY_TEXELS)
+    };
     (0..=last).find(|&l| fits(l)).unwrap_or(last)
 }
 
@@ -635,13 +669,21 @@ const TEXTURECUBE_ARRAY: u32 = 10;
 /// The array slices of the texture a view of dimension `dimension` reads
 /// (`first`, `count` from its words), of a texture of `slices`: the first
 /// slice and how many the tiny copy holds, or why none.
-pub(crate) fn tiny_slices(dimension: u32, first: u32, count: u32, slices: u32) -> Result<(u32, u32), NoTiny> {
+pub(crate) fn tiny_slices(
+    dimension: u32,
+    first: u32,
+    count: u32,
+    slices: u32,
+) -> Result<(u32, u32), NoTiny> {
     let (first, count) = match dimension {
         TEXTURE2D => (0, 1),
         TEXTURE2D_ARRAY => (first, count.min(slices.saturating_sub(first))),
         TEXTURECUBE => (0, 6),
         // (`first` a face, `count` cubes.)
-        TEXTURECUBE_ARRAY => (first, count.saturating_mul(6).min(slices.saturating_sub(first))),
+        TEXTURECUBE_ARRAY => (
+            first,
+            count.saturating_mul(6).min(slices.saturating_sub(first)),
+        ),
         _ => return Err(NoTiny::Dimension),
     };
     if count == 0 || first + count > slices {
@@ -713,7 +755,10 @@ fn view_words(view: &View) -> Result<(crate::object::This, [u32; 10]), NoTiny> {
         View::Shader(r, Some(words)) if *r != 0 => Ok((*r as crate::object::This, *words)),
         View::Shader(r, None) if *r != 0 => {
             let this = *r as crate::object::This;
-            Ok((this, crate::resource::own_view_words(this).ok_or(NoTiny::NotTexture)?))
+            Ok((
+                this,
+                crate::resource::own_view_words(this).ok_or(NoTiny::NotTexture)?,
+            ))
         }
         View::Placed(false, resource, desc) if resource[0] != 1 => {
             let address = u64::from(desc[10]) | u64::from(desc[11]) << 32;
@@ -728,13 +773,18 @@ fn view_words(view: &View) -> Result<(crate::object::This, [u32; 10]), NoTiny> {
 /// description, the view's format and slices; the digest of its bytes and
 /// the frame they were last read in.
 type Key = (u64, [u32; 4], u32, u32, u32);
-static CACHE: Mutex<Option<std::collections::HashMap<Key, (ID3D12Resource, u64, u64)>>> = Mutex::new(None);
-static CACHE_ORDER: Mutex<std::collections::VecDeque<Key>> = Mutex::new(std::collections::VecDeque::new());
+static CACHE: Mutex<Option<std::collections::HashMap<Key, (ID3D12Resource, u64, u64)>>> =
+    Mutex::new(None);
+static CACHE_ORDER: Mutex<std::collections::VecDeque<Key>> =
+    Mutex::new(std::collections::VecDeque::new());
 const CACHE_MOST: usize = 512;
 
 /// The tiny copy of the texture `view` shows, its view written at `at`
 /// ([`self`] (b)); the resource the slot keeps.
-pub(crate) fn tiny_view(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Result<ID3D12Resource, NoTiny> {
+pub(crate) fn tiny_view(
+    view: &View,
+    at: D3D12_CPU_DESCRIPTOR_HANDLE,
+) -> Result<ID3D12Resource, NoTiny> {
     let began = std::time::Instant::now();
     let made = make_tiny(view, at);
     let ns = began.elapsed().as_nanos() as u64;
@@ -751,11 +801,20 @@ fn make_tiny(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Result<ID3D12Resou
     let (this, words) = view_words(view)?;
     let dimension = words[1];
     let volume = dimension == TEXTURE3D;
-    if !volume && !matches!(dimension, TEXTURE2D | TEXTURE2D_ARRAY | TEXTURECUBE | TEXTURECUBE_ARRAY) {
+    if !volume
+        && !matches!(
+            dimension,
+            TEXTURE2D | TEXTURE2D_ARRAY | TEXTURECUBE | TEXTURECUBE_ARRAY
+        )
+    {
         return Err(NoTiny::Dimension);
     }
     let (layout, memory, _) = crate::resource::title_texture(this).ok_or(NoTiny::Layout)?;
-    let want = if volume { Dimension::Tex3d } else { Dimension::Tex2d };
+    let want = if volume {
+        Dimension::Tex3d
+    } else {
+        Dimension::Tex2d
+    };
     if layout.desc.samples != 1 || layout.desc.dimension != want {
         return Err(NoTiny::Layout);
     }
@@ -764,7 +823,10 @@ fn make_tiny(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Result<ID3D12Resou
         return Err(if xor { NoTiny::Xor } else { NoTiny::Layout });
     }
     let format = crate::resource::pc_format(words[0]);
-    let element = (u64::from(layout.desc.element_bytes), u64::from(layout.desc.block));
+    let element = (
+        u64::from(layout.desc.element_bytes),
+        u64::from(layout.desc.block),
+    );
     if format == 0 || format > 99 || crate::resource::element(format) != Some(element) {
         return Err(NoTiny::Format);
     }
@@ -772,14 +834,34 @@ fn make_tiny(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Result<ID3D12Resou
         return Err(NoTiny::Format);
     }
     let depth = if volume { layout.desc.depth } else { 1 };
-    let level = tiny_level_of(layout.desc.width, layout.desc.height, depth, layout.desc.mips);
+    let level = tiny_level_of(
+        layout.desc.width,
+        layout.desc.height,
+        depth,
+        layout.desc.mips,
+    );
     let m = *layout.mips.get(level as usize).ok_or(NoTiny::Layout)?;
     // The view's slices: words 4.. after format, dimension, mapping, pad:
     // a 2D array's most detailed mip, mips, first slice, size; a cube
     // array's most detailed mip, mips, first face, cubes. 3D: the level's
     // depth slices.
-    let (first, count) = if volume { (0, m.depth) } else { tiny_slices(dimension, words[6], words[7], layout.slices)? };
-    let key: Key = (memory as u64, [layout.desc.width, layout.desc.height, layout.desc.mips, layout.slices], format, first, count);
+    let (first, count) = if volume {
+        (0, m.depth)
+    } else {
+        tiny_slices(dimension, words[6], words[7], layout.slices)?
+    };
+    let key: Key = (
+        memory as u64,
+        [
+            layout.desc.width,
+            layout.desc.height,
+            layout.desc.mips,
+            layout.slices,
+        ],
+        format,
+        first,
+        count,
+    );
     let width = m.width * layout.desc.block;
     let height = m.height * layout.desc.block;
     let host = crate::host::host().ok_or(NoTiny::NotMade)?;
@@ -787,17 +869,29 @@ fn make_tiny(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Result<ID3D12Resou
     // Read already this frame (each draw's table copy asks again): as it was.
     let fresh = {
         let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        cache.as_ref().and_then(|c| c.get(&key)).filter(|(_, _, f)| *f == frame).map(|(t, _, _)| t.clone())
+        cache
+            .as_ref()
+            .and_then(|c| c.get(&key))
+            .filter(|(_, _, f)| *f == frame)
+            .map(|(t, _, _)| t.clone())
     };
     if let Some(tiny) = fresh {
         COUNTS.tiny_cached.fetch_add(1, Relaxed);
         COUNTS.tiny_fresh.fetch_add(1, Relaxed);
-        return if stand_in_view(&host.device, &tiny, dimension, format, words[2], at) { Ok(tiny) } else { Err(NoTiny::View) };
+        return if stand_in_view(&host.device, &tiny, dimension, format, words[2], at) {
+            Ok(tiny)
+        } else {
+            Err(NoTiny::View)
+        };
     }
     let eb = layout.desc.element_bytes as usize;
     let row = m.width as usize * eb;
     let plane = row * m.height as usize;
-    let whole = if layout.slices == 1 { layout.bytes_from(level) } else { layout.size };
+    let whole = if layout.slices == 1 {
+        layout.bytes_from(level)
+    } else {
+        layout.size
+    };
     let linear = if !xor && !volume && !layout.thick && whole <= MOST_READ {
         let read = whole as usize;
         if crate::texture::mapped_bytes(memory as *const u8, read) < read as u64 {
@@ -810,13 +904,16 @@ fn make_tiny(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Result<ID3D12Resou
         let mut linear = vec![0u8; plane * count as usize];
         for s in 0..count {
             let out = &mut linear[s as usize * plane..(s as usize + 1) * plane];
-            layout.detile(&tiled, level, first + s, out, row, plane).map_err(|_| NoTiny::Layout)?;
+            layout
+                .detile(&tiled, level, first + s, out, row, plane)
+                .map_err(|_| NoTiny::Layout)?;
         }
         linear
     } else {
         gather(&layout, level, first, count, |offset, bytes| {
             let at = (memory as *const u8).wrapping_add(offset as usize);
-            crate::texture::mapped_bytes(at, bytes.len()) >= bytes.len() as u64 && crate::host::read_into(at, bytes)
+            crate::texture::mapped_bytes(at, bytes.len()) >= bytes.len() as u64
+                && crate::host::read_into(at, bytes)
         })?
     };
     if linear.iter().all(|&b| b == 0) {
@@ -832,10 +929,14 @@ fn make_tiny(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Result<ID3D12Resou
     };
     let cached = {
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        cache.as_mut().and_then(|c| c.get_mut(&key)).filter(|(_, d, _)| *d == digest).map(|entry| {
-            entry.2 = frame;
-            entry.0.clone()
-        })
+        cache
+            .as_mut()
+            .and_then(|c| c.get_mut(&key))
+            .filter(|(_, d, _)| *d == digest)
+            .map(|entry| {
+                entry.2 = frame;
+                entry.0.clone()
+            })
     };
     let tiny = match cached {
         Some(t) => {
@@ -844,7 +945,18 @@ fn make_tiny(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Result<ID3D12Resou
         }
         None => {
             let shape = if volume { Shape::Volume } else { Shape::Flat };
-            let t = cpu_texture(&host.device, shape, width, height, count, format, &linear, row, plane).ok_or(NoTiny::NotMade)?;
+            let t = cpu_texture(
+                &host.device,
+                shape,
+                width,
+                height,
+                count,
+                format,
+                &linear,
+                row,
+                plane,
+            )
+            .ok_or(NoTiny::NotMade)?;
             COUNTS.tiny_made.fetch_add(1, Relaxed);
             let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
             let cache = cache.get_or_insert_with(Default::default);
@@ -861,11 +973,16 @@ fn make_tiny(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Result<ID3D12Resou
             t
         }
     };
-    if stand_in_view(&host.device, &tiny, dimension, format, words[2], at) { Ok(tiny) } else { Err(NoTiny::View) }
+    if stand_in_view(&host.device, &tiny, dimension, format, words[2], at) {
+        Ok(tiny)
+    } else {
+        Err(NoTiny::View)
+    }
 }
 
 /// Zero copies made, by format and view dimension ([`zero_view`]).
-static ZEROS: Mutex<Option<std::collections::HashMap<(u32, u32), ID3D12Resource>>> = Mutex::new(None);
+static ZEROS: Mutex<Option<std::collections::HashMap<(u32, u32), ID3D12Resource>>> =
+    Mutex::new(None);
 
 /// The shape and slices of the zero copy for a view of `dimension`; `None`:
 /// none (no texture dimension, multisampled).
@@ -888,7 +1005,9 @@ pub(crate) fn zero_shape(dimension: u32) -> Option<(Shape, u32)> {
 pub(crate) fn zero_view(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Resource> {
     let words = match view {
         View::Shader(_, Some(words)) => *words,
-        View::Shader(r, None) if *r != 0 => crate::resource::own_view_words(*r as crate::object::This)?,
+        View::Shader(r, None) if *r != 0 => {
+            crate::resource::own_view_words(*r as crate::object::This)?
+        }
         View::Placed(false, resource, desc) if resource[0] != 1 => desc[..10].try_into().ok()?,
         _ => return None,
     };
@@ -898,14 +1017,21 @@ pub(crate) fn zero_view(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<
     let host = crate::host::host()?;
     let made = {
         let zeros = ZEROS.lock().unwrap_or_else(|e| e.into_inner());
-        zeros.as_ref().and_then(|z| z.get(&(format, dimension))).cloned()
+        zeros
+            .as_ref()
+            .and_then(|z| z.get(&(format, dimension)))
+            .cloned()
     };
     let zero = match made {
         Some(z) => z,
         None => {
             let z = zero_texture(&host.device, &words)?;
             let mut zeros = ZEROS.lock().unwrap_or_else(|e| e.into_inner());
-            zeros.get_or_insert_with(Default::default).entry((format, dimension)).or_insert(z).clone()
+            zeros
+                .get_or_insert_with(Default::default)
+                .entry((format, dimension))
+                .or_insert(z)
+                .clone()
         }
     };
     stand_in_view(&host.device, &zero, dimension, format, words[2], at).then_some(zero)
@@ -933,8 +1059,14 @@ pub(crate) fn zero_texture(device: &ID3D12Device, words: &[u32; 10]) -> Option<I
     let plane = row * height.div_ceil(side) as usize;
     // A view of a typeless family's member: the texture of the family.
     let own = crate::resource::family(format);
-    cpu_texture(device, shape, width, height, count, own, &linear, row, plane)
-        .or_else(|| cpu_texture(device, shape, width, height, count, format, &linear, row, plane))
+    cpu_texture(
+        device, shape, width, height, count, own, &linear, row, plane,
+    )
+    .or_else(|| {
+        cpu_texture(
+            device, shape, width, height, count, format, &linear, row, plane,
+        )
+    })
 }
 
 /// Whether a stand-in (tiny or zero copy) can be made in `format`: a PC
@@ -959,13 +1091,19 @@ pub(crate) static REFUSED_VIEWS: AtomicU64 = AtomicU64::new(0);
 /// once per format.
 fn format_support(device: &ID3D12Device, format: u32) -> u32 {
     const UNASKED: u32 = u32::MAX;
-    static SUPPORT: [std::sync::atomic::AtomicU32; 192] = [const { std::sync::atomic::AtomicU32::new(UNASKED) }; 192];
-    let Some(slot) = SUPPORT.get(format as usize) else { return 0 };
+    static SUPPORT: [std::sync::atomic::AtomicU32; 192] =
+        [const { std::sync::atomic::AtomicU32::new(UNASKED) }; 192];
+    let Some(slot) = SUPPORT.get(format as usize) else {
+        return 0;
+    };
     let known = slot.load(Relaxed);
     if known != UNASKED {
         return known;
     }
-    let mut data = D3D12_FEATURE_DATA_FORMAT_SUPPORT { Format: DXGI_FORMAT(format as i32), ..Default::default() };
+    let mut data = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+        Format: DXGI_FORMAT(format as i32),
+        ..Default::default()
+    };
     // SAFETY: a plain query into a structure of its size.
     let asked = unsafe {
         device.CheckFeatureSupport(
@@ -974,7 +1112,11 @@ fn format_support(device: &ID3D12Device, format: u32) -> u32 {
             std::mem::size_of::<D3D12_FEATURE_DATA_FORMAT_SUPPORT>() as u32,
         )
     };
-    let support = if asked.is_ok() { data.Support1.0 as u32 } else { 0 };
+    let support = if asked.is_ok() {
+        data.Support1.0 as u32
+    } else {
+        0
+    };
     slot.store(support, Relaxed);
     support
 }
@@ -1017,7 +1159,11 @@ pub(crate) fn stand_in_srv(
     if matches!(own, 19..=22 | 44..=47) || desc.SampleDesc.Count != 1 || desc.MipLevels < 1 {
         return None;
     }
-    let slices = if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(desc.DepthOrArraySize) };
+    let slices = if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
+        1
+    } else {
+        u32::from(desc.DepthOrArraySize)
+    };
     let (needs, wants) = match dimension {
         TEXTURE1D | TEXTURE1D_ARRAY => (D3D12_RESOURCE_DIMENSION_TEXTURE1D, TEX1D),
         TEXTURE2D | TEXTURE2D_ARRAY => (D3D12_RESOURCE_DIMENSION_TEXTURE2D, TEX2D),
@@ -1028,7 +1174,9 @@ pub(crate) fn stand_in_srv(
     if desc.Dimension != needs || slices == 0 {
         return None;
     }
-    if wants == CUBE && (desc.Width != u64::from(desc.Height) || slices < 6 || !slices.is_multiple_of(6)) {
+    if wants == CUBE
+        && (desc.Width != u64::from(desc.Height) || slices < 6 || !slices.is_multiple_of(6))
+    {
         return None;
     }
     if format_support(device, format) & (wants | SHADER_LOAD) != wants | SHADER_LOAD {
@@ -1064,47 +1212,88 @@ pub(crate) fn stand_in_view(
 
 /// The view of a tiny copy of `count` slices for a title view of
 /// `dimension`, `format` and component `mapping`.
-pub(crate) fn tiny_srv(dimension: u32, format: u32, mapping: u32, count: u32) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+pub(crate) fn tiny_srv(
+    dimension: u32,
+    format: u32,
+    mapping: u32,
+    count: u32,
+) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
     let (view_dimension, anonymous) = match dimension {
         TEXTURE1D => (
             D3D12_SRV_DIMENSION_TEXTURE1D,
-            D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture1D: D3D12_TEX1D_SRV { MipLevels: 1, ..Default::default() } },
+            D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture1D: D3D12_TEX1D_SRV {
+                    MipLevels: 1,
+                    ..Default::default()
+                },
+            },
         ),
         TEXTURE1D_ARRAY => (
             D3D12_SRV_DIMENSION_TEXTURE1DARRAY,
             D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-                Texture1DArray: D3D12_TEX1D_ARRAY_SRV { MipLevels: 1, ArraySize: count, ..Default::default() },
+                Texture1DArray: D3D12_TEX1D_ARRAY_SRV {
+                    MipLevels: 1,
+                    ArraySize: count,
+                    ..Default::default()
+                },
             },
         ),
         TEXTURE2D => (
             D3D12_SRV_DIMENSION_TEXTURE2D,
-            D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_SRV { MipLevels: 1, ..Default::default() } },
+            D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture2D: D3D12_TEX2D_SRV {
+                    MipLevels: 1,
+                    ..Default::default()
+                },
+            },
         ),
         TEXTURE2D_ARRAY => (
             D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
             D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-                Texture2DArray: D3D12_TEX2D_ARRAY_SRV { MipLevels: 1, ArraySize: count, ..Default::default() },
+                Texture2DArray: D3D12_TEX2D_ARRAY_SRV {
+                    MipLevels: 1,
+                    ArraySize: count,
+                    ..Default::default()
+                },
             },
         ),
         TEXTURE3D => (
             D3D12_SRV_DIMENSION_TEXTURE3D,
-            D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture3D: D3D12_TEX3D_SRV { MipLevels: 1, ..Default::default() } },
+            D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                Texture3D: D3D12_TEX3D_SRV {
+                    MipLevels: 1,
+                    ..Default::default()
+                },
+            },
         ),
         TEXTURECUBE => (
             D3D12_SRV_DIMENSION_TEXTURECUBE,
-            D3D12_SHADER_RESOURCE_VIEW_DESC_0 { TextureCube: D3D12_TEXCUBE_SRV { MipLevels: 1, ..Default::default() } },
+            D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                TextureCube: D3D12_TEXCUBE_SRV {
+                    MipLevels: 1,
+                    ..Default::default()
+                },
+            },
         ),
         _ => (
             D3D12_SRV_DIMENSION_TEXTURECUBEARRAY,
             D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-                TextureCubeArray: D3D12_TEXCUBE_ARRAY_SRV { MipLevels: 1, NumCubes: count / 6, ..Default::default() },
+                TextureCubeArray: D3D12_TEXCUBE_ARRAY_SRV {
+                    MipLevels: 1,
+                    NumCubes: count / 6,
+                    ..Default::default()
+                },
             },
         ),
     };
     D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: DXGI_FORMAT(format as i32),
         ViewDimension: view_dimension,
-        Shader4ComponentMapping: if mapping == 0 { D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING } else { mapping },
+        Shader4ComponentMapping: if mapping == 0 {
+            D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+        } else {
+            mapping
+        },
         Anonymous: anonymous,
     }
 }
@@ -1180,7 +1369,10 @@ pub(crate) fn cpu_texture(
         DepthOrArraySize: u16::try_from(count.max(1)).ok()?,
         MipLevels: 1,
         Format: DXGI_FORMAT(format as i32),
-        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
         ..Default::default()
     };
     let mut made: Option<ID3D12Resource> = placed(device, &heap, &desc);
@@ -1189,17 +1381,29 @@ pub(crate) fn cpu_texture(
     unsafe {
         if made.is_none() {
             device
-                .CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut made)
+                .CreateCommittedResource(
+                    &heap,
+                    D3D12_HEAP_FLAG_NONE,
+                    &desc,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    None,
+                    &mut made,
+                )
                 .ok()?;
         }
         let made = made?;
         let none = D3D12_RANGE { Begin: 0, End: 0 };
         // A 3D texture is one subresource, its depth slices `plane` apart.
-        let (subresources, each) = if shape == Shape::Volume { (1, plane * count as usize) } else { (count, plane) };
+        let (subresources, each) = if shape == Shape::Volume {
+            (1, plane * count as usize)
+        } else {
+            (count, plane)
+        };
         for s in 0..subresources {
             let bytes = linear.get(s as usize * each..(s as usize + 1) * each)?;
             made.Map(s, Some(&none), None).ok()?;
-            let written = made.WriteToSubresource(s, None, bytes.as_ptr().cast(), row as u32, plane as u32);
+            let written =
+                made.WriteToSubresource(s, None, bytes.as_ptr().cast(), row as u32, plane as u32);
             made.Unmap(s, None);
             written.ok()?;
         }
@@ -1220,7 +1424,11 @@ static HEAP: Mutex<Option<(ID3D12Heap, u64, usize)>> = Mutex::new(None);
 /// never placed twice: a full heap is let go, and goes when the last
 /// texture placed in it does (each holds it). `None`: not so (too big for
 /// the small alignment, or refused); made committed instead.
-fn placed(device: &ID3D12Device, heap: &D3D12_HEAP_PROPERTIES, desc: &D3D12_RESOURCE_DESC) -> Option<ID3D12Resource> {
+fn placed(
+    device: &ID3D12Device,
+    heap: &D3D12_HEAP_PROPERTIES,
+    desc: &D3D12_RESOURCE_DESC,
+) -> Option<ID3D12Resource> {
     let mut desc = *desc;
     desc.Alignment = u64::from(D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT);
     // SAFETY: plain queries and creation.
@@ -1232,7 +1440,10 @@ fn placed(device: &ID3D12Device, heap: &D3D12_HEAP_PROPERTIES, desc: &D3D12_RESO
         let size = info.SizeInBytes.next_multiple_of(desc.Alignment);
         let mut held = HEAP.lock().unwrap_or_else(|e| e.into_inner());
         let on = device.as_raw() as usize;
-        if held.as_ref().is_none_or(|&(_, used, of)| of != on || used + size > HEAP_BYTES) {
+        if held
+            .as_ref()
+            .is_none_or(|&(_, used, of)| of != on || used + size > HEAP_BYTES)
+        {
             let mut made: Option<ID3D12Heap> = None;
             device
                 .CreateHeap(
@@ -1250,7 +1461,9 @@ fn placed(device: &ID3D12Device, heap: &D3D12_HEAP_PROPERTIES, desc: &D3D12_RESO
         let (h, used, _) = held.as_ref()?;
         let (h, at): (ID3D12Heap, u64) = (h.clone(), *used);
         let mut made: Option<ID3D12Resource> = None;
-        device.CreatePlacedResource(&h, at, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut made).ok()?;
+        device
+            .CreatePlacedResource(&h, at, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut made)
+            .ok()?;
         if let Some((_, used, _)) = held.as_mut() {
             *used += size;
         }
@@ -1272,7 +1485,11 @@ mod tests {
     }
 
     fn facts(ready: bool, upload: bool, before: Before) -> Facts {
-        Facts { ready, upload, before }
+        Facts {
+            ready,
+            upload,
+            before,
+        }
     }
 
     /// Off: as before (kept where `VICTORY_KEEP_SHOWN` keeps, else neutral),
@@ -1280,11 +1497,36 @@ mod tests {
     #[test]
     fn off_nothing_changes() {
         let never = || -> bool { panic!("no tiny or zero copy while off") };
-        assert_eq!(decide(0, facts(true, false, Before::Nothing), never, never), Way::Ready);
-        assert_eq!(decide(0, facts(false, false, Before::Nothing), never, never), Way::Neutral);
-        assert_eq!(decide(0, facts(false, false, Before::Other { kept: true }), never, never), Way::Kept);
-        assert_eq!(decide(0, facts(false, false, Before::Other { kept: false }), never, never), Way::Neutral);
-        assert_eq!(decide(0, facts(false, false, Before::Same), never, never), Way::Kept);
+        assert_eq!(
+            decide(0, facts(true, false, Before::Nothing), never, never),
+            Way::Ready
+        );
+        assert_eq!(
+            decide(0, facts(false, false, Before::Nothing), never, never),
+            Way::Neutral
+        );
+        assert_eq!(
+            decide(
+                0,
+                facts(false, false, Before::Other { kept: true }),
+                never,
+                never
+            ),
+            Way::Kept
+        );
+        assert_eq!(
+            decide(
+                0,
+                facts(false, false, Before::Other { kept: false }),
+                never,
+                never
+            ),
+            Way::Neutral
+        );
+        assert_eq!(
+            decide(0, facts(false, false, Before::Same), never, never),
+            Way::Kept
+        );
     }
 
     /// On, in the order (a), (b), (c); neutral only where none is possible.
@@ -1292,22 +1534,98 @@ mod tests {
     fn on_upload_then_tiny_then_kept() {
         for mode in [1, 2] {
             let never = || -> bool { panic!("no tiny copy needed") };
-            assert_eq!(decide(mode, facts(true, true, Before::Nothing), never, never), Way::Ready);
-            assert_eq!(decide(mode, facts(false, true, Before::Nothing), never, never), Way::Upload);
-            assert_eq!(decide(mode, facts(false, true, Before::Other { kept: false }), never, never), Way::Upload);
+            assert_eq!(
+                decide(mode, facts(true, true, Before::Nothing), never, never),
+                Way::Ready
+            );
+            assert_eq!(
+                decide(mode, facts(false, true, Before::Nothing), never, never),
+                Way::Upload
+            );
+            assert_eq!(
+                decide(
+                    mode,
+                    facts(false, true, Before::Other { kept: false }),
+                    never,
+                    never
+                ),
+                Way::Upload
+            );
             // Another view of the very texture beats both.
-            assert_eq!(decide(mode, facts(false, true, Before::Same), never, never), Way::Kept);
-            assert_eq!(decide(mode, facts(false, false, Before::Nothing), || true, never), Way::Tiny);
-            assert_eq!(decide(mode, facts(false, false, Before::Nothing), || false, || false), Way::Neutral);
-            assert_eq!(decide(mode, facts(false, false, Before::Nothing), || false, || true), Way::Zero);
-            assert_eq!(decide(mode, facts(false, false, Before::Other { kept: false }), || true, never), Way::Tiny);
-            assert_eq!(decide(mode, facts(false, false, Before::Other { kept: false }), || false, never), Way::Kept);
+            assert_eq!(
+                decide(mode, facts(false, true, Before::Same), never, never),
+                Way::Kept
+            );
+            assert_eq!(
+                decide(mode, facts(false, false, Before::Nothing), || true, never),
+                Way::Tiny
+            );
+            assert_eq!(
+                decide(
+                    mode,
+                    facts(false, false, Before::Nothing),
+                    || false,
+                    || false
+                ),
+                Way::Neutral
+            );
+            assert_eq!(
+                decide(
+                    mode,
+                    facts(false, false, Before::Nothing),
+                    || false,
+                    || true
+                ),
+                Way::Zero
+            );
+            assert_eq!(
+                decide(
+                    mode,
+                    facts(false, false, Before::Other { kept: false }),
+                    || true,
+                    never
+                ),
+                Way::Tiny
+            );
+            assert_eq!(
+                decide(
+                    mode,
+                    facts(false, false, Before::Other { kept: false }),
+                    || false,
+                    never
+                ),
+                Way::Kept
+            );
         }
         // A texture `VICTORY_KEEP_SHOWN` keeps: kept at 1, the right one's
         // tiny copy at 2 (kept if there is none).
-        assert_eq!(decide(1, facts(false, false, Before::Other { kept: true }), || panic!(), || panic!()), Way::Kept);
-        assert_eq!(decide(2, facts(false, false, Before::Other { kept: true }), || true, || panic!()), Way::Tiny);
-        assert_eq!(decide(2, facts(false, false, Before::Other { kept: true }), || false, || panic!()), Way::Kept);
+        assert_eq!(
+            decide(
+                1,
+                facts(false, false, Before::Other { kept: true }),
+                || panic!(),
+                || panic!()
+            ),
+            Way::Kept
+        );
+        assert_eq!(
+            decide(
+                2,
+                facts(false, false, Before::Other { kept: true }),
+                || true,
+                || panic!()
+            ),
+            Way::Tiny
+        );
+        assert_eq!(
+            decide(
+                2,
+                facts(false, false, Before::Other { kept: true }),
+                || false,
+                || panic!()
+            ),
+            Way::Kept
+        );
     }
 
     /// Neutral is the answer only for a slot that showed nothing it could
@@ -1317,11 +1635,20 @@ mod tests {
         for mode in [1, 2] {
             for ready in [false, true] {
                 for upload in [false, true] {
-                    for before in [Before::Nothing, Before::Same, Before::Other { kept: false }, Before::Other { kept: true }] {
+                    for before in [
+                        Before::Nothing,
+                        Before::Same,
+                        Before::Other { kept: false },
+                        Before::Other { kept: true },
+                    ] {
                         for tiny in [false, true] {
                             let way = decide(mode, facts(ready, upload, before), || tiny, || false);
                             let neutral = !ready && !upload && before == Before::Nothing && !tiny;
-                            assert_eq!(way == Way::Neutral, neutral, "{mode} {ready} {upload} {before:?} {tiny}");
+                            assert_eq!(
+                                way == Way::Neutral,
+                                neutral,
+                                "{mode} {ready} {upload} {before:?} {tiny}"
+                            );
                         }
                     }
                 }
@@ -1346,7 +1673,10 @@ mod tests {
         assert_eq!(tiny_slices(TEXTURE2D_ARRAY, 2, 3, 8), Ok((2, 3)));
         assert_eq!(tiny_slices(TEXTURE2D_ARRAY, 0, u32::MAX, 4), Ok((0, 4)));
         assert_eq!(tiny_slices(TEXTURE2D_ARRAY, 0, 64, 64), Ok((0, 64)));
-        assert_eq!(tiny_slices(TEXTURE2D_ARRAY, 0, 300, 300), Err(NoTiny::Slices));
+        assert_eq!(
+            tiny_slices(TEXTURE2D_ARRAY, 0, 300, 300),
+            Err(NoTiny::Slices)
+        );
         assert_eq!(tiny_slices(TEXTURECUBE, 0, 0, 6), Ok((0, 6)));
         assert_eq!(tiny_slices(TEXTURECUBE, 0, 0, 1), Err(NoTiny::Slices));
         assert_eq!(tiny_slices(TEXTURECUBE_ARRAY, 6, 2, 18), Ok((6, 12)));
@@ -1370,7 +1700,10 @@ mod tests {
     fn what_a_view_the_host_could_not_make_is() {
         // (null, dimension, fills)
         assert_eq!(class_of(false, Some(TEXTURE2D), true), Class::Texture);
-        assert_eq!(class_of(false, Some(TEXTURECUBE_ARRAY), true), Class::Texture);
+        assert_eq!(
+            class_of(false, Some(TEXTURECUBE_ARRAY), true),
+            Class::Texture
+        );
         assert_eq!(class_of(false, Some(TEXTURE3D), true), Class::Texture);
         assert_eq!(class_of(false, None, true), Class::Texture);
         // The title's null view, of any dimension.
@@ -1384,8 +1717,14 @@ mod tests {
         assert_eq!(class_of(false, Some(BUFFER), true), Class::Null);
         assert_eq!(class_of(false, Some(UNKNOWN), true), Class::Null);
         assert_eq!(class_of(false, Some(12), true), Class::Null);
-        assert_eq!(class_of(false, Some(TEXTURE2DMS), false), Class::Multisampled);
-        assert_eq!(class_of(false, Some(TEXTURE2DMS_ARRAY), true), Class::Multisampled);
+        assert_eq!(
+            class_of(false, Some(TEXTURE2DMS), false),
+            Class::Multisampled
+        );
+        assert_eq!(
+            class_of(false, Some(TEXTURE2DMS_ARRAY), true),
+            Class::Multisampled
+        );
         // A target, depth or unordered access texture.
         assert_eq!(class_of(false, Some(TEXTURE2D), false), Class::Target);
         assert_eq!(class_of(false, None, false), Class::Target);
@@ -1459,33 +1798,80 @@ mod tests {
     fn gather_reads_what_detile_does() {
         use victory_formats::texture::{Desc, Dimension, Layout, PipeConfig, Swizzle};
         let cases = [
-            (Dimension::Tex2d, 256, 128, 12, 9, 4, Swizzle::SW_64KB_S, None),
+            (
+                Dimension::Tex2d,
+                256,
+                128,
+                12,
+                9,
+                4,
+                Swizzle::SW_64KB_S,
+                None,
+            ),
             (Dimension::Tex2d, 64, 64, 1, 7, 8, Swizzle::SW_4KB_S, None),
-            (Dimension::Tex2d, 256, 256, 1, 9, 4, Swizzle::SW_64KB_D_X, Some(PipeConfig::Pipes8Packers4)),
-            (Dimension::Tex2d, 256, 256, 3, 9, 4, Swizzle::SW_64KB_D_X, Some(PipeConfig::Pipes32Packers8)),
+            (
+                Dimension::Tex2d,
+                256,
+                256,
+                1,
+                9,
+                4,
+                Swizzle::SW_64KB_D_X,
+                Some(PipeConfig::Pipes8Packers4),
+            ),
+            (
+                Dimension::Tex2d,
+                256,
+                256,
+                3,
+                9,
+                4,
+                Swizzle::SW_64KB_D_X,
+                Some(PipeConfig::Pipes32Packers8),
+            ),
             (Dimension::Tex3d, 64, 64, 32, 7, 4, Swizzle::SW_64KB_S, None),
         ];
         for (dimension, width, height, depth, mips, bytes, swizzle, xor) in cases {
-            let desc = Desc { dimension, width, height, depth, mips, element_bytes: bytes, block: 1, samples: 1, swizzle };
+            let desc = Desc {
+                dimension,
+                width,
+                height,
+                depth,
+                mips,
+                element_bytes: bytes,
+                block: 1,
+                samples: 1,
+                swizzle,
+            };
             let mut layout = Layout::new(&desc).unwrap();
             if let Some(config) = xor {
                 layout.configure_xor(config);
             }
             assert!(layout.addressable(), "{desc:?}");
-            let tiled: Vec<u8> = (0..layout.size).map(|i| (i.wrapping_mul(2654435761) >> 7) as u8).collect();
+            let tiled: Vec<u8> = (0..layout.size)
+                .map(|i| (i.wrapping_mul(2654435761) >> 7) as u8)
+                .collect();
             let volume = dimension == Dimension::Tex3d;
             let level = tiny_level_of(width, height, if volume { depth } else { 1 }, mips);
             let m = layout.mips[level as usize];
-            let (first, count) = if volume { (0, m.depth) } else { (depth.min(2) - 1, depth.min(2)) };
+            let (first, count) = if volume {
+                (0, m.depth)
+            } else {
+                (depth.min(2) - 1, depth.min(2))
+            };
             let row = m.width as usize * bytes as usize;
             let plane = row * m.height as usize;
             let mut want = vec![0u8; plane * count as usize];
             if volume {
-                layout.detile(&tiled, level, 0, &mut want, row, plane).unwrap();
+                layout
+                    .detile(&tiled, level, 0, &mut want, row, plane)
+                    .unwrap();
             } else {
                 for s in 0..count {
                     let out = &mut want[s as usize * plane..(s as usize + 1) * plane];
-                    layout.detile(&tiled, level, first + s, out, row, plane).unwrap();
+                    layout
+                        .detile(&tiled, level, first + s, out, row, plane)
+                        .unwrap();
                 }
             }
             let mut asked = 0;
@@ -1499,7 +1885,10 @@ mod tests {
             // Only the spans its elements lie in.
             assert!(asked as u64 <= MOST_GATHER, "{desc:?}: {asked}");
             // Memory that cannot be read: unmapped.
-            assert_eq!(gather(&layout, level, first, count, |_, _| false), Err(NoTiny::Unmapped));
+            assert_eq!(
+                gather(&layout, level, first, count, |_, _| false),
+                Err(NoTiny::Unmapped)
+            );
         }
     }
 
@@ -1517,27 +1906,61 @@ mod tests {
         };
         let device = &host.device;
         // A 4x4 BC1 block and an 8x8 RGBA8 texture of 2 slices.
-        let block: Vec<u8> = (0..8u8).map(|b| b.wrapping_mul(37).wrapping_add(1)).collect();
+        let block: Vec<u8> = (0..8u8)
+            .map(|b| b.wrapping_mul(37).wrapping_add(1))
+            .collect();
         let rgba: Vec<u8> = (0..8 * 8 * 4 * 2).map(|i| (i * 7 + 3) as u8).collect();
         let began = std::time::Instant::now();
         let n = 200;
         for _ in 0..n {
-            let t = cpu_texture(device, Shape::Flat, 4, 4, 1, DXGI_FORMAT_BC1_UNORM.0 as u32, &block, 8, 8);
+            let t = cpu_texture(
+                device,
+                Shape::Flat,
+                4,
+                4,
+                1,
+                DXGI_FORMAT_BC1_UNORM.0 as u32,
+                &block,
+                8,
+                8,
+            );
             assert!(t.is_some(), "a BC1 texture in CPU-written memory");
         }
-        eprintln!("a 4x4 BC1 texture in CPU-written memory, made and written: {:.1} us each", began.elapsed().as_secs_f64() * 1e6 / n as f64);
+        eprintln!(
+            "a 4x4 BC1 texture in CPU-written memory, made and written: {:.1} us each",
+            began.elapsed().as_secs_f64() * 1e6 / n as f64
+        );
         for (width, count, format, bytes, row, plane) in [
             (4u32, 1u32, DXGI_FORMAT_BC1_UNORM, &block, 8usize, 8usize),
             (8, 2, DXGI_FORMAT_R8G8B8A8_UNORM, &rgba, 32, 256),
         ] {
-            let t = cpu_texture(device, Shape::Flat, width, width, count, format.0 as u32, bytes, row, plane).expect("made");
+            let t = cpu_texture(
+                device,
+                Shape::Flat,
+                width,
+                width,
+                count,
+                format.0 as u32,
+                bytes,
+                row,
+                plane,
+            )
+            .expect("made");
             // The bytes back through a copy on the card.
             let back = host.read_back_buffer(64 * 1024).expect("read-back memory");
             let list = host.new_list().expect("a list");
-            let rows = if format == DXGI_FORMAT_BC1_UNORM { width / 4 } else { width };
+            let rows = if format == DXGI_FORMAT_BC1_UNORM {
+                width / 4
+            } else {
+                width
+            };
             // SAFETY: an open list, live resources.
             unsafe {
-                list.list.ResourceBarrier(&[transition(&t, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                list.list.ResourceBarrier(&[transition(
+                    &t,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                )]);
                 for s in 0..count {
                     let to = D3D12_TEXTURE_COPY_LOCATION {
                         pResource: std::mem::transmute_copy(&back),
@@ -1545,33 +1968,62 @@ mod tests {
                         Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
                             PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
                                 Offset: u64::from(s) * 4096,
-                                Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: format, Width: width, Height: width, Depth: 1, RowPitch: 256 },
+                                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                                    Format: format,
+                                    Width: width,
+                                    Height: width,
+                                    Depth: 1,
+                                    RowPitch: 256,
+                                },
                             },
                         },
                     };
                     let from = D3D12_TEXTURE_COPY_LOCATION {
                         pResource: std::mem::transmute_copy(&t),
                         Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: s },
+                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                            SubresourceIndex: s,
+                        },
                     };
                     list.list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
                 }
-                list.list.ResourceBarrier(&[transition(&t, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
+                list.list.ResourceBarrier(&[transition(
+                    &t,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_COMMON,
+                )]);
                 list.list.Close().expect("close");
             }
             host.execute_sync_internal(&list);
             // SAFETY: a plain query.
-            unsafe { device.GetDeviceRemovedReason().expect("the device is there") };
+            unsafe {
+                device
+                    .GetDeviceRemovedReason()
+                    .expect("the device is there")
+            };
             // SAFETY: the read-back buffer's mapping; its list has run.
             unsafe {
                 let mut mapped = std::ptr::null_mut();
-                back.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 64 * 1024 }), Some(&mut mapped)).expect("map");
+                back.Map(
+                    0,
+                    Some(&D3D12_RANGE {
+                        Begin: 0,
+                        End: 64 * 1024,
+                    }),
+                    Some(&mut mapped),
+                )
+                .expect("map");
                 let got = std::slice::from_raw_parts(mapped.cast::<u8>(), 64 * 1024);
                 for s in 0..count as usize {
                     for r in 0..rows as usize {
                         let want = &bytes[s * plane + r * row..s * plane + (r + 1) * row];
                         let at = s * 4096 + r * 256;
-                        assert_eq!(&got[at..at + row], want, "format {} slice {s} row {r}", format.0);
+                        assert_eq!(
+                            &got[at..at + row],
+                            want,
+                            "format {} slice {s} row {r}",
+                            format.0
+                        );
                     }
                 }
                 back.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
@@ -1592,15 +2044,24 @@ mod tests {
         let device = &host.device;
         let rgba = DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32;
         let volume: Vec<u8> = (0..4 * 4 * 4 * 4).map(|i| i as u8).collect();
-        let t = cpu_texture(device, Shape::Volume, 4, 4, 4, rgba, &volume, 16, 64).expect("a 3D texture");
+        let t = cpu_texture(device, Shape::Volume, 4, 4, 4, rgba, &volume, 16, 64)
+            .expect("a 3D texture");
         // SAFETY: a plain query.
-        assert_eq!(unsafe { t.GetDesc() }.Dimension, D3D12_RESOURCE_DIMENSION_TEXTURE3D);
-        let line = cpu_texture(device, Shape::Line, 1, 1, 1, rgba, &[0; 4], 4, 4).expect("a 1D texture");
+        assert_eq!(
+            unsafe { t.GetDesc() }.Dimension,
+            D3D12_RESOURCE_DIMENSION_TEXTURE3D
+        );
+        let line =
+            cpu_texture(device, Shape::Line, 1, 1, 1, rgba, &[0; 4], 4, 4).expect("a 1D texture");
         // SAFETY: a plain query.
-        assert_eq!(unsafe { line.GetDesc() }.Dimension, D3D12_RESOURCE_DIMENSION_TEXTURE1D);
+        assert_eq!(
+            unsafe { line.GetDesc() }.Dimension,
+            D3D12_RESOURCE_DIMENSION_TEXTURE1D
+        );
         // A typeless family's texture, as zero copies are made.
         let typeless = crate::resource::family(rgba);
-        let z = cpu_texture(device, Shape::Flat, 1, 1, 6, typeless, &[0; 24], 4, 4).expect("a typeless texture of six slices");
+        let z = cpu_texture(device, Shape::Flat, 1, 1, 6, typeless, &[0; 24], 4, 4)
+            .expect("a typeless texture of six slices");
         // SAFETY: plain creation.
         let heap: ID3D12DescriptorHeap = unsafe {
             device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
@@ -1613,13 +2074,19 @@ mod tests {
         // SAFETY: slots of a live heap, live textures of the views' kinds.
         unsafe {
             let at = heap.GetCPUDescriptorHandleForHeapStart();
-            let step = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV) as usize;
+            let step = device
+                .GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)
+                as usize;
             device.CreateShaderResourceView(&t, Some(&tiny_srv(TEXTURE3D, rgba, 0, 4)), at);
             let at1 = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: at.ptr + step };
             device.CreateShaderResourceView(&line, Some(&tiny_srv(TEXTURE1D, rgba, 0, 1)), at1);
-            let at2 = D3D12_CPU_DESCRIPTOR_HANDLE { ptr: at.ptr + 2 * step };
+            let at2 = D3D12_CPU_DESCRIPTOR_HANDLE {
+                ptr: at.ptr + 2 * step,
+            };
             device.CreateShaderResourceView(&z, Some(&tiny_srv(TEXTURECUBE, rgba, 0, 6)), at2);
-            device.GetDeviceRemovedReason().expect("the device is there");
+            device
+                .GetDeviceRemovedReason()
+                .expect("the device is there");
         }
     }
 
@@ -1630,7 +2097,9 @@ mod tests {
         use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
         let (adapter, name, _) = victory_shader::emit::host::hardware_adapter()?;
         if name.contains("5070") || std::env::var_os("VICTORY_ADAPTER").is_none() {
-            eprintln!("not run: VICTORY_ADAPTER must name a card other than the RTX 5070 (it is {name})");
+            eprintln!(
+                "not run: VICTORY_ADAPTER must name a card other than the RTX 5070 (it is {name})"
+            );
             return None;
         }
         static LAYER: std::sync::Once = std::sync::Once::new();
@@ -1676,9 +2145,16 @@ mod tests {
                 }
                 let mut buffer = vec![0u64; size.div_ceil(8)];
                 let m = buffer.as_mut_ptr().cast::<D3D12_MESSAGE>();
-                if q.GetMessage(i, Some(m), &mut size).is_ok() && (*m).Severity.0 <= D3D12_MESSAGE_SEVERITY_ERROR.0 {
-                    let text = std::slice::from_raw_parts((*m).pDescription, (*m).DescriptionByteLength);
-                    out.push(format!("id {}: {}", (*m).ID.0, String::from_utf8_lossy(text).trim_end_matches('\0')));
+                if q.GetMessage(i, Some(m), &mut size).is_ok()
+                    && (*m).Severity.0 <= D3D12_MESSAGE_SEVERITY_ERROR.0
+                {
+                    let text =
+                        std::slice::from_raw_parts((*m).pDescription, (*m).DescriptionByteLength);
+                    out.push(format!(
+                        "id {}: {}",
+                        (*m).ID.0,
+                        String::from_utf8_lossy(text).trim_end_matches('\0')
+                    ));
                 }
             }
             q.ClearStoredMessages();
@@ -1711,42 +2187,66 @@ mod tests {
         // Runs `case`, then asks the device; a removed one is let go (all
         // that holds it: D3D12 hands the same device out while it lives)
         // and made again.
-        let mut check = |name: String,
-                         dev: &mut Option<(ID3D12Device, Option<ID3D12InfoQueue>, ID3D12DescriptorHeap)>,
-                         case: &dyn Fn(&ID3D12Device, D3D12_CPU_DESCRIPTOR_HANDLE)| {
-            cases += 1;
-            let (device, info, heap) = dev.as_ref().expect("a device");
-            // SAFETY: a plain query.
-            let at = unsafe { heap.GetCPUDescriptorHandleForHeapStart() };
-            case(device, at);
-            let errors = errors(info);
-            // SAFETY: a plain query.
-            let gone = unsafe { device.GetDeviceRemovedReason() };
-            if !errors.is_empty() {
-                said.push(format!("{name}: {errors:?}"));
-            }
-            if let Err(e) = gone {
-                eprintln!("REMOVED by {name}: {e} {errors:?}");
-                removed.push(format!("{name}: {e}"));
-                *dev = None;
-                *HEAP.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                let (d, i) = own_device().expect("a device again");
-                let h = new_heap(&d);
-                *dev = Some((d, i, h));
-            }
-        };
-        let view = |device: &ID3D12Device, texture: &ID3D12Resource, dimension: u32, format: u32, mapping: u32, at| {
+        let mut check =
+            |name: String,
+             dev: &mut Option<(ID3D12Device, Option<ID3D12InfoQueue>, ID3D12DescriptorHeap)>,
+             case: &dyn Fn(&ID3D12Device, D3D12_CPU_DESCRIPTOR_HANDLE)| {
+                cases += 1;
+                let (device, info, heap) = dev.as_ref().expect("a device");
+                // SAFETY: a plain query.
+                let at = unsafe { heap.GetCPUDescriptorHandleForHeapStart() };
+                case(device, at);
+                let errors = errors(info);
+                // SAFETY: a plain query.
+                let gone = unsafe { device.GetDeviceRemovedReason() };
+                if !errors.is_empty() {
+                    said.push(format!("{name}: {errors:?}"));
+                }
+                if let Err(e) = gone {
+                    eprintln!("REMOVED by {name}: {e} {errors:?}");
+                    removed.push(format!("{name}: {e}"));
+                    *dev = None;
+                    *HEAP.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    let (d, i) = own_device().expect("a device again");
+                    let h = new_heap(&d);
+                    *dev = Some((d, i, h));
+                }
+            };
+        let view = |device: &ID3D12Device,
+                    texture: &ID3D12Resource,
+                    dimension: u32,
+                    format: u32,
+                    mapping: u32,
+                    at| {
             if raw {
                 // SAFETY: a plain query.
                 let desc = unsafe { texture.GetDesc() };
-                let count = if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(desc.DepthOrArraySize) };
+                let count = if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
+                    1
+                } else {
+                    u32::from(desc.DepthOrArraySize)
+                };
                 // SAFETY: a slot of a live heap, a live texture (unchecked: as before).
-                unsafe { device.CreateShaderResourceView(texture, Some(&tiny_srv(dimension, format, mapping, count)), at) };
+                unsafe {
+                    device.CreateShaderResourceView(
+                        texture,
+                        Some(&tiny_srv(dimension, format, mapping, count)),
+                        at,
+                    )
+                };
             } else {
                 stand_in_view(device, texture, dimension, format, mapping, at);
             }
         };
-        let dimensions = [TEXTURE1D, TEXTURE1D_ARRAY, TEXTURE2D, TEXTURE2D_ARRAY, TEXTURE3D, TEXTURECUBE, TEXTURECUBE_ARRAY];
+        let dimensions = [
+            TEXTURE1D,
+            TEXTURE1D_ARRAY,
+            TEXTURE2D,
+            TEXTURE2D_ARRAY,
+            TEXTURE3D,
+            TEXTURECUBE,
+            TEXTURECUBE_ARRAY,
+        ];
         // Zero copies: every format the host knows the size of, the title's
         // own (118..=120 and the ones the PC has not) too.
         let mut made = 0;
@@ -1759,20 +2259,37 @@ mod tests {
                 let mut words = [0u32; 10];
                 (words[0], words[1]) = (title, dimension);
                 let zero = std::cell::Cell::new(false);
-                check(format!("zero copy format {title} (pc {format}) dimension {dimension}"), &mut dev, &|d, at| {
-                    let texture = if raw { zero_texture_raw(d, &words) } else { zero_texture(d, &words) };
-                    if let Some(t) = texture {
-                        zero.set(true);
-                        view(d, &t, dimension, format, 0, at);
-                    }
-                });
+                check(
+                    format!("zero copy format {title} (pc {format}) dimension {dimension}"),
+                    &mut dev,
+                    &|d, at| {
+                        let texture = if raw {
+                            zero_texture_raw(d, &words)
+                        } else {
+                            zero_texture(d, &words)
+                        };
+                        if let Some(t) = texture {
+                            zero.set(true);
+                            view(d, &t, dimension, format, 0, at);
+                        }
+                    },
+                );
                 made += usize::from(zero.get());
             }
         }
         eprintln!("zero copies made: {made}");
         // Title component mappings on a 2D RGBA8 zero copy.
         let rgba = DXGI_FORMAT_R8G8B8A8_UNORM.0 as u32;
-        for mapping in [0u32, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, 0x7, 0x1fff, 0x8000_1688, 0xffff_ffff, 0x0000_0688, 0x1000 | 0o7777] {
+        for mapping in [
+            0u32,
+            D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            0x7,
+            0x1fff,
+            0x8000_1688,
+            0xffff_ffff,
+            0x0000_0688,
+            0x1000 | 0o7777,
+        ] {
             check(format!("mapping {mapping:#x}"), &mut dev, &|d, at| {
                 let mut words = [0u32; 10];
                 (words[0], words[1]) = (rgba, TEXTURE2D);
@@ -1798,59 +2315,166 @@ mod tests {
             (Shape::Volume, 4, 4, 4, rgba, TEXTURE3D),
             (Shape::Volume, 1, 1, 1, rgba, TEXTURE3D),
             (Shape::Volume, 4, 4, 2, bc1, TEXTURE3D),
-            (Shape::Volume, 16, 16, 16, DXGI_FORMAT_R16G16B16A16_FLOAT.0 as u32, TEXTURE3D),
-            (Shape::Flat, 2, 1, 1, DXGI_FORMAT_R8G8_B8G8_UNORM.0 as u32, TEXTURE2D),
-            (Shape::Flat, 4, 4, 1, DXGI_FORMAT_R9G9B9E5_SHAREDEXP.0 as u32, TEXTURE2D),
-            (Shape::Flat, 4, 4, 1, DXGI_FORMAT_B5G6R5_UNORM.0 as u32, TEXTURE2D),
-            (Shape::Flat, 4, 4, 1, DXGI_FORMAT_B4G4R4A4_UNORM.0 as u32, TEXTURE2D),
-            (Shape::Flat, 4, 4, 1, DXGI_FORMAT_R24_UNORM_X8_TYPELESS.0 as u32, TEXTURE2D),
-            (Shape::Flat, 4, 4, 1, DXGI_FORMAT_X24_TYPELESS_G8_UINT.0 as u32, TEXTURE2D),
-            (Shape::Flat, 4, 4, 1, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS.0 as u32, TEXTURE2D),
-            (Shape::Flat, 4, 4, 1, DXGI_FORMAT_X32_TYPELESS_G8X24_UINT.0 as u32, TEXTURE2D),
+            (
+                Shape::Volume,
+                16,
+                16,
+                16,
+                DXGI_FORMAT_R16G16B16A16_FLOAT.0 as u32,
+                TEXTURE3D,
+            ),
+            (
+                Shape::Flat,
+                2,
+                1,
+                1,
+                DXGI_FORMAT_R8G8_B8G8_UNORM.0 as u32,
+                TEXTURE2D,
+            ),
+            (
+                Shape::Flat,
+                4,
+                4,
+                1,
+                DXGI_FORMAT_R9G9B9E5_SHAREDEXP.0 as u32,
+                TEXTURE2D,
+            ),
+            (
+                Shape::Flat,
+                4,
+                4,
+                1,
+                DXGI_FORMAT_B5G6R5_UNORM.0 as u32,
+                TEXTURE2D,
+            ),
+            (
+                Shape::Flat,
+                4,
+                4,
+                1,
+                DXGI_FORMAT_B4G4R4A4_UNORM.0 as u32,
+                TEXTURE2D,
+            ),
+            (
+                Shape::Flat,
+                4,
+                4,
+                1,
+                DXGI_FORMAT_R24_UNORM_X8_TYPELESS.0 as u32,
+                TEXTURE2D,
+            ),
+            (
+                Shape::Flat,
+                4,
+                4,
+                1,
+                DXGI_FORMAT_X24_TYPELESS_G8_UINT.0 as u32,
+                TEXTURE2D,
+            ),
+            (
+                Shape::Flat,
+                4,
+                4,
+                1,
+                DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS.0 as u32,
+                TEXTURE2D,
+            ),
+            (
+                Shape::Flat,
+                4,
+                4,
+                1,
+                DXGI_FORMAT_X32_TYPELESS_G8X24_UINT.0 as u32,
+                TEXTURE2D,
+            ),
             // A cube view of a copy that is no cube (sides differ, too few faces).
             (Shape::Flat, 8, 4, 6, rgba, TEXTURECUBE),
             (Shape::Flat, 8, 8, 3, rgba, TEXTURECUBE),
             (Shape::Flat, 8, 8, 8, rgba, TEXTURECUBE_ARRAY),
         ];
         for (shape, width, height, count, format, dimension) in tiny {
-            check(format!("tiny copy {shape:?} {width}x{height}x{count} format {format} dimension {dimension}"), &mut dev, &|d, at| {
-                let (bytes, block) = crate::resource::element(format).unwrap_or((4, 1));
-                let (bytes, block) = (bytes as usize, block as u32);
-                let row = width.div_ceil(block) as usize * bytes;
-                let plane = row * height.div_ceil(block) as usize;
-                let linear = vec![0x5a; plane * count as usize];
-                if let Some(t) = cpu_texture(d, shape, width, height, count, format, &linear, row, plane) {
-                    view(d, &t, dimension, format, 0, at);
-                }
-            });
+            check(
+                format!(
+                    "tiny copy {shape:?} {width}x{height}x{count} format {format} dimension {dimension}"
+                ),
+                &mut dev,
+                &|d, at| {
+                    let (bytes, block) = crate::resource::element(format).unwrap_or((4, 1));
+                    let (bytes, block) = (bytes as usize, block as u32);
+                    let row = width.div_ceil(block) as usize * bytes;
+                    let plane = row * height.div_ceil(block) as usize;
+                    let linear = vec![0x5a; plane * count as usize];
+                    if let Some(t) =
+                        cpu_texture(d, shape, width, height, count, format, &linear, row, plane)
+                    {
+                        view(d, &t, dimension, format, 0, at);
+                    }
+                },
+            );
         }
         // Null views of every dimension, with title fields set.
         for dimension in 0..=12u32 {
             let mut words = [7u32; 10];
             words[1] = dimension;
-            check(format!("null view dimension {dimension}"), &mut dev, &|d, at| {
-                let desc = super::super::host::null_like_desc(&words).unwrap_or(D3D12_SHADER_RESOURCE_VIEW_DESC {
-                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                    ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
-                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_SRV { MipLevels: 1, ..Default::default() } },
-                });
-                // SAFETY: a slot of a live heap; a null resource with a desc.
-                unsafe { d.CreateShaderResourceView(None::<&ID3D12Resource>, Some(&desc), at) };
-            });
+            check(
+                format!("null view dimension {dimension}"),
+                &mut dev,
+                &|d, at| {
+                    let desc = super::super::host::null_like_desc(&words).unwrap_or(
+                        D3D12_SHADER_RESOURCE_VIEW_DESC {
+                            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                                Texture2D: D3D12_TEX2D_SRV {
+                                    MipLevels: 1,
+                                    ..Default::default()
+                                },
+                            },
+                        },
+                    );
+                    // SAFETY: a slot of a live heap; a null resource with a desc.
+                    unsafe { d.CreateShaderResourceView(None::<&ID3D12Resource>, Some(&desc), at) };
+                },
+            );
         }
-        for dimension in [None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(5), Some(8), Some(9)] {
-            check(format!("null unordered view dimension {dimension:?}"), &mut dev, &|d, at| {
-                let desc = super::super::host::null_uav_desc(dimension);
-                // SAFETY: a slot of a live heap; a null resource with a desc.
-                unsafe { d.CreateUnorderedAccessView(None::<&ID3D12Resource>, None::<&ID3D12Resource>, Some(&desc), at) };
-            });
+        for dimension in [
+            None,
+            Some(0),
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(4),
+            Some(5),
+            Some(8),
+            Some(9),
+        ] {
+            check(
+                format!("null unordered view dimension {dimension:?}"),
+                &mut dev,
+                &|d, at| {
+                    let desc = super::super::host::null_uav_desc(dimension);
+                    // SAFETY: a slot of a live heap; a null resource with a desc.
+                    unsafe {
+                        d.CreateUnorderedAccessView(
+                            None::<&ID3D12Resource>,
+                            None::<&ID3D12Resource>,
+                            Some(&desc),
+                            at,
+                        )
+                    };
+                },
+            );
         }
         eprintln!("{cases} cases; debug layer errors: {}", said.len());
         for s in said.iter().take(80) {
             eprintln!("  said: {s}");
         }
-        assert!(removed.is_empty(), "{} cases removed the device: {removed:#?}", removed.len());
+        assert!(
+            removed.is_empty(),
+            "{} cases removed the device: {removed:#?}",
+            removed.len()
+        );
     }
 
     /// The zero copy as it was made before the fix (no format check past
@@ -1860,7 +2484,11 @@ mod tests {
         let (shape, count) = zero_shape(dimension)?;
         let format = crate::resource::pc_format(words[0]);
         let (bytes, block) = crate::resource::element(format)?;
-        if format == 0 || crate::resource::DEPTH_FORMATS.iter().any(|&(typed, _)| typed == format) {
+        if format == 0
+            || crate::resource::DEPTH_FORMATS
+                .iter()
+                .any(|&(typed, _)| typed == format)
+        {
             return None;
         }
         let side = block as u32;
@@ -1868,8 +2496,11 @@ mod tests {
         let row = bytes as usize;
         let linear = vec![0u8; row * count as usize];
         let own = crate::resource::family(format);
-        cpu_texture(device, shape, side, height, count, own, &linear, row, row)
-            .or_else(|| cpu_texture(device, shape, side, height, count, format, &linear, row, row))
+        cpu_texture(device, shape, side, height, count, own, &linear, row, row).or_else(|| {
+            cpu_texture(
+                device, shape, side, height, count, format, &linear, row, row,
+            )
+        })
     }
 
     fn new_heap(device: &ID3D12Device) -> ID3D12DescriptorHeap {

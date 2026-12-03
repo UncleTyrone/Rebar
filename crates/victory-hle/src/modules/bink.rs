@@ -166,7 +166,10 @@ fn wrap_with(mode: Mode, dll: &str, name: &str, address: usize) -> usize {
         return address;
     }
     if name == "BinkRegisterFrameBuffers" {
-        if REGISTER.compare_exchange(0, address, Ordering::AcqRel, Ordering::Acquire).is_err_and(|bound| bound != address) {
+        if REGISTER
+            .compare_exchange(0, address, Ordering::AcqRel, Ordering::Acquire)
+            .is_err_and(|bound| bound != address)
+        {
             return address;
         }
         return register_frame_buffers as *const () as usize;
@@ -209,7 +212,12 @@ static PLANES: Mutex<Option<HashMap<usize, Vec<(usize, usize)>>>> = Mutex::new(N
 /// is called. Read defensively, as the layout is a Bink version's: a plane is
 /// a pointer at an 8-byte place with a plausible pitch after it. Marking too
 /// much costs a refresh; marking too little, a stale picture.
-extern "system" fn register_frame_buffers(movie: *mut Movie, buffers: usize, b: usize, c: usize) -> usize {
+extern "system" fn register_frame_buffers(
+    movie: *mut Movie,
+    buffers: usize,
+    b: usize,
+    c: usize,
+) -> usize {
     if !movie.is_null() && buffers != 0 {
         // Read through the kernel: a span past the structure's end (a
         // version with fewer planes) reads as zeros instead of faulting.
@@ -235,7 +243,8 @@ extern "system" fn register_frame_buffers(movie: *mut Movie, buffers: usize, b: 
                 // A plane is the buffer's pointer, then its `Allocate` word
                 // and its pitch (read from the game's own registrations,
                 // 2026-12-01: five planes a frame set, 16 bytes each).
-                let pointer = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or_default()) as usize;
+                let pointer =
+                    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or_default()) as usize;
                 let pitch = word(at + 12) as usize;
                 if pointer > 0x10000 && pointer < 1 << 40 && (16..=65_536).contains(&pitch) {
                     planes.push((pointer, pitch * height));
@@ -249,7 +258,15 @@ extern "system" fn register_frame_buffers(movie: *mut Movie, buffers: usize, b: 
         // shown whole, to read it from.)
         static SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let words: Vec<String> = if SHOWN.fetch_add(1, Ordering::Relaxed) < 4 {
-            bytes[..got.min(bytes.len())].chunks(8).map(|c| format!("{:016x}", u64::from_le_bytes(c.try_into().unwrap_or_default()))).collect()
+            bytes[..got.min(bytes.len())]
+                .chunks(8)
+                .map(|c| {
+                    format!(
+                        "{:016x}",
+                        u64::from_le_bytes(c.try_into().unwrap_or_default())
+                    )
+                })
+                .collect()
         } else {
             Vec::new()
         };
@@ -261,7 +278,11 @@ extern "system" fn register_frame_buffers(movie: *mut Movie, buffers: usize, b: 
             bytes = %words.join(" "),
             "Bink frame buffers registered"
         );
-        PLANES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(movie as usize, planes);
+        PLANES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(HashMap::new)
+            .insert(movie as usize, planes);
     }
     let address = REGISTER.load(Ordering::Acquire);
     // SAFETY: bound only once its original is stored; two arguments, passed
@@ -272,7 +293,11 @@ extern "system" fn register_frame_buffers(movie: *mut Movie, buffers: usize, b: 
 
 /// A frame of `movie` was decoded into its planes: they are written.
 fn frame_decoded(movie: *mut Movie) {
-    let planes = PLANES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|p| p.get(&(movie as usize)).cloned());
+    let planes = PLANES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|p| p.get(&(movie as usize)).cloned());
     for (at, len) in planes.unwrap_or_default() {
         victory_gpu::bink_frame_written(at, len);
     }
@@ -423,7 +448,19 @@ wrapper!(goto, 8, 0);
 /// so either goes through whole. A callee reads only the arguments it has
 /// and the caller frees the stack (the x64 convention), so slots beyond a
 /// call's are never a problem.
-type Copy = extern "system" fn(*mut Movie, usize, usize, usize, usize, usize, usize, usize, usize, usize, usize) -> usize;
+type Copy = extern "system" fn(
+    *mut Movie,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+) -> usize;
 
 /// A frame of a skipped movie is never decoded: none is copied to the
 /// title's memory (which keeps what it held, not the frame buffers' leftovers),
@@ -623,9 +660,21 @@ mod tests {
         let mut logo = movie(90, 0);
         let logo_ptr: *mut Movie = &mut *logo;
         assert_eq!(wait(logo_ptr, 0, 0, 0), 0);
-        assert_eq!((PAUSES.load(Ordering::Relaxed), PAUSED.load(Ordering::Relaxed)), (1, 1));
+        assert_eq!(
+            (
+                PAUSES.load(Ordering::Relaxed),
+                PAUSED.load(Ordering::Relaxed)
+            ),
+            (1, 1)
+        );
         pause(logo_ptr, 0, 0, 0);
-        assert_eq!((PAUSES.load(Ordering::Relaxed), PAUSED.load(Ordering::Relaxed)), (2, 1));
+        assert_eq!(
+            (
+                PAUSES.load(Ordering::Relaxed),
+                PAUSED.load(Ordering::Relaxed)
+            ),
+            (2, 1)
+        );
         close(logo_ptr, 0, 0, 0);
 
         // A structure that does not read as a movie is not written to.
@@ -639,7 +688,12 @@ mod tests {
 
         // Copies: a skipped movie's frame is not copied; another movie's
         // copy gets all eleven argument slots.
-        let address = wrap_with(Mode::NotLooping, dll, "BinkCopyToBufferRect", dll_copy as *const () as usize);
+        let address = wrap_with(
+            Mode::NotLooping,
+            dll,
+            "BinkCopyToBufferRect",
+            dll_copy as *const () as usize,
+        );
         // SAFETY: the wrapper has `Copy`'s shape.
         let copy = unsafe { std::mem::transmute::<usize, Copy>(address) };
         let mut intro = movie(300, 0);

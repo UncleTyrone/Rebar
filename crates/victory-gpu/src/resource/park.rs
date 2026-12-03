@@ -110,12 +110,14 @@ pub(crate) fn start() {
         return;
     }
     STARTED.call_once(|| {
-        let spawned = std::thread::Builder::new().name("victory-park".into()).spawn(|| {
-            loop {
-                std::thread::sleep(std::time::Duration::from_millis(250));
-                tick();
-            }
-        });
+        let spawned = std::thread::Builder::new()
+            .name("victory-park".into())
+            .spawn(|| {
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    tick();
+                }
+            });
         if let Err(e) = spawned {
             tracing::warn!(error = %e, "texture park: no thread, no copy moves");
         }
@@ -127,8 +129,18 @@ pub(crate) fn start() {
 /// bytes it may promote (under the target less [`BAND`], nothing while
 /// parked bytes are pending), each at most [`MOVE_MOST`].
 fn plan(used: u64, target: u64, pending: u64) -> (u64, u64) {
-    let park = used.saturating_sub(target).saturating_sub(pending).min(MOVE_MOST);
-    let promote = if pending > 0 { 0 } else { target.saturating_sub(BAND).saturating_sub(used).min(MOVE_MOST) };
+    let park = used
+        .saturating_sub(target)
+        .saturating_sub(pending)
+        .min(MOVE_MOST);
+    let promote = if pending > 0 {
+        0
+    } else {
+        target
+            .saturating_sub(BAND)
+            .saturating_sub(used)
+            .min(MOVE_MOST)
+    };
     (park, promote)
 }
 
@@ -156,7 +168,9 @@ struct Candidate {
 }
 
 fn tick() {
-    let Some(host) = crate::host::host() else { return };
+    let Some(host) = crate::host::host() else {
+        return;
+    };
     let frame = crate::frame::current();
     let now_ms = crate::host::now_ms();
     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -172,7 +186,9 @@ fn tick() {
         return;
     }
     st.next_ms = now_ms + EVERY_MS;
-    let Some([_, used, ..]) = host.video_memory() else { return };
+    let Some([_, used, ..]) = host.video_memory() else {
+        return;
+    };
     let pending = st.pending.iter().map(|&(_, b)| b).sum();
     let (mut park_need, promote_room) = plan(used, crate::pool::park_card_target(), pending);
     if !crate::pool::park_shared_room() {
@@ -181,15 +197,22 @@ fn tick() {
     if park_need == 0 && promote_room == 0 {
         return;
     }
-    let Some(idle_cutoff) = super::frame_at(&st.ring, now_ms.saturating_sub(IDLE_MS)) else { return };
-    let recent_cutoff = super::frame_at(&st.ring, now_ms.saturating_sub(RECENT_MS)).unwrap_or(frame.saturating_sub(1));
+    let Some(idle_cutoff) = super::frame_at(&st.ring, now_ms.saturating_sub(IDLE_MS)) else {
+        return;
+    };
+    let recent_cutoff = super::frame_at(&st.ring, now_ms.saturating_sub(RECENT_MS))
+        .unwrap_or(frame.saturating_sub(1));
     let protected: HashSet<usize> = st.moved.keys().copied().collect();
     drop(st);
     MOVES[LOOKS].fetch_add(1, Relaxed);
     crate::pool::park_report(frame);
     let found = look(&protected, park_need > 0, promote_room > 0);
     let raws: HashSet<usize> = found.iter().map(|c| c.raw).collect();
-    let cutoff = if park_need > 0 { idle_cutoff } else { recent_cutoff };
+    let cutoff = if park_need > 0 {
+        idle_cutoff
+    } else {
+        recent_cutoff
+    };
     let uses = crate::descriptor::slot_use(&raws, frame, cutoff);
     let use_of = |c: &Candidate| -> Use {
         let asked_lately = !crate::host::long_ago(c.used, IDLE_MS, IDLE_FRAMES);
@@ -204,9 +227,20 @@ fn tick() {
     let mut moved = Vec::new();
     let mut parked_bytes = 0;
     if park_need > 0 {
-        let chosen = choose_park(found.iter().filter(|c| !c.parked).map(|c| (*c, use_of(c))).collect(), park_need);
+        let chosen = choose_park(
+            found
+                .iter()
+                .filter(|c| !c.parked)
+                .map(|c| (*c, use_of(c)))
+                .collect(),
+            park_need,
+        );
         let done = move_copies(&chosen, true);
-        parked_bytes = chosen.iter().filter(|c| done.contains(&c.at)).map(|c| c.bytes).sum();
+        parked_bytes = chosen
+            .iter()
+            .filter(|c| done.contains(&c.at))
+            .map(|c| c.bytes)
+            .sum();
         moved.extend(done);
     } else {
         // Used lately: a slot shown or marked since the recent cutoff, or a
@@ -214,7 +248,14 @@ fn tick() {
         let wanted = |c: &Candidate| {
             !crate::host::long_ago(c.used, RECENT_MS, 0) || uses.get(&c.raw).is_some_and(|s| s.used)
         };
-        let chosen = choose_promote(found.iter().filter(|c| c.parked && wanted(c)).copied().collect(), promote_room);
+        let chosen = choose_promote(
+            found
+                .iter()
+                .filter(|c| c.parked && wanted(c))
+                .copied()
+                .collect(),
+            promote_room,
+        );
         moved.extend(move_copies(&chosen, false));
     }
     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -267,7 +308,12 @@ fn covering(ordered: impl Iterator<Item = Candidate>, need: u64) -> Vec<Candidat
 /// The title addresses of render targets and other textures the host
 /// writes (`TARGETS_AT` never nests under `TEXTURES`).
 fn targets() -> HashSet<u64> {
-    TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect()
+    TARGETS_AT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keys()
+        .copied()
+        .collect()
 }
 
 /// Whether title texture `r` at `at` and its copy may move: its copy's raw
@@ -284,7 +330,11 @@ fn may_move(at: usize, r: &Resource, targets: &HashSet<u64>) -> Option<(usize, u
     }
     let made = r.host.made.try_lock().ok()?;
     let (host, _) = made.as_ref()?;
-    if std::sync::Arc::strong_count(host) != 1 || host.tiled.is_some() || host.aliased_rt.is_some() || host.bytes < LEAST {
+    if std::sync::Arc::strong_count(host) != 1
+        || host.tiled.is_some()
+        || host.aliased_rt.is_some()
+        || host.bytes < LEAST
+    {
         return None;
     }
     // A copy two title textures share (`VICTORY_ALIAS_SHARE`) never moves:
@@ -296,7 +346,11 @@ fn may_move(at: usize, r: &Resource, targets: &HashSet<u64>) -> Option<(usize, u
         return None;
     }
     let parked = crate::pool::is_parked(&host.texture)?;
-    Some((windows::core::Interface::as_raw(&host.texture) as usize, host.bytes, parked))
+    Some((
+        windows::core::Interface::as_raw(&host.texture) as usize,
+        host.bytes,
+        parked,
+    ))
 }
 
 /// The copies that may move, a part of the table at a time (those of
@@ -316,7 +370,9 @@ fn look(protected: &HashSet<usize>, cards: bool, parked: bool) -> Vec<Candidate>
             // SAFETY: in the table, under its lock: a texture leaves it
             // before it is freed.
             let r = unsafe { &*(at as *const Resource) };
-            let Some((raw, bytes, is_parked)) = may_move(at, r, &targets) else { continue };
+            let Some((raw, bytes, is_parked)) = may_move(at, r, &targets) else {
+                continue;
+            };
             if (is_parked && !parked) || (!is_parked && !cards) {
                 continue;
             }
@@ -327,11 +383,21 @@ fn look(protected: &HashSet<usize>, cards: bool, parked: bool) -> Vec<Candidate>
                     .made
                     .try_lock()
                     .ok()
-                    .and_then(|m| m.as_ref().and_then(|(h, _)| crate::pool::block_of(&h.texture)))
+                    .and_then(|m| {
+                        m.as_ref()
+                            .and_then(|(h, _)| crate::pool::block_of(&h.texture))
+                    })
                     .and_then(|b| fullness.get(&b).copied())
                     .unwrap_or(1000)
             };
-            out.push(Candidate { at, raw, bytes, used: r.host.used.load(Relaxed), parked: is_parked, block_full });
+            out.push(Candidate {
+                at,
+                raw,
+                bytes,
+                used: r.host.used.load(Relaxed),
+                parked: is_parked,
+                block_full,
+            });
         }
         drop(all);
         std::thread::yield_now();
@@ -362,10 +428,13 @@ fn move_copies(chosen: &[Candidate], park: bool) -> Vec<usize> {
         if may_move(c.at, r, &targets) != Some((c.raw, c.bytes, c.parked)) {
             continue;
         }
-        let Ok(mut made) = r.host.made.try_lock() else { continue };
+        let Ok(mut made) = r.host.made.try_lock() else {
+            continue;
+        };
         // (Looked at again: the same copy, held by no list.)
         let same = made.as_ref().is_some_and(|(host, _)| {
-            std::sync::Arc::strong_count(host) == 1 && windows::core::Interface::as_raw(&host.texture) as usize == c.raw
+            std::sync::Arc::strong_count(host) == 1
+                && windows::core::Interface::as_raw(&host.texture) as usize == c.raw
         });
         if !same {
             continue;
@@ -383,7 +452,10 @@ fn move_copies(chosen: &[Candidate], park: bool) -> Vec<usize> {
             if crate::pagemap::on() {
                 super::pagemap_host(r, false);
             }
-            REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::host::moment(), old));
+            REPLACED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((crate::host::moment(), old));
         }
         // Its slots are due at the next pass; they show the old copy until
         // the new one's upload has run.
@@ -392,7 +464,11 @@ fn move_copies(chosen: &[Candidate], park: bool) -> Vec<usize> {
         out.push(c.at);
     }
     drop(all);
-    let (n, b) = if park { (PARKED_N, PARKED_BYTES) } else { (PROMOTED_N, PROMOTED_BYTES) };
+    let (n, b) = if park {
+        (PARKED_N, PARKED_BYTES)
+    } else {
+        (PROMOTED_N, PROMOTED_BYTES)
+    };
     MOVES[n].fetch_add(out.len() as u64, Relaxed);
     MOVES[b].fetch_add(bytes, Relaxed);
     out
@@ -405,7 +481,14 @@ mod tests {
     const MIB: u64 = 1 << 20;
 
     fn c(at: usize, bytes: u64, used: u64, block_full: u64) -> Candidate {
-        Candidate { at, raw: at + 1, bytes, used, parked: false, block_full }
+        Candidate {
+            at,
+            raw: at + 1,
+            bytes,
+            used,
+            parked: false,
+            block_full,
+        }
     }
 
     #[test]
@@ -439,7 +522,10 @@ mod tests {
             (c(4, 4 * MIB, 70, 500), Use::NoSlot),
             (c(5, 4 * MIB, 60, 200), Use::Idle),
         ];
-        let order: Vec<usize> = choose_park(found.clone(), u64::MAX).iter().map(|c| c.at).collect();
+        let order: Vec<usize> = choose_park(found.clone(), u64::MAX)
+            .iter()
+            .map(|c| c.at)
+            .collect();
         // Idle ones: the emptier block (5, 200 thousandths) before 2.
         assert_eq!(order, [4, 5, 2, 1]);
         let some: Vec<usize> = choose_park(found, 6 * MIB).iter().map(|c| c.at).collect();
@@ -448,11 +534,19 @@ mod tests {
 
     #[test]
     fn promotion_brings_back_the_latest_used_within_the_room() {
-        let mut found = vec![c(1, 8 * MIB, 10, 0), c(2, 8 * MIB, 90, 0), c(3, 2 * MIB, 50, 0), c(4, 8 * MIB, 70, 0)];
+        let mut found = vec![
+            c(1, 8 * MIB, 10, 0),
+            c(2, 8 * MIB, 90, 0),
+            c(3, 2 * MIB, 50, 0),
+            c(4, 8 * MIB, 70, 0),
+        ];
         for f in &mut found {
             f.parked = true;
         }
-        let back: Vec<usize> = choose_promote(found.clone(), 12 * MIB).iter().map(|c| c.at).collect();
+        let back: Vec<usize> = choose_promote(found.clone(), 12 * MIB)
+            .iter()
+            .map(|c| c.at)
+            .collect();
         // 2 (8 MB) fits, 4 does not after it, 3 (2 MB) still does.
         assert_eq!(back, [2, 3]);
         assert!(choose_promote(found, MIB).is_empty());

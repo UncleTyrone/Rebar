@@ -38,18 +38,28 @@ fn make(device: &ID3D12Device) -> windows::core::Result<Pass> {
         let root: ID3D12RootSignature = device.CreateRootSignature(0, &code)?;
         let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
             pRootSignature: std::mem::transmute_copy(&root),
-            CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+            CS: D3D12_SHADER_BYTECODE {
+                pShaderBytecode: code.as_ptr().cast(),
+                BytecodeLength: code.len(),
+            },
             ..Default::default()
         };
         let pipeline = device.CreateComputePipelineState(&desc)?;
-        let heap: ID3D12DescriptorHeap = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
-            Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-            NumDescriptors: PAIRS * 2,
-            Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
-            NodeMask: 0,
-        })?;
+        let heap: ID3D12DescriptorHeap =
+            device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                NumDescriptors: PAIRS * 2,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            })?;
         let step = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        Ok(Pass { root, pipeline, heap, step, next: AtomicU32::new(0) })
+        Ok(Pass {
+            root,
+            pipeline,
+            heap,
+            step,
+            next: AtomicU32::new(0),
+        })
     }
 }
 
@@ -57,7 +67,11 @@ fn pass() -> Option<&'static Pass> {
     static PASS: OnceLock<Option<Pass>> = OnceLock::new();
     PASS.get_or_init(|| {
         let host = crate::host::host()?;
-        make(&host.device).inspect_err(|e| tracing::warn!(error = %e, "FSR fallback: the plain stretch could not be made")).ok()
+        make(&host.device)
+            .inspect_err(
+                |e| tracing::warn!(error = %e, "FSR fallback: the plain stretch could not be made"),
+            )
+            .ok()
     })
     .as_ref()
 }
@@ -96,24 +110,39 @@ pub(super) fn record(
     // SAFETY: live resources.
     let (sd, od) = unsafe { (scene.GetDesc(), output.GetDesc()) };
     let scene_format = crate::compose::view(&sd).ok_or("the scene cannot be read as a picture")?;
-    let output_format = uav_format(&od).ok_or("the output cannot be written by a compute shader")?;
+    let output_format =
+        uav_format(&od).ok_or("the output cannot be written by a compute shader")?;
     if sd.Width == 0 || sd.Height == 0 || out_size.contains(&0) {
         return Err("an empty size");
     }
     let pair = pass.next.fetch_add(1, Relaxed) % PAIRS;
     // SAFETY: the pass's own heap; slots inside it.
-    let (cpu, gpu) = unsafe { (pass.heap.GetCPUDescriptorHandleForHeapStart(), pass.heap.GetGPUDescriptorHandleForHeapStart()) };
-    let at = |slot: u32| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: cpu.ptr + (slot * pass.step) as usize };
+    let (cpu, gpu) = unsafe {
+        (
+            pass.heap.GetCPUDescriptorHandleForHeapStart(),
+            pass.heap.GetGPUDescriptorHandleForHeapStart(),
+        )
+    };
+    let at = |slot: u32| D3D12_CPU_DESCRIPTOR_HANDLE {
+        ptr: cpu.ptr + (slot * pass.step) as usize,
+    };
     let srv = D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: scene_format,
         ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
         Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_SRV { MipLevels: 1, ..Default::default() } },
+        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture2D: D3D12_TEX2D_SRV {
+                MipLevels: 1,
+                ..Default::default()
+            },
+        },
     };
     let uav = D3D12_UNORDERED_ACCESS_VIEW_DESC {
         Format: output_format,
         ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
-        Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_UAV::default() },
+        Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+            Texture2D: D3D12_TEX2D_UAV::default(),
+        },
     };
     let uv_scale = [
         (render[0].max(1) as f32 / sd.Width as f32).min(1.0),
@@ -131,15 +160,25 @@ pub(super) fn record(
     // as long as the process. The list's own heaps and roots are set again after (the external
     // work's replay).
     unsafe {
-        host.device.CreateShaderResourceView(scene, Some(&srv), at(pair * 2));
-        host.device.CreateUnorderedAccessView(output, None, Some(&uav), at(pair * 2 + 1));
+        host.device
+            .CreateShaderResourceView(scene, Some(&srv), at(pair * 2));
+        host.device
+            .CreateUnorderedAccessView(output, None, Some(&uav), at(pair * 2 + 1));
         list.SetDescriptorHeaps(&[Some(pass.heap.clone())]);
         list.SetComputeRootSignature(&pass.root);
         list.SetPipelineState(&pass.pipeline);
         list.SetComputeRoot32BitConstants(0, 6, words.as_ptr().cast(), 0);
-        list.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu.ptr + u64::from(pair * 2 * pass.step) });
+        list.SetComputeRootDescriptorTable(
+            1,
+            D3D12_GPU_DESCRIPTOR_HANDLE {
+                ptr: gpu.ptr + u64::from(pair * 2 * pass.step),
+            },
+        );
         list.Dispatch(out_size[0].div_ceil(8), out_size[1].div_ceil(8), 1);
-        let barrier = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
+        let barrier = D3D12_RESOURCE_BARRIER {
+            Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+            ..Default::default()
+        };
         list.ResourceBarrier(&[barrier]);
     }
     Ok(())
@@ -149,6 +188,11 @@ pub(super) fn record(
 mod tests {
     #[test]
     fn the_stretch_compiles() {
-        crate::host::compile(super::SOURCE, windows::core::s!("stretch"), windows::core::s!("cs_5_1")).unwrap();
+        crate::host::compile(
+            super::SOURCE,
+            windows::core::s!("stretch"),
+            windows::core::s!("cs_5_1"),
+        )
+        .unwrap();
     }
 }

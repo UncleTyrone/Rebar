@@ -44,7 +44,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, NTSTATUS};
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
+    AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
+    EXCEPTION_POINTERS,
 };
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, VirtualProtect, VirtualQuery,
@@ -66,7 +67,10 @@ pub(crate) fn on() -> bool {
 }
 
 fn number(name: &str, default: u64) -> u64 {
-    std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(default)
 }
 
 fn most_bytes() -> usize {
@@ -119,7 +123,10 @@ fn query(at: usize) -> Option<(u32, usize)> {
     if got == 0 || info.State != MEM_COMMIT {
         return None;
     }
-    Some((info.Protect, info.BaseAddress as usize + info.RegionSize - at))
+    Some((
+        info.Protect,
+        info.BaseAddress as usize + info.RegionSize - at,
+    ))
 }
 
 /// A draw or dispatch writes texture `resource` on the card, as `how`.
@@ -168,8 +175,16 @@ pub(crate) fn written(resource: This, how: u8) {
     }
     let now = crate::frame::current();
     let next = NEXT.load(Ordering::Relaxed);
-    if now >= next && NEXT.compare_exchange(next, now + every(), Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-        let spans: Vec<(usize, usize)> = lock(&TEXTURES).values().filter(|t| t.end > t.at).map(|t| (t.at, t.end)).collect();
+    if now >= next
+        && NEXT
+            .compare_exchange(next, now + every(), Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
+        let spans: Vec<(usize, usize)> = lock(&TEXTURES)
+            .values()
+            .filter(|t| t.end > t.at)
+            .map(|t| (t.at, t.end))
+            .collect();
         for (at, end) in spans {
             arm(at, end, at);
         }
@@ -217,7 +232,9 @@ fn arm(at: usize, end: usize, texture: usize) {
         // SAFETY: committed pages of title memory; the handler below gives
         // each its protection back when it is touched.
         if old != PAGE_NOACCESS
-            && unsafe { VirtualProtect((page * PAGE) as *const _, n * PAGE, PAGE_NOACCESS, &mut was) } != 0
+            && unsafe {
+                VirtualProtect((page * PAGE) as *const _, n * PAGE, PAGE_NOACCESS, &mut was)
+            } != 0
         {
             kept.insert(page, (run_end, old, texture));
             COUNTS[0].fetch_add(n as u64, Ordering::Relaxed);
@@ -264,7 +281,9 @@ fn disarm(at: usize, len: usize) {
         }
         let mut page = from;
         while page < to {
-            let Some((now, len)) = query(page * PAGE) else { break };
+            let Some((now, len)) = query(page * PAGE) else {
+                break;
+            };
             let n = (len / PAGE).max(1).min(to - page);
             if now == PAGE_NOACCESS {
                 let mut was = 0;
@@ -281,7 +300,9 @@ pub(crate) fn released(resource: usize) {
     if !on() {
         return;
     }
-    let Some(t) = lock(&TEXTURES).remove(&resource) else { return };
+    let Some(t) = lock(&TEXTURES).remove(&resource) else {
+        return;
+    };
     if t.end > t.at {
         disarm(t.at, t.end - t.at);
     }
@@ -295,7 +316,11 @@ pub(crate) fn remapped(at: usize, len: usize) {
     }
     let (first, last) = (at / PAGE, (at + len).div_ceil(PAGE));
     let mut kept = lock(&KEPT);
-    let runs: Vec<usize> = kept.range(..last).filter(|(_, (end, _, _))| *end > first).map(|(&s, _)| s).collect();
+    let runs: Vec<usize> = kept
+        .range(..last)
+        .filter(|(_, (end, _, _))| *end > first)
+        .map(|(&s, _)| s)
+        .collect();
     for s in runs {
         let (e, old, texture) = kept.remove(&s).unwrap_or_default();
         if s < first {
@@ -310,16 +335,20 @@ pub(crate) fn remapped(at: usize, len: usize) {
 /// Where our own code lies: from, to.
 fn ours() -> (usize, usize) {
     static OURS: OnceLock<(usize, usize)> = OnceLock::new();
-    *OURS.get_or_init(|| module_of(ours as fn() -> (usize, usize) as usize).map_or((0, 0), |(base, size, _)| (base, base + size)))
+    *OURS.get_or_init(|| {
+        module_of(ours as fn() -> (usize, usize) as usize)
+            .map_or((0, 0), |(base, size, _)| (base, base + size))
+    })
 }
 
 /// The module holding `at`: its base, size and file name.
 fn module_of(at: usize) -> Option<(usize, usize, String)> {
     use windows_sys::Win32::System::LibraryLoader::{
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW,
-        GetModuleHandleExW,
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
     };
-    const FLAGS: u32 = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+    const FLAGS: u32 =
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
     let mut module = std::ptr::null_mut();
     // SAFETY: any address, and room for the answer.
     if unsafe { GetModuleHandleExW(FLAGS, at as *const u16, &mut module) } == 0 {
@@ -363,12 +392,17 @@ unsafe extern "system" fn on_fault(info: *mut EXCEPTION_POINTERS) -> i32 {
         // Not ours, or another thread opened it first: a read goes on if it
         // can now; anything else is for the other handlers.
         let readable = query(at).is_some_and(|q| q.0 != PAGE_NOACCESS);
-        return if !write && readable { EXCEPTION_CONTINUE_EXECUTION } else { EXCEPTION_CONTINUE_SEARCH };
+        return if !write && readable {
+            EXCEPTION_CONTINUE_EXECUTION
+        } else {
+            EXCEPTION_CONTINUE_SEARCH
+        };
     };
     let still = query(page * PAGE).is_some_and(|q| q.0 == PAGE_NOACCESS);
     let mut was = 0;
     // SAFETY: a page of title memory we made no-access, given back what it had.
-    let opened = still && unsafe { VirtualProtect((page * PAGE) as *const _, PAGE, old, &mut was) } != 0;
+    let opened =
+        still && unsafe { VirtualProtect((page * PAGE) as *const _, PAGE, old, &mut was) } != 0;
     drop(kept);
     if !opened {
         COUNTS[3].fetch_add(1, Ordering::Relaxed);
@@ -381,7 +415,10 @@ unsafe extern "system" fn on_fault(info: *mut EXCEPTION_POINTERS) -> i32 {
     } else {
         COUNTS[1].fetch_add(1, Ordering::Relaxed);
         let frame = crate::frame::current();
-        lock(&HITS).entry((texture, code, write)).or_insert((0, at.saturating_sub(texture), frame)).0 += 1;
+        lock(&HITS)
+            .entry((texture, code, write))
+            .or_insert((0, at.saturating_sub(texture), frame))
+            .0 += 1;
     }
     EXCEPTION_CONTINUE_EXECUTION
 }
@@ -393,22 +430,38 @@ pub(crate) fn log(frames: f64) {
         return;
     }
     static SEEN: OnceLock<Mutex<HashSet<(String, usize, bool)>>> = OnceLock::new();
-    let c: Vec<u64> = COUNTS.iter().map(|c| c.swap(0, Ordering::Relaxed)).collect();
-    let hits: Vec<((usize, usize, bool), (u64, usize, u64))> = std::mem::take(&mut *lock(&HITS)).into_iter().collect();
+    let c: Vec<u64> = COUNTS
+        .iter()
+        .map(|c| c.swap(0, Ordering::Relaxed))
+        .collect();
+    let hits: Vec<((usize, usize, bool), (u64, usize, u64))> =
+        std::mem::take(&mut *lock(&HITS)).into_iter().collect();
     let labels = lock(&LABELS).clone();
     // Per kind and place: touches this period.
     let mut by_place: BTreeMap<(String, String, bool), (u64, u8, usize, u64)> = BTreeMap::new();
-    let mut seen = SEEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let mut seen = SEEN
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mut modules: HashMap<usize, Option<(usize, usize, String)>> = HashMap::new();
     let mut read_at: BTreeMap<usize, usize> = BTreeMap::new();
     for ((texture, code, write), (n, offset, frame)) in hits {
         if !write {
             read_at.entry(texture).or_insert(offset);
         }
-        let (how, label) = labels.get(&texture).map_or((0, "?".to_string()), |(_, how, l)| (*how, l.clone()));
-        let module = modules.entry(code).or_insert_with(|| module_of(code)).clone();
-        let place = module.map_or(format!("{code:#x}"), |(base, _, file)| format!("{file}+{:#x}", code - base));
-        let e = by_place.entry((label.clone(), place.clone(), write)).or_insert((0, how, offset, frame));
+        let (how, label) = labels
+            .get(&texture)
+            .map_or((0, "?".to_string()), |(_, how, l)| (*how, l.clone()));
+        let module = modules
+            .entry(code)
+            .or_insert_with(|| module_of(code))
+            .clone();
+        let place = module.map_or(format!("{code:#x}"), |(base, _, file)| {
+            format!("{file}+{:#x}", code - base)
+        });
+        let e = by_place
+            .entry((label.clone(), place.clone(), write))
+            .or_insert((0, how, offset, frame));
         e.0 += n;
         if seen.insert((label.clone(), code, write)) {
             tracing::info!(
@@ -426,7 +479,9 @@ pub(crate) fn log(frames: f64) {
     // What the title found there: the bytes of each texture its code read,
     // as they are now (our reads open the pages they touch).
     for (at, offset) in read_at {
-        let Some((end, _, label)) = labels.get(&at) else { continue };
+        let Some((end, _, label)) = labels.get(&at) else {
+            continue;
+        };
         if !lock(&TEXTURES).values().any(|t| t.at == at && t.end > t.at) {
             continue;
         }
@@ -441,11 +496,23 @@ pub(crate) fn log(frames: f64) {
         let min = counts.iter().position(|&n| n != 0).unwrap_or(0);
         let max = counts.iter().rposition(|&n| n != 0).unwrap_or(0);
         let mean = bytes.iter().map(|&b| b as u64).sum::<u64>() as f64 / bytes.len().max(1) as f64;
-        let mut common: Vec<(u32, usize)> = counts.iter().enumerate().filter(|(_, n)| **n != 0).map(|(v, n)| (*n, v)).collect();
+        let mut common: Vec<(u32, usize)> = counts
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| **n != 0)
+            .map(|(v, n)| (*n, v))
+            .collect();
         common.sort_by_key(|c| std::cmp::Reverse(c.0));
-        let common: Vec<String> = common.iter().take(6).map(|(n, v)| format!("{v}:{n}")).collect();
+        let common: Vec<String> = common
+            .iter()
+            .take(6)
+            .map(|(n, v)| format!("{v}:{n}"))
+            .collect();
         let near = offset.saturating_sub(8).min(bytes.len().saturating_sub(32));
-        let around: Vec<String> = bytes[near..(near + 32).min(bytes.len())].iter().map(|b| format!("{b:02x}")).collect();
+        let around: Vec<String> = bytes[near..(near + 32).min(bytes.len())]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         tracing::info!(
             texture = %label,
             at = format_args!("{at:#x}"),
@@ -464,7 +531,12 @@ pub(crate) fn log(frames: f64) {
     let top: Vec<String> = list
         .iter()
         .take(12)
-        .map(|((label, place, write), (n, _, _, _))| format!("{label} {} {place} x{n}", if *write { "written" } else { "read" }))
+        .map(|((label, place, write), (n, _, _, _))| {
+            format!(
+                "{label} {} {place} x{n}",
+                if *write { "written" } else { "read" }
+            )
+        })
         .collect();
     tracing::info!(
         "read watch per frame (VICTORY_READ_WATCH=1): {:.0} pages made no-access, first touched by the title {:.1}, by ours {:.1}, \
@@ -499,10 +571,19 @@ mod tests {
 
     #[test]
     fn an_armed_page_opens_on_its_first_read_and_the_rest_stay_armed() {
-        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc,
+        };
         // SAFETY: fresh memory of our own, never let go; a block and a half so
         // the first page of a block is in it.
-        let block = unsafe { VirtualAlloc(std::ptr::null(), 2 * BLOCK, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) } as usize;
+        let block = unsafe {
+            VirtualAlloc(
+                std::ptr::null(),
+                2 * BLOCK,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+        } as usize;
         assert_ne!(block, 0);
         assert!(block.is_multiple_of(BLOCK));
         // SAFETY: as above.
@@ -524,6 +605,11 @@ mod tests {
         disarm(block, 2 * BLOCK);
         assert_eq!(query(block + PAGE).unwrap().0, PAGE_READWRITE);
         assert_eq!(query(block + BLOCK + PAGE).unwrap().0, PAGE_READWRITE);
-        assert!(lock(&KEPT).range(block / PAGE..(block + 2 * BLOCK) / PAGE).next().is_none());
+        assert!(
+            lock(&KEPT)
+                .range(block / PAGE..(block + 2 * BLOCK) / PAGE)
+                .next()
+                .is_none()
+        );
     }
 }

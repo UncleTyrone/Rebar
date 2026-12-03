@@ -97,12 +97,17 @@ pub(super) fn cross_lane(inst: &crate::ir::Inst) -> bool {
                 || name.starts_with("v_swap")
                 || name.starts_with("v_interp")
         }
-        Fields::Ds { .. } => name.contains("swizzle") || name.contains("permute") || name.contains("gws"),
+        Fields::Ds { .. } => {
+            name.contains("swizzle") || name.contains("permute") || name.contains("gws")
+        }
         // A sample or gather without an explicit level or derivatives takes its level from the
         // quad's coordinates.
         Fields::Image { .. } => {
             let sampled = name.starts_with("image_sample") || name.starts_with("image_gather");
-            let explicit = name.contains("_lz") || name.contains("_l_") || name.ends_with("_l") || name.contains("_d");
+            let explicit = name.contains("_lz")
+                || name.contains("_l_")
+                || name.ends_with("_l")
+                || name.contains("_d");
             sampled && !explicit
         }
         Fields::Sop { .. } | Fields::Sopp { .. } | Fields::Smem { .. } => false,
@@ -115,7 +120,9 @@ pub(super) fn cross_lane(inst: &crate::ir::Inst) -> bool {
 /// Whether `inst` writes VGPR `reg` whole in every lane it runs, from operands other than `reg`:
 /// a plain 32-bit VALU result.
 fn writes_whole(inst: &crate::ir::Inst, reg: u16) -> bool {
-    let Fields::Valu(v) = &inst.fields else { return false };
+    let Fields::Valu(v) = &inst.fields else {
+        return false;
+    };
     let name = inst.name();
     if v.dpp.is_some()
         || v.sdwa.is_some()
@@ -130,13 +137,17 @@ fn writes_whole(inst: &crate::ir::Inst, reg: u16) -> bool {
     {
         return false;
     }
-    let Some(Operand::Vector { reg: d, dwords }) = v.dst else { return false };
+    let Some(Operand::Vector { reg: d, dwords }) = v.dst else {
+        return false;
+    };
     if !(d..d.saturating_add(u16::from(dwords.max(1)))).contains(&reg) {
         return false;
     }
     // (the operand ranges themselves: an operand naming the register reads its old value)
     !v.src.iter().any(|op| match *op {
-        Operand::Vector { reg: s, dwords } => (s..s.saturating_add(u16::from(dwords.max(1)))).contains(&reg),
+        Operand::Vector { reg: s, dwords } => {
+            (s..s.saturating_add(u16::from(dwords.max(1)))).contains(&reg)
+        }
         _ => false,
     })
 }
@@ -153,7 +164,10 @@ pub(super) fn free_writes(p: &Program, st: &Structured) -> HashSet<Value> {
 pub(super) fn free_writes_of(p: &Program, st: &Structured) -> HashSet<Value> {
     let n = p.blocks.len();
     let mut rpo = vec![usize::MAX; n];
-    for (k, b) in crate::ir::reverse_postorder(&p.blocks).into_iter().enumerate() {
+    for (k, b) in crate::ir::reverse_postorder(&p.blocks)
+        .into_iter()
+        .enumerate()
+    {
         rpo[b] = k;
     }
     let mut uses: HashMap<Value, Vec<Use>> = HashMap::new();
@@ -178,10 +192,18 @@ pub(super) fn free_writes_of(p: &Program, st: &Structured) -> HashSet<Value> {
             continue;
         }
         for (i, inst) in block.insts.iter().enumerate() {
-            let Some(g) = st.guards.get(b).and_then(|g| g.get(i)).copied().flatten() else { continue };
-            let Fields::Valu(v) = &inst.fields else { continue };
+            let Some(g) = st.guards.get(b).and_then(|g| g.get(i)).copied().flatten() else {
+                continue;
+            };
+            let Fields::Valu(v) = &inst.fields else {
+                continue;
+            };
             let name = inst.name();
-            if v.dpp.is_some() || name.contains("lane") || name.starts_with("v_movrel") || name.starts_with("v_swap") {
+            if v.dpp.is_some()
+                || name.contains("lane")
+                || name.starts_with("v_movrel")
+                || name.starts_with("v_swap")
+            {
                 continue;
             }
             for &(reg, w) in &inst.writes {
@@ -191,8 +213,20 @@ pub(super) fn free_writes_of(p: &Program, st: &Structured) -> HashSet<Value> {
                 let mut budget = BUDGET;
                 #[cfg(test)]
                 TRACING.set(TRACE.get() == Some(inst.machine.offset));
-                trace!("keep_old: write {:#x} {reg:?} guard {g:?}", inst.machine.offset);
-                let ok = unread(p, st, &uses, &rpo, w, &[(g, false)], &mut budget, &mut meets);
+                trace!(
+                    "keep_old: write {:#x} {reg:?} guard {g:?}",
+                    inst.machine.offset
+                );
+                let ok = unread(
+                    p,
+                    st,
+                    &uses,
+                    &rpo,
+                    w,
+                    &[(g, false)],
+                    &mut budget,
+                    &mut meets,
+                );
                 if ok {
                     free.insert(w);
                 }
@@ -225,17 +259,24 @@ fn unread(
         return false;
     }
     *budget -= 1;
-    let Some(list) = uses.get(&v) else { return true };
+    let Some(list) = uses.get(&v) else {
+        return true;
+    };
     trace!("keep_old:  value {v:?} bad {bad:?}: {} uses", list.len());
     for &u in list {
-        trace!("keep_old:   use {u:?} at {:#x}", match u {
-            Use::Inst(b, i, _) => p.blocks[b].insts[i].machine.offset,
-            Use::Phi(b, ..) => p.blocks[b].offset,
-        });
+        trace!(
+            "keep_old:   use {u:?} at {:#x}",
+            match u {
+                Use::Inst(b, i, _) => p.blocks[b].insts[i].machine.offset,
+                Use::Phi(b, ..) => p.blocks[b].offset,
+            }
+        );
         match u {
             Use::Phi(b, k, at) => {
                 let block = &p.blocks[b];
-                let Some(&pred) = block.preds.get(at) else { return false };
+                let Some(&pred) = block.preds.get(at) else {
+                    return false;
+                };
                 if rpo[b] == usize::MAX || rpo[pred] == usize::MAX || rpo[b] <= rpo[pred] {
                     // a back edge (or a block not reached): not followed
                     return false;
@@ -277,7 +318,10 @@ fn unread(
                     trace!("keep_old:   a bad lane reads it: refused");
                     return false;
                 }
-                trace!("keep_old:   reader in lanes {:?} / {guard:?}: no bad lane", st.reach[b]);
+                trace!(
+                    "keep_old:   reader in lanes {:?} / {guard:?}: no bad lane",
+                    st.reach[b]
+                );
                 // (a bad lane that gets here does not run it, and keeps `v` in what it writes)
                 if let Some(next) = result
                     && guard.is_some()

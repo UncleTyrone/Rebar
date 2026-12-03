@@ -64,7 +64,10 @@ impl World {
     }
 
     fn read(&self, mem: &Memory, space: u64, place: u64) -> u32 {
-        mem.words.get(&(space, place)).copied().unwrap_or_else(|| self.value(space, place))
+        mem.words
+            .get(&(space, place))
+            .copied()
+            .unwrap_or_else(|| self.value(space, place))
     }
 }
 
@@ -99,7 +102,11 @@ impl Program {
                 inst.vgpr_base = b;
             }
         }
-        let at = list.iter().enumerate().map(|(i, x)| (x.offset, i)).collect();
+        let at = list
+            .iter()
+            .enumerate()
+            .map(|(i, x)| (x.offset, i))
+            .collect();
         Ok(Self { list, at, wave64 })
     }
 }
@@ -267,15 +274,27 @@ fn is_f16(name: &str) -> bool {
 impl Wave<'_> {
     #[allow(dead_code)]
     fn mask_bits(&self) -> u64 {
-        if self.lanes == 64 { u64::MAX } else { u64::from(u32::MAX) }
+        if self.lanes == 64 {
+            u64::MAX
+        } else {
+            u64::from(u32::MAX)
+        }
     }
     fn exec(&self) -> u64 {
         let lo = u64::from(self.s[EXEC as usize]);
-        if self.lanes == 64 { lo | u64::from(self.s[EXEC as usize + 1]) << 32 } else { lo }
+        if self.lanes == 64 {
+            lo | u64::from(self.s[EXEC as usize + 1]) << 32
+        } else {
+            lo
+        }
     }
     fn vcc(&self) -> u64 {
         let lo = u64::from(self.s[VCC as usize]);
-        if self.lanes == 64 { lo | u64::from(self.s[VCC as usize + 1]) << 32 } else { lo }
+        if self.lanes == 64 {
+            lo | u64::from(self.s[VCC as usize + 1]) << 32
+        } else {
+            lo
+        }
     }
     fn on(&self, l: usize) -> bool {
         self.exec() >> l & 1 != 0
@@ -315,10 +334,22 @@ impl Wave<'_> {
             Operand::Const(253) => u32::from(self.scc),
             Operand::Const(c) => {
                 let x = inline(c, f16);
-                if k == 1 { if (193..=208).contains(&c) { u32::MAX } else { 0 } } else { x }
+                if k == 1 {
+                    if (193..=208).contains(&c) {
+                        u32::MAX
+                    } else {
+                        0
+                    }
+                } else {
+                    x
+                }
             }
             Operand::Literal(x) => {
-                if k == 0 { x } else { 0 }
+                if k == 0 {
+                    x
+                } else {
+                    0
+                }
             }
             Operand::Vector { .. } => return Err("a vector operand where a scalar is read".into()),
             Operand::Attr { .. } => return Err("an attribute".into()),
@@ -357,7 +388,11 @@ fn lane_mask_of(v: &Valu, i: usize, w: &Wave, l: usize) -> R<bool> {
     let m = match *op {
         Operand::Scalar { code, .. } if code != NULL => {
             let lo = u64::from(w.sread(code));
-            if w.lanes == 64 { lo | u64::from(w.sread(code + 1)) << 32 } else { lo }
+            if w.lanes == 64 {
+                lo | u64::from(w.sread(code + 1)) << 32
+            } else {
+                lo
+            }
         }
         _ => w.scalar64(op)?,
     };
@@ -365,30 +400,60 @@ fn lane_mask_of(v: &Valu, i: usize, w: &Wave, l: usize) -> R<bool> {
 }
 
 fn fmin(a: f32, b: f32) -> f32 {
-    if a.is_nan() { b } else if b.is_nan() { a } else { a.min(b) }
+    if a.is_nan() {
+        b
+    } else if b.is_nan() {
+        a
+    } else {
+        a.min(b)
+    }
 }
 fn fmax(a: f32, b: f32) -> f32 {
-    if a.is_nan() { b } else if b.is_nan() { a } else { a.max(b) }
+    if a.is_nan() {
+        b
+    } else if b.is_nan() {
+        a
+    } else {
+        a.max(b)
+    }
 }
 fn med3f(a: f32, b: f32, c: f32) -> f32 {
     if a.is_nan() || b.is_nan() || c.is_nan() {
         return fmin(fmin(a, b), c);
     }
     let mx = a.max(b).max(c);
-    if mx == a { b.max(c) } else if mx == b { a.max(c) } else { a.max(b) }
+    if mx == a {
+        b.max(c)
+    } else if mx == b {
+        a.max(c)
+    } else {
+        a.max(b)
+    }
 }
 fn legacy_mul(a: f32, b: f32) -> f32 {
     if a == 0.0 || b == 0.0 { 0.0 } else { a * b }
 }
 fn cvt_u32(x: f32) -> u32 {
-    if x.is_nan() { 0 } else { x.clamp(0.0, u32::MAX as f32) as u32 }
+    if x.is_nan() {
+        0
+    } else {
+        x.clamp(0.0, u32::MAX as f32) as u32
+    }
 }
 fn cvt_i32(x: f32) -> u32 {
-    if x.is_nan() { 0 } else { (x.clamp(i32::MIN as f32, i32::MAX as f32) as i32) as u32 }
+    if x.is_nan() {
+        0
+    } else {
+        (x.clamp(i32::MIN as f32, i32::MAX as f32) as i32) as u32
+    }
 }
 fn rne(x: f32) -> f32 {
     let r = x.round();
-    if (x - x.trunc()).abs() == 0.5 { 2.0 * (x / 2.0).round() } else { r }
+    if (x - x.trunc()).abs() == 0.5 {
+        2.0 * (x / 2.0).round()
+    } else {
+        r
+    }
 }
 fn class(x: f32, m: u32) -> bool {
     let bits = x.to_bits();
@@ -476,7 +541,13 @@ fn dpp_src0(w: &Wave, v: &Valu, l: usize, k: u8) -> R<Option<u32>> {
             let src = (l & !7) | (sel >> (3 * (l & 7)) & 7) as usize;
             Ok(Some(if w.on(src) || fi { read(src)? } else { 0 }))
         }
-        Dpp::Row { ctrl, row_mask, bank_mask, bound_ctrl, fi } => {
+        Dpp::Row {
+            ctrl,
+            row_mask,
+            bank_mask,
+            bound_ctrl,
+            fi,
+        } => {
             if row_mask >> (l >> 4 & 3) & 1 == 0 || bank_mask >> (l >> 2 & 3) & 1 == 0 {
                 return Ok(None);
             }
@@ -500,7 +571,11 @@ fn sdwa_sel(x: u32, sel: u8, sext: bool) -> u32 {
         _ => return x,
     };
     let v = x >> shift & ((1u32 << bits) - 1);
-    if sext && v >> (bits - 1) & 1 != 0 { v | !((1u32 << bits) - 1) } else { v }
+    if sext && v >> (bits - 1) & 1 != 0 {
+        v | !((1u32 << bits) - 1)
+    } else {
+        v
+    }
 }
 
 fn sdwa_dst(old: u32, r: u32, sel: u8, unused: u8) -> u32 {
@@ -516,7 +591,11 @@ fn sdwa_dst(old: u32, r: u32, sel: u8, unused: u8) -> u32 {
         1 => {
             // sign-extend the field upward, zeros below
             let top = placed >> (shift + bits - 1) & 1;
-            let above = if shift + bits < 32 { !((1u32 << (shift + bits)) - 1) } else { 0 };
+            let above = if shift + bits < 32 {
+                !((1u32 << (shift + bits)) - 1)
+            } else {
+                0
+            };
             placed | if top != 0 { above } else { 0 }
         }
         _ => placed,
@@ -543,17 +622,29 @@ impl<'a> Wave<'a> {
     }
 
     /// Runs from `pc` to `s_endpgm` or past the next `s_barrier`; `budget` counts down.
-    fn run_to(&mut self, pc: &mut usize, mem: &mut Memory, lds: &mut [u32], budget: &mut u64) -> R<Stop> {
+    fn run_to(
+        &mut self,
+        pc: &mut usize,
+        mem: &mut Memory,
+        lds: &mut [u32],
+        budget: &mut u64,
+    ) -> R<Stop> {
         loop {
             if *budget == 0 {
                 return Err("the instruction budget ran out".into());
             }
             *budget -= 1;
             let at = *pc;
-            let i = *self.p.at.get(&at).ok_or_else(|| format!("no instruction at {at:#x}"))?;
+            let i = *self
+                .p
+                .at
+                .get(&at)
+                .ok_or_else(|| format!("no instruction at {at:#x}"))?;
             let inst = &self.p.list[i];
             let next = at + 4 * inst.words.len();
-            let name = inst.name().ok_or_else(|| format!("unknown opcode at {at:#x}"))?;
+            let name = inst
+                .name()
+                .ok_or_else(|| format!("unknown opcode at {at:#x}"))?;
             let fields = inst.fields(self.p.wave64);
             let exec = self.exec();
             if let Some(p) = self.poison {
@@ -565,22 +656,36 @@ impl<'a> Wave<'a> {
                     self.watched.push((at, self.number, exec));
                 }
                 if let Some(&half) = p.one_half.get(&at) {
-                    let other = if half == 0 { 0xFFFF_FFFF_0000_0000u64 } else { 0xFFFF_FFFF };
+                    let other = if half == 0 {
+                        0xFFFF_FFFF_0000_0000u64
+                    } else {
+                        0xFFFF_FFFF
+                    };
                     self.halved += 1;
                     if exec & other != 0 {
                         self.strays += 1;
                     }
                 }
             }
-            let mut jump = self.step(inst, name, &fields, next, mem, lds).map_err(|e| format!("{e} ({name} at {at:#x})"))?;
+            let mut jump = self
+                .step(inst, name, &fields, next, mem, lds)
+                .map_err(|e| format!("{e} ({name} at {at:#x})"))?;
             if self.poison.is_some_and(|p| p.fall.contains(&at)) && name.starts_with("s_cbranch") {
                 jump = Flow::Next;
             }
             if let Some(p) = self.poison
                 && let Some(regs) = p.at.get(&at)
             {
-                let all = if self.lanes >= 64 { u64::MAX } else { (1u64 << self.lanes) - 1 };
-                let mut out = if p.every { all & !exec } else { self.seen & !exec };
+                let all = if self.lanes >= 64 {
+                    u64::MAX
+                } else {
+                    (1u64 << self.lanes) - 1
+                };
+                let mut out = if p.every {
+                    all & !exec
+                } else {
+                    self.seen & !exec
+                };
                 if p.every && p.only != 0 {
                     out &= p.only;
                 }
@@ -589,7 +694,10 @@ impl<'a> Wave<'a> {
                 }
                 for l in (0..self.lanes).filter(|&l| out >> l & 1 != 0) {
                     for &r in regs {
-                        let x = mix(self.world.seed ^ (at as u64) << 20 ^ (l as u64) << 10 ^ u64::from(r)) as u32;
+                        let x = mix(self.world.seed
+                            ^ (at as u64) << 20
+                            ^ (l as u64) << 10
+                            ^ u64::from(r)) as u32;
                         self.vw(r, l, x);
                         self.spoilt += 1;
                     }
@@ -607,7 +715,15 @@ impl<'a> Wave<'a> {
         }
     }
 
-    fn step(&mut self, inst: &Instruction, name: &str, fields: &Fields, next: usize, mem: &mut Memory, lds: &mut [u32]) -> R<Flow> {
+    fn step(
+        &mut self,
+        inst: &Instruction,
+        name: &str,
+        fields: &Fields,
+        next: usize,
+        mem: &mut Memory,
+        lds: &mut [u32],
+    ) -> R<Flow> {
         match fields {
             Fields::Sopp { imm } => self.sopp(name, *imm, next),
             Fields::Sop { src, .. } if name == "s_setpc_b64" => {
@@ -618,7 +734,13 @@ impl<'a> Wave<'a> {
                 self.salu(name, dst, src, *imm, next)?;
                 Ok(Flow::Next)
             }
-            Fields::Smem { data, base, offset, soffset, .. } => {
+            Fields::Smem {
+                data,
+                base,
+                offset,
+                soffset,
+                ..
+            } => {
                 self.smem(name, data, base, *offset, soffset, mem)?;
                 Ok(Flow::Next)
             }
@@ -626,22 +748,51 @@ impl<'a> Wave<'a> {
                 self.valu(inst, name, v)?;
                 Ok(Flow::Next)
             }
-            Fields::Ds { dst, addr, data, offset0, offset1, gds } => {
+            Fields::Ds {
+                dst,
+                addr,
+                data,
+                offset0,
+                offset1,
+                gds,
+            } => {
                 if *gds {
                     return Err("GDS".into());
                 }
                 self.ds(name, dst, addr, data, *offset0, *offset1, lds)?;
                 Ok(Flow::Next)
             }
-            Fields::Buffer { data, addr, rsrc, soffset, offset, offen, idxen, format, lds: to_lds, cache, .. } => {
+            Fields::Buffer {
+                data,
+                addr,
+                rsrc,
+                soffset,
+                offset,
+                offen,
+                idxen,
+                format,
+                lds: to_lds,
+                cache,
+                ..
+            } => {
                 if *to_lds {
                     return Err("buffer loads into LDS".into());
                 }
                 let _ = format;
-                self.buffer(name, data, addr, rsrc, soffset, *offset, *offen, *idxen, cache.glc, mem)?;
+                self.buffer(
+                    name, data, addr, rsrc, soffset, *offset, *offen, *idxen, cache.glc, mem,
+                )?;
                 Ok(Flow::Next)
             }
-            Fields::Image { data, addr, rsrc, sampler, dmask, d16, .. } => {
+            Fields::Image {
+                data,
+                addr,
+                rsrc,
+                sampler,
+                dmask,
+                d16,
+                ..
+            } => {
                 self.image(name, data, addr, rsrc, sampler, *dmask, *d16, mem)?;
                 Ok(Flow::Next)
             }
@@ -661,21 +812,31 @@ impl<'a> Wave<'a> {
             "s_cbranch_vccnz" => take(self.vcc() != 0),
             "s_cbranch_execz" => take(self.exec() == 0),
             "s_cbranch_execnz" => take(self.exec() != 0),
-            "s_barrier" | "s_nop" | "s_inst_prefetch" | "s_setprio" | "s_sleep" | "s_clause" | "s_icache_inv"
-            | "s_ttracedata" | "s_round_mode" | "s_denorm_mode" => Flow::Next,
+            "s_barrier" | "s_nop" | "s_inst_prefetch" | "s_setprio" | "s_sleep" | "s_clause"
+            | "s_icache_inv" | "s_ttracedata" | "s_round_mode" | "s_denorm_mode" => Flow::Next,
             n if n.starts_with("s_waitcnt") => Flow::Next,
             _ => return Err(format!("SOPP {name}")),
         })
     }
 
     #[allow(clippy::too_many_lines)]
-    fn salu(&mut self, name: &str, dst: &Option<Operand>, src: &[Operand], imm: Option<u16>, next: usize) -> R<()> {
+    fn salu(
+        &mut self,
+        name: &str,
+        dst: &Option<Operand>,
+        src: &[Operand],
+        imm: Option<u16>,
+        next: usize,
+    ) -> R<()> {
         let d = match dst {
             Some(Operand::Scalar { code, .. }) => Some(*code),
             _ => None,
         };
-        let s32 = |w: &Self, i: usize| -> R<u32> { w.scalar(src.get(i).ok_or("a missing source")?, 0, false) };
-        let s64 = |w: &Self, i: usize| -> R<u64> { w.scalar64(src.get(i).ok_or("a missing source")?) };
+        let s32 = |w: &Self, i: usize| -> R<u32> {
+            w.scalar(src.get(i).ok_or("a missing source")?, 0, false)
+        };
+        let s64 =
+            |w: &Self, i: usize| -> R<u64> { w.scalar64(src.get(i).ok_or("a missing source")?) };
         let put32 = |w: &mut Self, x: u32| {
             if let Some(d) = d {
                 w.swrite(d, x);
@@ -689,12 +850,31 @@ impl<'a> Wave<'a> {
         };
         let simm = imm.map(|i| i32::from(i as i16) as u32);
         // saveexec family
-        if let Some(op) = name.strip_suffix("_saveexec_b64").or_else(|| name.strip_suffix("_saveexec_b32")) {
+        if let Some(op) = name
+            .strip_suffix("_saveexec_b64")
+            .or_else(|| name.strip_suffix("_saveexec_b32"))
+        {
             let wide = name.ends_with("b64");
-            let exec = if wide { self.scalar64(&Operand::Scalar { code: EXEC, dwords: 2 })? } else { u64::from(self.s[EXEC as usize]) };
-            let s = if wide { s64(self, 0)? } else { u64::from(s32(self, 0)?) };
-            let r = bitop(op.trim_start_matches("s_"), s, exec).ok_or_else(|| format!("saveexec {name}"))?;
-            if wide { put64(self, exec) } else { put32(self, exec as u32) }
+            let exec = if wide {
+                self.scalar64(&Operand::Scalar {
+                    code: EXEC,
+                    dwords: 2,
+                })?
+            } else {
+                u64::from(self.s[EXEC as usize])
+            };
+            let s = if wide {
+                s64(self, 0)?
+            } else {
+                u64::from(s32(self, 0)?)
+            };
+            let r = bitop(op.trim_start_matches("s_"), s, exec)
+                .ok_or_else(|| format!("saveexec {name}"))?;
+            if wide {
+                put64(self, exec)
+            } else {
+                put32(self, exec as u32)
+            }
             self.s[EXEC as usize] = r as u32;
             if wide {
                 self.s[EXEC as usize + 1] = (r >> 32) as u32;
@@ -702,12 +882,31 @@ impl<'a> Wave<'a> {
             self.scc = if wide { r != 0 } else { r as u32 != 0 };
             return Ok(());
         }
-        if let Some(op) = name.strip_suffix("_wrexec_b64").or_else(|| name.strip_suffix("_wrexec_b32")) {
+        if let Some(op) = name
+            .strip_suffix("_wrexec_b64")
+            .or_else(|| name.strip_suffix("_wrexec_b32"))
+        {
             let wide = name.ends_with("b64");
-            let exec = if wide { self.scalar64(&Operand::Scalar { code: EXEC, dwords: 2 })? } else { u64::from(self.s[EXEC as usize]) };
-            let s = if wide { s64(self, 0)? } else { u64::from(s32(self, 0)?) };
-            let r = bitop(op.trim_start_matches("s_"), s, exec).ok_or_else(|| format!("wrexec {name}"))?;
-            if wide { put64(self, r) } else { put32(self, r as u32) }
+            let exec = if wide {
+                self.scalar64(&Operand::Scalar {
+                    code: EXEC,
+                    dwords: 2,
+                })?
+            } else {
+                u64::from(self.s[EXEC as usize])
+            };
+            let s = if wide {
+                s64(self, 0)?
+            } else {
+                u64::from(s32(self, 0)?)
+            };
+            let r = bitop(op.trim_start_matches("s_"), s, exec)
+                .ok_or_else(|| format!("wrexec {name}"))?;
+            if wide {
+                put64(self, r)
+            } else {
+                put32(self, r as u32)
+            }
             self.s[EXEC as usize] = r as u32;
             if wide {
                 self.s[EXEC as usize + 1] = (r >> 32) as u32;
@@ -729,7 +928,8 @@ impl<'a> Wave<'a> {
         if let Some(base) = op.strip_suffix("_b32")
             && bitop(base, 0, 0).is_some()
         {
-            let r = bitop(base, u64::from(s32(self, 0)?), u64::from(s32(self, 1)?)).expect("checked") as u32;
+            let r = bitop(base, u64::from(s32(self, 0)?), u64::from(s32(self, 1)?))
+                .expect("checked") as u32;
             put32(self, r);
             self.scc = r != 0;
             return Ok(());
@@ -789,7 +989,10 @@ impl<'a> Wave<'a> {
             }
             "mulk_i32" => {
                 let a = self.sread(d.ok_or("a destination")?);
-                put32(self, (a as i32).wrapping_mul(simm.ok_or("an immediate")? as i32) as u32);
+                put32(
+                    self,
+                    (a as i32).wrapping_mul(simm.ok_or("an immediate")? as i32) as u32,
+                );
             }
             "setreg_imm32_b32" | "setreg_b32" | "nop" => {}
             "getpc_b64" => put64(self, next as u64),
@@ -805,7 +1008,11 @@ impl<'a> Wave<'a> {
                 self.scc = r != 0;
             }
             "wqm_b32" | "wqm_b64" => {
-                let x = if op.ends_with("64") { s64(self, 0)? } else { u64::from(s32(self, 0)?) };
+                let x = if op.ends_with("64") {
+                    s64(self, 0)?
+                } else {
+                    u64::from(s32(self, 0)?)
+                };
                 let mut r = 0u64;
                 for q in 0..16 {
                     if x >> (4 * q) & 0xF != 0 {
@@ -829,13 +1036,21 @@ impl<'a> Wave<'a> {
             }
             "bcnt1_i32_b32" | "bcnt0_i32_b32" => {
                 let x = s32(self, 0)?;
-                let r = if op.starts_with("bcnt1") { x.count_ones() } else { x.count_zeros() };
+                let r = if op.starts_with("bcnt1") {
+                    x.count_ones()
+                } else {
+                    x.count_zeros()
+                };
                 put32(self, r);
                 self.scc = r != 0;
             }
             "bcnt1_i32_b64" | "bcnt0_i32_b64" => {
                 let x = s64(self, 0)?;
-                let r = if op.starts_with("bcnt1") { x.count_ones() } else { x.count_zeros() };
+                let r = if op.starts_with("bcnt1") {
+                    x.count_ones()
+                } else {
+                    x.count_zeros()
+                };
                 put32(self, r);
                 self.scc = r != 0;
             }
@@ -888,7 +1103,10 @@ impl<'a> Wave<'a> {
                 self.scc = b > a;
             }
             "subb_u32" => {
-                let (a, b) = (u64::from(s32(self, 0)?), u64::from(s32(self, 1)?) + u64::from(self.scc));
+                let (a, b) = (
+                    u64::from(s32(self, 0)?),
+                    u64::from(s32(self, 1)?) + u64::from(self.scc),
+                );
                 put32(self, a.wrapping_sub(b) as u32);
                 self.scc = b > a;
             }
@@ -915,16 +1133,26 @@ impl<'a> Wave<'a> {
                 self.scc = pick_a;
             }
             "absdiff_i32" => {
-                let r = (s32(self, 0)? as i32).wrapping_sub(s32(self, 1)? as i32).wrapping_abs() as u32;
+                let r = (s32(self, 0)? as i32)
+                    .wrapping_sub(s32(self, 1)? as i32)
+                    .wrapping_abs() as u32;
                 put32(self, r);
                 self.scc = r != 0;
             }
             "cselect_b32" => {
-                let x = if self.scc { s32(self, 0)? } else { s32(self, 1)? };
+                let x = if self.scc {
+                    s32(self, 0)?
+                } else {
+                    s32(self, 1)?
+                };
                 put32(self, x);
             }
             "cselect_b64" => {
-                let x = if self.scc { s64(self, 0)? } else { s64(self, 1)? };
+                let x = if self.scc {
+                    s64(self, 0)?
+                } else {
+                    s64(self, 1)?
+                };
                 put64(self, x);
             }
             "lshl_b32" | "lshr_b32" | "ashr_i32" => {
@@ -964,7 +1192,11 @@ impl<'a> Wave<'a> {
                     let w = width.min(32);
                     let m = if w >= 32 { u32::MAX } else { (1 << w) - 1 };
                     let v = x & m;
-                    if op == "bfe_i32" && w < 32 && v >> (w - 1) & 1 != 0 { v | !m } else { v }
+                    if op == "bfe_i32" && w < 32 && v >> (w - 1) & 1 != 0 {
+                        v | !m
+                    } else {
+                        v
+                    }
                 };
                 put32(self, r);
                 self.scc = r != 0;
@@ -1020,7 +1252,11 @@ impl<'a> Wave<'a> {
                 self.scc = (b == 1) == (op == "bitcmp1_b32");
             }
             "quadmask_b32" | "quadmask_b64" => {
-                let x = if op.ends_with("64") { s64(self, 0)? } else { u64::from(s32(self, 0)?) };
+                let x = if op.ends_with("64") {
+                    s64(self, 0)?
+                } else {
+                    u64::from(s32(self, 0)?)
+                };
                 let mut r = 0u64;
                 for q in 0..16 {
                     if x >> (4 * q) & 0xF != 0 {
@@ -1039,7 +1275,15 @@ impl<'a> Wave<'a> {
         Ok(())
     }
 
-    fn smem(&mut self, name: &str, data: &Option<Operand>, base: &Operand, offset: i32, soffset: &Operand, mem: &Memory) -> R<()> {
+    fn smem(
+        &mut self,
+        name: &str,
+        data: &Option<Operand>,
+        base: &Operand,
+        offset: i32,
+        soffset: &Operand,
+        mem: &Memory,
+    ) -> R<()> {
         let Some(Operand::Scalar { code, dwords }) = *data else {
             return Err("a scalar load without its destination".into());
         };
@@ -1056,7 +1300,10 @@ impl<'a> Wave<'a> {
         } else {
             return Err(format!("SMEM {name}"));
         };
-        let at = addr.wrapping_add(offset as i64 as u64).wrapping_add(u64::from(soff)) & !3;
+        let at = addr
+            .wrapping_add(offset as i64 as u64)
+            .wrapping_add(u64::from(soff))
+            & !3;
         for k in 0..dwords {
             let x = self.world.read(mem, 0, at + 4 * u64::from(k));
             self.swrite(code + k, x);
@@ -1073,7 +1320,19 @@ impl<'a> Wave<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn buffer(&mut self, name: &str, data: &Option<Operand>, addr: &Operand, rsrc: &Operand, soffset: &Operand, offset: u16, offen: bool, idxen: bool, glc: bool, mem: &mut Memory) -> R<()> {
+    fn buffer(
+        &mut self,
+        name: &str,
+        data: &Option<Operand>,
+        addr: &Operand,
+        rsrc: &Operand,
+        soffset: &Operand,
+        offset: u16,
+        offen: bool,
+        idxen: bool,
+        glc: bool,
+        mem: &mut Memory,
+    ) -> R<()> {
         let key = self.rsrc_key(rsrc, 4)?;
         let soff = self.scalar(soffset, 0, false)?;
         let Operand::Vector { reg: a, .. } = *addr else {
@@ -1084,8 +1343,13 @@ impl<'a> Wave<'a> {
         };
         let place = |w: &Self, l: usize| -> u64 {
             let index = if idxen { w.vr(a, l) } else { 0 };
-            let voff = if offen { w.vr(a + u16::from(idxen), l) } else { 0 };
-            u64::from(index) << 32 | u64::from(voff.wrapping_add(soff).wrapping_add(u32::from(offset)))
+            let voff = if offen {
+                w.vr(a + u16::from(idxen), l)
+            } else {
+                0
+            };
+            u64::from(index) << 32
+                | u64::from(voff.wrapping_add(soff).wrapping_add(u32::from(offset)))
         };
         let n = u64::from(dwords);
         for l in 0..self.lanes {
@@ -1131,7 +1395,17 @@ impl<'a> Wave<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn image(&mut self, name: &str, data: &Operand, addr: &[Operand], rsrc: &Operand, sampler: &Option<Operand>, dmask: u8, d16: bool, mem: &mut Memory) -> R<()> {
+    fn image(
+        &mut self,
+        name: &str,
+        data: &Operand,
+        addr: &[Operand],
+        rsrc: &Operand,
+        sampler: &Option<Operand>,
+        dmask: u8,
+        d16: bool,
+        mem: &mut Memory,
+    ) -> R<()> {
         if d16 {
             return Err("d16 image data".into());
         }
@@ -1186,7 +1460,11 @@ impl<'a> Wave<'a> {
                 }
             } else if gather {
                 for k in 0..4u16 {
-                    let x = self.world.read(mem, key, at.wrapping_add(u64::from(k) << 8 | u64::from(dmask)));
+                    let x = self.world.read(
+                        mem,
+                        key,
+                        at.wrapping_add(u64::from(k) << 8 | u64::from(dmask)),
+                    );
                     self.vw(d + k, l, x);
                 }
             } else {
@@ -1208,7 +1486,16 @@ impl<'a> Wave<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn ds(&mut self, name: &str, dst: &Option<Operand>, addr: &Option<Operand>, data: &[Operand], o0: u8, o1: u8, lds: &mut [u32]) -> R<()> {
+    fn ds(
+        &mut self,
+        name: &str,
+        dst: &Option<Operand>,
+        addr: &Option<Operand>,
+        data: &[Operand],
+        o0: u8,
+        o1: u8,
+        lds: &mut [u32],
+    ) -> R<()> {
         let a = match addr {
             Some(Operand::Vector { reg, .. }) => *reg,
             _ => return Err("an LDS address".into()),
@@ -1245,7 +1532,10 @@ impl<'a> Wave<'a> {
                 "ds_read2_b32" | "ds_read2st64_b32" => {
                     let k = if name.contains("st64") { 256 } else { 4 };
                     let d = vreg(dst.as_ref())?;
-                    let (x, y) = (rd(lds, (base + k * u64::from(o0)) & !3), rd(lds, (base + k * u64::from(o1)) & !3));
+                    let (x, y) = (
+                        rd(lds, (base + k * u64::from(o0)) & !3),
+                        rd(lds, (base + k * u64::from(o1)) & !3),
+                    );
                     self.vw(d, l, x);
                     self.vw(d + 1, l, y);
                 }
@@ -1262,12 +1552,21 @@ impl<'a> Wave<'a> {
                 }
                 "ds_write2_b32" | "ds_write2st64_b32" => {
                     let k = if name.contains("st64") { 256 } else { 4 };
-                    let (x, y) = (self.vr(vreg(data.first())?, l), self.vr(vreg(data.get(1))?, l));
+                    let (x, y) = (
+                        self.vr(vreg(data.first())?, l),
+                        self.vr(vreg(data.get(1))?, l),
+                    );
                     wr(lds, (base + k * u64::from(o0)) & !3, x);
                     wr(lds, (base + k * u64::from(o1)) & !3, y);
                 }
-                n if n.starts_with("ds_") && (n.ends_with("_u32") || n.ends_with("_b32") || n.ends_with("_i32")) => {
-                    let op = n.trim_start_matches("ds_").trim_end_matches("_u32").trim_end_matches("_b32").trim_end_matches("_i32");
+                n if n.starts_with("ds_")
+                    && (n.ends_with("_u32") || n.ends_with("_b32") || n.ends_with("_i32")) =>
+                {
+                    let op = n
+                        .trim_start_matches("ds_")
+                        .trim_end_matches("_u32")
+                        .trim_end_matches("_b32")
+                        .trim_end_matches("_i32");
                     let (op, ret) = match op.strip_suffix("_rtn") {
                         Some(o) => (o, true),
                         None => (op, false),
@@ -1378,23 +1677,35 @@ impl Wave<'_> {
         match name {
             "v_nop" | "v_pipeflush" | "v_clrexcp" => return Ok(()),
             "v_readlane_b32" => {
-                let Some(Operand::Scalar { code, .. }) = v.dst else { return Err("a lane read's destination".into()) };
-                let Operand::Vector { reg, .. } = v.src[0] else { return Err("a lane read's source".into()) };
+                let Some(Operand::Scalar { code, .. }) = v.dst else {
+                    return Err("a lane read's destination".into());
+                };
+                let Operand::Vector { reg, .. } = v.src[0] else {
+                    return Err("a lane read's source".into());
+                };
                 let lane = self.scalar(&v.src[1], 0, false)? as usize & (lanes - 1);
                 let x = self.vr(reg, lane);
                 self.swrite(code, x);
                 return Ok(());
             }
             "v_readfirstlane_b32" => {
-                let Some(Operand::Scalar { code, .. }) = v.dst else { return Err("a lane read's destination".into()) };
+                let Some(Operand::Scalar { code, .. }) = v.dst else {
+                    return Err("a lane read's destination".into());
+                };
                 let e = self.exec();
-                let lane = if e == 0 { 0 } else { e.trailing_zeros() as usize };
+                let lane = if e == 0 {
+                    0
+                } else {
+                    e.trailing_zeros() as usize
+                };
                 let x = self.lane_src(&v.src[0], lane, 0, false)?;
                 self.swrite(code, x);
                 return Ok(());
             }
             "v_writelane_b32" => {
-                let Some(Operand::Vector { reg, .. }) = v.dst else { return Err("a lane write's destination".into()) };
+                let Some(Operand::Vector { reg, .. }) = v.dst else {
+                    return Err("a lane write's destination".into());
+                };
                 let x = self.scalar(&v.src[0], 0, false)?;
                 let lane = self.scalar(&v.src[1], 0, false)? as usize & (lanes - 1);
                 self.vw(reg, lane, x);
@@ -1402,9 +1713,15 @@ impl Wave<'_> {
             }
             // relative register moves: M0 added to the destination's number, the source's, or both
             "v_movreld_b32" | "v_movrels_b32" | "v_movrelsd_b32" => {
-                let Some(Operand::Vector { reg: d, .. }) = v.dst else { return Err("a relative move's destination".into()) };
+                let Some(Operand::Vector { reg: d, .. }) = v.dst else {
+                    return Err("a relative move's destination".into());
+                };
                 let m0 = self.s[M0 as usize] as u16;
-                let to = if name == "v_movrels_b32" { d } else { d.wrapping_add(m0) };
+                let to = if name == "v_movrels_b32" {
+                    d
+                } else {
+                    d.wrapping_add(m0)
+                };
                 if usize::from(to) >= VGPRS {
                     return Err("a relative move past the registers".into());
                 }
@@ -1425,15 +1742,30 @@ impl Wave<'_> {
                 return Ok(());
             }
             "v_permlanex16_b32" | "v_permlane16_b32" => {
-                let Some(Operand::Vector { reg: d, .. }) = v.dst else { return Err("a permute's destination".into()) };
-                let Operand::Vector { reg: s, .. } = v.src[0] else { return Err("a permute's source".into()) };
-                let (lo, hi) = (self.scalar(&v.src[1], 0, false)?, self.scalar(&v.src[2], 0, false)?);
+                let Some(Operand::Vector { reg: d, .. }) = v.dst else {
+                    return Err("a permute's destination".into());
+                };
+                let Operand::Vector { reg: s, .. } = v.src[0] else {
+                    return Err("a permute's source".into());
+                };
+                let (lo, hi) = (
+                    self.scalar(&v.src[1], 0, false)?,
+                    self.scalar(&v.src[2], 0, false)?,
+                );
                 let (fi, bc) = (v.opsel & 1 != 0, v.opsel & 2 != 0);
                 let mut out = Vec::with_capacity(lanes);
                 for l in 0..lanes {
                     let pos = l & 15;
-                    let sel = (if pos < 8 { lo >> (4 * pos) } else { hi >> (4 * (pos - 8)) } & 15) as usize;
-                    let src = if name == "v_permlanex16_b32" { (l & !31) | ((l >> 4 & 1) ^ 1) << 4 | sel } else { (l & !15) | sel };
+                    let sel = (if pos < 8 {
+                        lo >> (4 * pos)
+                    } else {
+                        hi >> (4 * (pos - 8))
+                    } & 15) as usize;
+                    let src = if name == "v_permlanex16_b32" {
+                        (l & !31) | ((l >> 4 & 1) ^ 1) << 4 | sel
+                    } else {
+                        (l & !15) | sel
+                    };
                     let x = if self.on(src) || fi {
                         Some(self.vr(s, src))
                     } else if bc {
@@ -1453,7 +1785,9 @@ impl Wave<'_> {
                 return Ok(());
             }
             "v_mbcnt_lo_u32_b32" | "v_mbcnt_hi_u32_b32" => {
-                let Some(Operand::Vector { reg: d, .. }) = v.dst else { return Err("a count's destination".into()) };
+                let Some(Operand::Vector { reg: d, .. }) = v.dst else {
+                    return Err("a count's destination".into());
+                };
                 for l in 0..lanes {
                     if !self.on(l) {
                         continue;
@@ -1473,7 +1807,10 @@ impl Wave<'_> {
             }
             _ => {}
         }
-        if let Some(rest) = name.strip_prefix("v_cmpx_").or_else(|| name.strip_prefix("v_cmp_")) {
+        if let Some(rest) = name
+            .strip_prefix("v_cmpx_")
+            .or_else(|| name.strip_prefix("v_cmp_"))
+        {
             let cmpx = name.starts_with("v_cmpx_");
             let (cond, ty) = rest.split_once('_').ok_or("a compare")?;
             let mut m = 0u64;
@@ -1481,17 +1818,28 @@ impl Wave<'_> {
                 if !self.on(l) {
                     continue;
                 }
-                let Some(a) = dpp_src0(self, v, l, 0)? else { continue };
+                let Some(a) = dpp_src0(self, v, l, 0)? else {
+                    continue;
+                };
                 let b = self.lane_src(&v.src[1], l, 0, ty == "f16")?;
                 let (a, b) = match v.sdwa {
-                    Some(s) => (sdwa_sel(a, s.src_sel[0], s.sext & 1 != 0), sdwa_sel(b, s.src_sel[1], s.sext & 2 != 0)),
+                    Some(s) => (
+                        sdwa_sel(a, s.src_sel[0], s.sext & 1 != 0),
+                        sdwa_sel(b, s.src_sel[1], s.sext & 2 != 0),
+                    ),
                     None => (a, b),
                 };
                 let bit = match ty {
                     "f32" if cond == "class" => class(mods32(a, 0, v), b),
                     "f32" => fcmp(cond, mods32(a, 0, v), mods32(b, 1, v)),
-                    "f16" if cond == "class" => class(mods16(half_of(a, v.opsel & 1 != 0), 0, v), b),
-                    "f16" => fcmp(cond, mods16(half_of(a, v.opsel & 1 != 0), 0, v), mods16(half_of(b, v.opsel & 2 != 0), 1, v)),
+                    "f16" if cond == "class" => {
+                        class(mods16(half_of(a, v.opsel & 1 != 0), 0, v), b)
+                    }
+                    "f16" => fcmp(
+                        cond,
+                        mods16(half_of(a, v.opsel & 1 != 0), 0, v),
+                        mods16(half_of(b, v.opsel & 2 != 0), 1, v),
+                    ),
                     "u32" => icmp(cond, a, b),
                     "i32" => icmp(cond, a as i32, b as i32),
                     "u16" => icmp(cond, a as u16, b as u16),
@@ -1545,7 +1893,11 @@ impl Wave<'_> {
                 s[1] = sdwa_sel(s[1], sd.src_sel[1], sd.sext & 2 != 0);
             }
             let old = self.vr(d, l);
-            let mask_bit = if name == "v_cndmask_b32" { lane_mask_of(v, 2, self, l)? } else { false };
+            let mask_bit = if name == "v_cndmask_b32" {
+                lane_mask_of(v, 2, self, l)?
+            } else {
+                false
+            };
             let r = alu(name, v, s, old, mask_bit)?;
             let r = match v.sdwa {
                 Some(sd) => sdwa_dst(old, r, sd.dst_sel, sd.dst_unused),
@@ -1568,7 +1920,13 @@ fn alu(name: &str, v: &Valu, s: [u32; 3], old: u32, mask: bool) -> R<u32> {
     let a = |i: usize| mods32(s[i], i, v);
     let h = |i: usize| mods16(half_of(s[i], v.opsel >> i & 1 != 0), i, v);
     // a 16-bit result: in the upper half with op_sel bit 3, else in the lower half (upper zero)
-    let put16 = |x: u16| if v.opsel & 8 != 0 { old & 0xFFFF | u32::from(x) << 16 } else { u32::from(x) };
+    let put16 = |x: u16| {
+        if v.opsel & 8 != 0 {
+            old & 0xFFFF | u32::from(x) << 16
+        } else {
+            u32::from(x)
+        }
+    };
     let r = match name.trim_start_matches("v_") {
         "mov_b32" => s[0],
         "cndmask_b32" => {
@@ -1653,9 +2011,17 @@ fn alu(name: &str, v: &Valu, s: [u32; 3], old: u32, mask: bool) -> R<u32> {
         // VOP3P
         "pk_add_f16" | "pk_mul_f16" | "pk_fma_f16" | "pk_max_f16" | "pk_min_f16" => {
             let part = |i: usize, hi: bool| {
-                let sel = if hi { v.opsel_hi >> i & 1 != 0 } else { v.opsel >> i & 1 != 0 };
+                let sel = if hi {
+                    v.opsel_hi >> i & 1 != 0
+                } else {
+                    v.opsel >> i & 1 != 0
+                };
                 let x = f16_to_f32(half_of(s[i], sel));
-                let neg = if hi { v.neg_hi >> i & 1 != 0 } else { v.neg >> i & 1 != 0 };
+                let neg = if hi {
+                    v.neg_hi >> i & 1 != 0
+                } else {
+                    v.neg >> i & 1 != 0
+                };
                 if neg { -x } else { x }
             };
             let one = |hi: bool| {
@@ -1674,7 +2040,11 @@ fn alu(name: &str, v: &Valu, s: [u32; 3], old: u32, mask: bool) -> R<u32> {
         }
         "fma_mix_f32" | "fma_mixlo_f16" | "fma_mixhi_f16" => {
             let src = |i: usize| {
-                let mut x = if v.opsel_hi >> i & 1 != 0 { f16_to_f32(half_of(s[i], v.opsel >> i & 1 != 0)) } else { f(s[i]) };
+                let mut x = if v.opsel_hi >> i & 1 != 0 {
+                    f16_to_f32(half_of(s[i], v.opsel >> i & 1 != 0))
+                } else {
+                    f(s[i])
+                };
                 if v.neg_hi >> i & 1 != 0 {
                     x = x.abs();
                 }
@@ -1704,10 +2074,18 @@ fn alu(name: &str, v: &Valu, s: [u32; 3], old: u32, mask: bool) -> R<u32> {
         "not_b32" => !s[0],
         "bfrev_b32" => s[0].reverse_bits(),
         "ffbh_u32" => {
-            if s[0] == 0 { u32::MAX } else { s[0].leading_zeros() }
+            if s[0] == 0 {
+                u32::MAX
+            } else {
+                s[0].leading_zeros()
+            }
         }
         "ffbl_b32" => {
-            if s[0] == 0 { u32::MAX } else { s[0].trailing_zeros() }
+            if s[0] == 0 {
+                u32::MAX
+            } else {
+                s[0].trailing_zeros()
+            }
         }
         "lshlrev_b32" => s[1] << (s[0] & 31),
         "lshrrev_b32" => s[1] >> (s[0] & 31),
@@ -1739,7 +2117,11 @@ fn alu(name: &str, v: &Valu, s: [u32; 3], old: u32, mask: bool) -> R<u32> {
             } else {
                 let m = ((1u64 << w) - 1) as u32;
                 let x = (s[0] >> off) & m;
-                if name == "v_bfe_i32" && x >> (w - 1) & 1 != 0 { x | !m } else { x }
+                if name == "v_bfe_i32" && x >> (w - 1) & 1 != 0 {
+                    x | !m
+                } else {
+                    x
+                }
             }
         }
         "bfi_b32" => (s[0] & s[1]) | (!s[0] & s[2]),
@@ -1754,7 +2136,9 @@ fn alu(name: &str, v: &Valu, s: [u32; 3], old: u32, mask: bool) -> R<u32> {
         "xor3_b32" => s[0] ^ s[1] ^ s[2],
         "add3_u32" => s[0].wrapping_add(s[1]).wrapping_add(s[2]),
         "xad_u32" => (s[0] ^ s[1]).wrapping_add(s[2]),
-        "mad_u32_u24" => (s[0] & 0xFF_FFFF).wrapping_mul(s[1] & 0xFF_FFFF).wrapping_add(s[2]),
+        "mad_u32_u24" => (s[0] & 0xFF_FFFF)
+            .wrapping_mul(s[1] & 0xFF_FFFF)
+            .wrapping_add(s[2]),
         "mad_i32_i24" => i24(s[0]).wrapping_mul(i24(s[1])).wrapping_add(s[2] as i32) as u32,
         "mul_u32_u24" => (s[0] & 0xFF_FFFF).wrapping_mul(s[1] & 0xFF_FFFF),
         "mul_i32_i24" => i24(s[0]).wrapping_mul(i24(s[1])) as u32,
@@ -1775,7 +2159,12 @@ pub(crate) struct Dispatch {
 }
 
 /// Runs one thread group of `native` (a compute program) on `world`.
-pub(crate) fn run(native: &crate::native::NativeProgram, world: World, dispatch: &Dispatch, budget: u64) -> R<Run> {
+pub(crate) fn run(
+    native: &crate::native::NativeProgram,
+    world: World,
+    dispatch: &Dispatch,
+    budget: u64,
+) -> R<Run> {
     run_with(native, world, dispatch, budget, None)
 }
 
@@ -1806,7 +2195,12 @@ pub(crate) fn run_with(
         let mut w = Wave::new(&p, world);
         w.number = wave;
         w.poison = poison;
-        for (i, x) in dispatch.user.iter().enumerate().take(cs.user_sgprs().into()) {
+        for (i, x) in dispatch
+            .user
+            .iter()
+            .enumerate()
+            .take(cs.user_sgprs().into())
+        {
             w.s[i] = *x;
         }
         let (ids, info) = cs.system_sgprs();
@@ -1857,8 +2251,19 @@ pub(crate) fn run_with(
     let spoilt = waves.iter().map(|(w, ..)| w.spoilt).sum();
     let halved = waves.iter().map(|(w, ..)| w.halved).sum();
     let strays = waves.iter().map(|(w, ..)| w.strays).sum();
-    let watched = waves.iter().flat_map(|(w, ..)| w.watched.iter().copied()).collect();
-    Ok(Run { memory, lds, steps: budget - left, spoilt, halved, strays, watched })
+    let watched = waves
+        .iter()
+        .flat_map(|(w, ..)| w.watched.iter().copied())
+        .collect();
+    Ok(Run {
+        memory,
+        lds,
+        steps: budget - left,
+        spoilt,
+        halved,
+        strays,
+        watched,
+    })
 }
 
 /// The console programs refused today (no wave32 form under the wave-wide skip list), from a folder of `<hash>.compute.cdxil` containers
@@ -1868,22 +2273,39 @@ const REFUSED: [&str; 3] = ["71883e40620a567a", "7168dd781ca7efb9", "34992f2b65a
 fn console(hash: &str) -> Option<crate::native::NativeProgram> {
     let dir = std::env::var_os("VICTORY_EXACT64_SHADERS")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Projects\NovaGPT\projects\VIctory\target\bench\shaders"));
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(r"C:\Projects\NovaGPT\projects\VIctory\target\bench\shaders")
+        });
     let bytes = std::fs::read(dir.join(format!("{hash}.compute.cdxil"))).ok()?;
     let c = crate::dxbc::Container::parse(&bytes).ok()?;
-    let part = c.part(crate::dxbc::FourCC::DXIL).or(c.part(crate::dxbc::FourCC::ACCC))?;
-    crate::native_programs(part.data).ok()?.into_iter().find(|p| p.stage == crate::native::HwStage::Cs)
+    let part = c
+        .part(crate::dxbc::FourCC::DXIL)
+        .or(c.part(crate::dxbc::FourCC::ACCC))?;
+    crate::native_programs(part.data)
+        .ok()?
+        .into_iter()
+        .find(|p| p.stage == crate::native::HwStage::Cs)
 }
 
 /// Console wave64 against its folded wave32 form on `seeds` random worlds: memory and LDS
 /// word for word. Returns the runs compared (runs the console model cannot finish are left out).
-pub(crate) fn check_fold(native: &crate::native::NativeProgram, seeds: u64) -> R<(usize, usize, u64)> {
-    let (folded, _) = crate::fold::fold(native).map_err(|(at, why)| format!("fold: {why} at {at:#x}"))?;
-    let crate::native::StageIo::Cs(cs) = &native.io else { return Err("not compute".into()) };
+pub(crate) fn check_fold(
+    native: &crate::native::NativeProgram,
+    seeds: u64,
+) -> R<(usize, usize, u64)> {
+    let (folded, _) =
+        crate::fold::fold(native).map_err(|(at, why)| format!("fold: {why} at {at:#x}"))?;
+    let crate::native::StageIo::Cs(cs) = &native.io else {
+        return Err("not compute".into());
+    };
     let (mut compared, mut words, mut steps) = (0, 0, 0);
     for seed in 0..seeds {
-        let world = World { seed: mix(seed) & !1 | seed & 1 };
-        let user: Vec<u32> = (0..u64::from(cs.user_sgprs())).map(|i| world.value(0x5E9, i)).collect();
+        let world = World {
+            seed: mix(seed) & !1 | seed & 1,
+        };
+        let user: Vec<u32> = (0..u64::from(cs.user_sgprs()))
+            .map(|i| world.value(0x5E9, i))
+            .collect();
         let group = [(seed % 7) as u32, (seed / 7 % 5) as u32, (seed % 3) as u32];
         let d = Dispatch { group, user };
         let a = match run(native, world, &d, 2_000_000) {
@@ -1891,7 +2313,8 @@ pub(crate) fn check_fold(native: &crate::native::NativeProgram, seeds: u64) -> R
             Err(e) if e.contains("budget") => continue,
             Err(e) => return Err(format!("console run, seed {seed}: {e}")),
         };
-        let b = run(&folded, world, &d, 4_000_000).map_err(|e| format!("folded run, seed {seed}: {e}"))?;
+        let b = run(&folded, world, &d, 4_000_000)
+            .map_err(|e| format!("folded run, seed {seed}: {e}"))?;
         if a.memory != b.memory {
             let diff: Vec<_> = a
                 .memory
@@ -1901,7 +2324,12 @@ pub(crate) fn check_fold(native: &crate::native::NativeProgram, seeds: u64) -> R
                 .take(4)
                 .map(|(k, v)| (*k, *v, b.memory.words.get(k).copied()))
                 .collect();
-            let extra = b.memory.words.keys().filter(|k| !a.memory.words.contains_key(k)).count();
+            let extra = b
+                .memory
+                .words
+                .keys()
+                .filter(|k| !a.memory.words.contains_key(k))
+                .count();
             return Err(format!(
                 "seed {seed}: memory differs ({} vs {} words, {extra} only folded): {diff:x?}",
                 a.memory.words.len(),
@@ -1909,7 +2337,10 @@ pub(crate) fn check_fold(native: &crate::native::NativeProgram, seeds: u64) -> R
             ));
         }
         if let Some(i) = (0..a.lds.len()).find(|&i| a.lds[i] != b.lds[i]) {
-            return Err(format!("seed {seed}: LDS dword {i} {:#x} vs {:#x}", a.lds[i], b.lds[i]));
+            return Err(format!(
+                "seed {seed}: LDS dword {i} {:#x} vs {:#x}",
+                a.lds[i], b.lds[i]
+            ));
         }
         compared += 1;
         words += a.memory.words.len();
@@ -1920,7 +2351,9 @@ pub(crate) fn check_fold(native: &crate::native::NativeProgram, seeds: u64) -> R
 
 #[test]
 fn halves_round_trip() {
-    for h in [0u16, 0x3C00, 0xBC00, 0x7BFF, 0x0001, 0x03FF, 0x7C00, 0xFC00, 0x3555] {
+    for h in [
+        0u16, 0x3C00, 0xBC00, 0x7BFF, 0x0001, 0x03FF, 0x7C00, 0xFC00, 0x3555,
+    ] {
         assert_eq!(f32_to_f16(f16_to_f32(h)), h, "{h:#x}");
     }
     assert!(f16_to_f32(0x7E00).is_nan());
@@ -1930,24 +2363,59 @@ fn halves_round_trip() {
 fn refused_programs_fold_exactly() {
     let mut seen = 0;
     for hash in REFUSED {
-        let Some(native) = console(hash) else { continue };
+        let Some(native) = console(hash) else {
+            continue;
+        };
         seen += 1;
-        let (compared, words, steps) = check_fold(&native, 64).unwrap_or_else(|e| panic!("{hash}: {e}"));
-        eprintln!("{hash}: {compared} worlds the same ({words} memory words written, {steps} console instructions)");
-        assert!(compared > 0 && words > 0, "{hash}: no world finished or nothing written");
+        let (compared, words, steps) =
+            check_fold(&native, 64).unwrap_or_else(|e| panic!("{hash}: {e}"));
+        eprintln!(
+            "{hash}: {compared} worlds the same ({words} memory words written, {steps} console instructions)"
+        );
+        assert!(
+            compared > 0 && words > 0,
+            "{hash}: no world finished or nothing written"
+        );
         // (the comparison sees a change: the folded form of the next thread group differs)
         let (folded, _) = crate::fold::fold(&native).expect("folded");
-        let crate::native::StageIo::Cs(cs) = &native.io else { unreachable!() };
+        let crate::native::StageIo::Cs(cs) = &native.io else {
+            unreachable!()
+        };
         let (a, b) = (1..64u64)
             .find_map(|seed| {
-                let world = World { seed: mix(seed) | 1 };
-                let user: Vec<u32> = (0..u64::from(cs.user_sgprs())).map(|i| world.value(0x5E9, i)).collect();
-                let a = run(&native, world, &Dispatch { group: [1, 1, 0], user: user.clone() }, 2_000_000).ok()?;
-                let b = run(&folded, world, &Dispatch { group: [2, 1, 0], user }, 4_000_000).ok()?;
+                let world = World {
+                    seed: mix(seed) | 1,
+                };
+                let user: Vec<u32> = (0..u64::from(cs.user_sgprs()))
+                    .map(|i| world.value(0x5E9, i))
+                    .collect();
+                let a = run(
+                    &native,
+                    world,
+                    &Dispatch {
+                        group: [1, 1, 0],
+                        user: user.clone(),
+                    },
+                    2_000_000,
+                )
+                .ok()?;
+                let b = run(
+                    &folded,
+                    world,
+                    &Dispatch {
+                        group: [2, 1, 0],
+                        user,
+                    },
+                    4_000_000,
+                )
+                .ok()?;
                 (!a.memory.words.is_empty()).then_some((a, b))
             })
             .expect("a world that writes");
-        assert_ne!(a.memory, b.memory, "{hash}: another group's run compares the same");
+        assert_ne!(
+            a.memory, b.memory,
+            "{hash}: another group's run compares the same"
+        );
     }
     eprintln!("{seen} of {} programs found", REFUSED.len());
 }
@@ -1968,7 +2436,13 @@ fn legacy_mul_forms_are_exact() {
         let want = legacy_mul(k, x);
         assert_eq!(want.to_bits(), legacy_mul(x, k).to_bits());
         let written = k * x + 0.0;
-        assert_eq!(written.to_bits(), want.to_bits(), "k {:#010x} x {:#010x}", k.to_bits(), x.to_bits());
+        assert_eq!(
+            written.to_bits(),
+            want.to_bits(),
+            "k {:#010x} x {:#010x}",
+            k.to_bits(),
+            x.to_bits()
+        );
         let fused = k.mul_add(x, 0.0);
         assert!(
             fused.to_bits() == want.to_bits() || fused.is_nan() && want.is_nan(),
@@ -1981,13 +2455,26 @@ fn legacy_mul_forms_are_exact() {
     assert_eq!(legacy_mul_form(true, true, None), LegacyForm::Plain);
     for bits in 0..=u32::MAX {
         let x = f(bits);
-        assert_eq!((x * x).to_bits(), legacy_mul(x, x).to_bits(), "{bits:#010x}");
+        assert_eq!(
+            (x * x).to_bits(),
+            legacy_mul(x, x).to_bits(),
+            "{bits:#010x}"
+        );
     }
     // (SandBar: a handful of well-known constants of size over 1 in place of the list of the
     // title's own, which `cargo xtask policy` refuses as embedded data: 1.5, 3, pi, 1/ln 2,
     // 10, 100, 1000 and two negatives.)
-    const CONSTANTS: [u32; 9] =
-        [0x3FC0_0000, 0x4040_0000, 0x4049_0FDB, 0x3FB8_AA3B, 0x4120_0000, 0x42C8_0000, 0x447A_0000, 0xC000_0000, 0xBFB8_AA3B];
+    const CONSTANTS: [u32; 9] = [
+        0x3FC0_0000,
+        0x4040_0000,
+        0x4049_0FDB,
+        0x3FB8_AA3B,
+        0x4120_0000,
+        0x42C8_0000,
+        0x447A_0000,
+        0xC000_0000,
+        0xBFB8_AA3B,
+    ];
     // (and the ends of the range: just over 1 either side, the largest finite)
     let ends = [0x3F80_0001u32, 0xBF80_0001, 0x7F7F_FFFF, 0xFF7F_FFFF];
     for k in CONSTANTS.iter().chain(&ends).map(|&b| f(b)) {
@@ -2002,11 +2489,28 @@ fn legacy_mul_forms_are_exact() {
         for i in 0..(1u32 << 20) {
             check(k, f((i as u64 * 0x9E37_79B9 % (1u64 << 32)) as u32));
         }
-        for bits in [0x7F80_0000, 0xFF80_0000, 0x7FC0_0000, 0xFFC0_0001, 0x7F80_0001, 0x7F7F_FFFF, 0xFF7F_FFFF] {
+        for bits in [
+            0x7F80_0000,
+            0xFF80_0000,
+            0x7FC0_0000,
+            0xFFC0_0001,
+            0x7F80_0001,
+            0x7F7F_FFFF,
+            0xFF7F_FFFF,
+        ] {
             check(k, f(bits));
         }
     }
-    for k in [0x3F80_0001u32, 0xBF80_0001, 0x3F8020C5, 0x437F0000, 0x4F800000, 0x7F7F_FFFF].map(f) {
+    for k in [
+        0x3F80_0001u32,
+        0xBF80_0001,
+        0x3F8020C5,
+        0x437F0000,
+        0x4F800000,
+        0x7F7F_FFFF,
+    ]
+    .map(f)
+    {
         for bits in 0..=u32::MAX {
             check(k, f(bits));
         }

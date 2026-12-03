@@ -20,13 +20,25 @@ fn file_range(image: &PreparedImage, offset: u64, len: usize) -> Option<std::ops
 
 /// The runs (image offset, bytes) that `groups` (each with its values) would
 /// write into `image`, every group checked; nothing is written.
-pub fn plan_prepared(profile: &Profile, groups: &[(&str, &Values)], image: &PreparedImage) -> Result<Vec<(u64, Vec<u8>)>, Refused> {
+pub fn plan_prepared(
+    profile: &Profile,
+    groups: &[(&str, &Values)],
+    image: &PreparedImage,
+) -> Result<Vec<(u64, Vec<u8>)>, Refused> {
     let mut runs = Vec::new();
     for &(group, values) in groups {
-        let mut more = profile.writes(group, values, |offset, len| file_range(image, offset, len).map(|r| image.bytes[r].to_vec()))?;
+        let mut more = profile.writes(group, values, |offset, len| {
+            file_range(image, offset, len).map(|r| image.bytes[r].to_vec())
+        })?;
         // Every run lies within a site checked above, so inside the image.
-        if let Some(&(offset, _)) = more.iter().find(|(offset, bytes)| file_range(image, *offset, bytes.len()).is_none()) {
-            return Err(Refused::Stock { group: group.to_string(), offset });
+        if let Some(&(offset, _)) = more
+            .iter()
+            .find(|(offset, bytes)| file_range(image, *offset, bytes.len()).is_none())
+        {
+            return Err(Refused::Stock {
+                group: group.to_string(),
+                offset,
+            });
         }
         runs.append(&mut more);
     }
@@ -47,7 +59,11 @@ pub fn write_prepared(runs: &[(u64, Vec<u8>)], image: &mut PreparedImage) -> usi
 
 /// Applies `groups` to the prepared image `image`, all or nothing; the bytes
 /// written.
-pub fn apply_prepared(profile: &Profile, groups: &[(&str, &Values)], image: &mut PreparedImage) -> Result<usize, Refused> {
+pub fn apply_prepared(
+    profile: &Profile,
+    groups: &[(&str, &Values)],
+    image: &mut PreparedImage,
+) -> Result<usize, Refused> {
     let runs = plan_prepared(profile, groups, image)?;
     let written = write_prepared(&runs, image);
     let names: Vec<&str> = groups.iter().map(|g| g.0).collect();
@@ -63,14 +79,28 @@ pub fn apply_prepared(profile: &Profile, groups: &[(&str, &Values)], image: &mut
 /// # Safety
 /// The image stays mapped and no thread runs its code yet.
 #[cfg(windows)]
-pub unsafe fn apply_mapped(profile: &Profile, group: &str, values: &Values, base: usize, size: usize) -> Result<usize, Refused> {
+pub unsafe fn apply_mapped(
+    profile: &Profile,
+    group: &str,
+    values: &Values,
+    base: usize,
+    size: usize,
+) -> Result<usize, Refused> {
     use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
     use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    let inside = |offset: u64, len: usize| usize::try_from(offset).ok().and_then(|o| o.checked_add(len)).is_some_and(|end| end <= size);
+    let inside = |offset: u64, len: usize| {
+        usize::try_from(offset)
+            .ok()
+            .and_then(|o| o.checked_add(len))
+            .is_some_and(|end| end <= size)
+    };
     let runs = profile.writes(group, values, |offset, len| {
         // SAFETY: inside the mapped image (checked).
-        inside(offset, len).then(|| unsafe { std::slice::from_raw_parts((base + offset as usize) as *const u8, len) }.to_vec())
+        inside(offset, len).then(|| {
+            unsafe { std::slice::from_raw_parts((base + offset as usize) as *const u8, len) }
+                .to_vec()
+        })
     })?;
     // Every run made writable first; each one's old protection kept.
     let mut opened: Vec<(usize, usize, u32)> = Vec::with_capacity(runs.len());
@@ -78,14 +108,25 @@ pub unsafe fn apply_mapped(profile: &Profile, group: &str, values: &Values, base
         let at = base + *offset as usize;
         let mut old = 0;
         // SAFETY: bytes of a site checked above; nothing runs them yet.
-        if unsafe { VirtualProtect(at as *const _, bytes.len(), PAGE_EXECUTE_READWRITE, &mut old) } == 0 {
+        if unsafe {
+            VirtualProtect(
+                at as *const _,
+                bytes.len(),
+                PAGE_EXECUTE_READWRITE,
+                &mut old,
+            )
+        } == 0
+        {
             for &(at, len, old) in &opened {
                 let mut was = 0;
                 // SAFETY: put back as it was.
                 unsafe { VirtualProtect(at as *const _, len, old, &mut was) };
             }
             tracing::warn!(group, offset = %format_args!("{offset:#x}"), "title profile: Windows would not make a patch site writable; the group is not applied");
-            return Err(Refused::Stock { group: group.to_string(), offset: *offset });
+            return Err(Refused::Stock {
+                group: group.to_string(),
+                offset: *offset,
+            });
         }
         opened.push((at, bytes.len(), old));
     }

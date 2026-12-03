@@ -20,9 +20,9 @@ use crate::queue::Written;
 use crate::resource::PAGEABLE_IIDS;
 
 #[cfg(windows)]
-pub(crate) mod thin;
-#[cfg(windows)]
 pub(crate) mod query_count;
+#[cfg(windows)]
+pub(crate) mod thin;
 
 const ALLOCATOR_IIDS: [Iid; 4] = [
     guid(
@@ -168,7 +168,12 @@ pub(crate) fn with_state(
 /// ([`crate::indirect::merge`]).
 #[cfg(windows)]
 fn with_binding(this: This, f: impl FnOnce(&mut crate::draw::State)) {
-    with_state_on(host_list_held(this), this, std::any::type_name_of_val(&f), |_, s| f(s));
+    with_state_on(
+        host_list_held(this),
+        this,
+        std::any::type_name_of_val(&f),
+        |_, s| f(s),
+    );
 }
 
 /// As [`with_state`], for a call that sets state straight onto the host
@@ -240,7 +245,10 @@ pub(crate) fn external(this: This, work: External) -> bool {
 /// Leslie-d-a/VIctory-NVIDIA-HWRT 61e389e0, which gave it an op of its own.)
 #[cfg(windows)]
 pub(crate) fn record_hwrt(this: This, op: crate::hwrt::HwRtOp) {
-    external(this, Box::new(move |host| crate::hwrt::execute_op(host, op)));
+    external(
+        this,
+        Box::new(move |host| crate::hwrt::execute_op(host, op)),
+    );
 }
 
 /// [`external`]'s work on the list that records `this`'s calls.
@@ -267,7 +275,10 @@ pub(crate) fn tables_done(lists: &[This]) {
         if list.earlier.is_empty() {
             // An attached recording can still be submitted again. Preserve
             // owners until the recycled slots are overwritten, as before.
-            list.state.lock().unwrap_or_else(|e| e.into_inner()).tables_done(false);
+            list.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .tables_done(false);
         }
     }
 }
@@ -393,7 +404,8 @@ pub(crate) fn trim_idle(now: u64) {
 
 /// Idle lists destroyed by [`idle_trim`] since the start.
 #[cfg(windows)]
-pub(crate) static TRIMMED_LISTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static TRIMMED_LISTS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// After how many seconds an idle list nobody took is destroyed, with its
 /// command allocators: `VICTORY_LIST_POOL_IDLE_S=<seconds>`, or with
@@ -416,7 +428,9 @@ fn idle_trim() -> Option<u64> {
 /// `max_age` at `now`.
 #[cfg(windows)]
 fn stale(pushed_at: impl Iterator<Item = u64>, now: u64, max_age: u64) -> usize {
-    pushed_at.take_while(|&t| now.saturating_sub(t) > max_age).count()
+    pushed_at
+        .take_while(|&t| now.saturating_sub(t) > max_age)
+        .count()
 }
 
 /// Whether host lists that have run are used again (on by default;
@@ -439,7 +453,9 @@ fn lazy() -> bool {
     *ON.get_or_init(|| {
         let on = std::env::var_os("VICTORY_LIST_LAZY").is_some_and(|v| v == "1");
         if on {
-            tracing::info!("submitted lists keep no host list until their reset (VICTORY_LIST_LAZY)");
+            tracing::info!(
+                "submitted lists keep no host list until their reset (VICTORY_LIST_LAZY)"
+            );
         }
         on
     })
@@ -477,7 +493,15 @@ pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
         }
         return;
     }
-    for (i, Detached { host, _uploads, _state }) in lists.into_iter().enumerate() {
+    for (
+        i,
+        Detached {
+            host,
+            _uploads,
+            _state,
+        },
+    ) in lists.into_iter().enumerate()
+    {
         // The descriptor slots and the upload memory its commands named.
         drop(_state);
         drop(_uploads);
@@ -551,14 +575,21 @@ fn cut(this: This, wait: ValueWait) {
         // shortcut: without a new host list the wait stands before the part
         // it was recorded in.
         static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| tracing::warn!("no host list for the part after a wait: the wait moves to the part's start"));
+        ONCE.call_once(|| {
+            tracing::warn!(
+                "no host list for the part after a wait: the wait moves to the part's start"
+            )
+        });
         list.gate.push(wait);
         return;
     };
     current.close();
     static CUTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if CUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4 {
-        tracing::info!(parts = list.earlier.len() + 2, "a list is cut at a wait for a memory value");
+        tracing::info!(
+            parts = list.earlier.len() + 2,
+            "a list is cut at a wait for a memory value"
+        );
     }
     if let Some(done) = list.host.replace(fresh) {
         let waits = std::mem::replace(&mut list.gate, vec![wait]);
@@ -593,11 +624,8 @@ pub(crate) fn cut_list(this: This) -> bool {
 pub(crate) type Parts = Vec<(Vec<ValueWait>, Vec<Detached>, Vec<usize>)>;
 
 #[cfg(windows)]
-type ListMap<T> = std::collections::HashMap<
-    This,
-    T,
-    std::hash::BuildHasherDefault<crate::host::AddressHash>,
->;
+type ListMap<T> =
+    std::collections::HashMap<This, T, std::hash::BuildHasherDefault<crate::host::AddressHash>>;
 
 /// Takes the host sides of the submitted `lists`, part by part ([`cut`]),
 /// and leaves each list a new, closed host list for its next reset, as
@@ -853,13 +881,15 @@ fn boxed(kind: u32, pipeline: This, thin: bool) -> Box<List> {
         uploads: Default::default(),
         closed: AtomicBool::new(false),
         #[cfg(windows)]
-        host: crate::host::host().filter(|_| !thin).and_then(|h| match h.new_list() {
-            Ok(list) => Some(list),
-            Err(e) => {
-                tracing::warn!(error = %e, "no host command list");
-                None
-            }
-        }),
+        host: crate::host::host()
+            .filter(|_| !thin)
+            .and_then(|h| match h.new_list() {
+                Ok(list) => Some(list),
+                Err(e) => {
+                    tracing::warn!(error = %e, "no host command list");
+                    None
+                }
+            }),
         #[cfg(windows)]
         state: {
             let mut state = crate::draw::State::default();
@@ -905,11 +935,13 @@ extern "system" fn list_type(this: This) -> u32 {
 /// title's caller; `=2` also sets them back to zero. Off: 0.
 fn put_check() -> u8 {
     static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("VICTORY_LIST_PUT_CHECK").as_deref() {
-        Ok("1") => 1,
-        Ok("2") => 2,
-        _ => 0,
-    })
+    *ON.get_or_init(
+        || match std::env::var("VICTORY_LIST_PUT_CHECK").as_deref() {
+            Ok("1") => 1,
+            Ok("2") => 2,
+            _ => 0,
+        },
+    )
 }
 
 /// [`put_check`] for each list at `at`, called from the title's own call.
@@ -1204,8 +1236,14 @@ fn fold_uavs(host: &mut [Barrier], wrote: bool, all: bool) -> (usize, bool) {
 #[cfg(feature = "diagnostics")]
 fn uav_census(host: &[Barrier], buffers: bool, wrote: bool) {
     use crate::copystat::{C, add};
-    let globals = host.iter().filter(|b| b.kind == 2 && b.first.is_null()).count() as u64;
-    let named = host.iter().filter(|b| b.kind == 2 && !b.first.is_null()).count() as u64;
+    let globals = host
+        .iter()
+        .filter(|b| b.kind == 2 && b.first.is_null())
+        .count() as u64;
+    let named = host
+        .iter()
+        .filter(|b| b.kind == 2 && !b.first.is_null())
+        .count() as u64;
     add(C::UavGlobals, globals);
     add(C::UavOnResources, named);
     let waits = globals + named + u64::from(buffers);
@@ -1219,7 +1257,12 @@ fn uav_census(host: &[Barrier], buffers: bool, wrote: bool) {
 /// How many of a call's host barriers stay, and whether a wait for every
 /// resource goes after them: for buffers as before, or as [`uav_fold`] says.
 #[cfg(windows)]
-fn uav_waits(this: This, list: &crate::host::HostList, host: &mut [Barrier], on_buffers: bool) -> (usize, bool) {
+fn uav_waits(
+    this: This,
+    list: &crate::host::HostList,
+    host: &mut [Barrier],
+    on_buffers: bool,
+) -> (usize, bool) {
     let named = on_buffers || host.iter().any(|b| b.kind == 2);
     let mut wrote = true;
     if named && (uav_fold() || cfg!(feature = "diagnostics")) {
@@ -1328,7 +1371,9 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
                                     SyncAfter: D3D12_BARRIER_SYNC_ALL,
                                     AccessBefore: D3D12_BARRIER_ACCESS_COMMON,
                                     AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
-                                    pResource: std::mem::ManuallyDrop::new(Some(shadow.buffer.clone())),
+                                    pResource: std::mem::ManuallyDrop::new(Some(
+                                        shadow.buffer.clone(),
+                                    )),
                                     Offset: 0,
                                     Size: u64::MAX,
                                 });
@@ -1484,7 +1529,11 @@ fn unlike(dst: This, src: This) -> bool {
     if unlike {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            tracing::warn!(?dst, ?src, "copy between a stand-in target and title-format texels skipped")
+            tracing::warn!(
+                ?dst,
+                ?src,
+                "copy between a stand-in target and title-format texels skipped"
+            )
         });
     }
     unlike
@@ -1499,7 +1548,8 @@ pub(crate) static SELF_COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic:
 /// source, since the start: through a buffer (a texture source), retagged
 /// (a buffer source) ([`twin_plan`]).
 #[cfg(windows)]
-pub(crate) static TWIN_ACROSS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+pub(crate) static TWIN_ACROSS: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// How a region copy into a placed twin is recorded ([`twin_plan`]).
 #[cfg(windows)]
@@ -1549,23 +1599,46 @@ fn twin_plan(
     // Depth with stencil (two planes) and the 2x1-block formats: their
     // footprints are not laid out by `element`; as before.
     let planar = |f: u32| matches!(f, 19..=22 | 44..=47 | 68 | 69 | 118..=120);
-    if a == b || family(a) == family(b) || element(a).is_none() || element(a) != element(b) || planar(a) || planar(b) {
+    if a == b
+        || family(a) == family(b)
+        || element(a).is_none()
+        || element(a) != element(b)
+        || planar(a)
+        || planar(b)
+    {
         return TwinPlan::Direct;
     }
     if buffer {
         return TwinPlan::Retag(twin);
     }
-    let Some(desc) = from_desc else { return TwinPlan::Direct };
+    let Some(desc) = from_desc else {
+        return TwinPlan::Direct;
+    };
     // SAFETY: a texture location holds a subresource index.
     let sub = unsafe { from.Anonymous.SubresourceIndex };
     let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
     let mut bytes = 0;
     // SAFETY: plain query for one subresource.
-    unsafe { device.GetCopyableFootprints(desc, sub, 1, 0, Some(&mut footprint), None, None, Some(&mut bytes)) };
+    unsafe {
+        device.GetCopyableFootprints(
+            desc,
+            sub,
+            1,
+            0,
+            Some(&mut footprint),
+            None,
+            None,
+            Some(&mut bytes),
+        )
+    };
     if bytes == 0 || bytes == u64::MAX {
         return TwinPlan::Left;
     }
-    TwinPlan::Through { footprint, bytes, twin }
+    TwinPlan::Through {
+        footprint,
+        bytes,
+        twin,
+    }
 }
 
 /// Records the copy of `from` (`region` of it, or all) into twin `to` at
@@ -1600,7 +1673,12 @@ unsafe fn twin_record(
             // SAFETY: the caller's; the same bytes, named in the twin's format.
             unsafe { list.CopyTextureRegion(to, x, y, z, &from, region) }
         }
-        (TwinPlan::Through { footprint, twin, .. }, Some(buffer)) => {
+        (
+            TwinPlan::Through {
+                footprint, twin, ..
+            },
+            Some(buffer),
+        ) => {
             let middle = |format| {
                 let mut part = footprint;
                 part.Footprint.Format = format;
@@ -1608,29 +1686,62 @@ unsafe fn twin_record(
                     // SAFETY: a borrowed pointer the location never releases.
                     pResource: unsafe { std::mem::transmute_copy(buffer) },
                     Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: part },
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                        PlacedFootprint: part,
+                    },
                 }
             };
             use crate::host::transition;
-            barrier(&[transition(buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST)]);
+            barrier(&[transition(
+                buffer,
+                D3D12_RESOURCE_STATE_COMMON,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            )]);
             // The whole source subresource, as the source's format lays it out
             // ... (SAFETY: the caller's; the buffer holds the footprint) ...
-            unsafe { list.CopyTextureRegion(&middle(footprint.Footprint.Format), 0, 0, 0, from, None) };
-            barrier(&[transition(buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+            unsafe {
+                list.CopyTextureRegion(&middle(footprint.Footprint.Format), 0, 0, 0, from, None)
+            };
+            barrier(&[transition(
+                buffer,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+            )]);
             // ... then the title's region of it (the same coordinates) into
             // the twin, the same bytes named in the twin's format. A box on a
             // block format's footprint covers whole blocks: one that ended at
             // the edge of a small level (2 of 2x2) ends at the footprint's.
             let block = crate::resource::element(twin.0 as u32).map_or(1, |(_, w)| w as u32);
             // SAFETY: the title's box, or null.
-            let region = region.and_then(|b| unsafe { b.as_ref() }).map(|b| D3D12_BOX {
-                right: b.right.next_multiple_of(block).min(footprint.Footprint.Width.max(b.right)),
-                bottom: b.bottom.next_multiple_of(block).min(footprint.Footprint.Height.max(b.bottom)),
-                ..*b
-            });
+            let region = region
+                .and_then(|b| unsafe { b.as_ref() })
+                .map(|b| D3D12_BOX {
+                    right: b
+                        .right
+                        .next_multiple_of(block)
+                        .min(footprint.Footprint.Width.max(b.right)),
+                    bottom: b
+                        .bottom
+                        .next_multiple_of(block)
+                        .min(footprint.Footprint.Height.max(b.bottom)),
+                    ..*b
+                });
             // SAFETY: the caller's.
-            unsafe { list.CopyTextureRegion(to, x, y, z, &middle(twin), region.as_ref().map(std::ptr::from_ref)) };
-            barrier(&[transition(buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
+            unsafe {
+                list.CopyTextureRegion(
+                    to,
+                    x,
+                    y,
+                    z,
+                    &middle(twin),
+                    region.as_ref().map(std::ptr::from_ref),
+                )
+            };
+            barrier(&[transition(
+                buffer,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+                D3D12_RESOURCE_STATE_COMMON,
+            )]);
         }
         (TwinPlan::Through { .. }, None) | (TwinPlan::Left, _) => {}
     }
@@ -1653,7 +1764,11 @@ struct CopyLaps {
 impl CopyLaps {
     fn new() -> Self {
         let now = std::time::Instant::now();
-        Self { began: now, at: now, us: [0; 5] }
+        Self {
+            began: now,
+            at: now,
+            us: [0; 5],
+        }
     }
 
     fn lap(&mut self, step: usize) {
@@ -1703,7 +1818,8 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
             // Only the two state changes and the copy are left out: what
             // is noted of the textures stays as it was. After
             // triippywhale 6e502b3b.
-            let same = windows::core::Interface::as_raw(to) == windows::core::Interface::as_raw(from);
+            let same =
+                windows::core::Interface::as_raw(to) == windows::core::Interface::as_raw(from);
             // A source the title fills itself is uploaded first (upstream
             // PR #671): a copy read whatever the host texture held.
             if crate::texture::title_written(from) {
@@ -1739,21 +1855,29 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
             for (twin, twin_levels) in crate::resource::placed_twins(dst) {
                 // A whole copy only into a twin of as many levels and a format
                 // of the same family; others get region copies only.
-                let same = crate::resource::texture_memory(dst).zip(crate::resource::texture_memory(twin)).is_some_and(|((_, a), (_, b))| {
-                    // SAFETY: 56 bytes in the description's layout each.
-                    let (a, b) = unsafe {
-                        (std::ptr::from_ref(&a).cast::<[u32; 14]>().read_unaligned(), std::ptr::from_ref(&b).cast::<[u32; 14]>().read_unaligned())
-                    };
-                    a[7] >> 16 == twin_levels
-                        && crate::resource::family(crate::resource::pc_format(a[8])) == crate::resource::family(crate::resource::pc_format(b[8]))
-                });
+                let same = crate::resource::texture_memory(dst)
+                    .zip(crate::resource::texture_memory(twin))
+                    .is_some_and(|((_, a), (_, b))| {
+                        // SAFETY: 56 bytes in the description's layout each.
+                        let (a, b) = unsafe {
+                            (
+                                std::ptr::from_ref(&a).cast::<[u32; 14]>().read_unaligned(),
+                                std::ptr::from_ref(&b).cast::<[u32; 14]>().read_unaligned(),
+                            )
+                        };
+                        a[7] >> 16 == twin_levels
+                            && crate::resource::family(crate::resource::pc_format(a[8]))
+                                == crate::resource::family(crate::resource::pc_format(b[8]))
+                    });
                 if !same {
                     continue;
                 }
                 if !crate::texture::host_wrote(twin as usize) {
                     crate::resource::want_level(twin, 0);
                 }
-                let Some(other) = crate::resource::host_resource(twin) else { continue };
+                let Some(other) = crate::resource::host_resource(twin) else {
+                    continue;
+                };
                 // A whole copy only between host textures laid out alike (the
                 // twin's and the source's, the copy's two ends). Either may
                 // begin at a later level than the title's (held levels), and
@@ -1764,10 +1888,19 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
                 // not left as it was.
                 // SAFETY: live textures.
                 let (a, b) = unsafe { (from.GetDesc(), other.GetDesc()) };
-                let alike = (a.Width, a.Height, a.DepthOrArraySize, a.MipLevels) == (b.Width, b.Height, b.DepthOrArraySize, b.MipLevels);
-                let pairs = if alike { Vec::new() } else { crate::resource::whole_copy_pairs(twin, other, src, from) };
+                let alike = (a.Width, a.Height, a.DepthOrArraySize, a.MipLevels)
+                    == (b.Width, b.Height, b.DepthOrArraySize, b.MipLevels);
+                let pairs = if alike {
+                    Vec::new()
+                } else {
+                    crate::resource::whole_copy_pairs(twin, other, src, from)
+                };
                 if !alike && pairs.is_empty() {
-                    crate::resource::twin_copy_left_out(twin, u32::MAX, "whole copy, no level held alike");
+                    crate::resource::twin_copy_left_out(
+                        twin,
+                        u32::MAX,
+                        "whole copy, no level held alike",
+                    );
                     continue;
                 }
                 crate::texture::host_written(twin);
@@ -1779,13 +1912,17 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
                     continue;
                 }
                 use windows::Win32::Graphics::Direct3D12::{
-                    D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
+                    D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
                 };
-                let at = |texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource, index: u32| D3D12_TEXTURE_COPY_LOCATION {
+                let at = |texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+                          index: u32| D3D12_TEXTURE_COPY_LOCATION {
                     // SAFETY: a borrowed pointer the location never releases.
                     pResource: unsafe { std::mem::transmute_copy(texture) },
                     Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: index },
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                        SubresourceIndex: index,
+                    },
                 };
                 for (to_sub, from_sub) in pairs {
                     let (dest, source) = (at(other, to_sub), at(from, from_sub));
@@ -1867,13 +2004,17 @@ extern "system" fn copy_texture_region(
             }
             if n <= 16 || n.is_multiple_of(4096) || made.is_err() {
                 static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-                if made.is_err() && REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 16 {
+                if made.is_err() && REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 16
+                {
                     return;
                 }
                 let source = crate::resource::host_resource(src.resource).map(|r| {
                     // SAFETY: a live resource.
                     let d = unsafe { r.GetDesc() };
-                    format!("{}x{} f{} mips {}", d.Width, d.Height, d.Format.0, d.MipLevels)
+                    format!(
+                        "{}x{} f{} mips {}",
+                        d.Width, d.Height, d.Format.0, d.MipLevels
+                    )
                 });
                 tracing::info!(
                     copies = n,
@@ -1967,14 +2108,23 @@ extern "system" fn copy_texture_region(
         // with other textures' bytes wherever nothing was baked, runs n01 and
         // textures-1.)
         static OVER: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-        let over = *OVER.get_or_init(|| match std::env::var("VICTORY_COPY_OVER_TITLE").as_deref() {
-            Ok("0") => 0,
-            Ok("title") => 1,
-            _ => 2,
-        });
-        if over != 0 && crate::texture::title_written(to) && !crate::texture::host_wrote(dst.resource as usize) {
+        let over =
+            *OVER.get_or_init(
+                || match std::env::var("VICTORY_COPY_OVER_TITLE").as_deref() {
+                    Ok("0") => 0,
+                    Ok("title") => 1,
+                    _ => 2,
+                },
+            );
+        if over != 0
+            && crate::texture::title_written(to)
+            && !crate::texture::host_wrote(dst.resource as usize)
+        {
             // One a list uploaded, or a draw sampled, holds the title's.
-            if over == 2 && !list.used(dst.resource as usize) && !crate::texture::is_staged(dst.resource) {
+            if over == 2
+                && !list.used(dst.resource as usize)
+                && !crate::texture::is_staged(dst.resource)
+            {
                 if let Some(host) = crate::host::host() {
                     ensure_state(list, dst.resource, COPY_DEST);
                     let _ = list.first_use(dst.resource as usize);
@@ -2076,36 +2226,59 @@ extern "system" fn copy_texture_region(
             // A twin of another format family than the source: through a
             // buffer, or the title's buffer retagged (`twin_plan`). Left out
             // when no buffer is had (the copy as it is would fail the list).
-            let Some(host) = crate::host::host() else { continue };
+            let Some(host) = crate::host::host() else {
+                continue;
+            };
             // SAFETY: a live texture.
             let twin_format = unsafe { other.GetDesc() }.Format;
             // SAFETY: a live texture (the one `from` names).
             let from_desc = source_texture.map(|t| unsafe { t.GetDesc() });
             // SAFETY: a bitwise copy of the host layout (asserted above); it
             // holds no reference of its own (`ManuallyDrop`).
-            let from_location: D3D12_TEXTURE_COPY_LOCATION = unsafe { std::ptr::read((&raw const from).cast()) };
-            let plan = twin_plan(&host.device, twin_format, &from_location, from_desc.as_ref());
+            let from_location: D3D12_TEXTURE_COPY_LOCATION =
+                unsafe { std::ptr::read((&raw const from).cast()) };
+            let plan = twin_plan(
+                &host.device,
+                twin_format,
+                &from_location,
+                from_desc.as_ref(),
+            );
             let middle = match plan {
                 TwinPlan::Through { bytes, .. } => match list.copy_scratch(bytes) {
                     Some(buffer) => Some(buffer),
                     None => {
-                        crate::resource::twin_copy_left_out(twin, twin_sub, "no buffer for a copy across format families");
+                        crate::resource::twin_copy_left_out(
+                            twin,
+                            twin_sub,
+                            "no buffer for a copy across format families",
+                        );
                         continue;
                     }
                 },
                 TwinPlan::Left => {
-                    crate::resource::twin_copy_left_out(twin, twin_sub, "across format families, no layout for a buffer");
+                    crate::resource::twin_copy_left_out(
+                        twin,
+                        twin_sub,
+                        "across format families, no layout for a buffer",
+                    );
                     continue;
                 }
                 _ => None,
             };
             if !matches!(plan, TwinPlan::Direct) {
-                let n = TWIN_ACROSS[usize::from(matches!(plan, TwinPlan::Retag(_)))].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                let n = TWIN_ACROSS[usize::from(matches!(plan, TwinPlan::Retag(_)))]
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    + 1;
                 if n.is_power_of_two() {
                     tracing::info!(
                         copies = n,
                         // SAFETY: a footprint location (no description) holds a footprint.
-                        source = from_desc.map_or_else(|| unsafe { from_location.Anonymous.PlacedFootprint.Footprint.Format.0 as u32 }, |d| d.Format.0 as u32),
+                        source = from_desc.map_or_else(
+                            || unsafe {
+                                from_location.Anonymous.PlacedFootprint.Footprint.Format.0 as u32
+                            },
+                            |d| d.Format.0 as u32
+                        ),
                         twin = twin_format.0 as u32,
                         through_a_buffer = middle.is_some(),
                         "a copy into a placed twin of another format family (#452)"
@@ -2119,7 +2292,8 @@ extern "system" fn copy_texture_region(
             location.resource = other.as_raw().cast_const().cast();
             location.footprint.offset = u64::from(host_sub);
             // SAFETY: a bitwise copy of the host layout, as `from_location`.
-            let to_location: D3D12_TEXTURE_COPY_LOCATION = unsafe { std::ptr::read((&raw const location).cast()) };
+            let to_location: D3D12_TEXTURE_COPY_LOCATION =
+                unsafe { std::ptr::read((&raw const location).cast()) };
             // SAFETY: the open list; barriers on the list's own buffer.
             let mut barrier = |b: &[_]| unsafe { crate::barstat::rb(&list.list, b) };
             // SAFETY: as above; the twin is laid out as the destination, and
@@ -2140,7 +2314,12 @@ extern "system" fn copy_texture_region(
         #[cfg(feature = "diagnostics")]
         {
             laps.lap(4);
-            laps.done(|| format!("copy to {:?} kind {} from {:?} kind {}", dst.resource, dst.kind, src.resource, src.kind));
+            laps.done(|| {
+                format!(
+                    "copy to {:?} kind {} from {:?} kind {}",
+                    dst.resource, dst.kind, src.resource, src.kind
+                )
+            });
         }
     }
     #[cfg(not(windows))]
@@ -2173,27 +2352,52 @@ fn read_back(
     let host = crate::host::host().ok_or("no host")?;
     let texture = crate::resource::host_resource(src.resource).ok_or("no host texture")?;
     // SAFETY: the title supplies either no box or six coordinates in the D3D12 layout.
-    let extent = if let Some(&[left, top, front, right, bottom, back]) = unsafe { source_box.as_ref() } {
-        if right <= left || bottom <= top || back <= front { return Ok(()); }
+    let extent = if let Some(&[left, top, front, right, bottom, back]) =
+        unsafe { source_box.as_ref() }
+    {
+        if right <= left || bottom <= top || back <= front {
+            return Ok(());
+        }
         [right - left, bottom - top, back - front]
     } else {
         // A null box copies the source subresource, which may be smaller than
         // the destination footprint. The device also knows the plane's extent.
-        let mut layout = windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+        let mut layout =
+            windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
         let mut total = 0;
         let sub = src.footprint.offset as u32;
         // SAFETY: a live source texture and output space for one footprint.
         let desc = unsafe { texture.GetDesc() };
-        unsafe { host.device.GetCopyableFootprints(&desc, sub, 1, 0, Some(&mut layout), None, None, Some(&mut total)) };
-        if total == u64::MAX || desc.MipLevels == 0 { return Err("invalid source subresource"); }
+        unsafe {
+            host.device.GetCopyableFootprints(
+                &desc,
+                sub,
+                1,
+                0,
+                Some(&mut layout),
+                None,
+                None,
+                Some(&mut total),
+            )
+        };
+        if total == u64::MAX || desc.MipLevels == 0 {
+            return Err("invalid source subresource");
+        }
         let level = sub % u32::from(desc.MipLevels);
         let width = u32::try_from((desc.Width >> level).max(1)).map_err(|_| "source too wide")?;
         let height = (desc.Height >> level).max(1);
-        [layout.Footprint.Width.min(width), layout.Footprint.Height.min(height), layout.Footprint.Depth]
+        [
+            layout.Footprint.Width.min(width),
+            layout.Footprint.Height.min(height),
+            layout.Footprint.Depth,
+        ]
     };
-    let (footprint, size, offset, shape) = dst.footprint.readback_region([x, y, z], extent)
+    let (footprint, size, offset, shape) = dst
+        .footprint
+        .readback_region([x, y, z], extent)
         .ok_or("invalid destination readback region")?;
-    let data = buffer_range(dst.resource, offset, shape.guest_bytes() as u64).ok_or("a destination outside its buffer")?;
+    let data = buffer_range(dst.resource, offset, shape.guest_bytes() as u64)
+        .ok_or("a destination outside its buffer")?;
     let buffer = host.read_back(size).ok_or("no read-back buffer")?;
     // As a texture source of any copy: what shaders wrote to a depth twin
     // and what the title wrote itself first, then the state.
@@ -2212,15 +2416,27 @@ fn read_back(
     list.note_op(|| {
         format!(
             "read back of {:?} sub {} into buffer {:?}+{:#x}: {} slices of {} rows of {} bytes",
-            src.resource, src.footprint.offset as u32, dst.resource, offset, shape.depth, shape.rows, shape.row
+            src.resource,
+            src.footprint.offset as u32,
+            dst.resource,
+            offset,
+            shape.depth,
+            shape.rows,
+            shape.row
         )
     });
     // SAFETY: an open list; both locations in the host's layout (asserted
     // in `copy_texture_region`), naming a live texture and our buffer, which
     // the list keeps until it is reset; the box is the title's.
     unsafe {
-        list.list
-            .CopyTextureRegion((&raw const to).cast(), 0, 0, 0, (&raw const from).cast(), host_box)
+        list.list.CopyTextureRegion(
+            (&raw const to).cast(),
+            0,
+            0,
+            0,
+            (&raw const from).cast(),
+            host_box,
+        )
     };
     list.defer_read_back(buffer, data, shape);
     Ok(())
@@ -2282,7 +2498,11 @@ extern "system" fn resolve(
         // SAFETY: an open list and live textures; the region is inside both.
         unsafe {
             let (a, b) = (to.GetDesc(), from.GetDesc());
-            let format = if crate::resource::stands_in(dst) { a.Format } else { DXGI_FORMAT(format as i32) };
+            let format = if crate::resource::stands_in(dst) {
+                a.Format
+            } else {
+                DXGI_FORMAT(format as i32)
+            };
             if (a.Width, a.Height) == (b.Width, b.Height) {
                 list.list
                     .ResolveSubresource(to, dst_sub, from, src_sub, format);
@@ -2378,15 +2598,18 @@ extern "system" fn clear_rtv(
         let whole = rects.is_none() && crate::alias_rt::whole_one_level(texture);
         // SAFETY: an open list, a fresh view of a live texture.
         unsafe {
-            if let Some((_, before)) =
-                crate::alias_rt::whole_init(whole, || list.transition(record.resource, RENDER_TARGET))
-            {
+            if let Some((_, before)) = crate::alias_rt::whole_init(whole, || {
+                list.transition(record.resource, RENDER_TARGET)
+            }) {
                 use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATES as State;
-                crate::barstat::rb(&list.list, &[crate::host::transition(
-                    texture,
-                    State(before as i32),
-                    State(RENDER_TARGET as i32),
-                )]);
+                crate::barstat::rb(
+                    &list.list,
+                    &[crate::host::transition(
+                        texture,
+                        State(before as i32),
+                        State(RENDER_TARGET as i32),
+                    )],
+                );
             }
             list.flush_activations();
             list.list.ClearRenderTargetView(rtv, color, rects);
@@ -2733,7 +2956,10 @@ extern "system" fn begin_query(this: This, heap: This, kind: u32, index: u32) {
         if direct {
             list.flush_indirect();
         }
-        list.queries.lock().unwrap_or_else(|e| e.into_inner()).begin(list, heap, kind, index, direct);
+        list.queries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .begin(list, heap, kind, index, direct);
     }
     let _ = (this, heap, kind, index);
 }
@@ -2747,7 +2973,10 @@ extern "system" fn end_query(this: This, heap: This, kind: u32, index: u32) {
         if direct {
             list.flush_indirect();
         }
-        list.queries.lock().unwrap_or_else(|e| e.into_inner()).end(list, heap, kind, index);
+        list.queries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .end(list, heap, kind, index);
     }
     let _ = (this, heap, kind, index);
 }
@@ -2760,7 +2989,10 @@ fn occlusion_list<'a>(this: This, kind: u32) -> Option<(&'a crate::host::HostLis
     }
     let list = host_list(this)?;
     // SAFETY: a type query on our host list.
-    Some((list, unsafe { list.list.GetType() } == D3D12_COMMAND_LIST_TYPE_DIRECT))
+    Some((
+        list,
+        unsafe { list.list.GetType() } == D3D12_COMMAND_LIST_TYPE_DIRECT,
+    ))
 }
 
 /// `ResolveQueryData(heap, type, first, count, buffer, offset)`: writes
@@ -2799,17 +3031,27 @@ extern "system" fn resolve_queries(
         return;
     }
     if query_count::on() {
-        query_count::resolve(kind, count, crate::resource::buffer_heap(buffer), data as u64 + offset, end - offset);
+        query_count::resolve(
+            kind,
+            count,
+            crate::resource::buffer_heap(buffer),
+            data as u64 + offset,
+            end - offset,
+        );
     }
     #[cfg(windows)]
     let measured_occlusion = kind <= BINARY && crate::query::enabled();
     #[cfg(windows)]
     let host = measured_occlusion.then(|| host_list_held(this)).flatten();
     #[cfg(windows)]
-    if measured_occlusion && count != 0
+    if measured_occlusion
+        && count != 0
         && let Some(list) = host
     {
-        list.queries.lock().unwrap_or_else(|e| e.into_inner()).hold_destination(buffer);
+        list.queries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hold_destination(buffer);
     }
     let _ = (heap, first);
     for i in 0..u64::from(count) {
@@ -2821,11 +3063,20 @@ extern "system" fn resolve_queries(
             #[cfg(windows)]
             let what = if measured_occlusion {
                 let visible = if kind == BINARY { 1 } else { 1 << 20 };
-                let slot = host.zip(first.checked_add(i as u32)).and_then(|(list, index)| {
-                    list.queries.lock().unwrap_or_else(|e| e.into_inner()).result_slot(heap, index)
-                });
+                let slot = host
+                    .zip(first.checked_add(i as u32))
+                    .and_then(|(list, index)| {
+                        list.queries
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .result_slot(heap, index)
+                    });
                 slot.map_or(Written::OcclusionFallback(visible), |slot| {
-                    Written::ResolveOcclusion { slot, kind, visible }
+                    Written::ResolveOcclusion {
+                        slot,
+                        kind,
+                        visible,
+                    }
                 })
             } else {
                 what
@@ -2871,7 +3122,8 @@ extern "system" fn sync(this: This, flags: u32, control: u32, address: u64, size
             #[cfg(feature = "diagnostics")]
             {
                 // The shapes of the title's calls, each once.
-                static SEEN: std::sync::Mutex<Vec<(u32, u32, bool)>> = std::sync::Mutex::new(Vec::new());
+                static SEEN: std::sync::Mutex<Vec<(u32, u32, bool)>> =
+                    std::sync::Mutex::new(Vec::new());
                 let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
                 let shape = (flags, control, address == 0);
                 if seen.len() < 64 && !seen.contains(&shape) {
@@ -2898,7 +3150,8 @@ extern "system" fn sync(this: This, flags: u32, control: u32, address: u64, size
             if wait_needed(this) && !wait_shared(list) {
                 crate::host::prof::mark(list, crate::host::prof::WAIT, 0, String::new);
                 // SAFETY: the same layout; no resource named.
-                let barrier = unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
+                let barrier =
+                    unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
                 // SAFETY: an open list.
                 unsafe { crate::barstat::rb(&list.list, &[barrier]) };
             }
@@ -2937,7 +3190,10 @@ impl Upload {
 /// `E_NOTIMPL` as a pointer).
 extern "system" fn allocate_upload(this: This, size: u64, alignment: u64) -> *mut u8 {
     let align = usize::try_from(alignment).unwrap_or(0).max(16);
-    let Some(len) = usize::try_from(size).ok().and_then(|s| s.checked_add(align)) else {
+    let Some(len) = usize::try_from(size)
+        .ok()
+        .and_then(|s| s.checked_add(align))
+    else {
         return std::ptr::null_mut();
     };
     if this.is_null() || !align.is_power_of_two() {
@@ -2951,7 +3207,10 @@ extern "system" fn allocate_upload(this: This, size: u64, alignment: u64) -> *mu
     let at = unsafe { start.add(start.align_offset(align)) };
     // SAFETY: the title passes one of our lists.
     let uploads = unsafe { &(*this.cast::<List>()).uploads };
-    uploads.lock().unwrap_or_else(|e| e.into_inner()).push(block);
+    uploads
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(block);
     at
 }
 
@@ -3082,7 +3341,9 @@ mod state {
     ) {
         // (Through the draw state, which keeps them for the host list
         // that continues this one after a cut: `State::replay`.)
-        with_set_state(this, |list, s| s.set_viewports(list, items(viewports, count)));
+        with_set_state(this, |list, s| {
+            s.set_viewports(list, items(viewports, count))
+        });
     }
     pub(super) extern "system" fn scissors(this: This, count: u32, rects: *const RECT) {
         with_set_state(this, |list, s| s.set_scissors(list, items(rects, count)));
@@ -3126,7 +3387,9 @@ mod state {
         values: *const u32,
         offset: u32,
     ) {
-        with_binding(this, |s| s.set_constants(true, slot, items(values, count), offset));
+        with_binding(this, |s| {
+            s.set_constants(true, slot, items(values, count), offset)
+        });
     }
     pub(super) extern "system" fn graphics_constants(
         this: This,
@@ -3135,7 +3398,9 @@ mod state {
         values: *const u32,
         offset: u32,
     ) {
-        with_binding(this, |s| s.set_constants(false, slot, items(values, count), offset));
+        with_binding(this, |s| {
+            s.set_constants(false, slot, items(values, count), offset)
+        });
     }
     /// Root constant buffer, shader resource and unordered access views.
     pub(super) extern "system" fn compute_view(this: This, slot: u32, address: u64) {
@@ -3306,8 +3571,8 @@ fn indirect_record_bytes(args: &[[u32; 4]], stride: u32, max: u32) -> Option<u64
         return None;
     };
     let minimum = match *kind {
-        0 => 16, // draw
-        1 => 20, // indexed draw
+        0 => 16,            // draw
+        1 => 20,            // indexed draw
         2 | 10 | 105 => 12, // dispatch, mesh, single-pass dispatch
         _ => return None,
     };
@@ -3371,7 +3636,11 @@ extern "system" fn execute_indirect(
     {
         const DISPATCH: u32 = 2;
         const DISPATCH_SINGLE: u32 = 105;
-        let kind = if *kind == DISPATCH_SINGLE { DISPATCH } else { *kind };
+        let kind = if *kind == DISPATCH_SINGLE {
+            DISPATCH
+        } else {
+            *kind
+        };
         with_state_on(host_list_held(this), this, "execute_indirect", |list, s| {
             ran = s.execute_indirect(list, (kind, stride, max), address, counter);
         });
@@ -3547,15 +3816,15 @@ pub(crate) fn unmet_waits(lists: &[This]) -> Vec<ValueWait> {
 pub(crate) fn waits_by_list(lists: &[This]) -> Vec<Vec<ValueWait>> {
     let mut waits = VALUE_WAITS.lock().unwrap_or_else(|e| e.into_inner());
     let mut by = vec![Vec::new(); lists.len()];
-    waits.retain(|&(list, wait)| {
-        match lists.iter().position(|&l| l as usize == list) {
+    waits.retain(
+        |&(list, wait)| match lists.iter().position(|&l| l as usize == list) {
             Some(i) => {
                 by[i].push(wait);
                 false
             }
             None => true,
-        }
-    });
+        },
+    );
     by
 }
 
@@ -3633,7 +3902,11 @@ pub(crate) enum GroupWrites {
 ///
 /// # Safety
 /// `groups` holds `count` groups of the title, live for the call.
-unsafe fn group_barriers(groups: *const u8, count: u32, mut each: impl FnMut(u32, [u32; 4])) -> bool {
+unsafe fn group_barriers(
+    groups: *const u8,
+    count: u32,
+    mut each: impl FnMut(u32, [u32; 4]),
+) -> bool {
     const SIZES: [usize; 3] = [16, 64, 40];
     if groups.is_null() {
         return false;
@@ -3641,13 +3914,17 @@ unsafe fn group_barriers(groups: *const u8, count: u32, mut each: impl FnMut(u32
     // SAFETY: the caller's.
     let groups = unsafe { std::slice::from_raw_parts(groups.cast::<Group>(), count as usize) };
     for g in groups {
-        let Some(&size) = SIZES.get(g.kind as usize) else { return false };
+        let Some(&size) = SIZES.get(g.kind as usize) else {
+            return false;
+        };
         if g.count > 0 && g.barriers.is_null() {
             return false;
         }
         for i in 0..g.count as usize {
             // SAFETY: `count` barriers of that size, each beginning with four 32-bit values.
-            each(g.kind, unsafe { g.barriers.add(i * size).cast::<[u32; 4]>().read_unaligned() });
+            each(g.kind, unsafe {
+                g.barriers.add(i * size).cast::<[u32; 4]>().read_unaligned()
+            });
         }
     }
     true
@@ -3816,7 +4093,12 @@ fn safe_sync(bits: u32) -> u32 {
     }
 }
 
-fn global_barrier_needs_host(sync_before: u32, sync_after: u32, access_before: u32, access_after: u32) -> bool {
+fn global_barrier_needs_host(
+    sync_before: u32,
+    sync_after: u32,
+    access_before: u32,
+    access_after: u32,
+) -> bool {
     const NO_ACCESS: u32 = 0x8000_0000;
     // Any write access: RTV, UAV, DSV_WRITE, STREAM_OUT, COPY_DEST, RESOLVE_DEST, RT_AS_WRITE.
     const WRITE_ACCESS: u32 = 0x8 | 0x10 | 0x20 | 0x100 | 0x400 | 0x1000 | 0x8000;
@@ -3831,7 +4113,12 @@ fn global_barrier_needs_host(sync_before: u32, sync_after: u32, access_before: u
         || ((access_before | access_after) & WRITE_ACCESS) != 0
 }
 
-fn buffer_barrier_needs_host(sync_before: u32, sync_after: u32, access_before: u32, access_after: u32) -> bool {
+fn buffer_barrier_needs_host(
+    sync_before: u32,
+    sync_after: u32,
+    access_before: u32,
+    access_after: u32,
+) -> bool {
     const NO_ACCESS: u32 = 0x8000_0000;
     // Buffer write accesses: UAV, STREAM_OUT, COPY_DEST, RT_AS_WRITE.
     const WRITE_ACCESS: u32 = 0x10 | 0x100 | 0x400 | 0x8000;
@@ -3888,7 +4175,10 @@ fn classify_texture_barrier(
 fn push_scoped_global(out: &mut Vec<CompactBarrier>, sync_before: u32, sync_after: u32) {
     let sb = safe_sync(sync_before);
     let sa = safe_sync(sync_after);
-    if !out.iter().any(|c| c.kind == 0 && c.sync_before == sb && c.sync_after == sa) {
+    if !out
+        .iter()
+        .any(|c| c.kind == 0 && c.sync_before == sb && c.sync_after == sa)
+    {
         out.push(CompactBarrier {
             kind: 0,
             sync_before: sb,
@@ -3926,7 +4216,12 @@ pub(crate) fn pack_barrier_groups(count: u32, groups: *const u8) -> PackedGroups
                 for i in 0..group.num as usize {
                     // SAFETY: title passed `group.num` global barriers (`<= 4096`, non-null).
                     let b = unsafe { p.add(i).read_unaligned() };
-                    if global_barrier_needs_host(b.sync_before, b.sync_after, b.access_before, b.access_after) {
+                    if global_barrier_needs_host(
+                        b.sync_before,
+                        b.sync_after,
+                        b.access_before,
+                        b.access_after,
+                    ) {
                         push_scoped_global(&mut out, b.sync_before, b.sync_after);
                     }
                 }
@@ -3936,7 +4231,12 @@ pub(crate) fn pack_barrier_groups(count: u32, groups: *const u8) -> PackedGroups
                 for i in 0..group.num as usize {
                     // SAFETY: title passed `group.num` texture barriers (`<= 4096`, non-null).
                     let b = unsafe { p.add(i).read_unaligned() };
-                    match classify_texture_barrier(b.sync_before, b.sync_after, b.access_before, b.access_after) {
+                    match classify_texture_barrier(
+                        b.sync_before,
+                        b.sync_after,
+                        b.access_before,
+                        b.access_after,
+                    ) {
                         TextureBarrierKind::Skip => {}
                         TextureBarrierKind::ScopedGlobal => {
                             push_scoped_global(&mut out, b.sync_before, b.sync_after);
@@ -3962,7 +4262,12 @@ pub(crate) fn pack_barrier_groups(count: u32, groups: *const u8) -> PackedGroups
                 for i in 0..group.num as usize {
                     // SAFETY: title passed `group.num` buffer barriers (`<= 4096`, non-null).
                     let b = unsafe { p.add(i).read_unaligned() };
-                    if buffer_barrier_needs_host(b.sync_before, b.sync_after, b.access_before, b.access_after) {
+                    if buffer_barrier_needs_host(
+                        b.sync_before,
+                        b.sync_after,
+                        b.access_before,
+                        b.access_after,
+                    ) {
                         if b.resource.is_null() {
                             return PackedGroups::Global;
                         }
@@ -4070,7 +4375,9 @@ mod bar_scratch {
 
     /// The thread's scratch, empty.
     pub(super) fn take() -> Guard {
-        Guard { scratch: SCRATCH.with(|cell| cell.replace(BarScratch::default())) }
+        Guard {
+            scratch: SCRATCH.with(|cell| cell.replace(BarScratch::default())),
+        }
     }
 }
 
@@ -4111,7 +4418,11 @@ pub(crate) fn replay_narrow_barrier_groups(this: This, count: usize, items: *con
                     if enhanced {
                         let sb = D3D12_BARRIER_SYNC(b.sync_before as i32);
                         let sa = D3D12_BARRIER_SYNC(b.sync_after as i32);
-                        if !g.globals.iter().any(|b| b.SyncBefore == sb && b.SyncAfter == sa) {
+                        if !g
+                            .globals
+                            .iter()
+                            .any(|b| b.SyncBefore == sb && b.SyncAfter == sa)
+                        {
                             g.globals.push(D3D12_GLOBAL_BARRIER {
                                 SyncBefore: sb,
                                 SyncAfter: sa,
@@ -4158,7 +4469,13 @@ pub(crate) fn replay_narrow_barrier_groups(this: This, count: usize, items: *con
                 if g.kept.is_empty() {
                     need_global_uav = true;
                 } else {
-                    let bar_scratch::BarScratch { kept, buffers, seen, uavs, .. } = &mut *g;
+                    let bar_scratch::BarScratch {
+                        kept,
+                        buffers,
+                        seen,
+                        uavs,
+                        ..
+                    } = &mut *g;
                     for res in kept.drain(..) {
                         let raw = res.as_raw().cast_const().cast();
                         list.keep(&res);
@@ -4197,7 +4514,8 @@ pub(crate) fn replay_narrow_barrier_groups(this: This, count: usize, items: *con
     if need_global_uav {
         crate::host::place::NARROW_STATS[3].fetch_add(1, Relaxed);
         // SAFETY: the same layout; no resource named.
-        let barrier = unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
+        let barrier =
+            unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
         // SAFETY: an open list.
         unsafe { list.list.ResourceBarrier(&[barrier]) };
         return;
@@ -4233,7 +4551,8 @@ pub(crate) fn replay_narrow_barrier_groups(this: This, count: usize, items: *con
     if !emitted_enhanced && (!g.globals.is_empty() || !g.buffers.is_empty()) {
         crate::host::place::NARROW_STATS[3].fetch_add(1, Relaxed);
         // SAFETY: the same layout; no resource named.
-        let barrier = unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
+        let barrier =
+            unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
         // SAFETY: an open list.
         unsafe { list.list.ResourceBarrier(&[barrier]) };
         return;
@@ -4241,7 +4560,10 @@ pub(crate) fn replay_narrow_barrier_groups(this: This, count: usize, items: *con
     if !g.uavs.is_empty() {
         // SAFETY: same layout as `D3D12_RESOURCE_BARRIER`; resources kept alive on `list`.
         let host = unsafe {
-            std::slice::from_raw_parts(g.uavs.as_ptr().cast::<D3D12_RESOURCE_BARRIER>(), g.uavs.len())
+            std::slice::from_raw_parts(
+                g.uavs.as_ptr().cast::<D3D12_RESOURCE_BARRIER>(),
+                g.uavs.len(),
+            )
         };
         // SAFETY: open list and live resources.
         unsafe { list.list.ResourceBarrier(host) };
@@ -4292,7 +4614,8 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
                 match pack_barrier_groups(count, groups) {
                     PackedGroups::Skip => {
                         with_state(this, |_, state| state.synced());
-                        crate::host::place::NARROW_STATS[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        crate::host::place::NARROW_STATS[1]
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         return;
                     }
                     PackedGroups::Narrow(items) => {
@@ -4300,11 +4623,13 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
                         return;
                     }
                     PackedGroups::Global => {
-                        crate::host::place::NARROW_STATS[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        crate::host::place::NARROW_STATS[3]
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
             } else {
-                crate::host::place::NARROW_STATS[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                crate::host::place::NARROW_STATS[3]
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
         if let Some(list) = host_list(this) {
@@ -4317,7 +4642,8 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
             if wait_needed(this) && !wait_shared(list) {
                 crate::host::prof::mark(list, crate::host::prof::WAIT, 0, String::new);
                 // SAFETY: the same layout; no resource named.
-                let barrier = unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
+                let barrier =
+                    unsafe { std::mem::transmute::<Barrier, D3D12_RESOURCE_BARRIER>(UAV_BARRIER) };
                 // SAFETY: an open list.
                 unsafe { crate::barstat::rb(&list.list, &[barrier]) };
             }
@@ -4563,9 +4889,20 @@ mod tests {
     /// order.
     #[test]
     fn uav_barriers_fold() {
-        let on = |r: usize| Barrier { first: r as This, ..UAV_BARRIER };
-        let moved = |r: usize| Barrier { kind: 0, first: r as This, ..UAV_BARRIER };
-        let kinds = |host: &[Barrier]| host.iter().map(|b| (b.kind, b.first as usize)).collect::<Vec<_>>();
+        let on = |r: usize| Barrier {
+            first: r as This,
+            ..UAV_BARRIER
+        };
+        let moved = |r: usize| Barrier {
+            kind: 0,
+            first: r as This,
+            ..UAV_BARRIER
+        };
+        let kinds = |host: &[Barrier]| {
+            host.iter()
+                .map(|b| (b.kind, b.first as usize))
+                .collect::<Vec<_>>()
+        };
 
         let mut host = [moved(1), on(2), UAV_BARRIER, moved(3), UAV_BARRIER];
         let (n, all) = fold_uavs(&mut host, true, false);
@@ -4573,7 +4910,10 @@ mod tests {
 
         let mut host = [on(2), moved(1), on(4)];
         let (n, all) = fold_uavs(&mut host, true, false);
-        assert_eq!((kinds(&host[..n]), all), (vec![(2, 2), (0, 1), (2, 4)], false));
+        assert_eq!(
+            (kinds(&host[..n]), all),
+            (vec![(2, 2), (0, 1), (2, 4)], false)
+        );
         let (n, all) = fold_uavs(&mut host, true, true);
         assert_eq!((kinds(&host[..n]), all), (vec![(0, 1)], true));
 
@@ -4709,17 +5049,30 @@ mod tests {
         // Global barriers: sync before, sync after, access before, access after.
         let global = |access: [[u32; 2]; 2]| access.map(|[before, after]| [0u32, 0, before, after]);
         let writes = |kind: u32, barriers: &[[u32; 4]]| {
-            let group = Group { kind, count: barriers.len() as u32, barriers: barriers.as_ptr().cast() };
+            let group = Group {
+                kind,
+                count: barriers.len() as u32,
+                barriers: barriers.as_ptr().cast(),
+            };
             // SAFETY: one group of that many barriers, alive for the call.
             unsafe { group_writes(std::ptr::from_ref(&group).cast(), 1) }
         };
-        assert_eq!(writes(0, &global([[1, 2], [UNORDERED, 2]])), GroupWrites::Ended);
-        assert_eq!(writes(0, &global([[1, UNORDERED], [2, 4]])), GroupWrites::Begun);
+        assert_eq!(
+            writes(0, &global([[1, 2], [UNORDERED, 2]])),
+            GroupWrites::Ended
+        );
+        assert_eq!(
+            writes(0, &global([[1, UNORDERED], [2, 4]])),
+            GroupWrites::Begun
+        );
         assert_eq!(writes(0, &global([[1, 2], [4, 8]])), GroupWrites::Other);
         // A kind unknown, and no groups given.
         assert_eq!(writes(3, &global([[1, 2], [4, 8]])), GroupWrites::Ended);
         // SAFETY: nothing is read.
-        assert_eq!(unsafe { group_writes(std::ptr::null(), 2) }, GroupWrites::Ended);
+        assert_eq!(
+            unsafe { group_writes(std::ptr::null(), 2) },
+            GroupWrites::Ended
+        );
     }
 
     #[test]
@@ -4755,10 +5108,18 @@ mod tests {
         assert!(!p.is_null() && (p as usize).is_multiple_of(0x100));
         // SAFETY: 40 bytes were handed out.
         unsafe { p.write_bytes(0xab, 40) };
-        assert!(allocate_upload(list, 8, 0x30).is_null(), "not a power of two");
+        assert!(
+            allocate_upload(list, 8, 0x30).is_null(),
+            "not a power of two"
+        );
         assert_eq!(reset(list, allocator, null), S_OK);
         // SAFETY: the list is ours.
-        assert!(unsafe { &(*list.cast::<List>()).uploads }.lock().unwrap().is_empty());
+        assert!(
+            unsafe { &(*list.cast::<List>()).uploads }
+                .lock()
+                .unwrap()
+                .is_empty()
+        );
         let release = |o: This| slot::<extern "system" fn(This) -> u32>(o, 0x10)(o);
         assert_eq!(release(list), 0);
         assert_eq!(release(allocator), 0);
@@ -4856,7 +5217,8 @@ mod tests {
         };
         // Make 256x256 R32_FLOAT a back-copied kind, deterministically,
         // independent of the environment.
-        let _test_kinds = ResetTestKinds(crate::texback::TEST_KINDS.replace(Some(&[(256, 256, 41)])));
+        let _test_kinds =
+            ResetTestKinds(crate::texback::TEST_KINDS.replace(Some(&[(256, 256, 41)])));
         struct ResetTestKinds(Option<&'static [(u64, u32, u32)]>);
         impl Drop for ResetTestKinds {
             fn drop(&mut self) {
@@ -4880,24 +5242,43 @@ mod tests {
         let release = |o: This| slot::<extern "system" fn(This) -> u32>(o, 0x10)(o);
         let new_list = || {
             let mut allocator = null;
-            assert_eq!(create_allocator(null, 0, &ALLOCATOR_IIDS[0], &mut allocator), S_OK);
+            assert_eq!(
+                create_allocator(null, 0, &ALLOCATOR_IIDS[0], &mut allocator),
+                S_OK
+            );
             let mut list = null;
-            assert_eq!(create_list(null, 0, 0, allocator, null, &LIST_IIDS[1], &mut list), S_OK);
+            assert_eq!(
+                create_list(null, 0, 0, allocator, null, &LIST_IIDS[1], &mut list),
+                S_OK
+            );
             (list, allocator)
         };
         let (list, allocator) = new_list();
         let host = host_list(list).expect("a host list");
         host.texture_written(tex);
-        assert!(host.back_wanted_fresh(tex), "the write registered a read-back");
+        assert!(
+            host.back_wanted_fresh(tex),
+            "the write registered a read-back"
+        );
         // The title reuses the texture's memory: the ticket goes stale.
         crate::texback::replaced(at);
-        assert!(!host.back_wanted_fresh(tex), "the reuse invalidated the read-back");
+        assert!(
+            !host.back_wanted_fresh(tex),
+            "the reuse invalidated the read-back"
+        );
         // Written again in the same list: the read-back is re-registered, not
         // dropped (the old dedup saw an entry for this texture and stopped).
         host.texture_written(tex);
-        assert!(host.back_wanted_fresh(tex), "the second write re-registered the read-back");
+        assert!(
+            host.back_wanted_fresh(tex),
+            "the second write re-registered the read-back"
+        );
         host.close();
-        assert_eq!(host.texture_back_count(), 1, "the rewritten texture was read back");
+        assert_eq!(
+            host.texture_back_count(),
+            1,
+            "the rewritten texture was read back"
+        );
         eprintln!("texture ticket regression exercised on host device");
         assert_eq!(release(list), 0);
         assert_eq!(release(allocator), 0);
@@ -4913,7 +5294,8 @@ mod tests {
         let Some(device) = crate::host::host() else {
             return;
         };
-        let _test_kinds = ResetTestKinds(crate::texback::TEST_KINDS.replace(Some(&[(256, 256, 61)])));
+        let _test_kinds =
+            ResetTestKinds(crate::texback::TEST_KINDS.replace(Some(&[(256, 256, 61)])));
         struct ResetTestKinds(Option<&'static [(u64, u32, u32)]>);
         impl Drop for ResetTestKinds {
             fn drop(&mut self) {
@@ -4933,26 +5315,42 @@ mod tests {
             create_committed(null, &heap, 0, &desc, 0, null.cast(), &resource, &mut tex),
             S_OK
         );
-        let (layout, at, size) = crate::resource::title_texture(tex).expect("synthetic title target");
+        let (layout, at, size) =
+            crate::resource::title_texture(tex).expect("synthetic title target");
         let release = |o: This| slot::<extern "system" fn(This) -> u32>(o, 0x10)(o);
         let mut allocator = null;
-        assert_eq!(create_allocator(null, 0, &ALLOCATOR_IIDS[0], &mut allocator), S_OK);
+        assert_eq!(
+            create_allocator(null, 0, &ALLOCATOR_IIDS[0], &mut allocator),
+            S_OK
+        );
         let mut list = null;
-        assert_eq!(create_list(null, 0, 0, allocator, null, &LIST_IIDS[1], &mut list), S_OK);
+        assert_eq!(
+            create_list(null, 0, 0, allocator, null, &LIST_IIDS[1], &mut list),
+            S_OK
+        );
         let host = host_list(list).expect("a host list");
         let mut descriptor = [0u64; 14];
         let handle = descriptor.as_mut_ptr() as u64;
         crate::descriptor::create_rtv(null, tex, null.cast(), handle);
         clear_rtv(list, handle, &[128.0 / 255.0; 4], 0, null.cast());
         host.close();
-        assert_eq!(host.texture_back_count(), 1, "the cleared target was read back");
+        assert_eq!(
+            host.texture_back_count(),
+            1,
+            "the cleared target was read back"
+        );
         device.execute(&[host]);
 
         let mut texels = vec![0u8; 256 * 256];
         // SAFETY: the texture is alive and its read-back has landed.
         let tiled = unsafe { std::slice::from_raw_parts(at as *const u8, size) };
-        layout.detile(tiled, 0, 0, &mut texels, 256, 256 * 256).expect("linear texels");
-        assert!(texels.iter().all(|&t| t == 128), "the clear reached title memory");
+        layout
+            .detile(tiled, 0, 0, &mut texels, 256, 256 * 256)
+            .expect("linear texels");
+        assert!(
+            texels.iter().all(|&t| t == 128),
+            "the clear reached title memory"
+        );
         assert_eq!(release(list), 0);
         assert_eq!(release(allocator), 0);
         assert_eq!(release(tex), 0);
@@ -4977,16 +5375,29 @@ mod tests {
         assert!(!sync_flags_need_uav(0x4000_0000 | 0x0800_0000)); // PFP/KCache only
 
         // NO_ACCESS execution barriers (with non-zero syncs) are preserved across all kinds.
-        assert!(global_barrier_needs_host(0x80, 0x10, 0x8000_0000, 0x8000_0000));
+        assert!(global_barrier_needs_host(
+            0x80,
+            0x10,
+            0x8000_0000,
+            0x8000_0000
+        ));
         assert!(buffer_barrier_needs_host(0x80, 0x800, 0x10, 0x8000_0000));
         assert_eq!(
             classify_texture_barrier(0x40, 0x10, 0x8000_0000, 0x8000_0000),
             TextureBarrierKind::ScopedGlobal
         );
         // SYNC_NONE barriers are skipped.
-        assert!(!global_barrier_needs_host(0, 0x10, 0x8000_0000, 0x8000_0000));
+        assert!(!global_barrier_needs_host(
+            0,
+            0x10,
+            0x8000_0000,
+            0x8000_0000
+        ));
         assert!(!buffer_barrier_needs_host(0x80, 0, 0x10, 0x80));
-        assert_eq!(classify_texture_barrier(0, 0x10, 0x8, 0x80), TextureBarrierKind::Skip);
+        assert_eq!(
+            classify_texture_barrier(0, 0x10, 0x8, 0x80),
+            TextureBarrierKind::Skip
+        );
 
         // WAR (read -> write) barriers are preserved; pure read -> read barriers are skipped.
         assert!(global_barrier_needs_host(0x10, 0x40, 0x80, 0x8)); // SRV -> RTV
@@ -4998,10 +5409,10 @@ mod tests {
         // barrier (never dropped), pure read -> read is skipped, and UAV -> UAV targets the texture.
         let tex_rt_to_srv = [
             TitleTextureBarrier {
-                sync_before: 0x40,   // RENDER_TARGET
-                sync_after: 0x10,    // PIXEL_SHADING
-                access_before: 0x8,  // RENDER_TARGET
-                access_after: 0x80,  // SHADER_RESOURCE
+                sync_before: 0x40,  // RENDER_TARGET
+                sync_after: 0x10,   // PIXEL_SHADING
+                access_before: 0x8, // RENDER_TARGET
+                access_after: 0x80, // SHADER_RESOURCE
                 layout_before: 4,
                 layout_after: 5,
                 resource: std::ptr::null(),
@@ -5051,7 +5462,10 @@ mod tests {
             num: 1,
             ptr: (&raw const tex_read_to_read).cast(),
         };
-        assert!(matches!(pack_barrier_groups(1, (&raw const group).cast()), PackedGroups::Skip));
+        assert!(matches!(
+            pack_barrier_groups(1, (&raw const group).cast()),
+            PackedGroups::Skip
+        ));
 
         let fake_res = 0x1234usize as This;
         let tex_uav_to_uav = TitleTextureBarrier {
@@ -5388,7 +5802,12 @@ mod twin_family_tests {
         device
     }
 
-    fn texture(device: &ID3D12Device, side: u64, levels: u16, format: DXGI_FORMAT) -> ID3D12Resource {
+    fn texture(
+        device: &ID3D12Device,
+        side: u64,
+        levels: u16,
+        format: DXGI_FORMAT,
+    ) -> ID3D12Resource {
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
             Width: side,
@@ -5396,32 +5815,68 @@ mod twin_family_tests {
             DepthOrArraySize: 1,
             MipLevels: levels,
             Format: format,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             ..Default::default()
         };
-        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            ..Default::default()
+        };
         let mut out: Option<ID3D12Resource> = None;
         // SAFETY: plain texture creation.
-        unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut out) }
-            .unwrap();
+        unsafe {
+            device.CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_RESOURCE_STATE_COMMON,
+                None,
+                &mut out,
+            )
+        }
+        .unwrap();
         out.unwrap()
     }
 
-    fn buffer(device: &ID3D12Device, kind: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES, bytes: u64) -> ID3D12Resource {
+    fn buffer(
+        device: &ID3D12Device,
+        kind: D3D12_HEAP_TYPE,
+        state: D3D12_RESOURCE_STATES,
+        bytes: u64,
+    ) -> ID3D12Resource {
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
             Width: bytes,
             Height: 1,
             DepthOrArraySize: 1,
             MipLevels: 1,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
             ..Default::default()
         };
-        let heap = D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() };
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: kind,
+            ..Default::default()
+        };
         let mut out: Option<ID3D12Resource> = None;
         // SAFETY: plain buffer creation.
-        unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut out) }.unwrap();
+        unsafe {
+            device.CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                state,
+                None,
+                &mut out,
+            )
+        }
+        .unwrap();
         out.unwrap()
     }
 
@@ -5430,40 +5885,69 @@ mod twin_family_tests {
             // SAFETY: a borrowed pointer the location never releases.
             pResource: unsafe { std::mem::transmute_copy(resource) },
             Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                SubresourceIndex: subresource,
+            },
         }
     }
 
-    fn footprint(resource: &ID3D12Resource, part: D3D12_PLACED_SUBRESOURCE_FOOTPRINT, format: DXGI_FORMAT) -> D3D12_TEXTURE_COPY_LOCATION {
+    fn footprint(
+        resource: &ID3D12Resource,
+        part: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+        format: DXGI_FORMAT,
+    ) -> D3D12_TEXTURE_COPY_LOCATION {
         let mut part = part;
         part.Footprint.Format = format;
         D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: as in `index`.
             pResource: unsafe { std::mem::transmute_copy(resource) },
             Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: part },
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: part,
+            },
         }
     }
 
     /// `count` levels from `first` of `of` as a buffer lays them out, and the
     /// bytes in all.
-    fn parts(device: &ID3D12Device, of: &ID3D12Resource, first: u32, count: u32) -> (Vec<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>, u64) {
+    fn parts(
+        device: &ID3D12Device,
+        of: &ID3D12Resource,
+        first: u32,
+        count: u32,
+    ) -> (Vec<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>, u64) {
         let mut rows = vec![D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(); count as usize];
         let mut bytes = 0;
         // SAFETY: plain query; `rows` holds `count` layouts.
         unsafe {
             let desc = of.GetDesc();
-            device.GetCopyableFootprints(&desc, first, count, 0, Some(rows.as_mut_ptr()), None, None, Some(&mut bytes));
+            device.GetCopyableFootprints(
+                &desc,
+                first,
+                count,
+                0,
+                Some(rows.as_mut_ptr()),
+                None,
+                None,
+                Some(&mut bytes),
+            );
         }
         (rows, bytes)
     }
 
     /// Records `record` on a list of its own and closes it: what Close says.
-    fn close(device: &ID3D12Device, record: impl FnOnce(&ID3D12GraphicsCommandList)) -> windows::core::Result<()> {
+    fn close(
+        device: &ID3D12Device,
+        record: impl FnOnce(&ID3D12GraphicsCommandList),
+    ) -> windows::core::Result<()> {
         // SAFETY: a fresh allocator and list of our own.
         unsafe {
-            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
-            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+            let allocator: ID3D12CommandAllocator = device
+                .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+                .unwrap();
+            let list: ID3D12GraphicsCommandList = device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)
+                .unwrap();
             record(&list);
             list.Close()
         }
@@ -5491,14 +5975,27 @@ mod twin_family_tests {
             close(&device, |list| {
                 for level in 0..LEVELS {
                     // SAFETY: live textures; whole subresources of the same size.
-                    unsafe { list.CopyTextureRegion(&index(twin, level), 0, 0, 0, &index(&source, level + FIRST), None) };
+                    unsafe {
+                        list.CopyTextureRegion(
+                            &index(twin, level),
+                            0,
+                            0,
+                            0,
+                            &index(&source, level + FIRST),
+                            None,
+                        )
+                    };
                 }
             })
         };
         let across = copy(&texture(&device, 256, LEVELS as u16, TWIN_FORMAT));
         let within = copy(&texture(&device, 256, LEVELS as u16, SOURCE_FORMAT));
         eprintln!("BC3 -> BC7: {across:?}; BC3 -> BC3: {within:?}");
-        assert_eq!(across.map_err(|e| e.code().0 as u32), Err(0x8007_0057), "D3D12 refuses a copy between format families");
+        assert_eq!(
+            across.map_err(|e| e.code().0 as u32),
+            Err(0x8007_0057),
+            "D3D12 refuses a copy between format families"
+        );
         assert!(within.is_ok(), "a copy within one family closes");
     }
 
@@ -5509,27 +6006,56 @@ mod twin_family_tests {
     #[test]
     fn twin_plan_keeps_the_title_copy_where_d3d12_allows_it() {
         let Some(device) = device() else { return };
-        let raw = buffer(&device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, 1 << 16);
+        let raw = buffer(
+            &device,
+            D3D12_HEAP_TYPE_UPLOAD,
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+            1 << 16,
+        );
         let part = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
-            Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: DXGI_FORMAT_R32G32B32A32_TYPELESS, Width: 4, Height: 4, Depth: 1, RowPitch: 256 },
+            Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                Format: DXGI_FORMAT_R32G32B32A32_TYPELESS,
+                Width: 4,
+                Height: 4,
+                Depth: 1,
+                RowPitch: 256,
+            },
             ..Default::default()
         };
         for twin in [DXGI_FORMAT_BC3_UNORM, TWIN_FORMAT] {
             let from = footprint(&raw, part, DXGI_FORMAT_R32G32B32A32_TYPELESS);
-            assert!(matches!(twin_plan(&device, twin, &from, None), TwinPlan::Direct), "raw footprint into {twin:?}");
+            assert!(
+                matches!(twin_plan(&device, twin, &from, None), TwinPlan::Direct),
+                "raw footprint into {twin:?}"
+            );
         }
         let colour = texture(&device, 64, 1, DXGI_FORMAT_R8G8B8A8_UNORM);
         // SAFETY: a live texture.
         let mut planar = unsafe { colour.GetDesc() };
-        for (a, b) in [(DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM), (DXGI_FORMAT_R32G8X24_TYPELESS, DXGI_FORMAT_R16G16B16A16_FLOAT)] {
+        for (a, b) in [
+            (DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_R8G8B8A8_UNORM),
+            (
+                DXGI_FORMAT_R32G8X24_TYPELESS,
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+            ),
+        ] {
             planar.Format = a;
-            assert!(matches!(twin_plan(&device, b, &index(&colour, 0), Some(&planar)), TwinPlan::Direct), "{a:?} into {b:?}");
+            assert!(
+                matches!(
+                    twin_plan(&device, b, &index(&colour, 0), Some(&planar)),
+                    TwinPlan::Direct
+                ),
+                "{a:?} into {b:?}"
+            );
         }
         // And the pair of #452 is not.
         let bc3 = texture(&device, 64, 1, SOURCE_FORMAT);
         // SAFETY: a live texture.
         let desc = unsafe { bc3.GetDesc() };
-        assert!(matches!(twin_plan(&device, TWIN_FORMAT, &index(&bc3, 0), Some(&desc)), TwinPlan::Through { .. }));
+        assert!(matches!(
+            twin_plan(&device, TWIN_FORMAT, &index(&bc3, 0), Some(&desc)),
+            TwinPlan::Through { .. }
+        ));
     }
 
     /// The twin copies as `copy_texture_region` records them: every level
@@ -5561,16 +6087,35 @@ mod twin_family_tests {
             state ^= state << 17;
             *byte = state as u8;
         }
-        let upload = buffer(&device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, bytes);
+        let upload = buffer(
+            &device,
+            D3D12_HEAP_TYPE_UPLOAD,
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+            bytes,
+        );
         let (one, one_bytes) = parts(&device, &boxed, 0, 1);
         // (Footprints in a buffer start at multiples of 512 bytes.)
-        let (boxed_at, retagged_at) = (bytes.next_multiple_of(512), bytes.next_multiple_of(512) + one_bytes.next_multiple_of(512));
+        let (boxed_at, retagged_at) = (
+            bytes.next_multiple_of(512),
+            bytes.next_multiple_of(512) + one_bytes.next_multiple_of(512),
+        );
         let small_at = (retagged_at + one_bytes).next_multiple_of(512);
         let (small_rows, small_bytes) = parts(&device, &small, LEVELS - 2, 2);
         let back_bytes = small_at + small_bytes;
-        let back = buffer(&device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, back_bytes);
-        let back_boxed = D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: boxed_at, ..one[0] };
-        let back_retagged = D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: retagged_at, ..one[0] };
+        let back = buffer(
+            &device,
+            D3D12_HEAP_TYPE_READBACK,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            back_bytes,
+        );
+        let back_boxed = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+            Offset: boxed_at,
+            ..one[0]
+        };
+        let back_retagged = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+            Offset: retagged_at,
+            ..one[0]
+        };
         // SAFETY: a CPU-visible buffer of our own, `bytes` long.
         unsafe {
             let mut at = std::ptr::null_mut();
@@ -5584,18 +6129,45 @@ mod twin_family_tests {
         // SAFETY: live resources of our own; the list runs before any is dropped.
         unsafe {
             let queue: ID3D12CommandQueue = device
-                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                    Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    ..Default::default()
+                })
                 .unwrap();
-            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
-            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+            let allocator: ID3D12CommandAllocator = device
+                .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+                .unwrap();
+            let list: ID3D12GraphicsCommandList = device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)
+                .unwrap();
             for (level, from) in rows.iter().enumerate() {
-                list.CopyTextureRegion(&index(&source, level as u32 + FIRST), 0, 0, 0, &footprint(&upload, *from, SOURCE_FORMAT), None);
+                list.CopyTextureRegion(
+                    &index(&source, level as u32 + FIRST),
+                    0,
+                    0,
+                    0,
+                    &footprint(&upload, *from, SOURCE_FORMAT),
+                    None,
+                );
             }
-            list.ResourceBarrier(&[barrier(&source, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
-            let mut record = |to: D3D12_TEXTURE_COPY_LOCATION, at: [u32; 3], from: D3D12_TEXTURE_COPY_LOCATION, desc, region: Option<&D3D12_BOX>| {
+            list.ResourceBarrier(&[barrier(
+                &source,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+            )]);
+            let mut record = |to: D3D12_TEXTURE_COPY_LOCATION,
+                              at: [u32; 3],
+                              from: D3D12_TEXTURE_COPY_LOCATION,
+                              desc,
+                              region: Option<&D3D12_BOX>| {
                 let plan = twin_plan(&device, TWIN_FORMAT, &from, desc);
                 let middle = match plan {
-                    TwinPlan::Through { bytes, .. } => Some(buffer(&device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, bytes)),
+                    TwinPlan::Through { bytes, .. } => Some(buffer(
+                        &device,
+                        D3D12_HEAP_TYPE_DEFAULT,
+                        D3D12_RESOURCE_STATE_COMMON,
+                        bytes,
+                    )),
                     _ => None,
                 };
                 plans.push(match plan {
@@ -5604,45 +6176,140 @@ mod twin_family_tests {
                     TwinPlan::Through { .. } => "through",
                     TwinPlan::Left => "left",
                 });
-                twin_record(&list, &mut |b| list.ResourceBarrier(b), &to, at, &from, region.map(std::ptr::from_ref), plan, middle.as_ref());
+                twin_record(
+                    &list,
+                    &mut |b| list.ResourceBarrier(b),
+                    &to,
+                    at,
+                    &from,
+                    region.map(std::ptr::from_ref),
+                    plan,
+                    middle.as_ref(),
+                );
                 kept.extend(middle);
             };
             // Every level of the twin from the source's levels 2.. (whole).
             for level in 0..LEVELS {
-                record(index(&twin, level), [0, 0, 0], index(&source, level + FIRST), Some(&source_desc), None);
+                record(
+                    index(&twin, level),
+                    [0, 0, 0],
+                    index(&source, level + FIRST),
+                    Some(&source_desc),
+                    None,
+                );
             }
             // A 32x32 box of the source's level 4 (64x64) at 128,64 of a level of 256x256.
-            let region = D3D12_BOX { left: 16, top: 16, front: 0, right: 48, bottom: 48, back: 1 };
-            record(index(&boxed, 0), [128, 64, 0], index(&source, 4), Some(&source_desc), Some(&region));
+            let region = D3D12_BOX {
+                left: 16,
+                top: 16,
+                front: 0,
+                right: 48,
+                bottom: 48,
+                back: 1,
+            };
+            record(
+                index(&boxed, 0),
+                [128, 64, 0],
+                index(&source, 4),
+                Some(&source_desc),
+                Some(&region),
+            );
             // From the title's buffer (its footprint in the source's format).
-            record(index(&retagged, 0), [0, 0, 0], footprint(&upload, rows[0], SOURCE_FORMAT), None, None);
+            record(
+                index(&retagged, 0),
+                [0, 0, 0],
+                footprint(&upload, rows[0], SOURCE_FORMAT),
+                None,
+                None,
+            );
             // The 2x2 and 1x1 levels with boxes of their size (texture to texture, a box need not cover whole blocks there).
             for (level, side) in [(LEVELS - 2, 2), (LEVELS - 1, 1)] {
-                let region = D3D12_BOX { left: 0, top: 0, front: 0, right: side, bottom: side, back: 1 };
-                record(index(&small, level), [0, 0, 0], index(&source, level + FIRST), Some(&source_desc), Some(&region));
+                let region = D3D12_BOX {
+                    left: 0,
+                    top: 0,
+                    front: 0,
+                    right: side,
+                    bottom: side,
+                    back: 1,
+                };
+                record(
+                    index(&small, level),
+                    [0, 0, 0],
+                    index(&source, level + FIRST),
+                    Some(&source_desc),
+                    Some(&region),
+                );
             }
             for t in [&twin, &boxed, &retagged, &small] {
-                list.ResourceBarrier(&[barrier(t, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                list.ResourceBarrier(&[barrier(
+                    t,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                )]);
             }
             for (level, to) in twin_rows.iter().enumerate() {
-                list.CopyTextureRegion(&footprint(&back, *to, TWIN_FORMAT), 0, 0, 0, &index(&twin, level as u32), None);
+                list.CopyTextureRegion(
+                    &footprint(&back, *to, TWIN_FORMAT),
+                    0,
+                    0,
+                    0,
+                    &index(&twin, level as u32),
+                    None,
+                );
             }
-            list.CopyTextureRegion(&footprint(&back, back_boxed, TWIN_FORMAT), 0, 0, 0, &index(&boxed, 0), None);
-            list.CopyTextureRegion(&footprint(&back, back_retagged, TWIN_FORMAT), 0, 0, 0, &index(&retagged, 0), None);
-            let small_back: Vec<_> = small_rows.iter().map(|p| D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: p.Offset + small_at, ..*p }).collect();
+            list.CopyTextureRegion(
+                &footprint(&back, back_boxed, TWIN_FORMAT),
+                0,
+                0,
+                0,
+                &index(&boxed, 0),
+                None,
+            );
+            list.CopyTextureRegion(
+                &footprint(&back, back_retagged, TWIN_FORMAT),
+                0,
+                0,
+                0,
+                &index(&retagged, 0),
+                None,
+            );
+            let small_back: Vec<_> = small_rows
+                .iter()
+                .map(|p| D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                    Offset: p.Offset + small_at,
+                    ..*p
+                })
+                .collect();
             for (i, part) in small_back.iter().enumerate() {
-                list.CopyTextureRegion(&footprint(&back, *part, TWIN_FORMAT), 0, 0, 0, &index(&small, LEVELS - 2 + i as u32), None);
+                list.CopyTextureRegion(
+                    &footprint(&back, *part, TWIN_FORMAT),
+                    0,
+                    0,
+                    0,
+                    &index(&small, LEVELS - 2 + i as u32),
+                    None,
+                );
             }
             eprintln!("plans: {plans:?}");
             list.Close().expect("the twin copies close");
             assert_eq!(plans[LEVELS as usize + 1], "retag");
-            assert!(plans.iter().enumerate().all(|(i, p)| i == LEVELS as usize + 1 || *p == "through"), "{plans:?}");
+            assert!(
+                plans
+                    .iter()
+                    .enumerate()
+                    .all(|(i, p)| i == LEVELS as usize + 1 || *p == "through"),
+                "{plans:?}"
+            );
             queue.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>().unwrap())]);
             let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
             let event = CreateEventW(None, false, false, None).unwrap();
             queue.Signal(&fence, 1).unwrap();
             fence.SetEventOnCompletion(1, event).unwrap();
-            assert_eq!(WaitForSingleObject(event, 30_000), WAIT_OBJECT_0, "the card did not finish");
+            assert_eq!(
+                WaitForSingleObject(event, 30_000),
+                WAIT_OBJECT_0,
+                "the card did not finish"
+            );
             let _ = CloseHandle(event);
             assert!(device.GetDeviceRemovedReason().is_ok());
             let mut at = std::ptr::null_mut();
@@ -5651,10 +6318,16 @@ mod twin_family_tests {
             back.Unmap(0, None);
             // Each level of the twin: the source's level 2 + its index.
             for (level, (twin_part, part)) in twin_rows.iter().zip(&rows).enumerate() {
-                assert!(block_rows(&read, twin_part) == block_rows(&pattern, part), "twin level {level} differs");
+                assert!(
+                    block_rows(&read, twin_part) == block_rows(&pattern, part),
+                    "twin level {level} differs"
+                );
             }
             // The box: the source's level 4 blocks 4..12 by 4..12 at blocks 32.. by 16.. of the level; zeros elsewhere.
-            let (src_rows, got) = (block_rows(&pattern, &rows[2]), block_rows(&read, &back_boxed));
+            let (src_rows, got) = (
+                block_rows(&pattern, &rows[2]),
+                block_rows(&read, &back_boxed),
+            );
             for (r, line) in got.iter().enumerate() {
                 for (b, block) in line.chunks(16).enumerate() {
                     let want: &[u8] = if (16..24).contains(&r) && (32..40).contains(&b) {
@@ -5666,14 +6339,22 @@ mod twin_family_tests {
                 }
             }
             // From the title's buffer: the source's level 2.
-            assert!(block_rows(&read, &back_retagged) == block_rows(&pattern, &rows[0]), "the retagged copy differs");
+            assert!(
+                block_rows(&read, &back_retagged) == block_rows(&pattern, &rows[0]),
+                "the retagged copy differs"
+            );
             // The small levels with boxes: the source's 2x2 and 1x1 blocks.
             for (i, part) in small_back.iter().enumerate() {
                 let want = &rows[LEVELS as usize - 2 + i];
-                assert!(block_rows(&read, part) == block_rows(&pattern, want), "small level {i} differs");
+                assert!(
+                    block_rows(&read, part) == block_rows(&pattern, want),
+                    "small level {i} differs"
+                );
             }
         }
         drop(kept);
-        eprintln!("the BC7 twins hold the BC3 blocks bit for bit (every level, a box, a buffer source)");
+        eprintln!(
+            "the BC7 twins hold the BC3 blocks bit for bit (every level, a box, a buffer source)"
+        );
     }
 }

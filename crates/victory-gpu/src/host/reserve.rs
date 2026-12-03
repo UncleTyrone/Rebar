@@ -108,7 +108,13 @@ impl<T> Lane<T> {
     /// How many to keep ready: the most asked for in one window lately (this one counts as
     /// it goes), at most [`Lane::most`]. None for a lane no one asked of in that time.
     pub(super) fn target(&self) -> usize {
-        let busiest = self.windows.iter().copied().max().unwrap_or(0).max(self.asked);
+        let busiest = self
+            .windows
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .max(self.asked);
         (busiest as usize).min(self.most)
     }
 
@@ -198,7 +204,11 @@ pub(super) fn own_wait(mapped: bool, started: Instant) -> bool {
         return false;
     }
     let us = started.elapsed().as_micros() as u64;
-    let (n, t) = if mapped { (at::MAPPED, at::MAPPED_US) } else { (at::RESIDENT, at::RESIDENT_US) };
+    let (n, t) = if mapped {
+        (at::MAPPED, at::MAPPED_US)
+    } else {
+        (at::RESIDENT, at::RESIDENT_US)
+    };
     COUNTS[n].fetch_add(1, Ordering::Relaxed);
     COUNTS[t].fetch_add(us, Ordering::Relaxed);
     true
@@ -286,7 +296,10 @@ fn start() {
     }
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
-        match std::thread::Builder::new().name("victory-resident-ahead".into()).spawn(fill) {
+        match std::thread::Builder::new()
+            .name("victory-resident-ahead".into())
+            .spawn(fill)
+        {
             Ok(handle) => {
                 let _ = FILLER.set(handle.thread().clone());
             }
@@ -299,7 +312,9 @@ fn fill() {
     crate::cores::keep_off_the_frames_cores("victory-resident-ahead");
     #[cfg(windows)]
     {
-        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+        };
         // SAFETY: this thread's own priority.
         unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
     }
@@ -332,11 +347,13 @@ fn fill() {
 fn tick() {
     let chunks: Vec<Chunk> = {
         let mut lanes = CHUNKS.lock().unwrap_or_else(|e| e.into_inner());
-        lanes.iter_mut().flat_map(|lane| {
-            lane.tick();
-            lane.over()
-        })
-        .collect()
+        lanes
+            .iter_mut()
+            .flat_map(|lane| {
+                lane.tick();
+                lane.over()
+            })
+            .collect()
     };
     let cards = {
         let mut lane = CARDS.lock().unwrap_or_else(|e| e.into_inner());
@@ -361,7 +378,9 @@ fn step(host: &Host, retry: &mut [Option<Instant>; LANES.len()]) -> bool {
         }
         let short = match kind {
             Kind::Card => CARDS.lock().unwrap_or_else(|e| e.into_inner()).short(),
-            Kind::Scratch | Kind::Shared => CHUNKS.lock().unwrap_or_else(|e| e.into_inner())[i].short(),
+            Kind::Scratch | Kind::Shared => {
+                CHUNKS.lock().unwrap_or_else(|e| e.into_inner())[i].short()
+            }
         };
         if short == 0 || retry[i].is_some_and(|at| Instant::now() < at) {
             continue;
@@ -401,10 +420,15 @@ fn line(counts: &[u64; 12]) {
     let ms = |i: usize| counts[i] as f64 / 1000.0;
     let (chunks, chunk_bytes) = {
         let lanes = CHUNKS.lock().unwrap_or_else(|e| e.into_inner());
-        (lanes.iter().map(|l| l.ready.len()).sum::<usize>(), lanes.iter().map(Lane::bytes).sum::<u64>())
+        (
+            lanes.iter().map(|l| l.ready.len()).sum::<usize>(),
+            lanes.iter().map(Lane::bytes).sum::<u64>(),
+        )
     };
     let cards = CARDS.lock().unwrap_or_else(|e| e.into_inner()).ready.len();
-    let uav = uav_pool::UAV_SPARE_STATS.each_ref().map(|c| c.load(Ordering::Relaxed));
+    let uav = uav_pool::UAV_SPARE_STATS
+        .each_ref()
+        .map(|c| c.load(Ordering::Relaxed));
     tracing::info!(
         "new memory for lists made ahead (VICTORY_RESIDENT_AHEAD), since the start: {} taken, {} made by lists that found none \
          ready ({:.1} ms, the longest {:.1} ms); made here {} ({:.1} ms, the longest {:.1} ms; waited for {} times resident, \
@@ -438,7 +462,11 @@ mod tests {
     fn a_lane_keeps_what_the_busiest_recent_window_asked() {
         let mut lane: Lane<u32> = Lane::new(4 << 20, 32 << 20);
         assert_eq!((lane.target(), lane.short()), (0, 0));
-        assert_eq!(lane.give(1), Some(1), "nothing is kept for a lane no one asked of");
+        assert_eq!(
+            lane.give(1),
+            Some(1),
+            "nothing is kept for a lane no one asked of"
+        );
         // Three asks, none ready: the target follows the window as it goes.
         for _ in 0..3 {
             assert_eq!(lane.take(), None);
@@ -451,7 +479,11 @@ mod tests {
             assert_eq!(lane.give(id), None);
         }
         assert_eq!((lane.short(), lane.bytes()), (0, 12 << 20));
-        assert_eq!(lane.give(13), Some(13), "a full lane gives the new one back");
+        assert_eq!(
+            lane.give(13),
+            Some(13),
+            "a full lane gives the new one back"
+        );
         // The one made last is taken first.
         assert_eq!(lane.take(), Some(12));
         assert_eq!(lane.short(), 1);
@@ -473,7 +505,11 @@ mod tests {
         for k in 0..WINDOWS - 1 {
             assert_eq!(lane.take(), Some(if k == 0 { 4 } else { 9 }));
             lane.tick();
-            assert_eq!(lane.target(), 5, "the busy window is still one of the last eight");
+            assert_eq!(
+                lane.target(),
+                5,
+                "the busy window is still one of the last eight"
+            );
             assert!(lane.over().is_empty());
             assert_eq!(lane.give(9), None);
         }
@@ -514,15 +550,21 @@ mod tests {
     #[test]
     fn the_lanes_are_the_sizes_lists_ask_for() {
         let sizes: Vec<(Kind, u64)> = LANES.iter().map(|&(k, s, _)| (k, s)).collect();
-        assert_eq!(sizes, vec![
-            (Kind::Scratch, 256 << 10),
-            (Kind::Scratch, 4 << 20),
-            (Kind::Shared, 256 << 10),
-            (Kind::Shared, 4 << 20),
-            (Kind::Card, 64 << 10),
-        ]);
+        assert_eq!(
+            sizes,
+            vec![
+                (Kind::Scratch, 256 << 10),
+                (Kind::Scratch, 4 << 20),
+                (Kind::Shared, 256 << 10),
+                (Kind::Shared, 4 << 20),
+                (Kind::Card, 64 << 10),
+            ]
+        );
         assert_eq!(uav_pool::uav_bucket_size(crate::ahead::SIZE), LANES[4].1);
-        let most: Vec<usize> = LANES.iter().map(|&(_, s, b)| Lane::<()>::new(s, b).most).collect();
+        let most: Vec<usize> = LANES
+            .iter()
+            .map(|&(_, s, b)| Lane::<()>::new(s, b).most)
+            .collect();
         assert_eq!(most, vec![16, 8, 16, 8, 64]);
         assert!(LANES.iter().map(|&(_, _, b)| b).sum::<u64>() <= 80 << 20);
     }
@@ -532,7 +574,10 @@ mod tests {
     fn off_no_lane_serves() {
         assert!(!card_lane(crate::ahead::SIZE));
         if let Some(host) = host() {
-            assert_eq!(chunk_lane(host, SCRATCH_CHUNK, scratch_wb(host), false), None);
+            assert_eq!(
+                chunk_lane(host, SCRATCH_CHUNK, scratch_wb(host), false),
+                None
+            );
         }
     }
 
@@ -560,11 +605,19 @@ mod tests {
         let card = take_card().expect("a card buffer made ahead");
         // SAFETY: a live buffer.
         let (desc, gpu) = unsafe { (card.GetDesc(), card.GetGPUVirtualAddress()) };
-        assert_eq!((desc.Width, desc.Flags), (64 << 10, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
+        assert_eq!(
+            (desc.Width, desc.Flags),
+            (64 << 10, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+        );
         assert_ne!(gpu, 0);
         let chunk = take_chunk(0).expect("a scratch chunk made ahead");
         // SAFETY: a live buffer.
-        let (width, gpu) = unsafe { (chunk.buffer.GetDesc().Width, chunk.buffer.GetGPUVirtualAddress()) };
+        let (width, gpu) = unsafe {
+            (
+                chunk.buffer.GetDesc().Width,
+                chunk.buffer.GetGPUVirtualAddress(),
+            )
+        };
         assert_eq!((width, gpu), (SCRATCH_FIRST, chunk.gpu));
         assert_ne!(chunk.data, 0);
         // Its mapping is the list's to write.

@@ -52,14 +52,26 @@ pub(crate) fn hold() -> Option<Hold> {
     }
     let gate = GATE.write().unwrap_or_else(|e| e.into_inner());
     let (runs, bytes) = reserve_free_runs();
-    tracing::info!(runs = runs.len(), mb = bytes >> 20, "title window held while NVIDIA's libraries load (VICTORY_DLSS_WINDOW_HOLD=1)");
-    Some(Hold { runs, bytes, _gate: gate })
+    tracing::info!(
+        runs = runs.len(),
+        mb = bytes >> 20,
+        "title window held while NVIDIA's libraries load (VICTORY_DLSS_WINDOW_HOLD=1)"
+    );
+    Some(Hold {
+        runs,
+        bytes,
+        _gate: gate,
+    })
 }
 
 impl Drop for Hold {
     fn drop(&mut self) {
         release(&self.runs);
-        tracing::info!(runs = self.runs.len(), mb = self.bytes >> 20, "title window given back");
+        tracing::info!(
+            runs = self.runs.len(),
+            mb = self.bytes >> 20,
+            "title window given back"
+        );
     }
 }
 
@@ -68,7 +80,9 @@ fn free_runs(query: impl Fn(usize) -> Option<(usize, usize, bool)>) -> Vec<(usiz
     let mut out = Vec::new();
     let mut at = LOWEST;
     while at < HIGHEST {
-        let Some((base, size, free)) = query(at) else { break };
+        let Some((base, size, free)) = query(at) else {
+            break;
+        };
         let end = base.saturating_add(size).min(HIGHEST);
         if free {
             let start = at.max(base).next_multiple_of(GRANULE);
@@ -88,12 +102,24 @@ fn free_runs(query: impl Fn(usize) -> Option<(usize, usize, bool)>) -> Vec<(usiz
 #[cfg(windows)]
 fn reserve_free_runs() -> (Vec<usize>, usize) {
     use std::ffi::c_void;
-    use windows_sys::Win32::System::Memory::{MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, VirtualAlloc, VirtualQuery};
+    use windows_sys::Win32::System::Memory::{
+        MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_NOACCESS, VirtualAlloc, VirtualQuery,
+    };
     let query = |at: usize| {
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: a query of our own address space into a structure of ours.
-        let n = unsafe { VirtualQuery(at as *const c_void, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
-        (n != 0).then_some((info.BaseAddress as usize, info.RegionSize, info.State == MEM_FREE))
+        let n = unsafe {
+            VirtualQuery(
+                at as *const c_void,
+                &mut info,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        (n != 0).then_some((
+            info.BaseAddress as usize,
+            info.RegionSize,
+            info.State == MEM_FREE,
+        ))
     };
     let (mut runs, mut bytes) = (Vec::new(), 0);
     for (start, len) in free_runs(query) {
@@ -138,9 +164,20 @@ mod tests {
             (LOWEST + 15 * G + 4096, 3 * G - 4096, false),
             (LOWEST + 18 * G, HIGHEST, true),
         ];
-        let query = |at: usize| regions.iter().find(|(b, s, _)| at >= *b && at < b + s).copied();
+        let query = |at: usize| {
+            regions
+                .iter()
+                .find(|(b, s, _)| at >= *b && at < b + s)
+                .copied()
+        };
         let runs = free_runs(query);
-        assert_eq!(runs, [(LOWEST + 10 * G, 5 * G), (LOWEST + 18 * G, HIGHEST - LOWEST - 18 * G)]);
+        assert_eq!(
+            runs,
+            [
+                (LOWEST + 10 * G, 5 * G),
+                (LOWEST + 18 * G, HIGHEST - LOWEST - 18 * G)
+            ]
+        );
     }
 
     #[cfg(windows)]
@@ -149,10 +186,22 @@ mod tests {
         let (runs, bytes) = reserve_free_runs();
         assert!(bytes > 0);
         let free_now: usize = free_runs(|at| {
-            use windows_sys::Win32::System::Memory::{MEM_FREE, MEMORY_BASIC_INFORMATION, VirtualQuery};
+            use windows_sys::Win32::System::Memory::{
+                MEM_FREE, MEMORY_BASIC_INFORMATION, VirtualQuery,
+            };
             let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-            let n = unsafe { VirtualQuery(at as *const _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
-            (n != 0).then_some((info.BaseAddress as usize, info.RegionSize, info.State == MEM_FREE))
+            let n = unsafe {
+                VirtualQuery(
+                    at as *const _,
+                    &mut info,
+                    size_of::<MEMORY_BASIC_INFORMATION>(),
+                )
+            };
+            (n != 0).then_some((
+                info.BaseAddress as usize,
+                info.RegionSize,
+                info.State == MEM_FREE,
+            ))
         })
         .iter()
         .map(|r| r.1)

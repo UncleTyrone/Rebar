@@ -91,8 +91,11 @@ pub(crate) use occlusion::*;
 mod occlusion {
     use super::*;
     use std::collections::HashMap;
+    use std::sync::atomic::{
+        AtomicU64,
+        Ordering::{Acquire, Relaxed, Release},
+    };
     use std::sync::{Arc, OnceLock};
-    use std::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed, Release}};
     use windows::Win32::Graphics::Direct3D12::*;
 
     const READBACK_SLOTS: usize = 1024;
@@ -140,7 +143,9 @@ mod occlusion {
         let frame = crate::frame::current();
         let last = LAST_REPORT.load(Relaxed);
         if (last == 0 || frame >= last + 60)
-            && LAST_REPORT.compare_exchange(last, frame.max(1), Relaxed, Relaxed).is_ok()
+            && LAST_REPORT
+                .compare_exchange(last, frame.max(1), Relaxed, Relaxed)
+                .is_ok()
         {
             tracing::info!(
                 frame,
@@ -187,17 +192,19 @@ mod occlusion {
 
     fn native(heap: &Heap) -> Option<ID3D12QueryHeap> {
         let host = crate::host::host_made()?;
-        heap.native.get_or_init(|| {
-            let desc = D3D12_QUERY_HEAP_DESC {
-                Type: D3D12_QUERY_HEAP_TYPE_OCCLUSION,
-                Count: heap.desc.count,
-                NodeMask: 0,
-            };
-            // SAFETY: an occlusion heap description for the host device.
-            let mut result = None;
-            unsafe { host.device.CreateQueryHeap(&desc, &mut result) }.ok()?;
-            result
-        }).clone()
+        heap.native
+            .get_or_init(|| {
+                let desc = D3D12_QUERY_HEAP_DESC {
+                    Type: D3D12_QUERY_HEAP_TYPE_OCCLUSION,
+                    Count: heap.desc.count,
+                    NodeMask: 0,
+                };
+                // SAFETY: an occlusion heap description for the host device.
+                let mut result = None;
+                unsafe { host.device.CreateQueryHeap(&desc, &mut result) }.ok()?;
+                result
+            })
+            .clone()
     }
 
     fn kind(value: u32) -> D3D12_QUERY_TYPE {
@@ -223,7 +230,9 @@ mod occlusion {
             let mut results = heap.results.lock().unwrap_or_else(|e| e.into_inner());
             let slot = results.entry(index).or_default();
             let address = Arc::as_ptr(slot) as usize;
-            self.slots.entry(address).or_insert_with(|| Arc::clone(slot));
+            self.slots
+                .entry(address)
+                .or_insert_with(|| Arc::clone(slot));
             address
         }
 
@@ -231,12 +240,27 @@ mod occlusion {
             Some(self.hold_slot(occlusion_heap(heap, index)?, index))
         }
 
-        pub(crate) fn begin(&mut self, list: &crate::host::HostList, heap: This, ty: u32, index: u32, direct: bool) {
+        pub(crate) fn begin(
+            &mut self,
+            list: &crate::host::HostList,
+            heap: This,
+            ty: u32,
+            index: u32,
+            direct: bool,
+        ) {
             use crate::queue::Written;
-            let Some(title) = occlusion_heap(heap, index) else { return };
+            let Some(title) = occlusion_heap(heap, index) else {
+                return;
+            };
             let slot = self.hold_slot(title, index);
-            list.defer_write(slot as *mut u8, Written::InvalidateOcclusion, size_of::<Slot>());
-            let Some(native) = direct.then(|| native(title)).flatten() else { return };
+            list.defer_write(
+                slot as *mut u8,
+                Written::InvalidateOcclusion,
+                size_of::<Slot>(),
+            );
+            let Some(native) = direct.then(|| native(title)).flatten() else {
+                return;
+            };
             let key = (slot, index);
             if let Some(open) = self.open.get_mut(&key) {
                 open.dropped = true;
@@ -245,14 +269,33 @@ mod occlusion {
             // SAFETY: open direct list and a validated occlusion heap index.
             unsafe { list.list.BeginQuery(&native, kind(ty), index) };
             list.keep(&native);
-            self.open.insert(key, Open { heap: native, kind: ty, dropped: false });
+            self.open.insert(
+                key,
+                Open {
+                    heap: native,
+                    kind: ty,
+                    dropped: false,
+                },
+            );
         }
 
-        pub(crate) fn end(&mut self, list: &crate::host::HostList, heap: This, ty: u32, index: u32) {
+        pub(crate) fn end(
+            &mut self,
+            list: &crate::host::HostList,
+            heap: This,
+            ty: u32,
+            index: u32,
+        ) {
             use crate::queue::Written;
-            let Some(slot) = self.result_slot(heap, index) else { return };
+            let Some(slot) = self.result_slot(heap, index) else {
+                return;
+            };
             let Some(open) = self.open.remove(&(slot, index)) else {
-                list.defer_write(slot as *mut u8, Written::InvalidateOcclusion, size_of::<Slot>());
+                list.defer_write(
+                    slot as *mut u8,
+                    Written::InvalidateOcclusion,
+                    size_of::<Slot>(),
+                );
                 return;
             };
             // SAFETY: the matching begin was recorded in this same list.
@@ -260,12 +303,24 @@ mod occlusion {
             if !complete(open.kind, ty, open.dropped) || self.used == READBACK_SLOTS {
                 return;
             }
-            let Some((buffer, base)) = list.query_readback() else { return };
+            let Some((buffer, base)) = list.query_readback() else {
+                return;
+            };
             let offset = self.used * size_of::<u64>();
             self.used += 1;
             // SAFETY: this list ended the query and owns this readback slot through completion.
-            unsafe { list.list.ResolveQueryData(&open.heap, kind(ty), index, 1, buffer, offset as u64) };
-            list.defer_write(slot as *mut u8, Written::PublishOcclusion { address: base + offset, kind: ty }, size_of::<Slot>());
+            unsafe {
+                list.list
+                    .ResolveQueryData(&open.heap, kind(ty), index, 1, buffer, offset as u64)
+            };
+            list.defer_write(
+                slot as *mut u8,
+                Written::PublishOcclusion {
+                    address: base + offset,
+                    kind: ty,
+                },
+                size_of::<Slot>(),
+            );
         }
 
         pub(crate) fn taint(&mut self) {
@@ -275,7 +330,9 @@ mod occlusion {
         }
 
         pub(crate) fn hold_destination(&mut self, destination: This) {
-            self.destinations.entry(destination as usize).or_insert_with(|| Reference::buffer(destination));
+            self.destinations
+                .entry(destination as usize)
+                .or_insert_with(|| Reference::buffer(destination));
         }
 
         pub(crate) fn close(&mut self, list: &ID3D12GraphicsCommandList) {
@@ -285,7 +342,6 @@ mod occlusion {
                 unsafe { list.EndQuery(&open.heap, kind(open.kind), index) };
             }
         }
-
     }
 
     fn complete(begin_kind: u32, end_kind: u32, dropped: bool) -> bool {
@@ -293,7 +349,8 @@ mod occlusion {
     }
 
     pub(crate) fn readback() -> Option<(ID3D12Resource, usize)> {
-        let buffer = crate::host::host_made()?.read_back_buffer((READBACK_SLOTS * size_of::<u64>()) as u64)?;
+        let buffer = crate::host::host_made()?
+            .read_back_buffer((READBACK_SLOTS * size_of::<u64>()) as u64)?;
         let mut data = std::ptr::null_mut();
         // SAFETY: CPU-readable readback memory. Kept mapped for the lifetime of the buffer.
         unsafe { buffer.Map(0, None, Some(&mut data)) }.ok()?;
@@ -329,7 +386,16 @@ mod occlusion {
         fn deferred_recording_owns_its_heap_reference() {
             let mut heap = std::ptr::null();
             assert_eq!(
-                create(std::ptr::null(), &Desc { kind: 0, count: 1, nodes: 0 }, &HEAP_IIDS[0], &mut heap),
+                create(
+                    std::ptr::null(),
+                    &Desc {
+                        kind: 0,
+                        count: 1,
+                        nodes: 0
+                    },
+                    &HEAP_IIDS[0],
+                    &mut heap
+                ),
                 object::S_OK
             );
             let reference = Reference::heap(heap);

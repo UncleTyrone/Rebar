@@ -154,7 +154,10 @@ pub(super) fn why_not_desc(desc: &ResourceDesc, q: Quality, from: u32) -> Result
     if t.planes[0].layout.desc.swizzle.xor() {
         return Err(Why::Xor);
     }
-    let dropped = q.dropped((desc.width >> from.min(63)).max(1), (desc.height >> from.min(31)).max(1));
+    let dropped = q.dropped(
+        (desc.width >> from.min(63)).max(1),
+        (desc.height >> from.min(31)).max(1),
+    );
     if dropped == 0 {
         return Err(Why::UnderThreshold);
     }
@@ -269,7 +272,9 @@ fn eligible(r: &Resource) -> bool {
         CUT => true,
         NOT_CUT => false,
         _ => {
-            mode() != Quality::Full && kind_why(r).is_ok() && !crate::texture::host_wrote(std::ptr::from_ref(r) as usize)
+            mode() != Quality::Full
+                && kind_why(r).is_ok()
+                && !crate::texture::host_wrote(std::ptr::from_ref(r) as usize)
         }
     }
 }
@@ -292,9 +297,15 @@ pub(super) fn cut(this: This, r: &Resource, from: u32, aliased: bool) -> Result<
     }
     if r.host.cut.load(Relaxed) != CUT {
         let decided = kind_why(r).and_then(|()| {
-            if aliased || crate::texture::host_wrote(this as usize) { Err(Why::AliasOrWritten) } else { Ok(()) }
+            if aliased || crate::texture::host_wrote(this as usize) {
+                Err(Why::AliasOrWritten)
+            } else {
+                Ok(())
+            }
         });
-        r.host.cut.store(if decided.is_ok() { CUT } else { NOT_CUT }, Relaxed);
+        r.host
+            .cut
+            .store(if decided.is_ok() { CUT } else { NOT_CUT }, Relaxed);
         decided?;
     }
     why_not_desc(&r.desc, q, from)
@@ -313,7 +324,12 @@ pub(super) fn target(r: &Resource, from: u32) -> u32 {
 /// the setting keeps them.
 pub(super) fn whole_bytes(r: &Resource) -> Option<u64> {
     let cut = target(r, 0);
-    footprint(&if cut == 0 { r.desc } else { r.desc.levels_from(cut) }).map(|f| f.size)
+    footprint(&if cut == 0 {
+        r.desc
+    } else {
+        r.desc.levels_from(cut)
+    })
+    .map(|f| f.size)
 }
 
 /// `len` bytes of texture `this` (as the texture pass weighs it), scaled to
@@ -350,7 +366,14 @@ pub(super) fn saved(desc: &ResourceDesc, from: u32, cut: u32) -> u64 {
     if cut <= from {
         return 0;
     }
-    let size = |base: u32| footprint(&if base == 0 { *desc } else { desc.levels_from(base) }).map_or(0, |f| f.size);
+    let size = |base: u32| {
+        footprint(&if base == 0 {
+            *desc
+        } else {
+            desc.levels_from(base)
+        })
+        .map_or(0, |f| f.size)
+    };
     size(from).saturating_sub(size(cut))
 }
 
@@ -405,11 +428,17 @@ pub(crate) fn report(frame: u64) {
         return;
     }
     let last = LAST.load(Relaxed);
-    if frame < last.saturating_add(EVERY) || LAST.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
+    if frame < last.saturating_add(EVERY)
+        || LAST
+            .compare_exchange(last, frame, Relaxed, Relaxed)
+            .is_err()
+    {
         return;
     }
     let [alive, saved, made, made_saved, from_views] = COUNTS.each_ref().map(|n| n.load(Relaxed));
-    let c = CENSUS.each_ref().map(|w| (w[0].load(Relaxed), w[1].load(Relaxed) >> 20));
+    let c = CENSUS
+        .each_ref()
+        .map(|w| (w[0].load(Relaxed), w[1].load(Relaxed) >> 20));
     tracing::info!(
         "texture quality {} (VICTORY_TEXTURE_QUALITY), frame {frame}: textures reduced now {alive}, {} MB saved versus full; \
          since the start {made} reduced copies made ({from_views} of them begun past level 0 by their views), {} MB saved at \
@@ -478,9 +507,20 @@ mod tests {
             (4096, 4096, 0, 1, 2),
             (8192, 8192, 0, 1, 2),
         ] {
-            assert_eq!((Full.dropped(w, h), High.dropped(w, h), Medium.dropped(w, h)), (full, high, medium), "{w}x{h}");
+            assert_eq!(
+                (Full.dropped(w, h), High.dropped(w, h), Medium.dropped(w, h)),
+                (full, high, medium),
+                "{w}x{h}"
+            );
         }
-        for (w, h, half) in [(128u64, 128u32, 0), (255, 255, 0), (256, 256, 1), (256, 16, 1), (16, 256, 1), (8192, 8192, 1)] {
+        for (w, h, half) in [
+            (128u64, 128u32, 0),
+            (255, 255, 0),
+            (256, 256, 1),
+            (256, 16, 1),
+            (16, 256, 1),
+            (8192, 8192, 1),
+        ] {
             assert_eq!(Half.dropped(w, h), half, "{w}x{h}");
         }
     }
@@ -518,16 +558,25 @@ mod tests {
         assert_eq!(target_of(&desc, Quality::Half, 2), 3);
         assert_eq!(target_of(&desc, Quality::Medium, 2), 3);
         assert_eq!(target_of(&desc, Quality::High, 2), 2);
-        assert_eq!(why_not_desc(&desc, Quality::High, 2), Err(Why::UnderThreshold));
+        assert_eq!(
+            why_not_desc(&desc, Quality::High, 2),
+            Err(Why::UnderThreshold)
+        );
         assert_eq!(target_of(&desc, Quality::Full, 2), 2);
         // Viewed from 512 (level 3): half still halves it.
         assert_eq!(target_of(&desc, Quality::Half, 3), 4);
         // Viewed from 128 (level 5): under half's 256.
-        assert_eq!(why_not_desc(&desc, Quality::Half, 5), Err(Why::UnderThreshold));
+        assert_eq!(
+            why_not_desc(&desc, Quality::Half, 5),
+            Err(Why::UnderThreshold)
+        );
         // The last level: nothing smaller.
         let small = texture(256, 256, BC1, 2);
         assert_eq!(target_of(&small, Quality::Half, 0), 1);
-        assert_eq!(why_not_desc(&small, Quality::Half, 1), Err(Why::UnderThreshold));
+        assert_eq!(
+            why_not_desc(&small, Quality::Half, 1),
+            Err(Why::UnderThreshold)
+        );
         let two = texture(512, 512, BC1, 2);
         assert_eq!(why_not_desc(&two, Quality::Half, 1), Err(Why::OneLevel));
         // Always a level the host can begin at, and later than the views'.
@@ -540,14 +589,35 @@ mod tests {
 
     #[test]
     fn reasons_by_shape() {
-        let array = ResourceDesc { depth_or_array_size: 6, ..texture(2048, 2048, BC7, 12) };
-        assert_eq!(why_not_desc(&array, Quality::Half, 0), Err(Why::ArrayCube3d));
-        assert_eq!(why_not_desc(&texture(2048, 2048, BC7, 1), Quality::Half, 0), Err(Why::OneLevel));
-        let msaa = ResourceDesc { sample_count: 4, ..texture(2048, 2048, RGBA8, 12) };
-        assert_eq!(why_not_desc(&msaa, Quality::Half, 0), Err(Why::ClearOrSamples));
-        let xor = ResourceDesc { layout: 0x11b, ..texture(2048, 2048, RGBA8, 12) };
+        let array = ResourceDesc {
+            depth_or_array_size: 6,
+            ..texture(2048, 2048, BC7, 12)
+        };
+        assert_eq!(
+            why_not_desc(&array, Quality::Half, 0),
+            Err(Why::ArrayCube3d)
+        );
+        assert_eq!(
+            why_not_desc(&texture(2048, 2048, BC7, 1), Quality::Half, 0),
+            Err(Why::OneLevel)
+        );
+        let msaa = ResourceDesc {
+            sample_count: 4,
+            ..texture(2048, 2048, RGBA8, 12)
+        };
+        assert_eq!(
+            why_not_desc(&msaa, Quality::Half, 0),
+            Err(Why::ClearOrSamples)
+        );
+        let xor = ResourceDesc {
+            layout: 0x11b,
+            ..texture(2048, 2048, RGBA8, 12)
+        };
         assert_eq!(why_not_desc(&xor, Quality::Half, 0), Err(Why::Xor));
-        assert_eq!(why_not_desc(&texture(2048, 2048, BC7, 12), Quality::Half, 0), Ok(1));
+        assert_eq!(
+            why_not_desc(&texture(2048, 2048, BC7, 12), Quality::Half, 0),
+            Ok(1)
+        );
     }
 
     #[test]
@@ -555,7 +625,13 @@ mod tests {
         const BGRA8_SRGB: u32 = 91;
         // 16:9 loading art, block-compressed with levels: kept whole in
         // every mode, at every level its views begin at.
-        for (w, h) in [(1920u64, 1080u32), (3840, 2160), (2048, 1152), (2560, 1440), (1280, 720)] {
+        for (w, h) in [
+            (1920u64, 1080u32),
+            (3840, 2160),
+            (2048, 1152),
+            (2560, 1440),
+            (1280, 720),
+        ] {
             let art = texture(w, h, BC7, 8);
             for q in [Quality::High, Quality::Medium, Quality::Low, Quality::Half] {
                 for from in 0..3 {
@@ -564,20 +640,36 @@ mod tests {
                     assert_ne!(why, Ok(from + 1));
                 }
             }
-            assert_eq!(why_not_desc(&art, Quality::Half, 0), Err(Why::ScreenArtSize), "{w}x{h}");
+            assert_eq!(
+                why_not_desc(&art, Quality::Half, 0),
+                Err(Why::ScreenArtSize),
+                "{w}x{h}"
+            );
         }
         // Uncompressed 8-bit colour with levels (menu, HUD, map images).
         for format in [RGBA8, 29, 87, BGRA8_SRGB] {
-            assert_eq!(why_not_desc(&texture(2048, 2048, format, 12), Quality::Half, 0), Err(Why::ScreenArtFormat));
+            assert_eq!(
+                why_not_desc(&texture(2048, 2048, format, 12), Quality::Half, 0),
+                Err(Why::ScreenArtFormat)
+            );
         }
         // World art: square or 2:1 powers of two, block-compressed: cut.
         for (w, h) in [(2048u64, 2048u32), (2048, 1024), (512, 4096), (256, 256)] {
-            assert!(why_not_desc(&texture(w, h, BC7, 10), Quality::Half, 0).is_ok(), "{w}x{h}");
+            assert!(
+                why_not_desc(&texture(w, h, BC7, 10), Quality::Half, 0).is_ok(),
+                "{w}x{h}"
+            );
         }
-        assert!(why_not_desc(&texture(2048, 2048, 71, 12), Quality::Half, 0).is_ok(), "BC1");
+        assert!(
+            why_not_desc(&texture(2048, 2048, 71, 12), Quality::Half, 0).is_ok(),
+            "BC1"
+        );
         // Screen art the setting would not cut anyway is counted under
         // that reason, not as screen art.
-        assert_eq!(why_not_desc(&texture(1920, 1080, BC7, 1), Quality::Half, 0), Err(Why::OneLevel));
+        assert_eq!(
+            why_not_desc(&texture(1920, 1080, BC7, 1), Quality::Half, 0),
+            Err(Why::OneLevel)
+        );
     }
 
     #[test]
@@ -588,18 +680,30 @@ mod tests {
         // Two levels at 4096: medium would drop both; left whole.
         assert_eq!(cut_of(&texture(4096, 4096, BC7, 2), Quality::Medium), 0);
         // An array, a cube: never cut.
-        let array = ResourceDesc { depth_or_array_size: 6, ..texture(2048, 2048, BC7, 12) };
+        let array = ResourceDesc {
+            depth_or_array_size: 6,
+            ..texture(2048, 2048, BC7, 12)
+        };
         assert_eq!(cut_of(&array, Quality::Medium), 0);
         // A render target, depth or unordered access texture: never cut.
         for flags in [1, 2, 4] {
-            let target = ResourceDesc { flags, ..texture(2048, 2048, RGBA8, 12) };
+            let target = ResourceDesc {
+                flags,
+                ..texture(2048, 2048, RGBA8, 12)
+            };
             assert_eq!(cut_of(&target, Quality::High), 0, "flags {flags}");
         }
         // Several samples.
-        let msaa = ResourceDesc { sample_count: 4, ..texture(2048, 2048, RGBA8, 12) };
+        let msaa = ResourceDesc {
+            sample_count: 4,
+            ..texture(2048, 2048, RGBA8, 12)
+        };
         assert_eq!(cut_of(&msaa, Quality::High), 0);
         // A 3D texture.
-        let volume = ResourceDesc { dimension: 4, ..texture(2048, 2048, RGBA8, 12) };
+        let volume = ResourceDesc {
+            dimension: 4,
+            ..texture(2048, 2048, RGBA8, 12)
+        };
         assert_eq!(cut_of(&volume, Quality::High), 0);
     }
 
@@ -614,9 +718,16 @@ mod tests {
         assert!(kept * 14 < whole && kept * 18 > whole, "{kept} of {whole}");
         assert_eq!(saved(&desc, 0, 2), whole - kept);
         assert_eq!(saved(&desc, 2, 2), 0);
-        assert_eq!(saved(&desc, 3, 2), 0, "a copy begun later saves nothing more");
+        assert_eq!(
+            saved(&desc, 3, 2),
+            0,
+            "a copy begun later saves nothing more"
+        );
         // Against a copy begun at 1 by its views, only the second level.
-        assert_eq!(saved(&desc, 1, 2), footprint(&desc.levels_from(1)).unwrap().size - kept);
+        assert_eq!(
+            saved(&desc, 1, 2),
+            footprint(&desc.levels_from(1)).unwrap().size - kept
+        );
     }
 
     #[test]

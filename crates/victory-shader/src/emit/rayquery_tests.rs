@@ -28,7 +28,10 @@ struct HwRt(Option<bool>, Option<u32>);
 
 impl HwRt {
     fn on(on: bool) -> Self {
-        Self(TEST_HW_RT.replace(Some(on)), lower::TEST_HOST_WAVE.replace(Some(32)))
+        Self(
+            TEST_HW_RT.replace(Some(on)),
+            lower::TEST_HOST_WAVE.replace(Some(32)),
+        )
     }
 }
 
@@ -68,7 +71,11 @@ fn a_node_test_outside_a_traversal_loop_keeps_the_software_walk_and_says_why() {
         let _g = HwRt::on(false);
         lowered(&words)
     };
-    assert_eq!(none, super::RayQueries::default(), "nothing is counted with the switch off");
+    assert_eq!(
+        none,
+        super::RayQueries::default(),
+        "nothing is counted with the switch off"
+    );
     let (on, rq) = {
         let _g = HwRt::on(true);
         lowered(&words)
@@ -84,7 +91,10 @@ fn a_node_test_outside_a_traversal_loop_keeps_the_software_walk_and_says_why() {
         lowered(&words).0
     };
     assert_ne!(missed, off, "the miss form is not the walk");
-    assert_eq!(on, missed, "the program falls back to the software walk's miss form");
+    assert_eq!(
+        on, missed,
+        "the program falls back to the software walk's miss form"
+    );
 }
 
 /// `VICTORY_HW_RT_LIFT=0` (#3706 diagnostic): with hardware ray tracing on,
@@ -147,9 +157,16 @@ fn with_hardware_ray_tracing_the_fallback_misses_even_with_bvh_miss_0() {
             lowered(&words).0
         };
         let _g = HwRt::on(true);
-        assert!(super::bvh_miss(), "wide={wide}: hardware path, the fallback misses");
+        assert!(
+            super::bvh_miss(),
+            "wide={wide}: hardware path, the fallback misses"
+        );
         let (fallback, rq) = lowered(&words);
-        assert_eq!(rq.lifted, [0, 0], "wide={wide}: not lifted, so the fallback");
+        assert_eq!(
+            rq.lifted,
+            [0, 0],
+            "wide={wide}: not lifted, so the fallback"
+        );
         assert_ne!(fallback, walk, "wide={wide}: not the walk");
         assert_eq!(fallback, missed, "wide={wide}: the miss form");
     }
@@ -182,9 +199,24 @@ fn ray_query_program() -> HostShader {
     let (ox, oy, oz) = (f(&mut s, 0.25), f(&mut s, 0.25), f(&mut s, -2.0));
     let (dx, dy, dz) = (f(&mut s, 0.0), f(&mut s, 0.0), f(&mut s, 1.0));
     let (tmin, tmax) = (f(&mut s, 0.001), f(&mut s, 100.0));
-    s.ray_query_trace_inline(entry, rq, tlas, zero, mask, [ox, oy, oz], tmin, [dx, dy, dz], tmax);
-    let (head, body, commit, latch, done) =
-        (s.m.new_block(), s.m.new_block(), s.m.new_block(), s.m.new_block(), s.m.new_block());
+    s.ray_query_trace_inline(
+        entry,
+        rq,
+        tlas,
+        zero,
+        mask,
+        [ox, oy, oz],
+        tmin,
+        [dx, dy, dz],
+        tmax,
+    );
+    let (head, body, commit, latch, done) = (
+        s.m.new_block(),
+        s.m.new_block(),
+        s.m.new_block(),
+        s.m.new_block(),
+        s.m.new_block(),
+    );
     s.m.terminate(entry, Term::Br(head));
     let more = s.ray_query_proceed(head, rq);
     s.m.terminate(head, Term::CondBr(more, body, done));
@@ -209,8 +241,22 @@ fn ray_query_program() -> HostShader {
     let undef = s.m.undef(i32t);
     let (mask4, align) = (s.m.i8(15), s.m.i32(4));
     let (at0, at16) = (s.m.i32(0), s.m.i32(16));
-    s.op(done, "rawBufferStore.i32", Attr::NoUnwind, void, 140, &[uav, at0, undef, status, t, u, front, mask4, align]);
-    s.op(done, "rawBufferStore.i32", Attr::NoUnwind, void, 140, &[uav, at16, undef, instance, row, zero, zero, mask4, align]);
+    s.op(
+        done,
+        "rawBufferStore.i32",
+        Attr::NoUnwind,
+        void,
+        140,
+        &[uav, at0, undef, status, t, u, front, mask4, align],
+    );
+    s.op(
+        done,
+        "rawBufferStore.i32",
+        Attr::NoUnwind,
+        void,
+        140,
+        &[uav, at16, undef, instance, row, zero, zero, mask4, align],
+    );
     s.m.terminate(done, Term::Ret);
     HostShader {
         stage: HwStage::Cs,
@@ -247,7 +293,9 @@ fn a_ray_query_program_validates_and_makes_a_pipeline_on_warp() {
     };
     let mut cs = ray_query_program();
     match validator::Validator::load(validator::Validator::default_path().as_deref()) {
-        Ok(mut v) => v.validate(&mut cs.dxil).expect("dxil.dll accepts the RayQuery program"),
+        Ok(mut v) => v
+            .validate(&mut cs.dxil)
+            .expect("dxil.dll accepts the RayQuery program"),
         Err(e) => eprintln!("no dxil.dll ({e}): not validated"),
     }
     let host = super::host::Host::new(true).expect("WARP");
@@ -266,7 +314,8 @@ fn a_ray_query_program_validates_and_makes_a_pipeline_on_warp() {
         eprintln!("WARP without DXR 1.1 here: pipeline not made");
         return;
     }
-    host.compute_pipeline(&cs).expect("a compute pipeline with the structure as root SRV t230");
+    host.compute_pipeline(&cs)
+        .expect("a compute pipeline with the structure as root SRV t230");
 }
 
 /// `cargo test -p victory-shader --features host rayquery_tests -- --ignored --nocapture`
@@ -281,7 +330,8 @@ fn the_local_shader_cache_lifts_its_ray_queries() {
     let bytes = std::fs::read(&path).expect("the shader cache");
     let _g = HwRt::on(true);
     let mut v = validator::Validator::load(validator::Validator::default_path().as_deref()).ok();
-    let (mut programs, mut whole, mut partly, mut none, mut failed, mut invalid) = (0, 0, 0, 0, 0, 0);
+    let (mut programs, mut whole, mut partly, mut none, mut failed, mut invalid) =
+        (0, 0, 0, 0, 0, 0);
     let (mut found, mut lifted) = ([0u32; 2], [0u32; 2]);
     let mut reasons: std::collections::BTreeMap<String, u32> = Default::default();
     let mut pos = 0;
@@ -289,16 +339,27 @@ fn the_local_shader_cache_lifts_its_ray_queries() {
         let hash = &bytes[pos + 1..pos + 9];
         let len = u32::from_le_bytes(bytes[pos + 33..pos + 37].try_into().expect("4")) as usize;
         pos += 37;
-        let Some(container) = bytes.get(pos..pos + len) else { break };
+        let Some(container) = bytes.get(pos..pos + len) else {
+            break;
+        };
         pos += len;
-        let Ok(c) = crate::dxbc::Container::parse(container) else { continue };
-        let Some(part) = c.part(crate::dxbc::FourCC::DXIL).or(c.part(crate::dxbc::FourCC::ACCC)) else {
+        let Ok(c) = crate::dxbc::Container::parse(container) else {
             continue;
         };
-        let Ok(natives) = crate::native_programs(part.data) else { continue };
+        let Some(part) = c
+            .part(crate::dxbc::FourCC::DXIL)
+            .or(c.part(crate::dxbc::FourCC::ACCC))
+        else {
+            continue;
+        };
+        let Ok(natives) = crate::native_programs(part.data) else {
+            continue;
+        };
         let walks = natives.iter().filter(|n| n.stage == HwStage::Cs).any(|n| {
             crate::gfx10::decode(&n.code).is_ok_and(|insts| {
-                insts.iter().any(|i| i.name().is_some_and(|n| n.starts_with("image_bvh")))
+                insts
+                    .iter()
+                    .any(|i| i.name().is_some_and(|n| n.starts_with("image_bvh")))
             })
         });
         if !walks {
@@ -322,7 +383,10 @@ fn the_local_shader_cache_lifts_its_ray_queries() {
                     (n, m) if n == m => whole += 1,
                     _ => partly += 1,
                 }
-                eprintln!("{short} lifted {n} of {m} (bvh64 {}/{}, bvh32 {}/{}) {:?}", rq.lifted[0], rq.found[0], rq.lifted[1], rq.found[1], rq.why);
+                eprintln!(
+                    "{short} lifted {n} of {m} (bvh64 {}/{}, bvh32 {}/{}) {:?}",
+                    rq.lifted[0], rq.found[0], rq.lifted[1], rq.found[1], rq.why
+                );
                 if n > 0
                     && let Some(v) = v.as_mut()
                     && let Err(e) = v.validate(&mut hs.dxil)
@@ -366,15 +430,22 @@ fn a_running_minimum_of_hit_distances_keeps_only_those_before_the_hit() {
     let bytes = std::fs::read(&path).expect("the program");
     let _g = HwRt::on(true);
     let mut hs = super::translate(&bytes).expect("translated");
-    assert_eq!((hs.ray_queries.lifted, hs.ray_queries.found), ([5, 0], [5, 0]));
+    assert_eq!(
+        (hs.ray_queries.lifted, hs.ray_queries.found),
+        ([5, 0], [5, 0])
+    );
     let min_t = lower::rayquery::TEST_MIN_T.with_borrow(Clone::clone);
-    let flagged: Vec<usize> = min_t.iter().map(|q| q.iter().filter(|&&m| m).count()).collect();
+    let flagged: Vec<usize> = min_t
+        .iter()
+        .map(|q| q.iter().filter(|&&m| m).count())
+        .collect();
     // Q1 and Q2: the `v_min_f32` of one material class; Q3 and Q4: the
     // nearest front face (their only accumulator).
     assert_eq!(flagged, [0, 1, 1, 1, 1]);
     assert_eq!(min_t[3], [true]);
     assert_eq!(min_t[4], [true]);
     if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
-        v.validate(&mut hs.dxil).expect("the lifted program validates");
+        v.validate(&mut hs.dxil)
+            .expect("the lifted program validates");
     }
 }

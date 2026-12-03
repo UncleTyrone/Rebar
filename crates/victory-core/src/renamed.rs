@@ -61,7 +61,9 @@ pub fn carry_over_with(move_folder: bool) {
     let home = match crate::config::home_override() {
         Some(home) => home,
         None => {
-            let Some(base) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else { return };
+            let Some(base) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
+                return;
+            };
             if !move_folder {
                 return;
             }
@@ -134,11 +136,17 @@ mod tests {
         let new = dir.path().join("victory-settings.txt");
         std::fs::write(&old, "DARNER_MENU_RES=4k\n").unwrap();
         carry_settings(dir.path());
-        assert_eq!(std::fs::read_to_string(&new).unwrap(), "VICTORY_MENU_RES=4k\n");
+        assert_eq!(
+            std::fs::read_to_string(&new).unwrap(),
+            "VICTORY_MENU_RES=4k\n"
+        );
         assert!(old.is_file());
         std::fs::write(&new, "VICTORY_MENU_RES=1440\n").unwrap();
         carry_settings(dir.path());
-        assert_eq!(std::fs::read_to_string(&new).unwrap(), "VICTORY_MENU_RES=1440\n");
+        assert_eq!(
+            std::fs::read_to_string(&new).unwrap(),
+            "VICTORY_MENU_RES=1440\n"
+        );
     }
 
     #[test]

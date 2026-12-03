@@ -60,7 +60,11 @@ pub(crate) fn on() -> bool {
 pub(crate) fn window() -> u64 {
     static FRAMES: OnceLock<u64> = OnceLock::new();
     *FRAMES.get_or_init(|| {
-        std::env::var("VICTORY_CLOBBER_FRAMES").ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&n| n > 0).unwrap_or(16)
+        std::env::var("VICTORY_CLOBBER_FRAMES")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(16)
     })
 }
 
@@ -71,7 +75,9 @@ pub(crate) fn frame() -> u64 {
 
 /// A 64-bit FNV-1a hash of `bytes`: to tell the same bytes again in a log.
 pub(crate) fn hash(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// Whether the `n`th event of a kind (from 0) gets a line of its own.
@@ -85,7 +91,12 @@ const MOST_RANGES: usize = 32;
 
 /// Notes that shaders write offsets `[from, to)` of a copy in `frame`, in
 /// `ranges` (offsets and the last frame), joining a range it touches.
-pub(crate) fn note_range(ranges: &mut Vec<(usize, usize, u64)>, from: usize, to: usize, frame: u64) {
+pub(crate) fn note_range(
+    ranges: &mut Vec<(usize, usize, u64)>,
+    from: usize,
+    to: usize,
+    frame: u64,
+) {
     if from >= to {
         return;
     }
@@ -110,7 +121,13 @@ pub(crate) fn note_range(ranges: &mut Vec<(usize, usize, u64)>, from: usize, to:
 /// The part of `[from, to)` that a range of `ranges` noted within `window`
 /// frames of `now` holds (the span from the first such byte to the last), and
 /// the frames since the latest of them.
-pub(crate) fn recent(ranges: &[(usize, usize, u64)], from: usize, to: usize, now: u64, window: u64) -> Option<(usize, usize, u64)> {
+pub(crate) fn recent(
+    ranges: &[(usize, usize, u64)],
+    from: usize,
+    to: usize,
+    now: u64,
+    window: u64,
+) -> Option<(usize, usize, u64)> {
     let mut found: Option<(usize, usize, u64)> = None;
     for &(f, t, at) in ranges {
         let ago = now.saturating_sub(at);
@@ -130,7 +147,12 @@ pub(crate) fn recent(ranges: &[(usize, usize, u64)], from: usize, to: usize, now
 /// `after` differ: its offset from `at`, and both values.
 fn first_change(before: &[u8], after: &[u8]) -> Option<(usize, u32, u32)> {
     let word = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-    before.chunks_exact(4).zip(after.chunks_exact(4)).enumerate().find(|(_, (x, y))| x != y).map(|(i, (x, y))| (4 * i, word(x), word(y)))
+    before
+        .chunks_exact(4)
+        .zip(after.chunks_exact(4))
+        .enumerate()
+        .find(|(_, (x, y))| x != y)
+        .map(|(i, (x, y))| (4 * i, word(x), word(y)))
 }
 
 /// Counts since the last count line, and events since the start, by kind.
@@ -162,7 +184,16 @@ fn event(kind: usize) -> u64 {
 /// bytes), whose shaders wrote there `ago` frames back and leave what they
 /// write on the card. Logged if the bytes differ.
 #[allow(clippy::too_many_arguments)] // what the line says
-pub(crate) fn sent(id: u64, start: u64, len: u64, from: usize, to: usize, ago: u64, held: &[u8], title: &[u8]) {
+pub(crate) fn sent(
+    id: u64,
+    start: u64,
+    len: u64,
+    from: usize,
+    to: usize,
+    ago: u64,
+    held: &[u8],
+    title: &[u8],
+) {
     let Some((at, was, now)) = first_change(held, title) else {
         return;
     };
@@ -179,7 +210,12 @@ pub(crate) fn sent(id: u64, start: u64, len: u64, from: usize, to: usize, ago: u
             frames_since_shader_write = ago,
             held_hash = format_args!("{:016x}", hash(held)),
             title_hash = format_args!("{:016x}", hash(title)),
-            first_changed = format_args!("{:#x}: {was:#010x} ({}) -> {now:#010x} ({})", from + at, f32::from_bits(was), f32::from_bits(now)),
+            first_changed = format_args!(
+                "{:#x}: {was:#010x} ({}) -> {now:#010x} ({})",
+                from + at,
+                f32::from_bits(was),
+                f32::from_bits(now)
+            ),
             events = n + 1,
             "clobber watch: a refresh sends title bytes over shader writes left on the card"
         );
@@ -190,7 +226,15 @@ pub(crate) fn sent(id: u64, start: u64, len: u64, from: usize, to: usize, ago: u
 /// A copy of title memory `[start, start + len)` (numbered `id`) is made
 /// where the copy numbered `old` (title memory `old_start`, `old_len` bytes),
 /// freed meanwhile, held shader writes left on the card `ago` frames back.
-pub(crate) fn made_again(id: u64, start: u64, len: u64, old: u64, old_start: u64, old_len: u64, ago: u64) {
+pub(crate) fn made_again(
+    id: u64,
+    start: u64,
+    len: u64,
+    old: u64,
+    old_start: u64,
+    old_len: u64,
+    ago: u64,
+) {
     COUNTS.made.fetch_add(1, Ordering::Relaxed);
     let n = event(1);
     if says(n) {
@@ -226,7 +270,12 @@ pub(crate) fn freed(start: u64, len: u64, id: u64, wrote: u64) {
 
 /// [`freed`] into `list`: entries older than `window` frames go, and the
 /// oldest when it is full.
-fn remember(list: &mut Vec<(u64, u64, u64, u64)>, entry: (u64, u64, u64, u64), now: u64, window: u64) {
+fn remember(
+    list: &mut Vec<(u64, u64, u64, u64)>,
+    entry: (u64, u64, u64, u64),
+    now: u64,
+    window: u64,
+) {
     list.retain(|e| now.saturating_sub(e.3) <= window && !(e.0 == entry.0 && e.1 == entry.1));
     if list.len() >= MOST_FREED {
         list.remove(0);
@@ -245,14 +294,30 @@ pub(crate) fn made(start: u64, len: u64, id: u64) {
         overlapping(&mut freed, start, len, now, window())
     };
     if let Some((old_start, old_len, old, wrote)) = hit {
-        made_again(id, start, len, old, old_start, old_len, now.saturating_sub(wrote));
+        made_again(
+            id,
+            start,
+            len,
+            old,
+            old_start,
+            old_len,
+            now.saturating_sub(wrote),
+        );
     }
 }
 
 /// The entry of `list` within `window` frames of `now` whose memory overlaps
 /// `[start, start + len)`, taken out (one is told once).
-fn overlapping(list: &mut Vec<(u64, u64, u64, u64)>, start: u64, len: u64, now: u64, window: u64) -> Option<(u64, u64, u64, u64)> {
-    let i = list.iter().position(|e| now.saturating_sub(e.3) <= window && e.0 < start + len && start < e.0 + e.1)?;
+fn overlapping(
+    list: &mut Vec<(u64, u64, u64, u64)>,
+    start: u64,
+    len: u64,
+    now: u64,
+    window: u64,
+) -> Option<(u64, u64, u64, u64)> {
+    let i = list.iter().position(|e| {
+        now.saturating_sub(e.3) <= window && e.0 < start + len && start < e.0 + e.1
+    })?;
     Some(list.remove(i))
 }
 
@@ -275,7 +340,11 @@ pub(crate) fn jump(before: &[f32], now: &[f32]) -> Option<&'static str> {
     before
         .iter()
         .zip(now)
-        .any(|(&b, &n)| b.abs() > tiny && n.abs() > tiny && (n.abs() / b.abs() >= FACTOR || b.abs() / n.abs() >= FACTOR))
+        .any(|(&b, &n)| {
+            b.abs() > tiny
+                && n.abs() > tiny
+                && (n.abs() / b.abs() >= FACTOR || b.abs() / n.abs() >= FACTOR)
+        })
         .then_some("a value 16 times the one before it, or a sixteenth")
 }
 
@@ -378,7 +447,12 @@ mod tests {
         assert_eq!(ranges.len(), 2);
         // Past the most, one span holds them all (two now, and 31 more).
         for i in 0..MOST_RANGES - 1 {
-            note_range(&mut ranges, 0x10_0000 + 0x100 * i * 2, 0x10_0000 + 0x100 * i * 2 + 0x10, 9);
+            note_range(
+                &mut ranges,
+                0x10_0000 + 0x100 * i * 2,
+                0x10_0000 + 0x100 * i * 2 + 0x10,
+                9,
+            );
         }
         assert_eq!(ranges.len(), 1);
         assert_eq!(ranges[0].0, 0x100);
@@ -390,9 +464,15 @@ mod tests {
     fn only_recent_ranges_count_and_only_where_they_overlap() {
         let ranges = [(0x100, 0x200, 20), (0x400, 0x500, 30)];
         // Both recent at frame 31: the span of the parts inside, the latest write.
-        assert_eq!(recent(&ranges, 0x180, 0x480, 31, 16), Some((0x180, 0x480, 1)));
+        assert_eq!(
+            recent(&ranges, 0x180, 0x480, 31, 16),
+            Some((0x180, 0x480, 1))
+        );
         // At frame 40 only the second is recent.
-        assert_eq!(recent(&ranges, 0x180, 0x480, 40, 16), Some((0x400, 0x480, 10)));
+        assert_eq!(
+            recent(&ranges, 0x180, 0x480, 40, 16),
+            Some((0x400, 0x480, 10))
+        );
         // Outside both.
         assert_eq!(recent(&ranges, 0x200, 0x400, 31, 16), None);
         // Too long ago.
@@ -417,7 +497,10 @@ mod tests {
         // Overlapping, but too late.
         assert_eq!(overlapping(&mut list.clone(), 0x1080, 0x10, 70, 16), None);
         // Overlapping and recent: told, then gone.
-        assert_eq!(overlapping(&mut list, 0x1080, 0x1000, 60, 16), Some((0x1000, 0x100, 7, 50)));
+        assert_eq!(
+            overlapping(&mut list, 0x1080, 0x1000, 60, 16),
+            Some((0x1000, 0x100, 7, 50))
+        );
         assert!(list.is_empty());
         // Old entries go as new ones come; the same memory is kept once.
         remember(&mut list, (0x1000, 0x100, 7, 1), 1, 16);

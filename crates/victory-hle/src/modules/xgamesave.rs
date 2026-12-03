@@ -517,7 +517,9 @@ impl Update {
         }
         let replaced: u64 = current.as_ref().map_or(0, |v| {
             let sizes = v.sizes();
-            let changed = sizes.iter().filter(|(n, _)| self.changes.iter().any(|(c, _)| c == n));
+            let changed = sizes
+                .iter()
+                .filter(|(n, _)| self.changes.iter().any(|(c, _)| c == n));
             changed.map(|(_, size)| size).sum()
         });
         let root = self.dir.parent().unwrap_or(&self.dir);
@@ -570,7 +572,11 @@ fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8
     names
         .into_iter()
         .map(|name| {
-            let i = version.blobs.iter().position(|b| *b == name).ok_or(BLOB_NOT_FOUND)?;
+            let i = version
+                .blobs
+                .iter()
+                .position(|b| *b == name)
+                .ok_or(BLOB_NOT_FOUND)?;
             let data = std::fs::read(version.blob(i)).map_err(|e| io_error(&c.dir, &e))?;
             Ok((name, data))
         })
@@ -630,7 +636,12 @@ pub struct BlobInfo {
 
 /// Calls `callback` with the information of each container that passes
 /// `keep` until it returns false; never under our lock (it may call us).
-fn report(root: &Path, keep: impl Fn(&str) -> bool, context: *mut c_void, callback: ContainerCallback) {
+fn report(
+    root: &Path,
+    keep: impl Fn(&str) -> bool,
+    context: *mut c_void,
+    callback: ContainerCallback,
+) {
     let infos: Vec<(CString, CString, u32, u64, i64)> = {
         let _saves = saves_lock();
         containers(root)
@@ -985,7 +996,11 @@ extern "system" fn initialize(
 extern "system" fn quota(_: This, provider: *const Provider, out: *mut i64) -> HRESULT {
     get(provider).map_or(E_INVALIDARG, |p| put(out, p.remaining() as i64))
 }
-extern "system" fn delete_container(_: This, provider: *const Provider, name: *const c_char) -> HRESULT {
+extern "system" fn delete_container(
+    _: This,
+    provider: *const Provider,
+    name: *const c_char,
+) -> HRESULT {
     match (get(provider), text(name)) {
         (Some(p), Some(name)) if valid_container(&name) => delete(&p.root, &name),
         (Some(_), Some(_)) => INVALID_CONTAINER_NAME,
@@ -1127,9 +1142,9 @@ static VTABLE: Methods<41> = with_spare([
     submit as *const (),               // 0xd8
     submit_async as *const (),         // 0xe0
     submit_result as *const (),        // 0xe8
-    files_folder_async as *const (),           // 0xf0 XGameSaveFilesGetFolderWithUiAsync
-    files_folder_result as *const (),          // 0xf8 XGameSaveFilesGetFolderWithUiResult
-    files_quota as *const (),                  // 0x100 XGameSaveFilesGetRemainingQuota
+    files_folder_async as *const (),   // 0xf0 XGameSaveFilesGetFolderWithUiAsync
+    files_folder_result as *const (),  // 0xf8 XGameSaveFilesGetFolderWithUiResult
+    files_quota as *const (),          // 0x100 XGameSaveFilesGetRemainingQuota
 ]);
 
 #[cfg(test)]
@@ -1176,7 +1191,10 @@ mod tests {
     fn a_full_disk_is_not_the_quota() {
         let mb = 1 << 20;
         assert_eq!(no_room(2 * mb, 0, 0, mb), Some(OUT_OF_LOCAL_STORAGE));
-        assert_eq!(no_room(2 * mb, 0, QUOTA - mb, 100 * mb), Some(QUOTA_EXCEEDED));
+        assert_eq!(
+            no_room(2 * mb, 0, QUOTA - mb, 100 * mb),
+            Some(QUOTA_EXCEEDED)
+        );
         // Replacing a blob of the same size fits a full quota.
         assert_eq!(no_room(mb, mb, QUOTA, 100 * mb), None);
         assert_eq!(no_room(mb, 0, 0, mb), None);
@@ -1212,7 +1230,10 @@ mod tests {
             state(root.path()),
             Some(("two".into(), vec![("a".into(), "second a".into())]))
         );
-        assert_eq!(update(root.path(), "three", &[("a", Some("third a"))]), S_OK);
+        assert_eq!(
+            update(root.path(), "three", &[("a", Some("third a"))]),
+            S_OK
+        );
         assert_eq!(
             state(root.path()),
             Some(("three".into(), vec![("a".into(), "third a".into())]))
@@ -1220,7 +1241,10 @@ mod tests {
         assert!(first.blob(0).exists(), "the held file is still there");
         // Let go of: the next look at the container removes what was left.
         drop(held);
-        assert_eq!(update(root.path(), "four", &[("a", Some("fourth a"))]), S_OK);
+        assert_eq!(
+            update(root.path(), "four", &[("a", Some("fourth a"))]),
+            S_OK
+        );
         assert_eq!(
             state(root.path()),
             Some(("four".into(), vec![("a".into(), "fourth a".into())]))
@@ -1247,7 +1271,10 @@ mod tests {
             .share_mode(0)
             .open(old.join(file_name("b")))
             .unwrap();
-        assert!(containers(root.path()).is_empty(), "not converted while a blob is held");
+        assert!(
+            containers(root.path()).is_empty(),
+            "not converted while a blob is held"
+        );
         assert!(old.join(file_name("b")).exists());
         drop(held);
         assert_eq!(containers(root.path()).len(), 1);
@@ -1278,18 +1305,28 @@ mod tests {
     }
 
     fn old_state() -> Option<(String, Vec<(String, String)>)> {
-        Some(("one".into(), vec![("a".into(), "old a".into()), ("b".into(), "old b".into())]))
+        Some((
+            "one".into(),
+            vec![("a".into(), "old a".into()), ("b".into(), "old b".into())],
+        ))
     }
 
     /// Run by the crash test in a child process; does nothing otherwise.
     #[test]
     fn crash_child() {
-        let (Ok(root), Ok(op)) = (std::env::var("VICTORY_SAVE_CHILD"), std::env::var("VICTORY_SAVE_OP")) else {
+        let (Ok(root), Ok(op)) = (
+            std::env::var("VICTORY_SAVE_CHILD"),
+            std::env::var("VICTORY_SAVE_OP"),
+        ) else {
             return;
         };
         let root = PathBuf::from(root);
         let hr = if op == "update" {
-            update(&root, "two", &[("a", Some("new a")), ("b", None), ("c", Some("new c"))])
+            update(
+                &root,
+                "two",
+                &[("a", Some("new a")), ("b", None), ("c", Some("new c"))],
+            )
         } else {
             delete(&root, "Slot")
         };
@@ -1302,15 +1339,25 @@ mod tests {
     /// new one.
     #[test]
     fn a_kill_at_any_step_leaves_old_or_new() {
-        let new = Some(("two".into(), vec![("a".into(), "new a".into()), ("c".into(), "new c".into())]));
+        let new = Some((
+            "two".into(),
+            vec![("a".into(), "new a".into()), ("c".into(), "new c".into())],
+        ));
         for (op, after) in [("update", new), ("delete", None)] {
             let mut seen = (0, 0);
             for stop in 1.. {
                 let dir = tempfile::tempdir().unwrap();
                 let root = dir.path();
-                assert_eq!(update(root, "one", &[("a", Some("old a")), ("b", Some("old b"))]), S_OK);
+                assert_eq!(
+                    update(root, "one", &[("a", Some("old a")), ("b", Some("old b"))]),
+                    S_OK
+                );
                 let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", "modules::xgamesave::tests::crash_child", "--nocapture"])
+                    .args([
+                        "--exact",
+                        "modules::xgamesave::tests::crash_child",
+                        "--nocapture",
+                    ])
                     .args(["--test-threads=1"])
                     .env("VICTORY_SAVE_CHILD", root)
                     .env("VICTORY_SAVE_OP", op)
@@ -1386,16 +1433,35 @@ mod tests {
         for good in ["Profile/Slot_1", "a/b/Save-2.sav", "x", &"a".repeat(256)] {
             assert!(valid_container(good), "{good}");
         }
-        for bad in ["a b", "", "a/", "a.", "a..b", "a.b/c", "a-b/c", &"a".repeat(257)] {
+        for bad in [
+            "a b",
+            "",
+            "a/",
+            "a.",
+            "a..b",
+            "a.b/c",
+            "a-b/c",
+            &"a".repeat(257),
+        ] {
             assert!(!valid_container(bad), "{bad}");
         }
 
         // Containers and blobs differing only in case, reserved device
         // names, characters the host forbids, long names: all distinct.
         let dir = tempfile::tempdir().unwrap();
-        let p = Provider { root: dir.path().into() };
+        let p = Provider {
+            root: dir.path().into(),
+        };
         let long = "n".repeat(300);
-        let blobs = ["A", "a", "CON", "nul.txt", "x/y:z*?\"<>|", long.as_str(), "end. "];
+        let blobs = [
+            "A",
+            "a",
+            "CON",
+            "nul.txt",
+            "x/y:z*?\"<>|",
+            long.as_str(),
+            "end. ",
+        ];
         for container in ["Save", "save", "SAVE/CON.x"] {
             let c = p.container(container);
             let u = Update {
@@ -1427,7 +1493,10 @@ mod tests {
     #[test]
     fn the_old_layout_moves_over() {
         let saves = tempfile::tempdir().unwrap();
-        let root = saves.path().join(format!("{:016X}", xuser::XUID)).join("scid");
+        let root = saves
+            .path()
+            .join(format!("{:016X}", xuser::XUID))
+            .join("scid");
         let old = root.join("Player");
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(old.join("Save%20Game%20Data"), b"data").unwrap();
@@ -1446,7 +1515,10 @@ mod tests {
             ]
         );
         let v = current_named(&c.dir, "Player").unwrap().unwrap();
-        assert_eq!((v.dir.file_name(), v.display.as_str()), (Some("v1".as_ref()), "Chapter 1"));
+        assert_eq!(
+            (v.dir.file_name(), v.display.as_str()),
+            (Some("v1".as_ref()), "Chapter 1")
+        );
     }
 
     /// An empty configuration id names none. As a folder name it would be
@@ -1483,7 +1555,10 @@ mod tests {
         let provider = give(Provider::open(saves.path(), Some("sync")).unwrap());
         type Quota = extern "system" fn(This, *const Provider, *mut i64) -> HRESULT;
         let mut left = 0i64;
-        assert_eq!(method::<Quota>(&OBJECT, 0x38)(this, provider, &mut left), S_OK);
+        assert_eq!(
+            method::<Quota>(&OBJECT, 0x38)(this, provider, &mut left),
+            S_OK
+        );
         assert!(left > 0 && left as u64 <= QUOTA, "{left}");
 
         type Submit = extern "system" fn(This, *const Update) -> HRESULT;
@@ -1492,7 +1567,10 @@ mod tests {
                 name: name.into(),
                 dir: container_dir(&get(provider).unwrap().root, name),
                 display: None,
-                changes: vec![("a".into(), Some(b"aa".to_vec())), ("b".into(), Some(b"b".to_vec()))],
+                changes: vec![
+                    ("a".into(), Some(b"aa".to_vec())),
+                    ("b".into(), Some(b"b".to_vec())),
+                ],
             });
             assert_eq!(method::<Submit>(&OBJECT, 0xd8)(this, update), S_OK);
             close_update(this, update);
@@ -1504,10 +1582,25 @@ mod tests {
             out.push(text(info.name).unwrap());
             true
         }
-        type ByName = extern "system" fn(This, *const Provider, *const c_char, *mut c_void, Option<ContainerCallback>) -> HRESULT;
+        type ByName = extern "system" fn(
+            This,
+            *const Provider,
+            *const c_char,
+            *mut c_void,
+            Option<ContainerCallback>,
+        ) -> HRESULT;
         let mut found: Vec<String> = Vec::new();
         let by_name = method::<ByName>(&OBJECT, 0x78);
-        assert_eq!(by_name(this, provider, c"Slot".as_ptr(), (&raw mut found).cast(), Some(container)), S_OK);
+        assert_eq!(
+            by_name(
+                this,
+                provider,
+                c"Slot".as_ptr(),
+                (&raw mut found).cast(),
+                Some(container)
+            ),
+            S_OK
+        );
         found.sort();
         assert_eq!(found, ["Slot_1", "Slot_2"]);
 
@@ -1517,19 +1610,39 @@ mod tests {
             out.push((text(info.name).unwrap(), info.size));
             true
         }
-        type AllBlobs = extern "system" fn(This, *const Container, *mut c_void, Option<BlobCallback>) -> HRESULT;
+        type AllBlobs = extern "system" fn(
+            This,
+            *const Container,
+            *mut c_void,
+            Option<BlobCallback>,
+        ) -> HRESULT;
         let slot = give(get(provider).unwrap().container("Slot_1"));
         let mut blobs: Vec<(String, u32)> = Vec::new();
-        assert_eq!(method::<AllBlobs>(&OBJECT, 0x90)(this, slot, (&raw mut blobs).cast(), Some(blob)), S_OK);
+        assert_eq!(
+            method::<AllBlobs>(&OBJECT, 0x90)(this, slot, (&raw mut blobs).cast(), Some(blob)),
+            S_OK
+        );
         assert_eq!(blobs, [("a".into(), 2), ("b".into(), 1)]);
         close_container(this, slot);
 
         type Delete = extern "system" fn(This, *const Provider, *const c_char) -> HRESULT;
         let delete = method::<Delete>(&OBJECT, 0x50);
-        assert_eq!(delete(this, provider, c"bad name".as_ptr()), INVALID_CONTAINER_NAME);
+        assert_eq!(
+            delete(this, provider, c"bad name".as_ptr()),
+            INVALID_CONTAINER_NAME
+        );
         assert_eq!(delete(this, provider, c"Slot_2".as_ptr()), S_OK);
         found.clear();
-        assert_eq!(by_name(this, provider, c"".as_ptr(), (&raw mut found).cast(), Some(container)), S_OK);
+        assert_eq!(
+            by_name(
+                this,
+                provider,
+                c"".as_ptr(),
+                (&raw mut found).cast(),
+                Some(container)
+            ),
+            S_OK
+        );
         found.sort();
         assert_eq!(found, ["Other", "Slot_1"]);
         close_provider(this, provider);
@@ -1561,10 +1674,19 @@ mod tests {
             S_OK
         );
         let mut update = std::ptr::null_mut();
-        assert_eq!(create_update(this, container, c"Two".as_ptr(), &mut update), S_OK);
+        assert_eq!(
+            create_update(this, container, c"Two".as_ptr(), &mut update),
+            S_OK
+        );
         let data = [9u8; 100];
-        assert_eq!(write_blob(this, update, c"a".as_ptr(), data.as_ptr(), 100), S_OK);
-        assert_eq!(write_blob(this, update, c"b".as_ptr(), data.as_ptr(), 10), S_OK);
+        assert_eq!(
+            write_blob(this, update, c"a".as_ptr(), data.as_ptr(), 100),
+            S_OK
+        );
+        assert_eq!(
+            write_blob(this, update, c"b".as_ptr(), data.as_ptr(), 10),
+            S_OK
+        );
         type Submit = extern "system" fn(This, *const Update) -> HRESULT;
         assert_eq!(method::<Submit>(&OBJECT, 0xd8)(this, update), S_OK);
         close_update(this, update);
@@ -1629,7 +1751,10 @@ mod tests {
 
         type Delete = extern "system" fn(This, *const Provider, *const c_char) -> HRESULT;
         let delete = method::<Delete>(&OBJECT, 0x50);
-        assert_eq!(delete(this, provider, c"bad name".as_ptr()), INVALID_CONTAINER_NAME);
+        assert_eq!(
+            delete(this, provider, c"bad name".as_ptr()),
+            INVALID_CONTAINER_NAME
+        );
         assert_eq!(delete(this, provider, c"Slot_2".as_ptr()), S_OK);
         assert_eq!(found(std::ptr::null()), (S_OK, 0));
 
@@ -1716,7 +1841,10 @@ mod tests {
             S_OK
         );
         type Delete = extern "system" fn(This, *mut Update, *const c_char) -> HRESULT;
-        assert_eq!(method::<Delete>(&OBJECT, 0xd0)(this, update, c"gone".as_ptr()), S_OK);
+        assert_eq!(
+            method::<Delete>(&OBJECT, 0xd0)(this, update, c"gone".as_ptr()),
+            S_OK
+        );
         type Submit = extern "system" fn(This, *const Update, *mut AsyncBlock) -> HRESULT;
         let mut b = block();
         assert_eq!(method::<Submit>(&OBJECT, 0xe0)(this, update, &mut b), S_OK);
@@ -1861,7 +1989,10 @@ mod tests {
     fn a_noncanonical_folder_does_not_remove_a_committed_save() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        assert_eq!(update(root, "one", &[("a", Some("old a")), ("b", Some("old b"))]), S_OK);
+        assert_eq!(
+            update(root, "one", &[("a", Some("old a")), ("b", Some("old b"))]),
+            S_OK
+        );
         let slot = container_dir(root, "Slot");
         for stray in ["v01", "v001", "v+1", "v0", "v02"] {
             std::fs::create_dir(slot.join(stray)).unwrap();
@@ -1890,18 +2021,28 @@ mod tests {
         for (what, make) in strays {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
-            assert_eq!(update(root, "one", &[("a", Some("old a")), ("b", Some("old b"))]), S_OK);
+            assert_eq!(
+                update(root, "one", &[("a", Some("old a")), ("b", Some("old b"))]),
+                S_OK
+            );
             let slot = container_dir(root, "Slot");
             make(&slot.join("v2"));
 
             assert_eq!(state(root), old_state(), "{what}: read");
             assert!(slot.join("v1").is_dir(), "{what}: v1 was removed");
 
-            assert_eq!(update(root, "two", &[("a", Some("new a"))]), S_OK, "{what}: update");
+            assert_eq!(
+                update(root, "two", &[("a", Some("new a"))]),
+                S_OK,
+                "{what}: update"
+            );
             let blobs = vec![("a".into(), "new a".into()), ("b".into(), "old b".into())];
             let after = Some(("two".into(), blobs));
             assert_eq!(state(root), after, "{what}: after the update");
-            assert!(slot.join("v3").is_dir(), "{what}: the update did not go above v2");
+            assert!(
+                slot.join("v3").is_dir(),
+                "{what}: the update did not go above v2"
+            );
             // Read again: the new version stays the container.
             assert_eq!(state(root), after, "{what}: second read");
         }

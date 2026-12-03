@@ -350,7 +350,11 @@ const _: () = assert!(COLUMNS.len() <= 128);
 
 /// The header line, without its line end.
 pub(crate) fn header() -> String {
-    COLUMNS.iter().map(|&(name, ..)| name).collect::<Vec<_>>().join(",")
+    COLUMNS
+        .iter()
+        .map(|&(name, ..)| name)
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// One row: a value and whether it is known, by column.
@@ -362,7 +366,10 @@ pub(crate) struct Row {
 
 impl Row {
     /// Every cell empty.
-    pub(crate) const EMPTY: Row = Row { values: [0; COLUMNS.len()], known: 0 };
+    pub(crate) const EMPTY: Row = Row {
+        values: [0; COLUMNS.len()],
+        known: 0,
+    };
 
     pub(crate) fn set(&mut self, c: C, value: u64) {
         self.put_at(c as usize, value);
@@ -554,7 +561,11 @@ impl Bench {
     /// Asks the writer to write what it holds and flush, and waits for it
     /// up to `wait`; true when it did.
     pub(crate) fn flush(&self, wait: Duration) -> bool {
-        let asked = self.shared.asked.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        let asked = self
+            .shared
+            .asked
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
         self.writer.unpark();
         let began = Instant::now();
         loop {
@@ -699,14 +710,16 @@ impl TitleClock {
         let at = now_us.saturating_add(1);
         let last = self.entered.swap(at, Ordering::Relaxed);
         if last != 0 {
-            self.interval_us.fetch_add(at.saturating_sub(last), Ordering::Relaxed);
+            self.interval_us
+                .fetch_add(at.saturating_sub(last), Ordering::Relaxed);
         }
         self.presents.fetch_add(1, Ordering::Relaxed);
     }
 
     /// A title Present entered at `entered_us` returned at `now_us`.
     pub(crate) fn leave(&self, entered_us: u64, now_us: u64) {
-        self.held_us.fetch_add(now_us.saturating_sub(entered_us), Ordering::Relaxed);
+        self.held_us
+            .fetch_add(now_us.saturating_sub(entered_us), Ordering::Relaxed);
     }
 
     /// Presents entered, µs of intervals, µs inside: monotonic totals.
@@ -781,7 +794,8 @@ mod tests {
         let docs = include_str!("bench.rs");
         for &(name, ..) in COLUMNS {
             assert!(
-                docs.lines().any(|l| l.starts_with("//! | ") && l.contains(name)),
+                docs.lines()
+                    .any(|l| l.starts_with("//! | ") && l.contains(name)),
                 "{name} is not in the doc table"
             );
         }
@@ -806,7 +820,11 @@ mod tests {
         assert_eq!(cur.get(C::Draws), Some(4));
         assert_eq!(cur.get(C::PrepMs), Some(0), "no huge number");
         assert_eq!(cur.get(C::TexQueue), Some(77));
-        assert_eq!(prev.get(C::PrepMs), Some(1_000), "the base stays the larger total");
+        assert_eq!(
+            prev.get(C::PrepMs),
+            Some(1_000),
+            "the base stays the larger total"
+        );
         // The next row counts only what came after the earlier total.
         let mut next = Row::EMPTY;
         next.set(C::Draws, 20);
@@ -859,7 +877,10 @@ mod tests {
         let path = dir.path().join("rows.csv");
         let start = Instant::now();
         let bench = Bench::start(&path, start).unwrap();
-        assert!(Bench::start(&path, start).is_err(), "create_new refuses an existing file");
+        assert!(
+            Bench::start(&path, start).is_err(),
+            "create_new refuses an existing file"
+        );
         for n in 1..=3 {
             let mut row = Row::EMPTY;
             row.set(C::Present, n);
@@ -872,8 +893,14 @@ mod tests {
         assert_eq!(lines[0], header());
         assert!(lines[3].starts_with("3,"));
         assert_eq!(bench.lost(), 0);
-        assert_eq!(bench.unix_us(start + Duration::from_micros(250)), bench.epoch_unix_us + 250);
-        assert_eq!(bench.micros(start.checked_sub(Duration::from_millis(1)).unwrap_or(start)), 0);
+        assert_eq!(
+            bench.unix_us(start + Duration::from_micros(250)),
+            bench.epoch_unix_us + 250
+        );
+        assert_eq!(
+            bench.micros(start.checked_sub(Duration::from_millis(1)).unwrap_or(start)),
+            0
+        );
         drop(bench);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), csv);
     }
@@ -896,7 +923,11 @@ mod tests {
         assert!(bench.lost() > 0, "the channel filled");
         assert!(bench.flush(Duration::from_secs(10)));
         let written = std::fs::read_to_string(&path).unwrap().lines().count() as u64 - 1;
-        assert_eq!(written + bench.lost(), sent, "every row is written or counted");
+        assert_eq!(
+            written + bench.lost(),
+            sent,
+            "every row is written or counted"
+        );
     }
 
     #[test]

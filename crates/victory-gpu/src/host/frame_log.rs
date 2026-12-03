@@ -73,7 +73,11 @@ impl FrameLog {
 
     /// With `baseline` as the totals the first row's Δ columns start from.
     fn new(bench: &'static Bench, now: Instant, baseline: Row) -> Self {
-        FrameLog { bench, last: now, prev: baseline }
+        FrameLog {
+            bench,
+            last: now,
+            prev: baseline,
+        }
     }
 
     /// The row of a host Present at `now`, handed to the writer (never
@@ -91,7 +95,10 @@ impl FrameLog {
         row.set(C::Present, presented.present);
         row.set(C::HostRow, host_row);
         row.set(C::UnixUs, self.bench.unix_us(now));
-        row.set(C::ElapsedMs, ns(now.saturating_duration_since(self.bench.epoch())));
+        row.set(
+            C::ElapsedMs,
+            ns(now.saturating_duration_since(self.bench.epoch())),
+        );
         row.set(C::FrameMs, ns(now.saturating_duration_since(self.last)));
         row.set_opt(C::PresentCallMs, presented.call_us);
         row.set(C::PresentStatus, status(presented.first, presented.retry));
@@ -122,7 +129,14 @@ fn sample(bench: &Bench, host_row: u64, present: u64) -> Row {
         r.set(C::TagPresent, at);
         r.set(C::TagSeq, u64::from(tags[0]));
         r.set(C::TagSeg, u64::from(tags[1]));
-        let floats = [C::TagX, C::TagY, C::TagZ, C::TagHeading, C::TagSpeed, C::TagSpare];
+        let floats = [
+            C::TagX,
+            C::TagY,
+            C::TagZ,
+            C::TagHeading,
+            C::TagSpeed,
+            C::TagSpare,
+        ];
         for (c, &bits) in floats.into_iter().zip(&tags[2..]) {
             r.set(c, u64::from(bits));
         }
@@ -150,8 +164,11 @@ fn sample(bench: &Bench, host_row: u64, present: u64) -> Row {
     r.set(C::CardIdleMs, clock(0));
     r.set(C::CardIdleBehindMs, clock(1));
     let idle_since = get(&super::IDLE_SINCE_US);
-    let idle_open =
-        if idle_since != 0 { (super::now_us() + 1).saturating_sub(idle_since) } else { 0 };
+    let idle_open = if idle_since != 0 {
+        (super::now_us() + 1).saturating_sub(idle_since)
+    } else {
+        0
+    };
     r.set(C::CardIdleOpenMs, idle_open);
     let late = |i: usize| super::total(&super::LATE_STATS[i], &super::LATE_STATS_TAKEN[i]);
     r.set(C::Settles, late(1));
@@ -199,7 +216,10 @@ fn sample(bench: &Bench, host_row: u64, present: u64) -> Row {
     r.set(C::TexUploaded, get(&crate::draw::HEAP_TEXTURES));
     r.set(C::TexUploadedMb, get(&crate::draw::HEAP_TEXTURE_BYTES));
     let served = |i: usize| {
-        super::total(&crate::descriptor::host::SERVED[i], &crate::descriptor::host::SERVED_TAKEN[i])
+        super::total(
+            &crate::descriptor::host::SERVED[i],
+            &crate::descriptor::host::SERVED_TAKEN[i],
+        )
     };
     r.set(C::TexServedFirstLook, served(0));
     r.set(C::TexServedFirstLookDueFrames, served(1));
@@ -219,7 +239,10 @@ fn sample(bench: &Bench, host_row: u64, present: u64) -> Row {
     let memory_at = super::VIDEO_MEMORY_AT.load(Acquire);
     if memory_at != 0 {
         let [budget, used, shared_used, shared_budget] = super::VIDEO_MEMORY.each_ref().map(get);
-        r.set(C::VramAgeMs, (super::now_ms() + 1).saturating_sub(memory_at));
+        r.set(
+            C::VramAgeMs,
+            (super::now_ms() + 1).saturating_sub(memory_at),
+        );
         r.set(C::VramUsedMb, used);
         r.set(C::VramBudgetMb, budget);
         r.set(C::SharedUsedMb, shared_used);
@@ -237,7 +260,10 @@ fn sample(bench: &Bench, host_row: u64, present: u64) -> Row {
             r.set(C::TexWeighedMb, weighed - 1);
         }
     }
-    r.set(C::HostTexCopiesMb, kinds[1].wrapping_add(crate::tiles::given_total()));
+    r.set(
+        C::HostTexCopiesMb,
+        kinds[1].wrapping_add(crate::tiles::given_total()),
+    );
     r.set(C::TitleCopiesMb, crate::shadow::live_copies()[1]);
     r.set(C::StagingMb, crate::texture::live_staging_bytes());
     if host_row != 0 && host_row.is_multiple_of(bench::PROCESS_EVERY) {
@@ -254,7 +280,10 @@ fn sample(bench: &Bench, host_row: u64, present: u64) -> Row {
         r.set(C::SysCommitLimitMb, status.ullTotalPageFile);
     }
     r.set(C::HostPressured, u64::from(crate::residency::pressured()));
-    r.set(C::UploadRefused, u64::from(crate::residency::upload_refused()));
+    r.set(
+        C::UploadRefused,
+        u64::from(crate::residency::upload_refused()),
+    );
     r.set(C::IdleLetGoRuns, get(&crate::resource::SWEPT_US[0]));
     r.set(C::IdleLetGoMs, get(&crate::resource::SWEPT_US[1]));
     r
@@ -266,7 +295,12 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     fn shown(present: u64) -> Presented {
-        Presented { present, first: 0, retry: None, call_us: Some(1_250) }
+        Presented {
+            present,
+            first: 0,
+            retry: None,
+            call_us: Some(1_250),
+        }
     }
 
     /// The cells of a CSV line, by column.
@@ -280,7 +314,10 @@ mod tests {
         let path = dir.path().join("frames.csv");
         let start = Instant::now();
         let bench: &'static Bench = Box::leak(Box::new(Bench::start(&path, start).unwrap()));
-        assert!(Bench::start(&path, start).is_err(), "an existing capture is never replaced");
+        assert!(
+            Bench::start(&path, start).is_err(),
+            "an existing capture is never replaced"
+        );
         let mut baseline = Row::EMPTY;
         baseline.set(C::Draws, 10);
         baseline.set(C::PrepMs, 1_000);
@@ -294,13 +331,23 @@ mod tests {
             r.set(C::TexQueue, 7);
             r
         };
-        let first = log.build(start + Duration::from_millis(12), 1, shown(40), totals(14, 3_000));
+        let first = log.build(
+            start + Duration::from_millis(12),
+            1,
+            shown(40),
+            totals(14, 3_000),
+        );
         // Present 41 never reached the host: 42 is the next row.
         let mut refused = shown(42);
         refused.first = -1;
         refused.retry = Some(0);
         // Prep went back (a submitting thread took back time it had added).
-        let second = log.build(start + Duration::from_millis(27), 2, refused, totals(19, 2_500));
+        let second = log.build(
+            start + Duration::from_millis(27),
+            2,
+            refused,
+            totals(19, 2_500),
+        );
         bench.send(first);
         bench.send(second);
         assert!(bench.flush(Duration::from_secs(10)));
@@ -311,10 +358,20 @@ mod tests {
         let col = |c: C| c as usize;
         let (a, b) = (cells(lines[1]), cells(lines[2]));
         let identity = [C::Present, C::HostRow, C::ElapsedMs, C::FrameMs, C::Draws];
-        assert_eq!(identity.map(|c| a[col(c)].as_str()), ["40", "1", "12.000", "12.000", "4"]);
-        assert_eq!(identity.map(|c| b[col(c)].as_str()), ["42", "2", "27.000", "15.000", "5"]);
+        assert_eq!(
+            identity.map(|c| a[col(c)].as_str()),
+            ["40", "1", "12.000", "12.000", "4"]
+        );
+        assert_eq!(
+            identity.map(|c| b[col(c)].as_str()),
+            ["42", "2", "27.000", "15.000", "5"]
+        );
         let both = |c: C| (a[col(c)].as_str(), b[col(c)].as_str());
-        assert_eq!(both(C::PrepMs), ("2.000", "0.000"), "a total that went back writes 0");
+        assert_eq!(
+            both(C::PrepMs),
+            ("2.000", "0.000"),
+            "a total that went back writes 0"
+        );
         assert_eq!(both(C::PresentStatus), ("0", "1"));
         assert_eq!(a[col(C::PresentCallMs)], "1.250");
         assert_eq!(a[col(C::TexQueue)], "7", "a gauge as it is");
@@ -323,12 +380,23 @@ mod tests {
         let unix: u64 = a[col(C::UnixUs)].parse().unwrap();
         assert_eq!(unix, bench.unix_us(start) + 12_000);
         // Unsampled memory, absent tags and the reserved phase-2 columns are empty.
-        let empty = [C::ProcPrivateMb, C::SysAvailPhysMb, C::TagPresent, C::TagX, C::TagSeq];
+        let empty = [
+            C::ProcPrivateMb,
+            C::SysAvailPhysMb,
+            C::TagPresent,
+            C::TagX,
+            C::TagSeq,
+        ];
         for c in empty.into_iter().chain(bench::PHASE_TWO) {
             assert_eq!(a[col(c)], "", "{:?}", c);
         }
         // A third row continues from the larger prep total, not the one that went back.
-        let third = log.build(start + Duration::from_millis(40), 3, shown(43), totals(19, 3_100));
+        let third = log.build(
+            start + Duration::from_millis(40),
+            3,
+            shown(43),
+            totals(19, 3_100),
+        );
         assert_eq!(third.get(C::PrepMs), Some(100));
     }
 
@@ -340,7 +408,11 @@ mod tests {
         assert_eq!(status(-5, Some(0)), 1);
         assert_eq!(status(-5, Some(-5)), 2);
         assert_eq!(status(-5, None), 2);
-        assert_eq!(status(OCCLUDED, None), 3, "not refused, and not said to be shown");
+        assert_eq!(
+            status(OCCLUDED, None),
+            3,
+            "not refused, and not said to be shown"
+        );
         assert_eq!(status(1, None), 3);
         assert_eq!(status(-5, Some(OCCLUDED)), 3);
     }
@@ -360,7 +432,11 @@ mod tests {
         assert_eq!(super::super::take(&counter, &taken), 7);
         assert_eq!(super::super::take(&counter, &taken), 0);
         totals.push(super::super::total(&counter, &taken));
-        assert_eq!(totals, [5, 5, 12, 12], "monotonic, and the sum of every add");
+        assert_eq!(
+            totals,
+            [5, 5, 12, 12],
+            "monotonic, and the sum of every add"
+        );
         // A take-back under zero (`PREPARING`) wraps the live counter; the
         // total still comes out right.
         counter.fetch_sub(2, Relaxed);

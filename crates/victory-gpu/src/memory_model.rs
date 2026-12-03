@@ -28,10 +28,26 @@
 
 /// The defaults `optimistic` gives, in order.
 const OPTIMISTIC: [(&str, &str, &str); 4] = [
-    ("VICTORY_CARD_POOLS", "185:38:47", "the write-combined part of the 185 MiB reservation in the card's memory, in place"),
-    ("VICTORY_CARD_FILLS", "1", "constant buffers in the card's memory copied by the card"),
-    ("VICTORY_ARENA_UPLOAD", "1", "the arena refreshed as its writers tell, not watched"),
-    ("VICTORY_LAND_IN_PLACE", "2", "cached GPU memory the title reads back written by the card in place"),
+    (
+        "VICTORY_CARD_POOLS",
+        "185:38:47",
+        "the write-combined part of the 185 MiB reservation in the card's memory, in place",
+    ),
+    (
+        "VICTORY_CARD_FILLS",
+        "1",
+        "constant buffers in the card's memory copied by the card",
+    ),
+    (
+        "VICTORY_ARENA_UPLOAD",
+        "1",
+        "the arena refreshed as its writers tell, not watched",
+    ),
+    (
+        "VICTORY_LAND_IN_PLACE",
+        "2",
+        "cached GPU memory the title reads back written by the card in place",
+    ),
 ];
 
 /// Applies `VICTORY_MEMORY_MODEL` to the environment. Called first thing in
@@ -60,7 +76,9 @@ static SAID: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
 
 /// Logs the memory model and each region's way (once the log is open).
 pub fn say() {
-    let Some((set, kept)) = SAID.get() else { return };
+    let Some((set, kept)) = SAID.get() else {
+        return;
+    };
     let ways: Vec<String> = OPTIMISTIC
         .iter()
         .map(|(name, _, what)| {

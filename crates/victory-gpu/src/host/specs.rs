@@ -23,7 +23,9 @@ fn fixed() -> &'static Fixed {
         let key = "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";
         let (_, total, _) = super::panel::pc_memory();
         Fixed {
-            cpu: registry_string(key, "ProcessorNameString").map(|n| short_cpu(&n)).unwrap_or_else(|| "UNKNOWN".to_owned()),
+            cpu: registry_string(key, "ProcessorNameString")
+                .map(|n| short_cpu(&n))
+                .unwrap_or_else(|| "UNKNOWN".to_owned()),
             base_mhz: registry_dword(key, "~MHz").unwrap_or(0),
             threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
             ram_gb: total as f64 / (1u64 << 30) as f64,
@@ -36,7 +38,14 @@ fn fixed() -> &'static Fixed {
 /// name has.
 fn short_cpu(name: &str) -> String {
     let mut s = name.to_ascii_uppercase();
-    for cut in ["(R)", "(TM)", " CPU", " PROCESSOR", " WITH RADEON GRAPHICS", " W/ RADEON GRAPHICS"] {
+    for cut in [
+        "(R)",
+        "(TM)",
+        " CPU",
+        " PROCESSOR",
+        " WITH RADEON GRAPHICS",
+        " W/ RADEON GRAPHICS",
+    ] {
         s = s.replace(cut, "");
     }
     if let Some(at) = s.find(" @ ") {
@@ -50,7 +59,13 @@ pub(super) fn drawable(s: &str) -> String {
     let kept: String = s
         .to_ascii_uppercase()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || ".-/()+,_:%".contains(c) { c } else { ' ' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || ".-/()+,_:%".contains(c) {
+                c
+            } else {
+                ' '
+            }
+        })
         .collect();
     kept.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -66,7 +81,15 @@ fn registry_string(key: &str, value: &str) -> Option<String> {
     let mut bytes = (buffer.len() * 2) as u32;
     // SAFETY: NUL-terminated names and a buffer of `bytes` bytes.
     let status = unsafe {
-        RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buffer.as_mut_ptr().cast(), &mut bytes)
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut bytes,
+        )
     };
     if status != 0 {
         return None;
@@ -76,13 +99,23 @@ fn registry_string(key: &str, value: &str) -> Option<String> {
 }
 
 fn registry_dword(key: &str, value: &str) -> Option<u32> {
-    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows_sys::Win32::System::Registry::{
+        HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
+    };
     let (key, value) = (wide(key), wide(value));
     let mut out = 0u32;
     let mut bytes = 4u32;
     // SAFETY: NUL-terminated names and room for a DWORD.
     let status = unsafe {
-        RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut out).cast(), &mut bytes)
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut out).cast(),
+            &mut bytes,
+        )
     };
     (status == 0).then_some(out)
 }
@@ -105,7 +138,10 @@ fn smbios_memory() -> Option<(u32, u32)> {
 
 /// [`smbios_memory`] of the tables after the 8-byte header.
 fn memory_devices(tables: &[u8]) -> Option<(u32, u32)> {
-    let word = |s: &[u8], at: usize| s.get(at..at + 2).map(|b| u32::from(u16::from_le_bytes([b[0], b[1]])));
+    let word = |s: &[u8], at: usize| {
+        s.get(at..at + 2)
+            .map(|b| u32::from(u16::from_le_bytes([b[0], b[1]])))
+    };
     let (mut at, mut sticks, mut speed) = (0usize, 0u32, 0u32);
     while at + 4 <= tables.len() {
         let (kind, length) = (tables[at], usize::from(tables[at + 1]));
@@ -117,9 +153,17 @@ fn memory_devices(tables: &[u8]) -> Option<(u32, u32)> {
             let size = word(s, 0x0C).unwrap_or(0);
             if size != 0 && size != 0xFFFF {
                 sticks += 1;
-                let configured = if length >= 0x22 { word(s, 0x20).unwrap_or(0) } else { 0 };
+                let configured = if length >= 0x22 {
+                    word(s, 0x20).unwrap_or(0)
+                } else {
+                    0
+                };
                 let rated = word(s, 0x15).unwrap_or(0);
-                let this = if configured != 0 && configured != 0xFFFF { configured } else { rated };
+                let this = if configured != 0 && configured != 0xFFFF {
+                    configured
+                } else {
+                    rated
+                };
                 if this != 0xFFFF {
                     speed = speed.max(this);
                 }
@@ -143,7 +187,8 @@ fn memory_devices(tables: &[u8]) -> Option<(u32, u32)> {
 /// first call, which starts the count.
 fn performance() -> Option<f64> {
     use windows_sys::Win32::System::Performance::{
-        PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PdhAddEnglishCounterW, PdhCollectQueryData, PdhGetFormattedCounterValue, PdhOpenQueryW,
+        PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PdhAddEnglishCounterW, PdhCollectQueryData,
+        PdhGetFormattedCounterValue, PdhOpenQueryW,
     };
     struct Query(usize, usize);
     static QUERY: OnceLock<Option<Mutex<Query>>> = OnceLock::new();
@@ -152,7 +197,9 @@ fn performance() -> Option<f64> {
         let path = wide("\\Processor Information(_Total)\\% Processor Performance");
         // SAFETY: room for the handles; a NUL-terminated path.
         unsafe {
-            if PdhOpenQueryW(std::ptr::null(), 0, &mut q) != 0 || PdhAddEnglishCounterW(q, path.as_ptr(), 0, &mut c) != 0 {
+            if PdhOpenQueryW(std::ptr::null(), 0, &mut q) != 0
+                || PdhAddEnglishCounterW(q, path.as_ptr(), 0, &mut c) != 0
+            {
                 return None;
             }
             PdhCollectQueryData(q);
@@ -166,7 +213,10 @@ fn performance() -> Option<f64> {
         if PdhCollectQueryData(q.0 as _) != 0 {
             return None;
         }
-        if PdhGetFormattedCounterValue(q.1 as _, PDH_FMT_DOUBLE, std::ptr::null_mut(), &mut value) != 0 || value.CStatus > 1 {
+        if PdhGetFormattedCounterValue(q.1 as _, PDH_FMT_DOUBLE, std::ptr::null_mut(), &mut value)
+            != 0
+            || value.CStatus > 1
+        {
             return None;
         }
         Some(value.Anonymous.doubleValue)
@@ -180,9 +230,17 @@ fn card(host: &super::Host) -> Option<(String, u64)> {
         let adapter = host.adapter.as_ref()?;
         // SAFETY: a plain query.
         let desc = unsafe { adapter.GetDesc1() }.ok()?;
-        let n = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
+        let n = desc
+            .Description
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(desc.Description.len());
         let name = String::from_utf16_lossy(&desc.Description[..n]).to_ascii_uppercase();
-        let name = name.replace("NVIDIA ", "").replace("AMD ", "").replace("(R)", "").replace("(TM)", "");
+        let name = name
+            .replace("NVIDIA ", "")
+            .replace("AMD ", "")
+            .replace("(R)", "")
+            .replace("(TM)", "");
         Some((drawable(&name), desc.DedicatedVideoMemory as u64))
     })
     .clone()
@@ -197,7 +255,9 @@ pub(super) fn lines(host: &super::Host, columns: usize) -> Vec<String> {
         _ => String::new(),
     };
     let ram = match f.ram_speed {
-        Some((speed, sticks)) if speed > 0 => format!("RAM {:.0} GB  {speed} MT/S  {sticks} STICKS", f.ram_gb),
+        Some((speed, sticks)) if speed > 0 => {
+            format!("RAM {:.0} GB  {speed} MT/S  {sticks} STICKS", f.ram_gb)
+        }
         Some((_, sticks)) => format!("RAM {:.0} GB  {sticks} STICKS", f.ram_gb),
         None => format!("RAM {:.0} GB", f.ram_gb),
     };
@@ -205,7 +265,12 @@ pub(super) fn lines(host: &super::Host, columns: usize) -> Vec<String> {
         Some((name, vram)) => format!("GPU {name}  {:.0} GB", vram as f64 / (1u64 << 30) as f64),
         None => "GPU UNKNOWN".to_owned(),
     };
-    let mut out = vec![format!("CPU {}", f.cpu), format!("CPU {clock}  {} THREADS", f.threads), ram, gpu];
+    let mut out = vec![
+        format!("CPU {}", f.cpu),
+        format!("CPU {clock}  {} THREADS", f.threads),
+        ram,
+        gpu,
+    ];
     for line in &mut out {
         line.truncate(columns);
     }
@@ -218,8 +283,14 @@ mod tests {
 
     #[test]
     fn names_are_short_and_drawable() {
-        assert_eq!(short_cpu("AMD Ryzen 7 7800X3D 8-Core Processor           "), "AMD RYZEN 7 7800X3D 8-CORE");
-        assert_eq!(short_cpu("Intel(R) Core(TM) i9-14900K CPU @ 3.20GHz"), "INTEL CORE I9-14900K");
+        assert_eq!(
+            short_cpu("AMD Ryzen 7 7800X3D 8-Core Processor           "),
+            "AMD RYZEN 7 7800X3D 8-CORE"
+        );
+        assert_eq!(
+            short_cpu("Intel(R) Core(TM) i9-14900K CPU @ 3.20GHz"),
+            "INTEL CORE I9-14900K"
+        );
         assert_eq!(drawable("GeForce RTX 5090 [x]"), "GEFORCE RTX 5090 X");
     }
 
@@ -245,6 +316,14 @@ mod tests {
     #[ignore = "reads this PC"]
     fn this_pc() {
         let f = fixed();
-        eprintln!("{} {} MHz {} threads {:.1} GB {:?} perf {:?}", f.cpu, f.base_mhz, f.threads, f.ram_gb, f.ram_speed, performance());
+        eprintln!(
+            "{} {} MHz {} threads {:.1} GB {:?} perf {:?}",
+            f.cpu,
+            f.base_mhz,
+            f.threads,
+            f.ram_gb,
+            f.ram_speed,
+            performance()
+        );
     }
 }

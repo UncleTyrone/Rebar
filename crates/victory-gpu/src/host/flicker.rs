@@ -84,11 +84,21 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
-    pub(crate) const DEFAULT: Limits = Limits { delta: 24.0, revert: 8.0, tiles: 3, black: 10.0, black_tiles: 2, still: 0.25 };
+    pub(crate) const DEFAULT: Limits = Limits {
+        delta: 24.0,
+        revert: 8.0,
+        tiles: 3,
+        black: 10.0,
+        black_tiles: 2,
+        still: 0.25,
+    };
 
     fn from_env() -> Self {
         fn read<T: std::str::FromStr>(name: &str, default: T) -> T {
-            std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(default)
         }
         let d = Self::DEFAULT;
         Self {
@@ -127,7 +137,14 @@ impl Frame {
             }
         }
         let tiles = sums.map(|s| s as f32 / (TILE * TILE) as f32);
-        Self { y, tiles, frame, seq, at, change: None }
+        Self {
+            y,
+            tiles,
+            frame,
+            seq,
+            at,
+            change: None,
+        }
     }
 }
 
@@ -191,7 +208,10 @@ pub(crate) struct Classifier {
 
 impl Classifier {
     pub(crate) fn new(limits: Limits) -> Self {
-        Self { limits, recent: VecDeque::with_capacity(5) }
+        Self {
+            limits,
+            recent: VecDeque::with_capacity(5),
+        }
     }
 
     /// Adds the next frame read; the events it settles (each about a
@@ -199,7 +219,12 @@ impl Classifier {
     pub(crate) fn push(&mut self, mut f: Frame) -> Vec<Event> {
         match self.recent.back() {
             Some(prev) if f.seq == prev.seq + 1 => {
-                let sum: u64 = prev.y.iter().zip(&f.y).map(|(&a, &b)| u64::from(a.abs_diff(b))).sum();
+                let sum: u64 = prev
+                    .y
+                    .iter()
+                    .zip(&f.y)
+                    .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+                    .sum();
                 f.change = Some(sum as f32 / BYTES as f32);
             }
             // A present not read (the ring was full): no neighbours to judge by.
@@ -222,13 +247,20 @@ impl Classifier {
             index,
         };
         if n >= 3 {
-            let (a, b, c) = (&self.recent[n - 3], &self.recent[n - 2], &self.recent[n - 1]);
+            let (a, b, c) = (
+                &self.recent[n - 3],
+                &self.recent[n - 2],
+                &self.recent[n - 1],
+            );
             let (mut black, mut flicker) = (Mask::default(), Mask::default());
             for t in 0..TILES {
                 let (ya, yb, yc) = (a.tiles[t], b.tiles[t], c.tiles[t]);
                 if yb <= l.black && ya >= bright && yc >= bright {
                     black.set(t);
-                } else if (yb - ya).abs() > l.delta && (yc - ya).abs() <= l.revert && (yc - yb).abs() > l.delta {
+                } else if (yb - ya).abs() > l.delta
+                    && (yc - ya).abs() <= l.revert
+                    && (yc - yb).abs() > l.delta
+                {
                     flicker.set(t);
                 }
             }
@@ -244,7 +276,11 @@ impl Classifier {
             let (a, b, c, d) = (&r[0], &r[1], &r[2], &r[3]);
             let mut black = Mask::default();
             for t in 0..TILES {
-                if b.tiles[t] <= l.black && c.tiles[t] <= l.black && a.tiles[t] >= bright && d.tiles[t] >= bright {
+                if b.tiles[t] <= l.black
+                    && c.tiles[t] <= l.black
+                    && a.tiles[t] >= bright
+                    && d.tiles[t] >= bright
+                {
                     black.set(t);
                 }
             }
@@ -295,8 +331,13 @@ impl Tally {
                 self.most_tiles = self.most_tiles.max(e.mask.count());
             }
             if self.events.len() < EVENTS {
-                let tiles = if e.kind == Kind::Frozen { 0 } else { e.mask.count() };
-                self.events.push(format!("{:.3}:{}:{tiles}", e.at, e.kind.letter()));
+                let tiles = if e.kind == Kind::Frozen {
+                    0
+                } else {
+                    e.mask.count()
+                };
+                self.events
+                    .push(format!("{:.3}:{}:{tiles}", e.at, e.kind.letter()));
             }
         }
     }
@@ -315,7 +356,11 @@ impl Tally {
             t.counts[Kind::Black as usize],
             t.counts[Kind::Frozen as usize],
             t.most_tiles,
-            if t.events.is_empty() { "-".to_owned() } else { t.events.join(",") }
+            if t.events.is_empty() {
+                "-".to_owned()
+            } else {
+                t.events.join(",")
+            }
         ))
     }
 }
@@ -323,7 +368,10 @@ impl Tally {
 /// The worker: classifies what comes, says it once a second, keeps frames.
 fn work(frames: mpsc::Receiver<Frame>) {
     let limits = Limits::from_env();
-    tracing::info!(?limits, "flicker detection: on (VICTORY_FLICKER_DETECT=1); presents shrunk to {WIDTH}x{HEIGHT}, {ACROSS}x{DOWN} tiles");
+    tracing::info!(
+        ?limits,
+        "flicker detection: on (VICTORY_FLICKER_DETECT=1); presents shrunk to {WIDTH}x{HEIGHT}, {ACROSS}x{DOWN} tiles"
+    );
     let folder = folder();
     let mut classifier = Classifier::new(limits);
     let mut tally = Tally::default();
@@ -337,7 +385,13 @@ fn work(frames: mpsc::Receiver<Frame>) {
             if kept(seen)
                 && let Some(folder) = &folder
             {
-                let name = format!("t{:09.3}-f{}-{}-{}.pgm", e.at, e.frame, e.kind.name(), e.mask.hex());
+                let name = format!(
+                    "t{:09.3}-f{}-{}-{}.pgm",
+                    e.at,
+                    e.frame,
+                    e.kind.name(),
+                    e.mask.hex()
+                );
                 if let Err(error) = write_pgm(&folder.join(&name), &classifier.around(e)) {
                     tracing::warn!(%error, name, "flicker: frames not kept");
                 }
@@ -370,11 +424,14 @@ fn folder() -> Option<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            let log = PathBuf::from(std::env::var_os("VICTORY_LOG_FILE").filter(|v| !v.is_empty())?);
+            let log =
+                PathBuf::from(std::env::var_os("VICTORY_LOG_FILE").filter(|v| !v.is_empty())?);
             Some(log.parent()?.join("flicker"))
         });
     let Some(dir) = dir else {
-        tracing::info!("flicker: no VICTORY_FLICKER_DIR or VICTORY_LOG_FILE: events are counted, their frames not kept");
+        tracing::info!(
+            "flicker: no VICTORY_FLICKER_DIR or VICTORY_LOG_FILE: events are counted, their frames not kept"
+        );
         return None;
     };
     if in_source_tree(&dir) {
@@ -425,7 +482,9 @@ fn in_source_tree(path: &Path) -> bool {
     {
         return true;
     }
-    resolved.ancestors().any(|a| a.join(".victory-root").is_file())
+    resolved
+        .ancestors()
+        .any(|a| a.join(".victory-root").is_file())
 }
 
 /// The compute pass that shrinks a back buffer: [`WIDTH`] x [`HEIGHT`]
@@ -489,7 +548,10 @@ impl Pass {
             let root: ID3D12RootSignature = device.CreateRootSignature(0, &code)?;
             let pso = device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
                 pRootSignature: std::mem::transmute_copy(&root),
-                CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                CS: D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: code.as_ptr().cast(),
+                    BytecodeLength: code.len(),
+                },
                 ..Default::default()
             })?;
             let views = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
@@ -498,8 +560,14 @@ impl Pass {
                 Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                 NodeMask: 0,
             })?;
-            let step = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-            Ok(Self { root, pso, views, step })
+            let step =
+                device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            Ok(Self {
+                root,
+                pso,
+                views,
+                step,
+            })
         }
     }
 
@@ -538,15 +606,31 @@ impl Pass {
                     ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
                     Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                     Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-                        Texture2D: D3D12_TEX2D_SRV { MostDetailedMip: 0, MipLevels: 1, PlaneSlice: 0, ResourceMinLODClamp: 0.0 },
+                        Texture2D: D3D12_TEX2D_SRV {
+                            MostDetailedMip: 0,
+                            MipLevels: 1,
+                            PlaneSlice: 0,
+                            ResourceMinLODClamp: 0.0,
+                        },
                     },
                 }),
                 cpu,
             );
-            crate::barstat::rb(list, &[
-                transition(source, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
-                transition(out, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-            ]);
+            crate::barstat::rb(
+                list,
+                &[
+                    transition(
+                        source,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    ),
+                    transition(
+                        out,
+                        D3D12_RESOURCE_STATE_COMMON,
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    ),
+                ],
+            );
             list.SetDescriptorHeaps(&[Some(self.views.clone())]);
             list.SetComputeRootSignature(&self.root);
             list.SetPipelineState(&self.pso);
@@ -556,23 +640,49 @@ impl Pass {
             list.SetComputeRootDescriptorTable(1, gpu);
             list.SetComputeRootUnorderedAccessView(2, out.GetGPUVirtualAddress());
             list.Dispatch(6, 27, 1);
-            crate::barstat::rb(list, &[
-                transition(out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
-                transition(source, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST),
-            ]);
+            crate::barstat::rb(
+                list,
+                &[
+                    transition(
+                        out,
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    ),
+                    transition(
+                        source,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                    ),
+                ],
+            );
             list.CopyBufferRegion(readback, 0, out, 0, BYTES as u64);
-            crate::barstat::rb(list, &[transition(out, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON)]);
+            crate::barstat::rb(
+                list,
+                &[transition(
+                    out,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_COMMON,
+                )],
+            );
         }
     }
 }
 
-fn buffer(device: &ID3D12Device, kind: D3D12_HEAP_TYPE, flags: D3D12_RESOURCE_FLAGS, state: D3D12_RESOURCE_STATES) -> Option<ID3D12Resource> {
+fn buffer(
+    device: &ID3D12Device,
+    kind: D3D12_HEAP_TYPE,
+    flags: D3D12_RESOURCE_FLAGS,
+    state: D3D12_RESOURCE_STATES,
+) -> Option<ID3D12Resource> {
     let mut made: Option<ID3D12Resource> = None;
     // SAFETY: plain creation.
     unsafe {
         device
             .CreateCommittedResource(
-                &D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() },
+                &D3D12_HEAP_PROPERTIES {
+                    Type: kind,
+                    ..Default::default()
+                },
                 D3D12_HEAP_FLAG_NONE,
                 &D3D12_RESOURCE_DESC {
                     Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -580,7 +690,10 @@ fn buffer(device: &ID3D12Device, kind: D3D12_HEAP_TYPE, flags: D3D12_RESOURCE_FL
                     Height: 1,
                     DepthOrArraySize: 1,
                     MipLevels: 1,
-                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
                     Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
                     Flags: flags,
                     ..Default::default()
@@ -596,12 +709,22 @@ fn buffer(device: &ID3D12Device, kind: D3D12_HEAP_TYPE, flags: D3D12_RESOURCE_FL
 
 /// The pass's output, on the card (`COMMON`).
 pub(crate) fn out_buffer(device: &ID3D12Device) -> Option<ID3D12Resource> {
-    buffer(device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)
+    buffer(
+        device,
+        D3D12_HEAP_TYPE_DEFAULT,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+        D3D12_RESOURCE_STATE_COMMON,
+    )
 }
 
 /// Where it is copied for the PC to read (`COPY_DEST`).
 pub(crate) fn readback_buffer(device: &ID3D12Device) -> Option<ID3D12Resource> {
-    buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST)
+    buffer(
+        device,
+        D3D12_HEAP_TYPE_READBACK,
+        D3D12_RESOURCE_FLAG_NONE,
+        D3D12_RESOURCE_STATE_COPY_DEST,
+    )
 }
 
 /// The bytes a finished copy left in `readback`.
@@ -609,7 +732,16 @@ pub(crate) fn read(readback: &ID3D12Resource) -> Option<Vec<u8>> {
     let mut data = std::ptr::null_mut();
     // SAFETY: the copy into it has finished; the mapping spans BYTES.
     unsafe {
-        readback.Map(0, Some(&D3D12_RANGE { Begin: 0, End: BYTES }), Some(&mut data)).ok()?;
+        readback
+            .Map(
+                0,
+                Some(&D3D12_RANGE {
+                    Begin: 0,
+                    End: BYTES,
+                }),
+                Some(&mut data),
+            )
+            .ok()?;
         let bytes = std::slice::from_raw_parts(data.cast::<u8>(), BYTES).to_vec();
         readback.Unmap(0, Some(&D3D12_RANGE::default()));
         Some(bytes)
@@ -650,7 +782,14 @@ impl Detector {
             .spawn(move || work(frames))
             .inspect_err(|error| tracing::warn!(%error, "flicker: no worker thread"))
             .ok()?;
-        Some(Self { pass: None, tried: false, ring: Vec::new(), seq: 0, start: Instant::now(), worker })
+        Some(Self {
+            pass: None,
+            tried: false,
+            ring: Vec::new(),
+            seq: 0,
+            start: Instant::now(),
+            worker,
+        })
     }
 
     /// Hands the worker what has come back, in order.
@@ -662,12 +801,15 @@ impl Detector {
             else {
                 return;
             };
-            let Some((flown, frame, seq, at)) = self.ring[i].pending else { return };
+            let Some((flown, frame, seq, at)) = self.ring[i].pending else {
+                return;
+            };
             if flown == u64::MAX || !host.fence_reached(flown) {
                 return;
             }
             self.ring[i].pending = None;
-            let sent = read(&self.ring[i].readback).is_some_and(|y| self.worker.try_send(Frame::new(y, frame, seq, at)).is_ok());
+            let sent = read(&self.ring[i].readback)
+                .is_some_and(|y| self.worker.try_send(Frame::new(y, frame, seq, at)).is_ok());
             if !sent {
                 SKIPPED.fetch_add(1, Ordering::Relaxed);
             }
@@ -696,8 +838,16 @@ impl Detector {
                 }
             }
             for _ in 0..RING {
-                let (Some(out), Some(readback)) = (out_buffer(&host.device), readback_buffer(&host.device)) else { break };
-                self.ring.push(Slot { out, readback, pending: None });
+                let (Some(out), Some(readback)) =
+                    (out_buffer(&host.device), readback_buffer(&host.device))
+                else {
+                    break;
+                };
+                self.ring.push(Slot {
+                    out,
+                    readback,
+                    pending: None,
+                });
             }
         }
         self.pass.as_ref()?;
@@ -710,7 +860,18 @@ impl Detector {
         let pass = self.pass.as_ref()?;
         let slot = &mut self.ring[i];
         // SAFETY: the present's open list; a slot with nothing in the air.
-        unsafe { pass.record(&host.device, list, i, back, format, size, &slot.out, &slot.readback) };
+        unsafe {
+            pass.record(
+                &host.device,
+                list,
+                i,
+                back,
+                format,
+                size,
+                &slot.out,
+                &slot.readback,
+            )
+        };
         slot.pending = Some((u64::MAX, frame, seq, self.start.elapsed().as_secs_f64()));
         Some(i)
     }
@@ -750,7 +911,11 @@ mod tests {
 
     fn kinds(seq: &[[u8; TILES]]) -> Vec<(Kind, u64)> {
         let mut c = Classifier::new(Limits::DEFAULT);
-        seq.iter().enumerate().flat_map(|(i, t)| c.push(flat(t, i as u64))).map(|e| (e.kind, e.frame)).collect()
+        seq.iter()
+            .enumerate()
+            .flat_map(|(i, t)| c.push(flat(t, i as u64)))
+            .map(|e| (e.kind, e.frame))
+            .collect()
     }
 
     #[test]
@@ -828,7 +993,10 @@ mod tests {
         for (i, t) in [f(10), f(60), f(110), f(110), f(160)].iter().enumerate() {
             events.extend(c.push(flat(t, i as u64)));
         }
-        assert_eq!(events.iter().map(|e| (e.kind, e.frame)).collect::<Vec<_>>(), vec![(Kind::Frozen, 3)]);
+        assert_eq!(
+            events.iter().map(|e| (e.kind, e.frame)).collect::<Vec<_>>(),
+            vec![(Kind::Frozen, 3)]
+        );
         assert_eq!(c.around(&events[0]).map(|y| y[0]), [110, 110, 160]);
     }
 
@@ -837,7 +1005,16 @@ mod tests {
         let f = |v: u8| with(100, &[0, 1], v);
         let mut c = Classifier::new(Limits::DEFAULT);
         let mut events = Vec::new();
-        for (i, (t, frame)) in [(f(10), 0), (f(60), 1), (f(110), 2), (f(110), 2), (f(160), 3)].iter().enumerate() {
+        for (i, (t, frame)) in [
+            (f(10), 0),
+            (f(60), 1),
+            (f(110), 2),
+            (f(110), 2),
+            (f(160), 3),
+        ]
+        .iter()
+        .enumerate()
+        {
             let mut fr = flat(t, i as u64);
             fr.frame = *frame;
             events.extend(c.push(fr));
@@ -882,20 +1059,33 @@ mod tests {
     #[test]
     fn a_second_makes_a_line() {
         let mut t = Tally::default();
-        let e = Event { kind: Kind::Flicker, frame: 7, at: 0.5, mask: Mask([0b111, 0, 0]), index: 1 };
+        let e = Event {
+            kind: Kind::Flicker,
+            frame: 7,
+            at: 0.5,
+            mask: Mask([0b111, 0, 0]),
+            index: 1,
+        };
         t.add(0.0, false, &[]);
         t.add(0.5, true, &[e]);
         assert_eq!(t.line(0.5, 0), None);
         t.add(1.0, true, &[]);
         let line = t.line(1.0, 2).unwrap();
-        assert_eq!(line, "flicker: t=1.000 frames=3 judged=2 flicker=1 black=0 frozen=0 skipped=2 most_tiles=3 events=0.500:f:3");
+        assert_eq!(
+            line,
+            "flicker: t=1.000 frames=3 judged=2 flicker=1 black=0 frozen=0 skipped=2 most_tiles=3 events=0.500:f:3"
+        );
     }
 
     #[test]
     fn the_source_tree_is_refused() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert!(in_source_tree(&here.join("flicker")));
-        assert!(!in_source_tree(&std::env::temp_dir().join("victory-flicker-test").join("flicker")));
+        assert!(!in_source_tree(
+            &std::env::temp_dir()
+                .join("victory-flicker-test")
+                .join("flicker")
+        ));
     }
 
     #[test]
@@ -909,7 +1099,15 @@ mod tests {
         assert_eq!(&bytes[..header.len()], header);
         let pixels = &bytes[header.len()..];
         assert_eq!(pixels.len(), BYTES * 3);
-        assert_eq!([pixels[0], pixels[WIDTH], pixels[2 * WIDTH], pixels[3 * WIDTH]], [1, 2, 3, 1]);
+        assert_eq!(
+            [
+                pixels[0],
+                pixels[WIDTH],
+                pixels[2 * WIDTH],
+                pixels[3 * WIDTH]
+            ],
+            [1, 2, 3, 1]
+        );
     }
 
     /// The pass on the software adapter: a 384x216 picture of four
@@ -931,7 +1129,10 @@ mod tests {
         unsafe {
             device
                 .CreateCommittedResource(
-                    &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                    &D3D12_HEAP_PROPERTIES {
+                        Type: D3D12_HEAP_TYPE_DEFAULT,
+                        ..Default::default()
+                    },
                     D3D12_HEAP_FLAG_NONE,
                     &D3D12_RESOURCE_DESC {
                         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
@@ -940,7 +1141,10 @@ mod tests {
                         DepthOrArraySize: 1,
                         MipLevels: 1,
                         Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                        SampleDesc: DXGI_SAMPLE_DESC {
+                            Count: 1,
+                            Quality: 0,
+                        },
                         ..Default::default()
                     },
                     D3D12_RESOURCE_STATE_COPY_DEST,
@@ -965,7 +1169,9 @@ mod tests {
                 &D3D12_TEXTURE_COPY_LOCATION {
                     pResource: std::mem::transmute_copy(&texture),
                     Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                        SubresourceIndex: 0,
+                    },
                 },
                 0,
                 0,
@@ -990,7 +1196,16 @@ mod tests {
             );
             let out = out_buffer(&device).unwrap();
             let readback = readback_buffer(&device).unwrap();
-            pass.record(&device, &gpu.list, 0, &texture, DXGI_FORMAT_R8G8B8A8_UNORM, (w, h), &out, &readback);
+            pass.record(
+                &device,
+                &gpu.list,
+                0,
+                &texture,
+                DXGI_FORMAT_R8G8B8A8_UNORM,
+                (w, h),
+                &out,
+                &readback,
+            );
             gpu.submit_and_wait();
             let y = read(&readback).unwrap();
             let at = |x: usize, row: usize| y[row * WIDTH + x];

@@ -118,7 +118,11 @@ pub(crate) fn on() -> bool {
 fn every() -> u64 {
     static N: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *N.get_or_init(|| {
-        std::env::var("VICTORY_PROFILE_EVERY").ok().and_then(|v| v.trim().parse().ok()).filter(|&n| n > 0).unwrap_or(1)
+        std::env::var("VICTORY_PROFILE_EVERY")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(1)
     })
 }
 
@@ -141,7 +145,11 @@ fn with_pool<R>(f: impl FnOnce(&mut Pool) -> R) -> Option<R> {
     let mut made = POOL.lock().unwrap_or_else(|e| e.into_inner());
     let pool = made
         .get_or_insert_with(|| {
-            make_pool().inspect_err(|e| tracing::warn!(error = %e, "VICTORY_PROFILE: no timestamps on the card")).ok()
+            make_pool()
+                .inspect_err(
+                    |e| tracing::warn!(error = %e, "VICTORY_PROFILE: no timestamps on the card"),
+                )
+                .ok()
         })
         .as_mut()?;
     Some(f(pool))
@@ -154,11 +162,17 @@ fn make_pool() -> windows::core::Result<Pool> {
     unsafe {
         let mut heap: Option<ID3D12QueryHeap> = None;
         host.device.CreateQueryHeap(
-            &D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: count, NodeMask: 0 },
+            &D3D12_QUERY_HEAP_DESC {
+                Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+                Count: count,
+                NodeMask: 0,
+            },
             &mut heap,
         )?;
         let heap = heap.ok_or_else(windows::core::Error::empty)?;
-        let back = host.read_back_buffer(8 * u64::from(count)).ok_or_else(windows::core::Error::empty)?;
+        let back = host
+            .read_back_buffer(8 * u64::from(count))
+            .ok_or_else(windows::core::Error::empty)?;
         let mut data = std::ptr::null_mut();
         back.Map(0, None, Some(&mut data))?;
         let ticks_per_s = host.queue.GetTimestampFrequency()?;
@@ -170,7 +184,13 @@ fn make_pool() -> windows::core::Result<Pool> {
             every = every(),
             "VICTORY_PROFILE: the card's time by pass (a timestamp in front of each command of note in the title's lists)"
         );
-        Ok(Pool { heap, back, data: data as usize, free: (0..CHUNKS).rev().collect(), ticks_per_s })
+        Ok(Pool {
+            heap,
+            back,
+            data: data as usize,
+            free: (0..CHUNKS).rev().collect(),
+            ticks_per_s,
+        })
     }
 }
 
@@ -236,7 +256,8 @@ pub(crate) fn mark(list: &HostList, kind: u8, key: usize, name: impl FnOnce() ->
         // not know: only lists of the drawing queue are timed.)
         // SAFETY: a plain query of an open list.
         let kind_of_list = unsafe { list.list.GetType() };
-        s.timed = crate::frame::current().is_multiple_of(every()) && kind_of_list == D3D12_COMMAND_LIST_TYPE_DIRECT;
+        s.timed = crate::frame::current().is_multiple_of(every())
+            && kind_of_list == D3D12_COMMAND_LIST_TYPE_DIRECT;
     }
     if !s.timed {
         return;
@@ -247,7 +268,13 @@ pub(crate) fn mark(list: &HostList, kind: u8, key: usize, name: impl FnOnce() ->
             // Zeros: a stamp the card never resolves reads as none.
             // SAFETY: inside the mapping; no list holds the chunk, and the
             // resolves of its last holder have run (it was read at a reset).
-            unsafe { std::ptr::write_bytes((pool.data as *mut u64).add((chunk * CHUNK) as usize), 0, CHUNK as usize) };
+            unsafe {
+                std::ptr::write_bytes(
+                    (pool.data as *mut u64).add((chunk * CHUNK) as usize),
+                    0,
+                    CHUNK as usize,
+                )
+            };
             Some((chunk, pool.heap.clone()))
         });
         let Some(Some((chunk, heap))) = got else {
@@ -264,7 +291,10 @@ pub(crate) fn mark(list: &HostList, kind: u8, key: usize, name: impl FnOnce() ->
     if key != 0 && !s.named.contains(&key) {
         s.named.push(key);
         let mut names = NAMES_SEEN.lock().unwrap_or_else(|e| e.into_inner());
-        names.get_or_insert_with(Default::default).entry(key).or_insert_with(name);
+        names
+            .get_or_insert_with(Default::default)
+            .entry(key)
+            .or_insert_with(name);
     }
     if let Some(heap) = &s.heap {
         // SAFETY: an open list, our heap, a slot of this recording.
@@ -275,7 +305,14 @@ pub(crate) fn mark(list: &HostList, kind: u8, key: usize, name: impl FnOnce() ->
 /// The list is being closed: the end stamp, and every stamp resolved into
 /// the read-back buffer.
 pub(crate) fn close(list: &HostList) {
-    if !on() || list.prof.lock().unwrap_or_else(|e| e.into_inner()).marks.is_empty() {
+    if !on()
+        || list
+            .prof
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .marks
+            .is_empty()
+    {
         return;
     }
     mark(list, END, 0, String::new);
@@ -289,7 +326,16 @@ pub(crate) fn close(list: &HostList) {
         let first = chunk * CHUNK;
         // SAFETY: an open list, our heap and read-back buffer, slots of this
         // recording.
-        unsafe { list.list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, first, n, &back, 8 * u64::from(first)) };
+        unsafe {
+            list.list.ResolveQueryData(
+                heap,
+                D3D12_QUERY_TYPE_TIMESTAMP,
+                first,
+                n,
+                &back,
+                8 * u64::from(first),
+            )
+        };
     }
 }
 
@@ -310,7 +356,8 @@ pub(crate) fn harvest(list: &HostList) {
     let _ = with_pool(|pool| {
         // SAFETY: every slot read is inside the mapping; the card has run the
         // resolve if the list was submitted (it is being reset).
-        let at = |slot: u32| unsafe { (pool.data as *const u64).add(slot as usize).read_volatile() };
+        let at =
+            |slot: u32| unsafe { (pool.data as *const u64).add(slot as usize).read_volatile() };
         let ticks: Vec<u64> = marks.iter().map(|&(slot, _, _)| at(slot)).collect();
         pool.free.extend(chunks.iter().copied());
         let limit = pool.ticks_per_s;
@@ -368,7 +415,9 @@ pub(crate) fn own_begin(list: &ID3D12GraphicsCommandList, kind: u8) {
             if ended {
                 let _ = with_pool(|pool| {
                     // SAFETY: inside the mapping; the last recording has run.
-                    let at = |slot: u32| unsafe { (pool.data as *const u64).add(slot as usize).read_volatile() };
+                    let at = |slot: u32| unsafe {
+                        (pool.data as *const u64).add(slot as usize).read_volatile()
+                    };
                     let (start, end) = (at(chunk * CHUNK), at(chunk * CHUNK + 1));
                     if start != 0 && end >= start && end - start <= pool.ticks_per_s {
                         let mut sums = SUMS.lock().unwrap_or_else(|e| e.into_inner());
@@ -376,7 +425,13 @@ pub(crate) fn own_begin(list: &ID3D12GraphicsCommandList, kind: u8) {
                         *k = (k.0 + (end - start), k.1 + 1);
                     }
                     // SAFETY: as above; no recording of this list holds them now.
-                    unsafe { std::ptr::write_bytes((pool.data as *mut u64).add((chunk * CHUNK) as usize), 0, 2) };
+                    unsafe {
+                        std::ptr::write_bytes(
+                            (pool.data as *mut u64).add((chunk * CHUNK) as usize),
+                            0,
+                            2,
+                        )
+                    };
                 });
             }
             chunk
@@ -384,7 +439,9 @@ pub(crate) fn own_begin(list: &ID3D12GraphicsCommandList, kind: u8) {
         None => match with_pool(|pool| {
             let chunk = pool.free.pop()?;
             // SAFETY: inside the mapping, a chunk no list holds.
-            unsafe { std::ptr::write_bytes((pool.data as *mut u64).add((chunk * CHUNK) as usize), 0, 2) };
+            unsafe {
+                std::ptr::write_bytes((pool.data as *mut u64).add((chunk * CHUNK) as usize), 0, 2)
+            };
             Some(chunk)
         })
         .flatten()
@@ -425,7 +482,14 @@ pub(crate) fn own_end(list: &ID3D12GraphicsCommandList) {
     // SAFETY: an open list, our heap and read-back buffer, this list's chunk.
     unsafe {
         list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, chunk * CHUNK + 1);
-        list.ResolveQueryData(&heap, D3D12_QUERY_TYPE_TIMESTAMP, chunk * CHUNK, 2, &back, 8 * u64::from(chunk * CHUNK));
+        list.ResolveQueryData(
+            &heap,
+            D3D12_QUERY_TYPE_TIMESTAMP,
+            chunk * CHUNK,
+            2,
+            &back,
+            8 * u64::from(chunk * CHUNK),
+        );
     }
 }
 
@@ -447,7 +511,11 @@ pub(crate) fn line() {
     let Some(ticks_per_ms) = with_pool(|pool| pool.ticks_per_s as f64 / 1000.0) else {
         return;
     };
-    let sums = SUMS.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    let sums = SUMS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_default();
     let dropped = DROPPED.swap(0, Relaxed);
     // Frames timed: one recording in `every` frames is (title lists). Our own
     // lists are stamped at every recording ([`own_begin`]), so theirs are
@@ -455,20 +523,37 @@ pub(crate) fn line() {
     // times too long before (the w5 street drive's "37 ms ours" was 4.7).
     let timed = (frames as f64 / every() as f64).max(1.0);
     let all_frames = (frames as f64).max(1.0);
-    let is_own = |i: usize| [OWN_SEND, OWN_COMPARE, OWN_FETCH].iter().any(|&k| k as usize == i);
+    let is_own = |i: usize| {
+        [OWN_SEND, OWN_COMPARE, OWN_FETCH]
+            .iter()
+            .any(|&k| k as usize == i)
+    };
     let ms = |t: u64| t as f64 / ticks_per_ms / timed;
     let ms_own = |t: u64| t as f64 / ticks_per_ms / all_frames;
     let ms_of = |i: usize, t: u64| if is_own(i) { ms_own(t) } else { ms(t) };
     let per_frame_of = |i: usize, n: u64| n as f64 / if is_own(i) { all_frames } else { timed };
     let all: u64 = sums.kinds.iter().map(|k| k.0).sum();
     // Ours inside the title's lists, and in lists of our own.
-    let ours_in: u64 = [CLAMPS, PLACED, STEPS].iter().map(|&k| sums.kinds[k as usize].0).sum();
-    let own: u64 = [OWN_SEND, OWN_COMPARE, OWN_FETCH].iter().map(|&k| sums.kinds[k as usize].0).sum();
+    let ours_in: u64 = [CLAMPS, PLACED, STEPS]
+        .iter()
+        .map(|&k| sums.kinds[k as usize].0)
+        .sum();
+    let own: u64 = [OWN_SEND, OWN_COMPARE, OWN_FETCH]
+        .iter()
+        .map(|&k| sums.kinds[k as usize].0)
+        .sum();
     let mut order: Vec<usize> = (1..KINDS).filter(|&i| sums.kinds[i].1 > 0).collect();
     order.sort_by(|&a, &b| ms_of(b, sums.kinds[b].0).total_cmp(&ms_of(a, sums.kinds[a].0)));
     let kinds: Vec<String> = order
         .iter()
-        .map(|&i| format!("{} {:.2} ms ({:.0})", NAMES[i], ms_of(i, sums.kinds[i].0), per_frame_of(i, sums.kinds[i].1)))
+        .map(|&i| {
+            format!(
+                "{} {:.2} ms ({:.0})",
+                NAMES[i],
+                ms_of(i, sums.kinds[i].0),
+                per_frame_of(i, sums.kinds[i].1)
+            )
+        })
         .collect();
     tracing::info!(
         "card profile (VICTORY_PROFILE) per frame over {frames} frames ({timed:.0} timed): {:.2} ms in the stretches of {:.0} \
@@ -484,10 +569,17 @@ pub(crate) fn line() {
     );
     // By shader set, not pipeline object: one program set in several
     // pipelines (other states) is one entry.
-    let names = NAMES_SEEN.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    let names = NAMES_SEEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_default();
     let mut by_name: HashMap<String, (u64, u64, u8)> = HashMap::new();
     for (key, (t, n, kind)) in sums.by_key {
-        let name = names.get(&key).cloned().unwrap_or_else(|| format!("{key:#x}"));
+        let name = names
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| format!("{key:#x}"));
         let e = by_name.entry(name).or_insert((0, 0, kind));
         *e = (e.0 + t, e.1 + n, e.2);
     }
@@ -498,7 +590,12 @@ pub(crate) fn line() {
         .take(16)
         .map(|(name, (t, n, kind))| {
             let name: String = name.chars().filter(|&c| c != '|').take(160).collect();
-            format!("{:.2} ms x{:.0} {} {name}", ms(*t), *n as f64 / timed, NAMES[*kind as usize])
+            format!(
+                "{:.2} ms x{:.0} {} {name}",
+                ms(*t),
+                *n as f64 / timed,
+                NAMES[*kind as usize]
+            )
         })
         .collect();
     tracing::info!(
@@ -523,7 +620,12 @@ fn memory_line() {
     let [copies, twins, windows, mapped] = crate::shadow::card_parts();
     let room = crate::pool::texture_room();
     let [blocks, staging] = crate::pool::blocks_bytes();
-    let profile = if POOL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(Option::is_some) {
+    let profile = if POOL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(Option::is_some)
+    {
         16 * u64::from(CHUNK * CHUNKS)
     } else {
         0

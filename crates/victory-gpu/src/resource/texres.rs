@@ -174,43 +174,95 @@ impl Settings {
         let two = mode >= 2;
         let three = mode == 3;
         Settings {
-            headroom: num("VICTORY_TEX_RESIDENCY_HEADROOM_MB").unwrap_or(700).clamp(128, 4096) * MIB,
-            most: num("VICTORY_TEX_RESIDENCY_MAX_MB").unwrap_or(10_000).clamp(1024, 1 << 20) * MIB,
-            band: num("VICTORY_TEX_RESIDENCY_BAND_MB").unwrap_or(256).clamp(32, 2048) * MIB,
-            step: num("VICTORY_TEX_RESIDENCY_STEP_MB").unwrap_or(if three { 4096 } else { 1024 }).clamp(64, 8192) * MIB,
+            headroom: num("VICTORY_TEX_RESIDENCY_HEADROOM_MB")
+                .unwrap_or(700)
+                .clamp(128, 4096)
+                * MIB,
+            most: num("VICTORY_TEX_RESIDENCY_MAX_MB")
+                .unwrap_or(10_000)
+                .clamp(1024, 1 << 20)
+                * MIB,
+            band: num("VICTORY_TEX_RESIDENCY_BAND_MB")
+                .unwrap_or(256)
+                .clamp(32, 2048)
+                * MIB,
+            step: num("VICTORY_TEX_RESIDENCY_STEP_MB")
+                .unwrap_or(if three { 4096 } else { 1024 })
+                .clamp(64, 8192)
+                * MIB,
             idle_ms: num("VICTORY_TEX_RESIDENCY_IDLE_MS")
-                .unwrap_or(if three { 60_000 } else if two { 30_000 } else { 8_000 })
+                .unwrap_or(if three {
+                    60_000
+                } else if two {
+                    30_000
+                } else {
+                    8_000
+                })
                 .clamp(1_000, 600_000),
             idle_frames: num("VICTORY_TEX_RESIDENCY_IDLE_FRAMES")
-                .unwrap_or(if three { 120 } else if two { 450 } else { 240 })
+                .unwrap_or(if three {
+                    120
+                } else if two {
+                    450
+                } else {
+                    240
+                })
                 .clamp(60, 100_000),
             // (Mode 2: one more level than mode 1's 16 KiB: a texture's
             // next level is four times the bytes.)
-            tiny: num("VICTORY_TEX_RESIDENCY_TINY_KB").unwrap_or(if two { 64 } else { 16 }).clamp(1, 1024) << 10,
+            tiny: num("VICTORY_TEX_RESIDENCY_TINY_KB")
+                .unwrap_or(if two { 64 } else { 16 })
+                .clamp(1, 1024)
+                << 10,
             least: if three {
-                num("VICTORY_TEX_RESIDENCY_LEAST_KB").unwrap_or(0).min(1 << 20) << 10
+                num("VICTORY_TEX_RESIDENCY_LEAST_KB")
+                    .unwrap_or(0)
+                    .min(1 << 20)
+                    << 10
             } else {
-                num("VICTORY_TEX_RESIDENCY_LEAST_KB").unwrap_or(if two { 128 } else { 256 }).clamp(16, 1 << 20) << 10
+                num("VICTORY_TEX_RESIDENCY_LEAST_KB")
+                    .unwrap_or(if two { 128 } else { 256 })
+                    .clamp(16, 1 << 20)
+                    << 10
             },
-            near: if two { num("VICTORY_TEX_RESIDENCY_NEAR").unwrap_or(if three { 4 } else { 8 }).min(256) as u32 } else { 0 },
-            near_ms: num("VICTORY_TEX_RESIDENCY_NEAR_MS").unwrap_or(2_000).clamp(250, 60_000),
+            near: if two {
+                num("VICTORY_TEX_RESIDENCY_NEAR")
+                    .unwrap_or(if three { 4 } else { 8 })
+                    .min(256) as u32
+            } else {
+                0
+            },
+            near_ms: num("VICTORY_TEX_RESIDENCY_NEAR_MS")
+                .unwrap_or(2_000)
+                .clamp(250, 60_000),
         }
     }
 }
 
 fn settings() -> &'static Settings {
     static S: std::sync::OnceLock<Settings> = std::sync::OnceLock::new();
-    S.get_or_init(|| Settings::read(mode(), |k| std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok())))
+    S.get_or_init(|| {
+        Settings::read(mode(), |k| {
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        })
+    })
 }
 
 /// `VICTORY_TEX_RESIDENCY`: 1, 2 or 3, else 0.
 fn mode() -> u8 {
     static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("VICTORY_TEX_RESIDENCY").as_deref().map(str::trim) {
-        Ok("1") => 1,
-        Ok("2") => 2,
-        Ok("3") => 3,
-        _ => 0,
+    *MODE.get_or_init(|| {
+        match std::env::var("VICTORY_TEX_RESIDENCY")
+            .as_deref()
+            .map(str::trim)
+        {
+            Ok("1") => 1,
+            Ok("2") => 2,
+            Ok("3") => 3,
+            _ => 0,
+        }
     })
 }
 
@@ -321,7 +373,14 @@ pub(super) fn target_for(budget: u64, headroom: u64, most: u64) -> u64 {
 /// most `step`. It starts once the card is over the target and goes on to
 /// `band` under it: the card does not sit on one line, evicting and growing
 /// again every look.
-pub(super) fn plan(active: bool, weighed: u64, target: u64, band: u64, pending: u64, step: u64) -> (bool, u64) {
+pub(super) fn plan(
+    active: bool,
+    weighed: u64,
+    target: u64,
+    band: u64,
+    pending: u64,
+    step: u64,
+) -> (bool, u64) {
     if !active && weighed <= target {
         return (false, 0);
     }
@@ -354,12 +413,22 @@ pub(super) fn idle(last: u64, back: bool, cutoff: u64, protected: u64) -> bool {
 
 /// Of `found`, the idle ones ([`idle`]), least recently used first and the
 /// larger first among equals, until their bytes cover `need`.
-pub(super) fn choose(mut found: Vec<Candidate>, cutoff: u64, protected: u64, need: u64) -> Vec<Candidate> {
+pub(super) fn choose(
+    mut found: Vec<Candidate>,
+    cutoff: u64,
+    protected: u64,
+    need: u64,
+) -> Vec<Candidate> {
     if need == 0 {
         return Vec::new();
     }
     found.retain(|c| idle(c.last, c.back, cutoff, protected));
-    found.sort_by(|a, b| a.last.cmp(&b.last).then(b.bytes.cmp(&a.bytes)).then(a.at.cmp(&b.at)));
+    found.sort_by(|a, b| {
+        a.last
+            .cmp(&b.last)
+            .then(b.bytes.cmp(&a.bytes))
+            .then(a.at.cmp(&b.at))
+    });
     let mut sum = 0u64;
     found
         .into_iter()
@@ -374,7 +443,13 @@ pub(super) fn choose(mut found: Vec<Candidate>, cutoff: u64, protected: u64, nee
 /// The frames a texture last used in `ms`-old moments must be idle for:
 /// the cutoff frame, both `frames` back and as many as `ms` take (by the
 /// ring of (frame, ms) points); `None` while the ring cannot say.
-fn cutoff_frame(ring: &VecDeque<(u64, u64)>, frame: u64, now_ms: u64, ms: u64, frames: u64) -> Option<u64> {
+fn cutoff_frame(
+    ring: &VecDeque<(u64, u64)>,
+    frame: u64,
+    now_ms: u64,
+    ms: u64,
+    frames: u64,
+) -> Option<u64> {
     let by_time = super::frame_at(ring, now_ms.checked_sub(ms)?)?;
     Some(by_time.min(frame.saturating_sub(frames)))
 }
@@ -440,7 +515,8 @@ static STATE: std::sync::LazyLock<Mutex<State>> = std::sync::LazyLock::new(Defau
 
 /// The addresses of evicted textures, for the texture pass and the marks
 /// ([`evicted_tiny`], [`watching`]); not under [`STATE`]'s lock.
-static EVICTED_AT: std::sync::LazyLock<Mutex<HashSet<usize>>> = std::sync::LazyLock::new(Default::default);
+static EVICTED_AT: std::sync::LazyLock<Mutex<HashSet<usize>>> =
+    std::sync::LazyLock::new(Default::default);
 static EVICTED_N: AtomicUsize = AtomicUsize::new(0);
 
 /// Wakes the thread ([`poke`]).
@@ -470,7 +546,10 @@ const N_USED: usize = 10;
 pub(crate) fn evicted_tiny(this: This) -> bool {
     !this.is_null()
         && EVICTED_N.load(Relaxed) > 0
-        && EVICTED_AT.lock().unwrap_or_else(|e| e.into_inner()).contains(&(this as usize))
+        && EVICTED_AT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&(this as usize))
 }
 
 /// Whether textures are evicted (the marks then come every few frames).
@@ -514,21 +593,23 @@ pub(crate) fn start() {
             start_two();
             return;
         }
-        let spawned = std::thread::Builder::new().name("darner-texres".into()).spawn(|| {
-            loop {
-                {
-                    let (lock, cv) = &WAKE;
-                    let mut woken = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    if !*woken {
-                        woken = cv
-                            .wait_timeout(woken, std::time::Duration::from_millis(TICK_MS))
-                            .map_or_else(|e| e.into_inner().0, |(g, _)| g);
+        let spawned = std::thread::Builder::new()
+            .name("darner-texres".into())
+            .spawn(|| {
+                loop {
+                    {
+                        let (lock, cv) = &WAKE;
+                        let mut woken = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        if !*woken {
+                            woken = cv
+                                .wait_timeout(woken, std::time::Duration::from_millis(TICK_MS))
+                                .map_or_else(|e| e.into_inner().0, |(g, _)| g);
+                        }
+                        *woken = false;
                     }
-                    *woken = false;
+                    tick();
                 }
-                tick();
-            }
-        });
+            });
         if let Err(e) = spawned {
             tracing::warn!(error = %e, "texture residency: no thread, nothing is evicted");
         }
@@ -540,7 +621,9 @@ fn tick() {
         tick_two();
         return;
     }
-    let Some(host) = crate::host::host() else { return };
+    let Some(host) = crate::host::host() else {
+        return;
+    };
     let frame = crate::frame::current();
     let now_ms = crate::host::now_ms();
     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -554,7 +637,13 @@ fn tick() {
     shown_whole(&mut st, frame);
     let s = *settings();
     let cutoff = cutoff_frame(&st.ring, frame, now_ms, s.idle_ms, s.idle_frames);
-    let protected = cutoff_frame(&st.ring, frame, now_ms, s.idle_ms * PROTECT, s.idle_frames * PROTECT);
+    let protected = cutoff_frame(
+        &st.ring,
+        frame,
+        now_ms,
+        s.idle_ms * PROTECT,
+        s.idle_frames * PROTECT,
+    );
     // Back from eviction before the protected cutoff: no longer protected.
     if let Some(protected) = protected {
         st.back.retain(|_, &mut at| at > protected);
@@ -579,7 +668,9 @@ fn tick() {
     if now_ms < st.next_look_ms {
         return;
     }
-    let (Some([budget, ..]), Some(weighed)) = (memory, weighed) else { return };
+    let (Some([budget, ..]), Some(weighed)) = (memory, weighed) else {
+        return;
+    };
     let pending = st.pending.iter().map(|&(_, b)| b).sum();
     let (active, need) = plan(st.active, weighed, target(budget), s.band, pending, s.step);
     st.active = active;
@@ -587,7 +678,9 @@ fn tick() {
         return;
     }
     st.next_look_ms = now_ms + LOOK_MS;
-    let (Some(cutoff), Some(protected)) = (cutoff, protected) else { return };
+    let (Some(cutoff), Some(protected)) = (cutoff, protected) else {
+        return;
+    };
     COUNTS[N_LOOKS].fetch_add(1, Relaxed);
     let skip: HashSet<usize> = st.evicted.keys().chain(st.coming.keys()).copied().collect();
     let back: HashMap<usize, u64> = st.back.clone();
@@ -613,7 +706,15 @@ fn tick() {
         } else {
             COUNTS[N_USED].fetch_add(1, Relaxed);
         }
-        candidates.push(Candidate { at, last, back: back_at.is_some(), bytes, raw, base, watch: u.watch.clone() });
+        candidates.push(Candidate {
+            at,
+            last,
+            back: back_at.is_some(),
+            bytes,
+            raw,
+            base,
+            watch: u.watch.clone(),
+        });
     }
     let chosen = choose(candidates, cutoff, protected, need);
     let evicted = evict(chosen, frame, &s);
@@ -632,13 +733,23 @@ fn tick() {
 /// The title addresses of render targets and other textures the host
 /// writes, copied so that their lock is never taken under the table's.
 fn targets() -> HashSet<u64> {
-    TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect()
+    TARGETS_AT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keys()
+        .copied()
+        .collect()
 }
 
 /// Whether title texture `r` (at `at`) and its copy may be evicted, but
 /// for its slots: the copy's bytes, raw pointer, and the level its tiny copy
 /// begins at.
-fn may_evict(at: usize, r: &Resource, targets: &HashSet<u64>, s: &Settings) -> Option<(u64, usize, u32)> {
+fn may_evict(
+    at: usize,
+    r: &Resource,
+    targets: &HashSet<u64>,
+    s: &Settings,
+) -> Option<(u64, usize, u32)> {
     may_evict_why(at, r, targets, s).ok()
 }
 
@@ -669,7 +780,12 @@ pub(super) enum Not {
 pub(super) const NOTS: usize = 8;
 
 /// [`may_evict`], with why not.
-fn may_evict_why(at: usize, r: &Resource, targets: &HashSet<u64>, s: &Settings) -> Result<(u64, usize, u32), Not> {
+fn may_evict_why(
+    at: usize,
+    r: &Resource,
+    targets: &HashSet<u64>,
+    s: &Settings,
+) -> Result<(u64, usize, u32), Not> {
     if !fills(&r.desc) || r.host.small.load(Relaxed) != 0 {
         return Err(Not::Other);
     }
@@ -695,7 +811,11 @@ fn may_evict_why(at: usize, r: &Resource, targets: &HashSet<u64>, s: &Settings) 
     if base <= host.base {
         return Err(Not::NoTiny);
     }
-    Ok((host.bytes, windows::core::Interface::as_raw(&host.texture) as usize, base))
+    Ok((
+        host.bytes,
+        windows::core::Interface::as_raw(&host.texture) as usize,
+        base,
+    ))
 }
 
 /// The textures that may be evicted but for their slots, a part of the
@@ -741,7 +861,11 @@ fn count_hosted() -> [u64; 3] {
             let r = unsafe { &*(at as *const Resource) };
             if fills(&r.desc) && r.host.made.try_lock().is_ok_and(|m| m.is_some()) {
                 hosted[0] += 1;
-                hosted[if r.host.small.load(Relaxed) == 0 { 1 } else { 2 }] += 1;
+                hosted[if r.host.small.load(Relaxed) == 0 {
+                    1
+                } else {
+                    2
+                }] += 1;
             }
         }
         drop(all);
@@ -787,19 +911,30 @@ fn evict(chosen: Vec<Candidate>, frame: u64, s: &Settings) -> Vec<(usize, Evicte
     out
 }
 
-fn evict_one(c: &Candidate, r: &Resource, targets: &HashSet<u64>, frame: u64, s: &Settings) -> Option<Evicted> {
+fn evict_one(
+    c: &Candidate,
+    r: &Resource,
+    targets: &HashSet<u64>,
+    frame: u64,
+    s: &Settings,
+) -> Option<Evicted> {
     if may_evict(c.at, r, targets, s) != Some((c.bytes, c.raw, c.base)) {
         return None;
     }
     // (Used by a list since the look: kept. Mode 2: not counting the
     // making of slots, `Hosted::asked`.)
-    let asked = if two() { r.host.asked.load(Relaxed) } else { r.host.used.load(Relaxed) >> 32 };
+    let asked = if two() {
+        r.host.asked.load(Relaxed)
+    } else {
+        r.host.used.load(Relaxed) >> 32
+    };
     if asked > c.last {
         return None;
     }
     let mut made = r.host.made.try_lock().ok()?;
     let same = made.as_ref().is_some_and(|(host, _)| {
-        std::sync::Arc::strong_count(host) == 1 && windows::core::Interface::as_raw(&host.texture) as usize == c.raw
+        std::sync::Arc::strong_count(host) == 1
+            && windows::core::Interface::as_raw(&host.texture) as usize == c.raw
     });
     if !same {
         return None;
@@ -816,12 +951,22 @@ fn evict_one(c: &Candidate, r: &Resource, targets: &HashSet<u64>, frame: u64, s:
         if crate::pagemap::on() {
             super::pagemap_host(r, false);
         }
-        REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::host::moment(), old));
+        REPLACED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((crate::host::moment(), old));
     }
     // Its slots are due at the next pass: they show the old copy until the
     // tiny one is uploaded.
     super::remade_due(r);
-    Some(Evicted { base: c.base, old: c.raw, tiny: 0, tiny_frame: 0, frame, watch: c.watch.clone() })
+    Some(Evicted {
+        base: c.base,
+        old: c.raw,
+        tiny: 0,
+        tiny_frame: 0,
+        frame,
+        watch: c.watch.clone(),
+    })
 }
 
 /// Evicted textures used again get their levels back at once: made whole at
@@ -838,7 +983,9 @@ fn regrow(st: &mut State, frame: u64) {
         let all = if two() {
             super::textures()
         } else {
-            let Ok(all) = super::TEXTURES.try_lock() else { return };
+            let Ok(all) = super::TEXTURES.try_lock() else {
+                return;
+            };
             all
         };
         let mut gone = Vec::new();
@@ -874,10 +1021,18 @@ fn regrow(st: &mut State, frame: u64) {
                 // A list asked for the tiny copy well after it was made (its
                 // making and upload ask too): in use. (Mode 2: not counting
                 // the making of slots, `Hosted::asked`.)
-                let used = if two() { r.host.asked.load(Relaxed) } else { r.host.used.load(Relaxed) >> 32 };
+                let used = if two() {
+                    r.host.asked.load(Relaxed)
+                } else {
+                    r.host.used.load(Relaxed) >> 32
+                };
                 // (Mode 3: the texture pass's making and upload are no
                 // ask, `Hosted::asked`: a few frames suffice.)
-                let after = if three() { three::ASKED_AFTER } else { ASKED_AFTER };
+                let after = if three() {
+                    three::ASKED_AFTER
+                } else {
+                    ASKED_AFTER
+                };
                 if used > e.tiny_frame + after {
                     asked.push((at, used));
                 }
@@ -891,10 +1046,21 @@ fn regrow(st: &mut State, frame: u64) {
     // The slots: one a shader marked or a table showed since the eviction.
     for (&at, e) in st.evicted.iter() {
         let raws = [e.old, e.tiny];
-        if let Some((used, raw)) = crate::descriptor::watched_use(&e.watch, &raws[..1 + usize::from(e.tiny != 0)], e.frame, frame)
-        {
+        if let Some((used, raw)) = crate::descriptor::watched_use(
+            &e.watch,
+            &raws[..1 + usize::from(e.tiny != 0)],
+            e.frame,
+            frame,
+        ) {
             // Used through a slot that showed the tiny copy: a tiny one seen.
-            asked.push((at, if e.tiny != 0 && raw == e.tiny { used.max(1) } else { 0 }));
+            asked.push((
+                at,
+                if e.tiny != 0 && raw == e.tiny {
+                    used.max(1)
+                } else {
+                    0
+                },
+            ));
         }
     }
     if asked.is_empty() {
@@ -909,17 +1075,23 @@ fn regrow(st: &mut State, frame: u64) {
         let all = if two() {
             super::textures()
         } else {
-            let Ok(all) = super::TEXTURES.try_lock() else { return };
+            let Ok(all) = super::TEXTURES.try_lock() else {
+                return;
+            };
             all
         };
         for (at, sampled) in asked {
-            let Some(e) = st.evicted.get(&at) else { continue };
+            let Some(e) = st.evicted.get(&at) else {
+                continue;
+            };
             if !all.contains(&at) {
                 continue;
             }
             // SAFETY: in the table, under its lock.
             let r = unsafe { &*(at as *const Resource) };
-            let Ok(mut made) = r.host.made.try_lock() else { continue };
+            let Ok(mut made) = r.host.made.try_lock() else {
+                continue;
+            };
             let base = e.base;
             if r.host.small.load(Relaxed) != base {
                 st.evicted.remove(&at);
@@ -934,13 +1106,20 @@ fn regrow(st: &mut State, frame: u64) {
                     if crate::pagemap::on() {
                         super::pagemap_host(r, false);
                     }
-                    REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::host::moment(), old));
+                    REPLACED
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((crate::host::moment(), old));
                 }
                 drop(made);
                 super::remade_due(r);
             }
             let tiny_shown = st.evicted.get(&at).is_some_and(|e| e.tiny != 0);
-            let e_watch = if three() { st.evicted.get(&at).map(|e| e.watch.clone()) } else { None };
+            let e_watch = if three() {
+                st.evicted.get(&at).map(|e| e.watch.clone())
+            } else {
+                None
+            };
             if two()
                 && let Some(e) = st.evicted.get(&at)
             {
@@ -954,8 +1133,21 @@ fn regrow(st: &mut State, frame: u64) {
             }
             if sampled > 0 && tiny_shown {
                 COUNTS[N_TINY_USED].fetch_add(1, Relaxed);
-                let watch = if three() { e_watch.unwrap_or_default() } else { Vec::new() };
-                st.coming.insert(at, Coming { base, sampled, seen: frame, watch, ..Coming::default() });
+                let watch = if three() {
+                    e_watch.unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                st.coming.insert(
+                    at,
+                    Coming {
+                        base,
+                        sampled,
+                        seen: frame,
+                        watch,
+                        ..Coming::default()
+                    },
+                );
             } else {
                 COUNTS[N_BACK_EARLY].fetch_add(1, Relaxed);
             }
@@ -985,7 +1177,9 @@ fn shown_whole(st: &mut State, frame: u64) {
     let all = if two() {
         super::textures()
     } else {
-        let Ok(all) = super::TEXTURES.try_lock() else { return };
+        let Ok(all) = super::TEXTURES.try_lock() else {
+            return;
+        };
         all
     };
     st.coming.retain(|&at, c| {
@@ -994,7 +1188,9 @@ fn shown_whole(st: &mut State, frame: u64) {
         }
         // SAFETY: in the table, under its lock.
         let r = unsafe { &*(at as *const Resource) };
-        let Ok(made) = r.host.made.try_lock() else { return true };
+        let Ok(made) = r.host.made.try_lock() else {
+            return true;
+        };
         // Made with more levels than the tiny copy, and its upload run
         // (`grown` cleared: the slots are made from it at the next pass).
         let whole = made
@@ -1017,7 +1213,13 @@ fn report(st: &State, memory: Option<[u64; 4]>, weighed: Option<u64>, frame: u64
     // (The most is a maximum, not a sum: reset for the period.)
     COUNTS[N_TINY_MOST].store(0, Relaxed);
     let before = std::mem::replace(&mut *LAST.lock().unwrap_or_else(|e| e.into_inner()), totals);
-    let d: [u64; 11] = std::array::from_fn(|i| if i == N_TINY_MOST { totals[i] } else { totals[i].wrapping_sub(before[i]) });
+    let d: [u64; 11] = std::array::from_fn(|i| {
+        if i == N_TINY_MOST {
+            totals[i]
+        } else {
+            totals[i].wrapping_sub(before[i])
+        }
+    });
     let [budget, used, ..] = memory.unwrap_or_default();
     let target = target(budget);
     let free = crate::pool::texture_room();
@@ -1035,7 +1237,11 @@ fn report(st: &State, memory: Option<[u64; 4]>, weighed: Option<u64>, frame: u64
         free / MIB,
         target / MIB,
         budget / MIB,
-        if weighed.is_some_and(|w| w > target) { ", over it" } else { "" },
+        if weighed.is_some_and(|w| w > target) {
+            ", over it"
+        } else {
+            ""
+        },
         st.evicted.len(),
         d[N_EVICTED],
         d[N_BYTES] / MIB,
@@ -1051,7 +1257,6 @@ fn report(st: &State, memory: Option<[u64; 4]>, weighed: Option<u64>, frame: u64
         super::small_waiting(),
     );
 }
-
 
 // --- Mode 2 -------------------------------------------------------------------
 
@@ -1100,7 +1305,12 @@ const WHYS: usize = 8;
 /// [`Why`] of a texture over the window after frame `cut`: its slots'
 /// use (`None`: no slot shows it), the last frame a list asked for its copy
 /// (`asked`) and the last anything did (`used`).
-pub(super) fn why(slots: Option<&crate::descriptor::LastUse>, asked: u64, used: u64, cut: u64) -> Why {
+pub(super) fn why(
+    slots: Option<&crate::descriptor::LastUse>,
+    asked: u64,
+    used: u64,
+    cut: u64,
+) -> Why {
     if slots.is_some_and(|u| u.unknown) {
         return Why::Unknown;
     }
@@ -1159,7 +1369,12 @@ pub(super) fn choose_two(
         return (Vec::new(), 0);
     }
     found.retain(|c| idle(c.last, c.back, cutoff, protected));
-    found.sort_by(|a, b| a.last.cmp(&b.last).then(b.bytes.cmp(&a.bytes)).then(a.at.cmp(&b.at)));
+    found.sort_by(|a, b| {
+        a.last
+            .cmp(&b.last)
+            .then(b.bytes.cmp(&a.bytes))
+            .then(a.at.cmp(&b.at))
+    });
     let (mut sum, mut kept) = (0u64, 0u64);
     let mut out = Vec::new();
     for c in found {
@@ -1180,37 +1395,43 @@ pub(super) fn choose_two(
 /// textures back after every readback of the marks ([`poke`]), never
 /// behind a look.
 fn start_two() {
-    let looks = std::thread::Builder::new().name("darner-texres".into()).spawn(|| {
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(TICK_MS));
-            tick();
-        }
-    });
-    let backs = std::thread::Builder::new().name("darner-texres-back".into()).spawn(|| {
-        loop {
-            {
-                let (lock, cv) = &WAKE;
-                let mut woken = lock.lock().unwrap_or_else(|e| e.into_inner());
-                if !*woken {
-                    woken = cv
-                        .wait_timeout(woken, std::time::Duration::from_millis(TICK_MS))
-                        .map_or_else(|e| e.into_inner().0, |(g, _)| g);
-                }
-                *woken = false;
+    let looks = std::thread::Builder::new()
+        .name("darner-texres".into())
+        .spawn(|| {
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(TICK_MS));
+                tick();
             }
-            let frame = crate::frame::current();
-            let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-            regrow(&mut st, frame);
-            shown_whole(&mut st, frame);
-        }
-    });
+        });
+    let backs = std::thread::Builder::new()
+        .name("darner-texres-back".into())
+        .spawn(|| {
+            loop {
+                {
+                    let (lock, cv) = &WAKE;
+                    let mut woken = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if !*woken {
+                        woken = cv
+                            .wait_timeout(woken, std::time::Duration::from_millis(TICK_MS))
+                            .map_or_else(|e| e.into_inner().0, |(g, _)| g);
+                    }
+                    *woken = false;
+                }
+                let frame = crate::frame::current();
+                let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                regrow(&mut st, frame);
+                shown_whole(&mut st, frame);
+            }
+        });
     if let Err(e) = looks.and(backs) {
         tracing::warn!(error = %e, "texture residency: no thread, nothing is evicted");
     }
 }
 
 fn tick_two() {
-    let Some(host) = crate::host::host() else { return };
+    let Some(host) = crate::host::host() else {
+        return;
+    };
     let frame = crate::frame::current();
     let now_ms = crate::host::now_ms();
     // The blocks' holes (`VICTORY_TEX_DEFRAG=1`), with no lock of ours held.
@@ -1228,7 +1449,13 @@ fn tick_two() {
         st.ring.pop_front();
     }
     let cutoff = cutoff_frame(&st.ring, frame, now_ms, s.idle_ms, s.idle_frames);
-    let protected = cutoff_frame(&st.ring, frame, now_ms, s.idle_ms * PROTECT, s.idle_frames * PROTECT);
+    let protected = cutoff_frame(
+        &st.ring,
+        frame,
+        now_ms,
+        s.idle_ms * PROTECT,
+        s.idle_frames * PROTECT,
+    );
     let short = cutoff_frame(&st.ring, frame, now_ms, 8_000, 240);
     let near = cutoff_frame(&st.ring, frame, now_ms, s.near_ms, 0);
     if let Some(protected) = protected {
@@ -1249,7 +1476,9 @@ fn tick_two() {
             report_two(&st, frame);
         }
     }
-    let (Some([budget, ..]), Some(weighed)) = (memory, weighed) else { return };
+    let (Some([budget, ..]), Some(weighed)) = (memory, weighed) else {
+        return;
+    };
     let target = target(budget);
     let skip: HashSet<usize> = st.evicted.keys().chain(st.coming.keys()).copied().collect();
     if now_ms < st.next_look_ms {
@@ -1276,7 +1505,10 @@ fn tick_two() {
     let raws: HashSet<usize> = found.iter().map(|f| f.raw).collect();
     // The marks speak for a slot only with a readback after the cutoff.
     let uses = crate::descriptor::last_use(&raws, frame, cutoff + 1);
-    let mut census = Census { frame, ..Census::default() };
+    let mut census = Census {
+        frame,
+        ..Census::default()
+    };
     let mut candidates = Vec::new();
     for f in found {
         let u = uses.get(&f.raw);
@@ -1369,14 +1601,23 @@ fn look_two(skip: &HashSet<usize>, s: &Settings) -> Vec<Seen> {
                 continue;
             }
             let (raw, bytes) = {
-                let Ok(made) = r.host.made.try_lock() else { continue };
-                let Some((host, _)) = made.as_ref() else { continue };
+                let Ok(made) = r.host.made.try_lock() else {
+                    continue;
+                };
+                let Some((host, _)) = made.as_ref() else {
+                    continue;
+                };
                 if host.tiled.is_some() {
                     continue;
                 }
-                (windows::core::Interface::as_raw(&host.texture) as usize, host.bytes)
+                (
+                    windows::core::Interface::as_raw(&host.texture) as usize,
+                    host.bytes,
+                )
             };
-            let base = may_evict(at, r, &targets, &any).filter(|&(_, r2, _)| r2 == raw).map_or(0, |(.., base)| base);
+            let base = may_evict(at, r, &targets, &any)
+                .filter(|&(_, r2, _)| r2 == raw)
+                .map_or(0, |(.., base)| base);
             out.push(Seen {
                 at,
                 raw,
@@ -1477,7 +1718,10 @@ fn report_two(st: &State, frame: u64) {
     static LAST: Mutex<([u64; 3], [u64; 4])> = Mutex::new(([0; 3], [0; 4]));
     let urgent = URGENT_COUNTS.each_ref().map(|c| c.load(Relaxed));
     let defrag = DEFRAG_COUNTS.each_ref().map(|c| c.load(Relaxed));
-    let (u0, d0) = std::mem::replace(&mut *LAST.lock().unwrap_or_else(|e| e.into_inner()), (urgent, defrag));
+    let (u0, d0) = std::mem::replace(
+        &mut *LAST.lock().unwrap_or_else(|e| e.into_inner()),
+        (urgent, defrag),
+    );
     let c = &st.census;
     let mb = |b: u64| b / MIB;
     let part = |set: &[(u64, u64); WHYS], why: Why| {
@@ -1591,11 +1835,18 @@ fn defrag_plan(skip: &HashSet<usize>, frame: u64, now_ms: u64) {
     if slack < DEFRAG_SLACK || sparse.is_empty() {
         return;
     }
-    let Some(host) = crate::host::host() else { return };
+    let Some(host) = crate::host::host() else {
+        return;
+    };
     let sparse: HashSet<(usize, usize)> = sparse.into_iter().map(|(b, _)| b).collect();
     let flying: HashSet<usize> = {
         let d = DEFRAG.lock().unwrap_or_else(|e| e.into_inner());
-        d.planned.iter().chain(d.recorded.iter()).chain(d.flying.iter().flat_map(|(_, m)| m.iter())).map(|m| m.at).collect()
+        d.planned
+            .iter()
+            .chain(d.recorded.iter())
+            .chain(d.flying.iter().flat_map(|(_, m)| m.iter()))
+            .map(|m| m.at)
+            .collect()
     };
     // (at, raw, texture, bytes, used, block)
     let mut found = Vec::new();
@@ -1616,8 +1867,12 @@ fn defrag_plan(skip: &HashSet<usize>, frame: u64, now_ms: u64) {
             {
                 continue;
             }
-            let Ok(made) = r.host.made.try_lock() else { continue };
-            let Some((h, twin)) = made.as_ref() else { continue };
+            let Ok(made) = r.host.made.try_lock() else {
+                continue;
+            };
+            let Some((h, twin)) = made.as_ref() else {
+                continue;
+            };
             if twin.is_some()
                 || std::sync::Arc::strong_count(h) != 1
                 || h.tiled.is_some()
@@ -1626,8 +1881,18 @@ fn defrag_plan(skip: &HashSet<usize>, frame: u64, now_ms: u64) {
             {
                 continue;
             }
-            let Some(block) = crate::pool::block_of(&h.texture).filter(|b| sparse.contains(b)) else { continue };
-            found.push((at, windows::core::Interface::as_raw(&h.texture) as usize, h.texture.clone(), h.bytes, r.host.used.load(Relaxed), block));
+            let Some(block) = crate::pool::block_of(&h.texture).filter(|b| sparse.contains(b))
+            else {
+                continue;
+            };
+            found.push((
+                at,
+                windows::core::Interface::as_raw(&h.texture) as usize,
+                h.texture.clone(),
+                h.bytes,
+                r.host.used.load(Relaxed),
+                block,
+            ));
         }
         drop(all);
         std::thread::yield_now();
@@ -1660,9 +1925,22 @@ fn defrag_plan(skip: &HashSet<usize>, frame: u64, now_ms: u64) {
         }) else {
             continue;
         };
-        crate::host::name(&new, || format!("texture {}x{} (moved out of a sparse block)", desc.Width, desc.Height));
+        crate::host::name(&new, || {
+            format!(
+                "texture {}x{} (moved out of a sparse block)",
+                desc.Width, desc.Height
+            )
+        });
         bytes += len;
-        planned.push(Move { at, raw, old, new, bytes: len, used, state: 0 });
+        planned.push(Move {
+            at,
+            raw,
+            old,
+            new,
+            bytes: len,
+            used,
+            state: 0,
+        });
     }
     if planned.is_empty() {
         return;
@@ -1706,11 +1984,15 @@ pub(super) fn defrag_on_present(
         return false;
     }
     let _ = host;
-    let Ok(mut d) = DEFRAG.try_lock() else { return false };
+    let Ok(mut d) = DEFRAG.try_lock() else {
+        return false;
+    };
     if d.planned.is_empty() {
         return false;
     }
-    let Ok(all) = super::TEXTURES.try_lock() else { return false };
+    let Ok(all) = super::TEXTURES.try_lock() else {
+        return false;
+    };
     // This frame's copies. (The new textures take the old ones' place on
     // the residency thread once they ran, [`defrag_land`]: never here,
     // under the presenter's lock.)
@@ -1732,7 +2014,9 @@ pub(super) fn defrag_on_present(
     let mut bytes = 0u64;
     let mut recorded = Vec::new();
     while let Some(mut m) = d.planned.pop_front() {
-        if recorded.len() >= DEFRAG_FRAME_MOVES || !recorded.is_empty() && bytes + m.bytes > DEFRAG_FRAME_BYTES {
+        if recorded.len() >= DEFRAG_FRAME_MOVES
+            || !recorded.is_empty() && bytes + m.bytes > DEFRAG_FRAME_BYTES
+        {
             d.planned.push_front(m);
             break;
         }
@@ -1814,7 +2098,9 @@ fn defrag_land(host: &crate::host::Host) {
 /// the target, the emptiest blocks' textures are planned to move.
 fn defrag_tick(host: &crate::host::Host, frame: u64, now_ms: u64) {
     defrag_land(host);
-    let Some(memory) = host.video_memory() else { return };
+    let Some(memory) = host.video_memory() else {
+        return;
+    };
     let weighed = super::queue_use(Some(memory), memory[1]);
     if weighed <= target(memory[0]).saturating_sub(settings().band) {
         return;
@@ -1841,7 +2127,9 @@ fn defrag_swap(m: Move, all: &std::collections::BTreeSet<usize>) {
         DEFRAG_COUNTS[2].fetch_add(1, Relaxed);
         return;
     };
-    let Some((old, twin)) = made.take() else { return };
+    let Some((old, twin)) = made.take() else {
+        return;
+    };
     let mut new = super::HostTexture::new(m.new.clone(), m.state);
     new.base = old.base;
     new.filled = old.filled;
@@ -1855,11 +2143,16 @@ fn defrag_swap(m: Move, all: &std::collections::BTreeSet<usize>) {
         super::KINDS[0].fetch_add(1, Relaxed);
         super::KINDS[1].fetch_add(new.bytes, Relaxed);
     }
-    new.holds = std::sync::Arc::new(Mutex::new(*old.holds.lock().unwrap_or_else(|e| e.into_inner())));
+    new.holds = std::sync::Arc::new(Mutex::new(
+        *old.holds.lock().unwrap_or_else(|e| e.into_inner()),
+    ));
     new.ahead.store(old.ahead.load(Relaxed), Relaxed);
     *made = Some((std::sync::Arc::new(new), twin));
     drop(made);
-    REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::host::moment(), (old, None)));
+    REPLACED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((crate::host::moment(), (old, None)));
     // Its slots are made again from the new copy at the next pass.
     super::remade_due(r);
     DEFRAG_COUNTS[0].fetch_add(1, Relaxed);
@@ -1873,9 +2166,15 @@ mod tests {
     #[test]
     fn the_target_is_the_budget_less_the_headroom_and_never_above_the_most() {
         // RTX 5070: a budget of 10,723 MB: 10,023 less, capped at 10,000.
-        assert_eq!(target_for(10_723 * MIB, 700 * MIB, 10_000 * MIB), 10_000 * MIB);
+        assert_eq!(
+            target_for(10_723 * MIB, 700 * MIB, 10_000 * MIB),
+            10_000 * MIB
+        );
         // A smaller card: the headroom rules.
-        assert_eq!(target_for(7_400 * MIB, 700 * MIB, 10_000 * MIB), 6_700 * MIB);
+        assert_eq!(
+            target_for(7_400 * MIB, 700 * MIB, 10_000 * MIB),
+            6_700 * MIB
+        );
         // No budget: nothing.
         assert_eq!(target_for(500 * MIB, 700 * MIB, 10_000 * MIB), 0);
     }
@@ -1887,46 +2186,94 @@ mod tests {
         assert_eq!(plan(false, 9_990 * MIB, target, band, 0, step), (false, 0));
         assert_eq!(plan(false, 10_000 * MIB, target, band, 0, step), (false, 0));
         // Over it: down to the band under it.
-        assert_eq!(plan(false, 10_100 * MIB, target, band, 0, step), (true, 356 * MIB));
+        assert_eq!(
+            plan(false, 10_100 * MIB, target, band, 0, step),
+            (true, 356 * MIB)
+        );
         // At most a step a look.
-        assert_eq!(plan(false, 12_000 * MIB, target, band, 0, step), (true, step));
+        assert_eq!(
+            plan(false, 12_000 * MIB, target, band, 0, step),
+            (true, step)
+        );
         // Under the target but still evicting: on to the band (hysteresis).
-        assert_eq!(plan(true, 9_900 * MIB, target, band, 0, step), (true, 156 * MIB));
+        assert_eq!(
+            plan(true, 9_900 * MIB, target, band, 0, step),
+            (true, 156 * MIB)
+        );
         // What is on its way off counts.
-        assert_eq!(plan(true, 9_900 * MIB, target, band, 100 * MIB, step), (true, 56 * MIB));
-        assert_eq!(plan(true, 9_900 * MIB, target, band, 500 * MIB, step), (true, 0));
+        assert_eq!(
+            plan(true, 9_900 * MIB, target, band, 100 * MIB, step),
+            (true, 56 * MIB)
+        );
+        assert_eq!(
+            plan(true, 9_900 * MIB, target, band, 500 * MIB, step),
+            (true, 0)
+        );
         // Down to the band: stops, and does not start again until over the target.
         assert_eq!(plan(true, 9_744 * MIB, target, band, 0, step), (false, 0));
         assert_eq!(plan(false, 9_900 * MIB, target, band, 0, step), (false, 0));
     }
 
     fn c(at: usize, last: u64, bytes: u64, back: bool) -> Candidate {
-        Candidate { at, last, back, bytes, raw: at + 1, base: 5, watch: Vec::new() }
+        Candidate {
+            at,
+            last,
+            back,
+            bytes,
+            raw: at + 1,
+            base: 5,
+            watch: Vec::new(),
+        }
     }
 
     #[test]
     fn least_recently_sampled_go_first_until_the_need_is_covered() {
-        let found = vec![c(10, 500, 4 * MIB, false), c(20, 100, 4 * MIB, false), c(30, 300, 4 * MIB, false), c(40, 0, 4 * MIB, false)];
-        let chosen: Vec<usize> = choose(found.clone(), 1_000, 1_000, 6 * MIB).iter().map(|c| c.at).collect();
+        let found = vec![
+            c(10, 500, 4 * MIB, false),
+            c(20, 100, 4 * MIB, false),
+            c(30, 300, 4 * MIB, false),
+            c(40, 0, 4 * MIB, false),
+        ];
+        let chosen: Vec<usize> = choose(found.clone(), 1_000, 1_000, 6 * MIB)
+            .iter()
+            .map(|c| c.at)
+            .collect();
         // Never sampled first, then the oldest sample.
         assert_eq!(chosen, [40, 20]);
         assert!(choose(found.clone(), 1_000, 1_000, 0).is_empty());
-        let all: Vec<usize> = choose(found, 1_000, 1_000, u64::MAX).iter().map(|c| c.at).collect();
+        let all: Vec<usize> = choose(found, 1_000, 1_000, u64::MAX)
+            .iter()
+            .map(|c| c.at)
+            .collect();
         assert_eq!(all, [40, 20, 30, 10]);
     }
 
     #[test]
     fn among_equally_old_the_larger_go_first() {
-        let found = vec![c(10, 100, MIB, false), c(20, 100, 16 * MIB, false), c(30, 100, 4 * MIB, false)];
-        let chosen: Vec<usize> = choose(found, 1_000, 1_000, 10 * MIB).iter().map(|c| c.at).collect();
+        let found = vec![
+            c(10, 100, MIB, false),
+            c(20, 100, 16 * MIB, false),
+            c(30, 100, 4 * MIB, false),
+        ];
+        let chosen: Vec<usize> = choose(found, 1_000, 1_000, 10 * MIB)
+            .iter()
+            .map(|c| c.at)
+            .collect();
         assert_eq!(chosen, [20]);
     }
 
     #[test]
     fn a_recently_sampled_texture_is_never_evicted() {
         // Sampled after the cutoff: kept whatever the need.
-        let found = vec![c(10, 1_001, 64 * MIB, false), c(20, 5_000, 64 * MIB, false), c(30, 900, MIB, false)];
-        let chosen: Vec<usize> = choose(found, 1_000, 400, u64::MAX).iter().map(|c| c.at).collect();
+        let found = vec![
+            c(10, 1_001, 64 * MIB, false),
+            c(20, 5_000, 64 * MIB, false),
+            c(30, 900, MIB, false),
+        ];
+        let chosen: Vec<usize> = choose(found, 1_000, 400, u64::MAX)
+            .iter()
+            .map(|c| c.at)
+            .collect();
         assert_eq!(chosen, [30]);
         assert!(idle(1_000, false, 1_000, 400));
         assert!(!idle(1_001, false, 1_000, 400));
@@ -1937,7 +2284,10 @@ mod tests {
         // Both last used in frame 500; the cutoff is 1,000, the protected
         // cutoff (four times as far back) 200: only the one never evicted goes.
         let found = vec![c(10, 500, 8 * MIB, true), c(20, 500, 8 * MIB, false)];
-        let chosen: Vec<usize> = choose(found.clone(), 1_000, 200, u64::MAX).iter().map(|c| c.at).collect();
+        let chosen: Vec<usize> = choose(found.clone(), 1_000, 200, u64::MAX)
+            .iter()
+            .map(|c| c.at)
+            .collect();
         assert_eq!(chosen, [20]);
         // Long unused, it may go again.
         let found = vec![c(10, 150, 8 * MIB, true)];
@@ -1980,8 +2330,14 @@ mod tests {
         let none = |_: &str| None;
         let one = Settings::read(1, none);
         let two = Settings::read(2, none);
-        assert_eq!((one.idle_ms, one.idle_frames, one.tiny, one.least, one.near), (8_000, 240, 16 << 10, 256 << 10, 0));
-        assert_eq!((two.idle_ms, two.idle_frames, two.tiny, two.least, two.near), (30_000, 450, 64 << 10, 128 << 10, 8));
+        assert_eq!(
+            (one.idle_ms, one.idle_frames, one.tiny, one.least, one.near),
+            (8_000, 240, 16 << 10, 256 << 10, 0)
+        );
+        assert_eq!(
+            (two.idle_ms, two.idle_frames, two.tiny, two.least, two.near),
+            (30_000, 450, 64 << 10, 128 << 10, 8)
+        );
         // The switches still rule.
         let set = |k: &str| (k == "VICTORY_TEX_RESIDENCY_IDLE_MS").then_some(60_000);
         assert_eq!(Settings::read(2, set).idle_ms, 60_000);
@@ -2026,14 +2382,22 @@ mod tests {
 
     #[test]
     fn mode_two_passes_over_textures_whose_neighbours_were_just_sampled() {
-        let found = vec![c(10, 100, 8 * MIB, false), c(20, 200, 8 * MIB, false), c(30, 300, 8 * MIB, false), c(40, 5_000, 8 * MIB, false)];
+        let found = vec![
+            c(10, 100, 8 * MIB, false),
+            c(20, 200, 8 * MIB, false),
+            c(30, 300, 8 * MIB, false),
+            c(40, 5_000, 8 * MIB, false),
+        ];
         // 20's neighbours were just sampled: kept; 10 and 30 go.
         let (chosen, kept) = choose_two(found.clone(), 1_000, 1_000, 16 * MIB, |c| c.at == 20);
         assert_eq!(chosen.iter().map(|c| c.at).collect::<Vec<_>>(), [10, 30]);
         assert_eq!(kept, 1);
         // Never one used after the cutoff, whatever its neighbours.
         let (chosen, _) = choose_two(found.clone(), 1_000, 1_000, u64::MAX, |_| false);
-        assert_eq!(chosen.iter().map(|c| c.at).collect::<Vec<_>>(), [10, 20, 30]);
+        assert_eq!(
+            chosen.iter().map(|c| c.at).collect::<Vec<_>>(),
+            [10, 20, 30]
+        );
         // Nothing needed: nothing looked at.
         let mut asked = 0;
         let (chosen, _) = choose_two(found, 1_000, 1_000, 0, |_| {
@@ -2046,7 +2410,11 @@ mod tests {
 
     #[test]
     fn urgent_slots_are_taken_by_their_heap_and_asked_again_a_while() {
-        let w = |heap_id, index| WatchSlot { heap: 1, heap_id, index };
+        let w = |heap_id, index| WatchSlot {
+            heap: 1,
+            heap_id,
+            index,
+        };
         // (Heap ids no other test uses.)
         urgent_add(&[w(9_001, 5), w(9_001, 6), w(9_002, 7), w(9_001, 5)]);
         let mut first = urgent(9_001);

@@ -666,7 +666,9 @@ pub fn loose_compute(packet: &[u8], code: &[u8], meta: &[u8]) -> Result<Vec<u8>,
         0 => code.len() / 4,
         n => n as usize,
     };
-    let code = code.get(..dwords * 4).ok_or(Malformed("loose code shorter than its metadata"))?;
+    let code = code
+        .get(..dwords * 4)
+        .ok_or(Malformed("loose code shorter than its metadata"))?;
     let records = &meta[m.records..];
     let mut kind7 = Vec::with_capacity(FSPX_RECORDS + records.len());
     kind7.extend(0x403u32.to_le_bytes());
@@ -675,7 +677,11 @@ pub fn loose_compute(packet: &[u8], code: &[u8], meta: &[u8]) -> Result<Vec<u8>,
     kind7.extend([0; 8]);
     kind7.extend([0x40, 0, 0, 0]);
     kind7.extend(records);
-    let parts: [(u32, &[u8]); 3] = [(FSPX_PACKET, packet), (FSPX_CODE, code), (FSPX_METADATA, &kind7)];
+    let parts: [(u32, &[u8]); 3] = [
+        (FSPX_PACKET, packet),
+        (FSPX_CODE, code),
+        (FSPX_METADATA, &kind7),
+    ];
     let mut fspx = Vec::new();
     fspx.extend(b"FSPX");
     fspx.extend(FSPX_VERSION.to_le_bytes());
@@ -1098,16 +1104,12 @@ mod tests {
             0xBF81_0000,
         ];
 
-        let code: Vec<u8> = words
-            .iter()
-            .flat_map(|w| w.to_le_bytes())
-            .collect();
+        let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
 
         let mut blob = fssm(&[(HwStage::Ps, &code)]);
         let stage = stage_data_at(&blob, HwStage::Ps);
 
-        blob[stage + PS_INPUT_ADDR..][..4]
-            .copy_from_slice(&(1u32 << 1).to_le_bytes());
+        blob[stage + PS_INPUT_ADDR..][..4].copy_from_slice(&(1u32 << 1).to_le_bytes());
 
         let native = part(&[(KIND_NATIVE, &xbch(&blob))]);
 
@@ -1122,26 +1124,21 @@ mod tests {
         output.extend_from_slice(&0u32.to_le_bytes());
         output.extend_from_slice(b"SV_Target\0");
 
-        let bytes = crate::dxbc::build(&[
-            (FourCC::DXIL, &native),
-            (FourCC::OSG1, &output),
-        ]);
+        let bytes = crate::dxbc::build(&[(FourCC::DXIL, &native), (FourCC::OSG1, &output)]);
 
         let plain = emit::translate(&bytes).expect("plain pixel");
         let linked = emit::link_pixel(&bytes).expect("linked pixel");
 
-        let masked = emit::with_pixel_mask(|| {
-            emit::translate(&bytes)
-        }).expect("masked pixel");
+        let masked = emit::with_pixel_mask(|| emit::translate(&bytes)).expect("masked pixel");
 
-        let linked_masked = emit::with_pixel_mask(|| {
-            emit::link_pixel(&bytes)
-        }).expect("linked masked pixel");
+        let linked_masked =
+            emit::with_pixel_mask(|| emit::link_pixel(&bytes)).expect("linked masked pixel");
 
         let has_mask = |shader: &emit::HostShader| {
-            shader.user_data.iter().any(|u| {
-                u.root == RootType::Other(USER_PIXEL_MASK)
-            })
+            shader
+                .user_data
+                .iter()
+                .any(|u| u.root == RootType::Other(USER_PIXEL_MASK))
         };
 
         assert!(!has_mask(&plain));
@@ -1163,8 +1160,7 @@ mod tests {
         assert_ne!(linked.dxil, linked_masked.dxil);
 
         for shader in [&plain, &linked, &masked, &linked_masked] {
-            let container = Container::parse(&shader.dxil)
-                .expect("valid DXIL container");
+            let container = Container::parse(&shader.dxil).expect("valid DXIL container");
 
             assert!(container.part(FourCC::DXIL).is_some());
             assert!(container.part(FourCC::PSV0).is_some());
@@ -1181,8 +1177,7 @@ mod tests {
             ) {
                 for shader in [&plain, &linked, &masked, &linked_masked] {
                     let mut dxil = shader.dxil.clone();
-                    validator.validate(&mut dxil)
-                        .expect("DXIL validation");
+                    validator.validate(&mut dxil).expect("DXIL validation");
                 }
 
                 eprintln!("NV06_DXIL_VALIDATOR_PASS");
@@ -1240,7 +1235,10 @@ mod tests {
         let native = part(&[(KIND_NATIVE, &xbch(&blob))]);
         let mut all: Vec<SigRow> = vec![("SV_Position", 0, 1, 0, 0xF, 0)];
         all.extend_from_slice(rows);
-        crate::dxbc::build(&[(FourCC::DXIL, &native), (FourCC::OSG1, &signature_part(&all))])
+        crate::dxbc::build(&[
+            (FourCC::DXIL, &native),
+            (FourCC::OSG1, &signature_part(&all)),
+        ])
     }
 
     /// What a translated mesh shader declares: the vertex and primitive
@@ -1251,7 +1249,10 @@ mod tests {
         let psv = c.part(FourCC::PSV0).expect("PSV0").data;
         let half = |at: usize| u16::from_le_bytes([psv[at], psv[at + 1]]);
         let osg = c.part(FourCC::OSG1).expect("OSG1").data;
-        let (count, base) = (u32_at(osg, 0).unwrap() as usize, u32_at(osg, 4).unwrap() as usize);
+        let (count, base) = (
+            u32_at(osg, 0).unwrap() as usize,
+            u32_at(osg, 4).unwrap() as usize,
+        );
         let rows = (0..count)
             .map(|i| {
                 let at = base + 32 * i;
@@ -1277,7 +1278,8 @@ mod tests {
     fn oversized_mesh_outputs_fit_linked_at_the_title_maxima() {
         use crate::dxbc::FourCC;
         use crate::emit;
-        let texcoords = |n: u32| -> Vec<SigRow> { (0..n).map(|i| ("TEXCOORD", i, 0, i + 1, 0xF, 0)).collect() };
+        let texcoords =
+            |n: u32| -> Vec<SigRow> { (0..n).map(|i| ("TEXCOORD", i, 0, i + 1, 0xF, 0)).collect() };
         let scalars = |rows: &[(String, u32, u32)]| rows.iter().map(|r| r.2).sum::<u32>();
 
         // Position and 15 rows of four: 64 scalars, 32,768 bytes.
@@ -1311,22 +1313,36 @@ mod tests {
         assert_eq!(maxima, (128, 128));
         assert_eq!(
             rows,
-            [("SV_Position".to_owned(), 0, 4), ("TEXCOORD".to_owned(), 3, 2), ("COLOR".to_owned(), 0, 1)]
+            [
+                ("SV_Position".to_owned(), 0, 4),
+                ("TEXCOORD".to_owned(), 3, 2),
+                ("COLOR".to_owned(), 0, 1)
+            ]
         );
         // What binds is the template's: one title shader, one root layout.
         assert_eq!(linked.user_data, template.user_data);
         assert_eq!(
             (&linked.root_cbvs, &linked.root_srvs, &linked.root_uavs),
-            (&template.root_cbvs, &template.root_srvs, &template.root_uavs)
+            (
+                &template.root_cbvs,
+                &template.root_srvs,
+                &template.root_uavs
+            )
         );
 
         // A depth-only pipeline (no pixel program) keeps the position alone.
         let depth = emit::link_mesh(&over, None).expect("linked for depth");
-        assert_eq!(mesh_declares(&depth.dxil), ((128, 128), vec![("SV_Position".to_owned(), 0, 4)]));
+        assert_eq!(
+            mesh_declares(&depth.dxil),
+            ((128, 128), vec![("SV_Position".to_owned(), 0, 4)])
+        );
 
         // A pixel program reading all 65 scalars cannot be helped: the link
         // is refused (the host then makes the pipeline from the template).
-        let all: Vec<SigRow> = over_rows.iter().map(|&(n, i, s, r, m, _)| (n, i, s, r, m, m)).collect();
+        let all: Vec<SigRow> = over_rows
+            .iter()
+            .map(|&(n, i, s, r, m, _)| (n, i, s, r, m, m))
+            .collect();
         let greedy = crate::dxbc::build(&[(FourCC::ISG1, &signature_part(&all))]);
         assert!(emit::link_mesh(&over, Some(&greedy)).is_err());
 
@@ -1803,7 +1819,16 @@ mod tests {
 
     /// A 32-byte metadata record.
     #[allow(clippy::too_many_arguments)]
-    fn record(tag: u8, kind: u8, root: u8, offset: u32, register: u32, dwords: u8, user: u8, slot: u8) -> [u8; 32] {
+    fn record(
+        tag: u8,
+        kind: u8,
+        root: u8,
+        offset: u32,
+        register: u32,
+        dwords: u8,
+        user: u8,
+        slot: u8,
+    ) -> [u8; 32] {
         let mut r = [0u8; 32];
         r[0] = tag;
         r[4] = kind;
@@ -1847,15 +1872,23 @@ mod tests {
         let m = loose_metadata(&loose_v3()).unwrap();
         assert_eq!((m.version, m.code_dwords), (3, 0));
         assert_eq!(m.layout.len(), 1);
-        assert_eq!(m.used.iter().map(|u| (u.kind, u.lower_bound)).collect::<Vec<_>>(),
-            [(ResourceType::Srv, 266), (ResourceType::Uav, 25)]);
+        assert_eq!(
+            m.used
+                .iter()
+                .map(|u| (u.kind, u.lower_bound))
+                .collect::<Vec<_>>(),
+            [(ResourceType::Srv, 266), (ResourceType::Uav, 25)]
+        );
         let mut v2 = vec![2, 0, 0, 0, 0, 0, 0, 0, 0x66, 0, 0, 0, 0x40, 8, 1, 0];
         v2.extend(record(0x41, 2, 3, 0x10, 2, 4, 8, 2));
         v2.extend(record(0x43, 0, 0, 0, 0, 0, 0, 0));
         let size = (v2.len() - 0xc) as u32;
         v2[4..8].copy_from_slice(&size.to_le_bytes());
         let m = loose_metadata(&v2).unwrap();
-        assert_eq!((m.version, m.code_dwords, m.used[0].kind), (2, 0x66, ResourceType::Cbv));
+        assert_eq!(
+            (m.version, m.code_dwords, m.used[0].kind),
+            (2, 0x66, ResourceType::Cbv)
+        );
         v2.push(0);
         assert!(loose_metadata(&v2).is_err());
     }
@@ -1886,13 +1919,37 @@ mod tests {
         let meta = loose_v403();
         let m = loose_metadata(&meta).unwrap();
         assert_eq!((m.version, m.code_dwords, m.used.len()), (0x403, 0x60, 5));
-        assert_eq!(m.used.iter().map(|u| u.kind).collect::<Vec<_>>(),
-            [ResourceType::Sampler, ResourceType::Srv, ResourceType::Uav, ResourceType::Cbv, ResourceType::Sampler]);
-        assert_eq!(m.used.iter().map(|u| u.lower_bound).collect::<Vec<_>>(), [3, 17, 5, 0, 5]);
-        assert_eq!((m.used[4].root, m.used[4].slot), (RootType::ImmediateSampler, 9));
+        assert_eq!(
+            m.used.iter().map(|u| u.kind).collect::<Vec<_>>(),
+            [
+                ResourceType::Sampler,
+                ResourceType::Srv,
+                ResourceType::Uav,
+                ResourceType::Cbv,
+                ResourceType::Sampler
+            ]
+        );
+        assert_eq!(
+            m.used.iter().map(|u| u.lower_bound).collect::<Vec<_>>(),
+            [3, 17, 5, 0, 5]
+        );
+        assert_eq!(
+            (m.used[4].root, m.used[4].slot),
+            (RootType::ImmediateSampler, 9)
+        );
         // The immediate sampler is read but takes no root parameter.
-        assert_eq!(m.layout.iter().map(|p| (p.root, p.sgprs, p.user_data)).collect::<Vec<_>>(),
-            [(RootType::Table, 1, 2), (RootType::Table, 1, 3), (RootType::Table, 1, 4), (RootType::Descriptor, 2, 5)]);
+        assert_eq!(
+            m.layout
+                .iter()
+                .map(|p| (p.root, p.sgprs, p.user_data))
+                .collect::<Vec<_>>(),
+            [
+                (RootType::Table, 1, 2),
+                (RootType::Table, 1, 3),
+                (RootType::Table, 1, 4),
+                (RootType::Descriptor, 2, 5)
+            ]
+        );
         // A 0x60-dword program with this metadata makes a container.
         let mut code = vec![0u8; 0x60 * 4];
         code[0x17c..].copy_from_slice(&0xbf81_0000u32.to_le_bytes());
@@ -1910,7 +1967,10 @@ mod tests {
         for (version, len) in [(2u32, 0xc), (3, 0x14), (0x403, 0x14)] {
             let mut meta = vec![0u8; len];
             meta[..4].copy_from_slice(&version.to_le_bytes());
-            assert!(loose_metadata(&meta).is_err(), "version {version:#x}, {len} bytes");
+            assert!(
+                loose_metadata(&meta).is_err(),
+                "version {version:#x}, {len} bytes"
+            );
             let code = vec![0u8; 0x40];
             assert!(loose_compute(&packet([64, 1, 1], 0x8c), &code, &meta).is_err());
         }
@@ -1924,10 +1984,18 @@ mod tests {
         code[0x3c..].copy_from_slice(&0xbf81_0000u32.to_le_bytes());
         let c = loose_compute(&packet([8, 8, 1], 0x8c), &code, &loose_v3()).unwrap();
         let c = crate::Container::parse(&c).unwrap();
-        let p = native_programs(c.part(crate::FourCC::ACCC).unwrap().data).unwrap().remove(0);
+        let p = native_programs(c.part(crate::FourCC::ACCC).unwrap().data)
+            .unwrap()
+            .remove(0);
         assert_eq!(p.stage, HwStage::Cs);
         assert_eq!(p.code, code);
-        assert_eq!(p.io, StageIo::Cs(ComputeIo { rsrc2: 0x8c, threads: [8, 8, 1] }));
+        assert_eq!(
+            p.io,
+            StageIo::Cs(ComputeIo {
+                rsrc2: 0x8c,
+                threads: [8, 8, 1]
+            })
+        );
         assert_eq!(p.used.len(), 2);
         // The registers as read back after the title reused them: no thread
         // group, no RSRC2.

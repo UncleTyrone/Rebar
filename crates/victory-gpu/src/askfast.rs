@@ -167,7 +167,10 @@ pub(crate) const MOST: usize = 1 << 15;
 
 /// Hands `ranges` to the helper; gives them back if its queue is full (the
 /// caller resets them itself).
-pub(crate) fn queue(ranges: Vec<(usize, usize)>, reset: fn(Vec<(usize, usize)>)) -> Result<(), Vec<(usize, usize)>> {
+pub(crate) fn queue(
+    ranges: Vec<(usize, usize)>,
+    reset: fn(Vec<(usize, usize)>),
+) -> Result<(), Vec<(usize, usize)>> {
     if ranges.is_empty() {
         return Ok(());
     }
@@ -211,7 +214,10 @@ pub(crate) fn queue(ranges: Vec<(usize, usize)>, reset: fn(Vec<(usize, usize)>))
 pub(crate) fn gap() -> usize {
     static GAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *GAP.get_or_init(|| {
-        let kb = std::env::var("VICTORY_ASK_FAST_GAP_KB").ok().and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(32 << 10);
+        let kb = std::env::var("VICTORY_ASK_FAST_GAP_KB")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(32 << 10);
         kb.saturating_mul(1 << 10) / (64 << 10)
     })
 }
@@ -232,7 +238,10 @@ pub(crate) fn group(
     for (a, b) in ranges {
         let res = res_of(a);
         match out.last_mut() {
-            Some(last) if a < last.1 || (res.is_some() && res == last.2 && a <= last.1.saturating_add(gap)) => {
+            Some(last)
+                if a < last.1
+                    || (res.is_some() && res == last.2 && a <= last.1.saturating_add(gap)) =>
+            {
                 last.1 = last.1.max(b);
                 if last.2.is_none() {
                     last.2 = res;
@@ -242,7 +251,9 @@ pub(crate) fn group(
             _ => out.push((a, b, res, vec![(a, b)])),
         }
     }
-    out.into_iter().map(|(a, b, _, parts)| (a, b, parts)).collect()
+    out.into_iter()
+        .map(|(a, b, _, parts)| (a, b, parts))
+        .collect()
 }
 
 /// Counters, taken by [`line_part`].
@@ -294,7 +305,12 @@ pub(crate) fn cycles() -> u64 {
     tsc_start();
     let mut c = 0u64;
     // SAFETY: our own thread's pseudo handle and a valid out pointer.
-    unsafe { QueryThreadCycleTime(windows_sys::Win32::System::Threading::GetCurrentThread(), &mut c) };
+    unsafe {
+        QueryThreadCycleTime(
+            windows_sys::Win32::System::Threading::GetCurrentThread(),
+            &mut c,
+        )
+    };
     c
 }
 
@@ -376,7 +392,13 @@ pub(crate) fn checked(find_ns: u64, reset_ns: u64, find: &[usize], reset: &[usiz
     STATS[CHECK_ONLY_OLD].fetch_add(only_old.len() as u64, Relaxed);
     static TOLD: AtomicU64 = AtomicU64::new(0);
     if TOLD.fetch_add(1, Relaxed) < 64 {
-        let hex = |v: &[usize]| v.iter().take(8).map(|a| format!("{a:#x}")).collect::<Vec<_>>().join(" ");
+        let hex = |v: &[usize]| {
+            v.iter()
+                .take(8)
+                .map(|a| format!("{a:#x}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         if !only_fast.is_empty() {
             // The find-only call named a page the resetting call right after
             // it did not: it would have to have been reset in between, which
@@ -500,7 +522,19 @@ mod tests {
             100..=150 => Some(7),
             _ => None,
         };
-        let g = group(vec![(20, 22), (11, 14), (10, 12), (100, 101), (200, 201), (201, 202), (10, 12)], res, 8);
+        let g = group(
+            vec![
+                (20, 22),
+                (11, 14),
+                (10, 12),
+                (100, 101),
+                (200, 201),
+                (201, 202),
+                (10, 12),
+            ],
+            res,
+            8,
+        );
         let spans: Vec<(usize, usize)> = g.iter().map(|&(a, b, _)| (a, b)).collect();
         assert_eq!(spans, vec![(10, 22), (100, 101), (200, 201), (201, 202)]);
         assert_eq!(g[0].2, vec![(10, 12), (11, 14), (20, 22)]);
