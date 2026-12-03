@@ -57,6 +57,10 @@ pub(crate) struct Pending {
     character: bool,
     /// Confirmed first-scene / bake producer prepared early even on a cold cache.
     scene_input: bool,
+    /// A program of the faces' blend-shape map (the known hash, or the title
+    /// profile's `face_shapes`): waited for at its first use rather than
+    /// dropped when the frame's budget runs out.
+    face_shapes: bool,
     /// Why this pipeline is intentionally skipped (e.g. RT resolve without BVH).
     left_out: Option<&'static str>,
     /// A compute program known to take seconds to make ([`long_compute`]).
@@ -85,6 +89,9 @@ pub(crate) struct Pending {
     dropped_draws: AtomicU64,
     /// A pass over the screen whose wait ran out ([`screen_wait_once`]).
     ran_out: AtomicBool,
+    /// A wait for it ran out before it was made: not waited for again
+    /// ([`rewait`]).
+    timed_out: AtomicBool,
     /// What this pipeline was waited for so far, in milliseconds
     /// ([`wait_once`]): its draws stop waiting once its once-cap is spent.
     /// Approximate under races (two threads may wait on it at once, each
@@ -276,6 +283,36 @@ fn water_light_left_out(shaders: &[Arc<Shader>]) -> bool {
             .any(|s| WATER_LIGHT.contains(&s.hash.as_str()))
 }
 
+/// Pipelines left out by [`walks_left_out`]'s rule since the start.
+static WALKS_LEFT_OUT: AtomicU64 = AtomicU64::new(0);
+
+/// Whether compute programs that walk ray-tracing structures are left out
+/// while none is built. Off when a title profile names the hit-resolve
+/// programs, when hardware ray tracing is on (the host builds the
+/// structures), or when `REBAR_RT_WALKS=1`. Such a program finds nothing in
+/// memory no builder wrote. Said once.
+fn walks_left_out() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let profile_names_them =
+            crate::title::name("rt_resolve").is_some() || !crate::title::hashes("rt_resolve").is_empty();
+        let asked = std::env::var_os("REBAR_RT_WALKS").is_some_and(|v| v == "1");
+        let on = walks_left_out_from(profile_names_them, crate::hwrt::requested(), asked);
+        tracing::info!(
+            on,
+            profile_names_them,
+            "compute programs that walk ray-tracing structures: left out while none is built, unless the title profile names the hit resolves (REBAR_RT_WALKS=1 runs them)"
+        );
+        on
+    })
+}
+
+/// [`walks_left_out`] without the environment: left out only when nothing is
+/// building structures and the caller did not ask to run the walks.
+fn walks_left_out_from(profile_names_them: bool, hw_rt: bool, asked: bool) -> bool {
+    !profile_names_them && !hw_rt && !asked
+}
+
 fn left_out(shaders: &[Arc<Shader>], dead_rt: DeadRtPolicy) -> Option<&'static str> {
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
         return Some("named in REBAR_LEAVE_OUT, left out");
@@ -298,6 +335,17 @@ fn left_out(shaders: &[Arc<Shader>], dead_rt: DeadRtPolicy) -> Option<&'static s
     });
     if skip_rt && named(shaders, b"CS_RaytracingResolve") {
         return Some("shades ray-tracing hits without BVH, left out");
+    }
+    if skip_rt && walks_left_out() && shaders.iter().any(|s| s.walks_structures()) {
+        let n = WALKS_LEFT_OUT.fetch_add(1, Ordering::Relaxed) + 1;
+        if n <= 3 || n.is_power_of_two() {
+            tracing::info!(
+                pipelines = n,
+                hashes = %shaders.iter().map(|s| s.hash.as_str()).collect::<Vec<_>>().join(","),
+                "a compute pipeline that walks ray-tracing structures is left out: none is built"
+            );
+        }
+        return Some("walks ray-tracing structures while none is built, left out");
     }
     // The screen probes' ray activation runs without the structure builder
     // too: left out, the probes kept stale values and surfaces lit mostly by
@@ -344,6 +392,21 @@ fn scene_input(shaders: &[Arc<Shader>]) -> bool {
 /// The compute program that builds the heads' blend-shape map ([`scene_input`]).
 const HEAD_BLEND_SHAPE_MAP: &str = "61e54e90adccaf6a";
 
+/// The known blend-shape map, or a shader the title profile names `face_shapes`.
+fn is_face_shapes(shaders: &[Arc<Shader>]) -> bool {
+    shaders
+        .iter()
+        .any(|s| s.hash == HEAD_BLEND_SHAPE_MAP || crate::title::plays(&s.hash, "face_shapes"))
+}
+
+/// Whether the faces' blend-shape map pipelines are made at their first use,
+/// waited for whole (on; `REBAR_FACE_SHAPES_FIRST_USE=0`: within the frame's
+/// wait budget, as other pipelines).
+fn face_shapes_first_use() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_FACE_SHAPES_FIRST_USE").is_none_or(|v| v != "0"))
+}
+
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
 // elements point into its own names) is only read after creation.
 unsafe impl Send for Pending {}
@@ -373,7 +436,8 @@ impl Pending {
                 .unwrap_or_default()
                 .as_bytes(),
         );
-        let scene_input = scene_input(&shaders);
+        let face_shapes = face_shapes_first_use() && is_face_shapes(&shaders);
+        let scene_input = scene_input(&shaders) || face_shapes;
         let screen = (graphics.as_ref().is_some_and(|g| g.screen_pass())
             && shaders.iter().all(|s| s.stage != "mesh"))
             || scene_input;
@@ -393,6 +457,7 @@ impl Pending {
             screen,
             character,
             scene_input,
+            face_shapes,
             left_out,
             long,
             shaders,
@@ -405,6 +470,7 @@ impl Pending {
             screen_dropped: AtomicU64::new(u64::MAX),
             dropped_draws: AtomicU64::new(0),
             ran_out: AtomicBool::new(false),
+            timed_out: AtomicBool::new(false),
             waited_ms: AtomicU64::new(0),
             made: OnceLock::new(),
             key: key.finalize().to_hex()[..32].to_owned(),
@@ -616,9 +682,127 @@ fn wait_budget() -> Duration {
             .ok()
             .and_then(|value| value.trim().parse::<u64>().ok())
             .unwrap_or(500);
-        tracing::info!(millis, "host pipeline wait budget per frame");
+        tracing::info!(
+            millis,
+            rewait = rewait(),
+            frame_cap_ms = frame_cap().as_millis() as u64,
+            "host pipeline wait budget per frame (REBAR_PIPELINE_FRAME_CAP_MS caps every budget of one frame together)"
+        );
         Duration::from_millis(millis)
     })
+}
+
+/// All pipeline waits of one title frame together, over every budget and
+/// thread (`REBAR_PIPELINE_FRAME_CAP_MS`, 10 s; 0: no cap). The budgets
+/// stacked: a frame could be held for passes over the screen and again for
+/// compute, near the title's 30 s watchdog.
+fn frame_cap() -> Duration {
+    static CAP: OnceLock<Duration> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        let millis = std::env::var("REBAR_PIPELINE_FRAME_CAP_MS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(10_000);
+        Duration::from_millis(if millis == 0 { u64::MAX / 2 } else { millis })
+    })
+}
+
+/// Whether a pipeline whose wait ran out unmade is waited for again in later
+/// frames (`REBAR_PIPELINE_REWAIT=1`; off: its draws drop until it is made).
+fn rewait() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_PIPELINE_REWAIT").is_some_and(|v| v == "1"))
+}
+
+/// A wait shorter than this that ends unmade does not count as running out
+/// (it had only the end of a budget others had spent).
+const TIMED_OUT_MIN: Duration = Duration::from_millis(100);
+
+/// The waits of a frame over every budget ([`frame_cap`]), and the lines at
+/// 5 s and 15 s.
+mod frame_total {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    /// One frame's waits: the frame, what is spent or taken of it, and the
+    /// lines said of it.
+    pub(super) struct Total {
+        frame: u64,
+        spent: Duration,
+        said: u8,
+    }
+
+    impl Total {
+        pub(super) const fn new() -> Self {
+            Self {
+                frame: u64::MAX,
+                spent: Duration::ZERO,
+                said: 0,
+            }
+        }
+
+        /// Takes up to `want` of what frame `frame` has left under `cap`.
+        pub(super) fn reserve(&mut self, frame: u64, want: Duration, cap: Duration) -> Duration {
+            if self.frame != frame {
+                *self = Self {
+                    frame,
+                    ..Self::new()
+                };
+            }
+            let left = cap.saturating_sub(self.spent).min(want);
+            self.spent += left;
+            left
+        }
+
+        /// Gives back what was taken and not waited; the marks (5 s, 15 s)
+        /// the frame's waits passed now.
+        pub(super) fn give_back(&mut self, frame: u64, taken: Duration, waited: Duration) -> Vec<u64> {
+            if self.frame != frame {
+                return Vec::new();
+            }
+            self.spent = self.spent.saturating_sub(taken.saturating_sub(waited));
+            let mut passed = Vec::new();
+            for (i, mark) in [5u64, 15].into_iter().enumerate() {
+                let bit = 1u8 << i;
+                if self.spent >= Duration::from_secs(mark) && self.said & bit == 0 {
+                    self.said |= bit;
+                    passed.push(mark);
+                }
+            }
+            passed
+        }
+    }
+
+    static TOTAL: Mutex<Total> = Mutex::new(Total::new());
+
+    /// Takes up to `want` of what frame `frame` has left under the cap.
+    pub(super) fn reserve(frame: u64, want: Duration) -> Duration {
+        TOTAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reserve(frame, want, super::frame_cap())
+    }
+
+    /// Gives back what was taken and not waited; says when the frame's
+    /// waits pass 5 s and 15 s. The sum is over every thread that waits
+    /// for the frame, with what the others hold now, so it is not how long
+    /// the frame took.
+    pub(super) fn give_back(frame: u64, taken: Duration, waited: Duration) {
+        let passed = TOTAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .give_back(frame, taken, waited);
+        for secs in passed {
+            tracing::warn!(
+                frame,
+                secs,
+                waiting = super::WAITING.load(std::sync::atomic::Ordering::Relaxed),
+                "pipeline waits charged to one frame add up to this long: summed over every thread that waited for it, and \
+                 what threads waiting now have set aside, so more than the frame took (the frame-time lines say that); \
+                 REBAR_PIPELINE_FRAME_CAP_MS caps the sum"
+            );
+        }
+    }
 }
 
 /// As [`wait_budget`], for passes over the screen (`REBAR_SCREEN_WAIT_MS`,
@@ -713,7 +897,12 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         // (A compile put off for memory is not waited for: nothing makes it
         // until its pause is over.)
         if !p.retry_waits() {
-            if big_aside(p) {
+            if p.face_shapes {
+                face_shapes_wait(p);
+                if p.made.get().is_none() {
+                    dropped(p, frame);
+                }
+            } else if big_aside(p) {
                 dropped(p, frame);
             } else if p.graphics.is_none() && compute_waits() && compute_room(frame) {
                 // Timed wait for a worker (never unbounded `p.make()` on the
@@ -944,12 +1133,19 @@ fn refund_compute_wait(frame: u64, reserved: Duration, waited: Duration) {
 /// [`Pending::make`]. Workers keep compiling; past the reserved budget the
 /// dispatch is dropped until the next frame.
 fn wait_compute(p: &Pending, frame: u64) {
+    if p.timed_out.load(Ordering::Relaxed) && !rewait() {
+        return;
+    }
     let room = held_room().unwrap_or(Duration::MAX);
     let want = wait_budget().min(room);
     if want.is_zero() {
         return;
     }
-    let left = reserve_compute_wait(frame, want);
+    let reserved = reserve_compute_wait(frame, want);
+    let left = frame_total::reserve(frame, reserved);
+    if left < reserved {
+        refund_compute_wait(frame, reserved, left);
+    }
     if left.is_zero() {
         return;
     }
@@ -970,7 +1166,58 @@ fn wait_compute(p: &Pending, frame: u64) {
     let waited = started.elapsed().min(left);
     p.waited_ms
         .fetch_add(waited.as_millis() as u64, Ordering::Relaxed);
+    if p.made.get().is_none() && waited >= TIMED_OUT_MIN {
+        p.timed_out.store(true, Ordering::Relaxed);
+    }
+    frame_total::give_back(frame, left, waited);
     refund_compute_wait(frame, left, waited);
+}
+
+/// How long the faces' blend-shape map pipelines are waited for at their
+/// first use (`REBAR_FACE_SHAPES_WAIT_MS`, 10 s): made by a worker at the
+/// front of the queue, not dropped when the frame's budget runs out.
+fn face_shapes_budget() -> Duration {
+    static BUDGET: OnceLock<Duration> = OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        Duration::from_millis(
+            std::env::var("REBAR_FACE_SHAPES_WAIT_MS")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(10_000),
+        )
+    })
+}
+
+/// A faces' blend-shape map pipeline at its first use: made by a worker at
+/// the front of the queue and waited for whole, whatever the frame's budget,
+/// up to [`face_shapes_budget`].
+fn face_shapes_wait(p: &Arc<Pending>) {
+    if p.timed_out.load(Ordering::Relaxed) && !rewait() {
+        return;
+    }
+    start(p, REQUESTED);
+    if waited_first()
+        && p.queue_state.load(Ordering::Relaxed) == REQUESTED
+        && !p.expedited.load(Ordering::Relaxed)
+    {
+        QUEUE.lock().unwrap_or_else(|e| e.into_inner()).expedite(p);
+    }
+    let started = Instant::now();
+    let budget = face_shapes_budget();
+    let _ = wait_for_pipeline(p, started, budget);
+    let waited = started.elapsed();
+    let made = p.made.get().is_some();
+    if !made {
+        p.timed_out.store(true, Ordering::Relaxed);
+    }
+    if waited >= TIMED_OUT_MIN || !made {
+        tracing::info!(
+            ms = waited.as_millis() as u64,
+            made,
+            shaders = %hashes(p),
+            "a face-shape pipeline was waited for at its first use (REBAR_FACE_SHAPES_WAIT_MS)"
+        );
+    }
 }
 
 fn compute_waits() -> bool {
@@ -1625,6 +1872,9 @@ fn wait(p: &Pending, frame: u64) {
 
 /// As [`wait`], with `once` as the most `p` is waited for in the run.
 fn wait_capped(p: &Pending, frame: u64, once: Option<Duration>) {
+    if p.timed_out.load(Ordering::Relaxed) && !rewait() {
+        return;
+    }
     let screen = p.waits_as_screen();
     if screen && p.ran_out.load(Ordering::Relaxed) {
         return;
@@ -1661,7 +1911,12 @@ fn wait_capped(p: &Pending, frame: u64, once: Option<Duration>) {
         let mut spent = spent_of.lock().unwrap_or_else(|e| e.into_inner());
         // (Within what is left of its once-wait too.)
         let room = [room, once_left].into_iter().flatten().min();
-        reserve_wait(&mut spent, frame, budget, room, shared)
+        let taken = reserve_wait(&mut spent, frame, budget, room, shared);
+        let left = frame_total::reserve(frame, taken);
+        if shared && spent.0 == frame {
+            spent.1 = spent.1.saturating_sub(taken.saturating_sub(left));
+        }
+        left
     };
     if left.is_zero() {
         return;
@@ -1684,6 +1939,10 @@ fn wait_capped(p: &Pending, frame: u64, once: Option<Duration>) {
         boost(p, false);
     }
     let waited = started.elapsed().min(left);
+    if p.made.get().is_none() && waited >= TIMED_OUT_MIN {
+        p.timed_out.store(true, Ordering::Relaxed);
+    }
+    frame_total::give_back(frame, left, waited);
     let before = p
         .waited_ms
         .fetch_add(waited.as_millis() as u64, Ordering::Relaxed);
@@ -3228,6 +3487,7 @@ mod tests {
                 masked: false,
                 #[cfg(windows)]
                 masked_twin: OnceLock::new(),
+                walks: OnceLock::new(),
             })
         };
         let head = Pending::new(vec![shader(HEAD_BLEND_SHAPE_MAP)], None);
@@ -3645,6 +3905,7 @@ mod tests {
                 translated: OnceLock::from(None),
                 masked: false,
                 masked_twin: OnceLock::new(),
+                walks: OnceLock::new(),
             })
         };
         let skip_dead_only = DeadRtPolicy {
@@ -3710,6 +3971,47 @@ mod tests {
         assert_eq!(rt_skin_default.left_out, None);
     }
 
+    /// The waits of one frame share one cap over every budget; what a wait did
+    /// not use is given back.
+    #[test]
+    fn a_frames_waits_are_capped_together() {
+        let s = Duration::from_secs;
+        let cap = s(10);
+        let mut total = frame_total::Total::new();
+        let first = total.reserve(7, s(8), cap);
+        assert_eq!(first, s(8));
+        assert_eq!(total.reserve(7, s(8), cap), s(2));
+        assert_eq!(total.give_back(7, first, s(7)), vec![5]);
+        assert_eq!(total.reserve(7, s(8), cap), s(1));
+        assert!(total.give_back(7, s(1), s(0)).is_empty());
+        assert_eq!(total.reserve(8, s(3), cap), s(3));
+        if std::env::var_os("REBAR_PIPELINE_FRAME_CAP_MS").is_none() {
+            assert_eq!(frame_cap(), s(10));
+        }
+    }
+
+    /// A pipeline already marked as timed out is not waited for again unless
+    /// `REBAR_PIPELINE_REWAIT=1`.
+    #[test]
+    fn a_pipeline_whose_wait_ran_out_is_not_waited_for_again() {
+        if std::env::var_os("REBAR_PIPELINE_REWAIT").is_some() {
+            return;
+        }
+        let p = Pending::new(Vec::new(), None);
+        p.timed_out.store(true, Ordering::Relaxed);
+        let again = Instant::now();
+        wait(&p, u64::MAX - 19);
+        assert!(again.elapsed() < Duration::from_millis(50));
+    }
+
+    #[test]
+    fn empty_bvh_walks_are_left_out_unless_something_builds_them() {
+        assert!(walks_left_out_from(false, false, false));
+        assert!(!walks_left_out_from(true, false, false), "a profile names them");
+        assert!(!walks_left_out_from(false, true, false), "hardware ray tracing");
+        assert!(!walks_left_out_from(false, false, true), "REBAR_RT_WALKS=1");
+    }
+
     /// `REBAR_PIPELINE_WAIT_ONCE_MS`: unset or 0 is no once-cap (the
     /// frame's budget alone); a number of milliseconds is one pipeline's
     /// wait for the whole run.
@@ -3770,6 +4072,7 @@ mod tests {
                 translated: OnceLock::from(None),
                 masked: false,
                 masked_twin: OnceLock::new(),
+                walks: OnceLock::new(),
             })
         };
         if hashes.len() == 1 {

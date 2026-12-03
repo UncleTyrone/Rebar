@@ -77,6 +77,10 @@ pub(crate) struct Shader {
     masked: bool,
     #[cfg(windows)]
     masked_twin: OnceLock<Arc<Shader>>,
+    /// Whether this compute program walks ray-tracing structure nodes
+    /// ([`Shader::walks_structures`]); decided once.
+    #[cfg(windows)]
+    walks: OnceLock<bool>,
 }
 
 impl std::fmt::Debug for Shader {
@@ -142,6 +146,8 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
                 masked: false,
                 #[cfg(windows)]
                 masked_twin: OnceLock::new(),
+                #[cfg(windows)]
+                walks: OnceLock::new(),
             })
         })
         .clone()
@@ -250,6 +256,7 @@ impl Shader {
                     translated: OnceLock::new(),
                     masked: true,
                     masked_twin: OnceLock::new(),
+                    walks: OnceLock::new(),
                 })
             })
             .clone()
@@ -261,6 +268,24 @@ impl Shader {
         let c = Container::parse(&self.container).ok()?;
         let part = c.part(FourCC::DXIL).or(c.part(FourCC::ACCC))?;
         rebar_shader::native_programs(part.data).ok()
+    }
+
+    /// Whether this is a compute program that tests ray-tracing structure
+    /// nodes (`image_bvh*`): its code decoded once, at its first pipeline,
+    /// without translating it. False when the code does not decode.
+    pub(crate) fn walks_structures(&self) -> bool {
+        *self.walks.get_or_init(|| {
+            self.stage == "compute"
+                && self.programs().is_some_and(|programs| {
+                    programs.iter().any(|program| {
+                        rebar_shader::gfx10::decode(&program.code).is_ok_and(|insts| {
+                            insts
+                                .iter()
+                                .any(|inst| inst.name().is_some_and(|name| name.starts_with("image_bvh")))
+                        })
+                    })
+                })
+        })
     }
 }
 

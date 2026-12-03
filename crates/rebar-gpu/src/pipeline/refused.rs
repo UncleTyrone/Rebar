@@ -454,6 +454,7 @@ mod tests {
             translated: OnceLock::new(),
             masked: false,
             masked_twin: OnceLock::new(),
+            walks: OnceLock::new(),
         })
     }
 
