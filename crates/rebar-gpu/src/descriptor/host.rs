@@ -5594,7 +5594,7 @@ impl HostHeap {
             let Some(view) = view_at(key as u32, (key >> 32) as u32) else {
                 continue;
             };
-            if let Some(kept) = make(&view, self.at(slot)) {
+            if let Some(kept) = make(&view, self.at(slot), self.sampler) {
                 self.put(slot);
                 self.keep(slot, kept);
                 remade += 1;
@@ -5941,7 +5941,7 @@ impl HostHeap {
         }
         let kept = if read && matches!(class, Class::Texture | Class::Target) {
             let began = std::time::Instant::now();
-            let kept = make_twinned(view, self.at(index), self.twin(index), None);
+            let kept = make_in(view, self.at(index), self.twin(index), self.sampler, None);
             noneutral::COUNTS
                 .upload_ns
                 .fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -6182,7 +6182,7 @@ impl HostHeap {
                 return false;
             };
             let stale = self.note_buffer(index, Some(&view), true);
-            if let Some(kept) = make(&view, self.at(index)) {
+            if let Some(kept) = make(&view, self.at(index), self.sampler) {
                 self.put(index);
                 self.quick_is(index, 0);
                 self.clear_twin(index);
@@ -6285,7 +6285,7 @@ impl HostHeap {
                     continue;
                 }
             }
-            if let Some(kept) = make(&view, self.at(f.index)) {
+            if let Some(kept) = make(&view, self.at(f.index), self.sampler) {
                 #[cfg(feature = "diagnostics")]
                 note_before(
                     f.index,
@@ -7457,7 +7457,13 @@ impl HostHeap {
     /// neutral texture: [`HostHeap::table_slot_unmade`]).
     pub(crate) fn make_at(&self, index: u32, view: &View) -> bool {
         let mut bias = 0;
-        let kept = make_twinned(view, self.at(index), self.twin(index), Some(&mut bias));
+        let kept = make_in(
+            view,
+            self.at(index),
+            self.twin(index),
+            self.sampler,
+            Some(&mut bias),
+        );
         let made = kept.is_some();
         let stand_in = if kept.is_none() {
             neutral_for(view, self.at(index))
@@ -7673,10 +7679,11 @@ impl HostHeap {
                                 ptr: views_start + (at + 1) as usize * views_step,
                             };
                             let mut bias = 0;
-                            let Some(kept) = make_twinned(
+                            let Some(kept) = make_in(
                                 &made.view,
                                 slot_main,
                                 Some(slot_twin),
+                                false,
                                 Some(&mut bias),
                             ) else {
                                 views.made.remove(&words);
@@ -7708,10 +7715,11 @@ impl HostHeap {
             }
             let twin = twinned(&view);
             let mut bias = 0;
-            let kept = make_twinned(
+            let kept = make_in(
                 &view,
                 views.slot(at),
                 Some(views.slot(at + 1)),
+                false,
                 Some(&mut bias),
             )?;
             let stride_word =
@@ -8564,7 +8572,13 @@ impl HostHeap {
             let kept = if later {
                 None
             } else {
-                make_twinned(&view, self.at(index), self.twin(index), Some(&mut bias))
+                make_in(
+                    &view,
+                    self.at(index),
+                    self.twin(index),
+                    self.sampler,
+                    Some(&mut bias),
+                )
             };
             // A texture's view not made (yet): what it shows meanwhile
             // ([`noneutral`]; off: the neutral texture, as below).
@@ -9939,8 +9953,30 @@ fn constant_twinned(
 
 /// Makes the host descriptor for `view` at `at`: the host resource it
 /// views, or `None` if it cannot.
-fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
-    make_twinned(view, at, None, None)
+fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE, sampler_heap: bool) -> Option<Kept> {
+    make_in(view, at, None, sampler_heap, None)
+}
+
+/// Like [`make_twinned`], but never calls `CreateSampler` in a heap of views.
+fn make_in(
+    view: &View,
+    at: D3D12_CPU_DESCRIPTOR_HANDLE,
+    twin: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
+    sampler_heap: bool,
+    bias: Option<&mut u32>,
+) -> Option<Kept> {
+    if !sampler_heap && matches!(view, View::Sampler(_) | View::ConsoleSampler(_)) {
+        static SEEN: AtomicU64 = AtomicU64::new(0);
+        let seen = SEEN.fetch_add(1, Ordering::Relaxed) + 1;
+        if seen <= 16 || seen.is_power_of_two() {
+            tracing::warn!(
+                seen,
+                "a sampler's record in a heap of views: not made there (D3D12 makes samplers only in sampler heaps)"
+            );
+        }
+        return None;
+    }
+    make_twinned(view, at, twin, bias)
 }
 
 /// [`make`]; `twin`: where the raw twin of a buffer view goes
@@ -10174,7 +10210,7 @@ fn make_twinned(
         }
         View::Placed(unordered, resource, desc) => {
             if let Some(view) = placed_texture(view) {
-                return make(&view, at);
+                return make(&view, at, false);
             }
             const BUFFER: u32 = 1;
             if resource[0] != BUFFER {
@@ -12078,7 +12114,7 @@ mod tests {
         let memory = vec![0u8; 2 << 20];
         let at = (memory.as_ptr() as u64).next_multiple_of(64 << 10);
         for size in [969_472u32, 896_256] {
-            assert!(make(&View::Constant(at, size), heap.cpu(0)).is_some());
+            assert!(make(&View::Constant(at, size), heap.cpu(0), false).is_some());
             assert!(alive(), "a view of {size} bytes");
         }
         // SAFETY: a live upload buffer.
@@ -12631,7 +12667,7 @@ void main() {
             View::Placed(false, resource, desc)
         };
         let width = |v: &View| {
-            let made = make(v, at).expect("a view").expect("a buffer");
+            let made = make(v, at, false).expect("a view").expect("a buffer");
             // SAFETY: a live buffer.
             unsafe { made.GetDesc() }.Width
         };
