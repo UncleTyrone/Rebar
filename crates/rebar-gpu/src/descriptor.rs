@@ -3052,8 +3052,8 @@ fn with_view_at<R>(i: u32, generation: u32, read: impl FnOnce(&View) -> R) -> Op
                 // (Under the read lock no `forget` runs, so `now` read again here is the table's.)
                 let now = FORGOTTEN.load(Acquire);
                 let entry = views.list.get(i as usize);
-                let found =
-                    entry.and_then(|(view, current)| (*current == generation).then(|| view.clone()));
+                let found = entry
+                    .and_then(|(view, current)| (*current == generation).then(|| view.clone()));
                 // (An entry past the table's end can be added by a push, which does not move
                 // `FORGOTTEN`: that "none" is not kept. A generation that is not the entry's can
                 // become its own only through `forget`, which does.)

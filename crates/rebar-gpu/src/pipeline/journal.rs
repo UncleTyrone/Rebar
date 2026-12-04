@@ -330,7 +330,11 @@ impl Journal {
     /// being made, not ending the run.
     fn end(&self) {
         let ours = format!("@{}-", std::process::id());
-        for entry in std::fs::read_dir(&self.pending).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(&self.pending)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             if entry.file_name().to_string_lossy().contains(&ours) {
                 let _ = std::fs::remove_file(entry.path());
             }
@@ -419,7 +423,7 @@ mod tests {
             std::fs::read_dir(dir.path().join("pending"))
                 .unwrap()
                 .count(),
-                0
+            0
         );
     }
 

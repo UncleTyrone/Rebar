@@ -72,10 +72,7 @@ fn main() -> io::Result<()> {
         }
         format!("{:016x}", h.finish())
     };
-    fs::write(
-        out.join("EMBED_STAMP.txt"),
-        format!("{version}+{digest}\n"),
-    )?;
+    fs::write(out.join("EMBED_STAMP.txt"), format!("{version}+{digest}\n"))?;
 
     Ok(())
 }

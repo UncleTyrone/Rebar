@@ -3536,9 +3536,7 @@ impl Staging {
         for (a, b) in written {
             let (a, b) = (
                 a / align * align,
-                b.div_ceil(align)
-                    .saturating_mul(align)
-                    .min(size as u64),
+                b.div_ceil(align).saturating_mul(align).min(size as u64),
             );
             match ranges.last_mut() {
                 Some(last) if last.1 >= a => last.1 = last.1.max(b),
@@ -3646,12 +3644,20 @@ impl Staging {
                 .min(self.bytes.saturating_sub(footprint.Offset) as usize);
             let mut scratch = vec![0u8; len];
             // SAFETY: the subresource's part of the mapped staging buffer.
-            let staged =
-                unsafe { std::slice::from_raw_parts(self.data.add(footprint.Offset as usize), len) };
+            let staged = unsafe {
+                std::slice::from_raw_parts(self.data.add(footprint.Offset as usize), len)
+            };
             scratch.copy_from_slice(staged);
             if self
                 .layout
-                .detile(&tiled, mip, slice, &mut scratch, pitch, pitch * rows as usize)
+                .detile(
+                    &tiled,
+                    mip,
+                    slice,
+                    &mut scratch,
+                    pitch,
+                    pitch * rows as usize,
+                )
                 .is_err()
             {
                 continue;

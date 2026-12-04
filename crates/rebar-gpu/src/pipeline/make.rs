@@ -756,7 +756,12 @@ mod frame_total {
 
         /// Gives back what was taken and not waited; the marks (5 s, 15 s)
         /// the frame's waits passed now.
-        pub(super) fn give_back(&mut self, frame: u64, taken: Duration, waited: Duration) -> Vec<u64> {
+        pub(super) fn give_back(
+            &mut self,
+            frame: u64,
+            taken: Duration,
+            waited: Duration,
+        ) -> Vec<u64> {
             if self.frame != frame {
                 return Vec::new();
             }
@@ -4007,8 +4012,14 @@ mod tests {
     #[test]
     fn empty_bvh_walks_are_left_out_unless_something_builds_them() {
         assert!(walks_left_out_from(false, false, false));
-        assert!(!walks_left_out_from(true, false, false), "a profile names them");
-        assert!(!walks_left_out_from(false, true, false), "hardware ray tracing");
+        assert!(
+            !walks_left_out_from(true, false, false),
+            "a profile names them"
+        );
+        assert!(
+            !walks_left_out_from(false, true, false),
+            "hardware ray tracing"
+        );
         assert!(!walks_left_out_from(false, false, true), "REBAR_RT_WALKS=1");
     }
 

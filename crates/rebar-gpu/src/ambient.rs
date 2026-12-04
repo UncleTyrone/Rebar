@@ -1140,7 +1140,10 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[LEAST] = least.to_bits();
     words[KEPT_WORD] = u32::from(kept);
     // Off without memory the host reads its counts from.
-    let Floor { share: floor, least: floor_least } = if pass.stats_map.is_some() {
+    let Floor {
+        share: floor,
+        least: floor_least,
+    } = if pass.stats_map.is_some() {
         floor_set()
     } else {
         Floor {
