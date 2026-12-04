@@ -2273,10 +2273,17 @@ pub(crate) fn ask_more(ranges: &[(usize, usize)]) -> bool {
         let in_held = ahead_contains(&held, first, last)
             || owned(first, last)
             || not_write_watched(first, last);
+        // Short-circuit order matters: `published` takes its own locks.
         if walk_once {
-            in_held || published(start, end)
+            if in_held {
+                true
+            } else {
+                published(start, end)
+            }
+        } else if published(start, end) {
+            true
         } else {
-            published(start, end) || in_held
+            in_held
         }
     });
     if all_held {
@@ -2648,6 +2655,26 @@ pub(crate) fn writes_since(
     })
 }
 
+/// One ask for a texture refresh: the write watch, and when `allow_guarded`
+/// the guards for view memory that is not watched. The third value is
+/// whether the answer came from the guards (or a published guarded range);
+/// write-watched and owned / ahead memory stay false. Built on the same
+/// journal / arena path as [`writes_since`] (no parallel watch).
+pub(crate) fn writes_since_allow(
+    start: usize,
+    end: usize,
+    since: u64,
+    allow_guarded: bool,
+) -> Option<(u64, bool, bool)> {
+    writes_with_source(start, end, allow_guarded, |j, first, last| {
+        if j.sync_epochs {
+            WRITTEN_EPOCHS.any_after(first, last, since)
+        } else {
+            j.written.range(first..last).any(|(_, &w)| w > since)
+        }
+    })
+}
+
 /// [`writes`], only the pages written after asking `after`.
 #[allow(dead_code)]
 pub(crate) fn writes_after(
@@ -2682,6 +2709,18 @@ fn writes_with<T>(
     guarded: bool,
     project: impl Fn(&Journal, usize, usize) -> T,
 ) -> Option<(u64, T)> {
+    writes_with_source(start, end, guarded, project).map(|(now, value, _)| (now, value))
+}
+
+/// As [`writes_with`], and whether the answer came from the guards (or a
+/// published guarded range). Ahead, owned, and write-watched pages stay
+/// false so a texture refresh can take the watched path from one ask.
+fn writes_with_source<T>(
+    start: usize,
+    end: usize,
+    guarded: bool,
+    project: impl Fn(&Journal, usize, usize) -> T,
+) -> Option<(u64, T, bool)> {
     // Guarding asks Windows about the pages and protects them: a lazy view
     // is none to it yet. (Not so a view in the books alone, which is
     // guarded there: [`use_soft_views`].)
@@ -2696,7 +2735,8 @@ fn writes_with<T>(
     arena_due_noted(first, last);
     let of = |j: &Journal| project(j, first, last);
     // Asked ahead with the submission's other ranges: the journal has it.
-    let ahead = |j: &Journal| ahead_contains(&j.ahead, first, last).then(|| (j.ahead_asked, of(j)));
+    let ahead =
+        |j: &Journal| ahead_contains(&j.ahead, first, last).then(|| (j.ahead_asked, of(j), false));
     if let Some(known) = ahead(&journal()) {
         return Some(known);
     }
@@ -2704,7 +2744,7 @@ fn writes_with<T>(
     // (And the arena uploaded on write, whose writers tell theirs.)
     if owned(first, last) {
         let j = journal();
-        return Some((next_asking(), of(&j)));
+        return Some((next_asking(), of(&j), false));
     }
     // Read-only since an asking noted it: the bits first, then the journal.
     if guarded && published(start, end) {
@@ -2714,7 +2754,7 @@ fn writes_with<T>(
             crate::faultbook::note(crate::faultbook::What::Known, first, last, 0);
         }
         let j = journal();
-        return Some((next_asking(), of(&j)));
+        return Some((next_asking(), of(&j), true));
     }
     // Asked unguarded, view memory read-only by our hand keeps no written
     // pages: the kernel refuses the asking, and the answer is `None` without
@@ -2771,7 +2811,7 @@ fn writes_with<T>(
             publish_range(first, last);
         }
         let j = journal();
-        return Some((next_asking(), of(&j)));
+        return Some((next_asking(), of(&j), guards_asked));
     }
     let answer = {
         let mut j = journal_mut();
@@ -2779,7 +2819,7 @@ fn writes_with<T>(
         for &(page, parts) in &pages {
             j.note(page, parts, now);
         }
-        (now, of(&j))
+        (now, of(&j), guards_asked)
     };
     // Noted: what the guards made clean (or know to be placeholder holes) of
     // `[first, last)` is known by its bits from now on. (The range is still
@@ -3932,6 +3972,10 @@ fn settle(g: &mut Guards) {
             PUBLISHED.clear(block);
             PROTECTED.clear(block);
             forget_pages(block);
+            // (Opened whole by a fault: hot, `REBAR_GUARD_PAGES_HOT_MS`.)
+            if pages_on() {
+                pages_hot(block);
+            }
         }
         g.opened_at(block, at, hot);
         // (Another fault may have told the same views: they are not clean
@@ -3983,6 +4027,68 @@ fn pages_on() -> bool {
 /// Pages of one block opened by faults ([`open_page`]) past which the block
 /// is opened whole.
 const PAGES_MOST: u32 = 8;
+
+/// [`PAGES_MOST`] unless `REBAR_GUARD_PAGES_MOST=<1..15>` names another
+/// (fewer: a busy block is opened whole sooner, so fewer faults a page).
+/// Read once.
+fn pages_most() -> u32 {
+    static MOST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| {
+        if cfg!(test) {
+            return PAGES_MOST;
+        }
+        std::env::var("REBAR_GUARD_PAGES_MOST")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .map_or(PAGES_MOST, |n| n.clamp(1, 15))
+    })
+}
+
+/// `REBAR_GUARD_PAGES_HOT_MS=<ms>` (0, off, unless set): a block opened whole
+/// (past [`pages_most`] pages, or by a fault the whole way) has its next
+/// faults for that long go the whole way at once, with no page opened alone.
+/// Read once.
+fn pages_hot_ms() -> u32 {
+    static MS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        if cfg!(test) {
+            return 0;
+        }
+        std::env::var("REBAR_GUARD_PAGES_HOT_MS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0)
+    })
+}
+
+/// Until when (milliseconds since [`pages_clock`] began) blocks are hot
+/// ([`pages_hot_ms`]), by a few bits of their number: a block that shares a
+/// slot with a hot one goes the whole way too, which only costs its pages.
+static PAGES_HOT: [std::sync::atomic::AtomicU32; 1 << 13] =
+    [const { std::sync::atomic::AtomicU32::new(0) }; 1 << 13];
+
+/// Milliseconds since the first look ([`PAGES_HOT`]'s clock).
+fn pages_clock() -> u32 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u32
+}
+
+/// `block` was opened whole: hot for [`pages_hot_ms`].
+fn pages_hot(block: usize) {
+    let ms = pages_hot_ms();
+    if ms != 0 {
+        PAGES_HOT[block % PAGES_HOT.len()].store(
+            pages_clock().saturating_add(ms).max(1),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+}
+
+/// Whether `block` is hot ([`pages_hot`]): its fault goes the whole way.
+fn is_hot(block: usize) -> bool {
+    pages_hot_ms() != 0
+        && pages_clock() < PAGES_HOT[block % PAGES_HOT.len()].load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// The blocks with pages opened by write faults ([`open_page`]) that no
 /// asking has guarded again since. Set and cleared together with the block's
@@ -4065,6 +4171,13 @@ fn open_page(at: usize) -> bool {
     use windows_sys::Win32::System::Memory::{PAGE_READONLY, PAGE_READWRITE, VirtualProtect};
     let block = at / BLOCK;
     let bit = 1u16 << (at % BLOCK / KERNEL_PAGE);
+    // (A hot block, `REBAR_GUARD_PAGES_HOT_MS`: the whole way, nothing
+    // changed here.)
+    if is_hot(block) {
+        #[cfg(feature = "diagnostics")]
+        GUARD_PAGES[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return false;
+    }
     let mut open = pages_open(block);
     // (Looked at again with the lock held: one guarded no more is opened the
     // whole way, or has been.)
@@ -4080,7 +4193,7 @@ fn open_page(at: usize) -> bool {
         return false;
     }
     let mask = had.map_or(0, |(mask, _)| mask) | bit;
-    let whole = mask.count_ones() > PAGES_MOST;
+    let whole = mask.count_ones() > pages_most();
     let mask = if whole { WHOLE } else { mask };
     open.insert(block, (mask, std::time::Instant::now()));
     // Told as written before the page can be.
@@ -4120,6 +4233,9 @@ fn open_page(at: usize) -> bool {
     {
         tally(8, started.elapsed().as_nanos() as u64);
         GUARD_PAGES[usize::from(whole)].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    if whole {
+        pages_hot(block);
     }
     #[cfg(test)]
     PAGES_OPENED_IN_TEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
