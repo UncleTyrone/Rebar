@@ -13,6 +13,7 @@ rebar-gpu.workspace = true
 rebar-loader.workspace = true
 rebar-pe.workspace = true
 rebar-formats.workspace = true
+blake3.workspace = true
 opus-pure.workspace = true
 zlib-rs.workspace = true
 tracing.workspace = true

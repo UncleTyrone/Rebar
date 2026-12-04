@@ -462,6 +462,7 @@ dependencies = [
 name = "rebar-hle"
 version = "0.3.2"
 dependencies = [
+ "blake3",
  "opus-pure",
  "rebar-core",
  "rebar-formats",
