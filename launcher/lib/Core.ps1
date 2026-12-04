@@ -2,6 +2,17 @@
 # Functions only; Rebar.ps1 dot-sources this file. Nothing here touches the UI, the firewall
 # or the registry.
 
+function Get-RecommendedSettingsLead([string]$SavedFor, [string]$Version) {
+    # $null when this launcher version was already answered. The first answer and
+    # each later version ask again; the player's settings stay unless they agree.
+    if ($SavedFor -eq $Version) { return $null }
+    if ([string]$SavedFor -eq "") {
+        "These are the recommended settings for this PC (rebar rig). Your settings stay unless you agree."
+    } else {
+        "Rebar was updated. These are the recommended settings for this PC now (rebar rig); your settings stay unless you agree."
+    }
+}
+
 function Get-RebarVersion {
     # Same number as rebar.exe (`CARGO_PKG_VERSION` / workspace package). Disclaimer
     # shows again whenever this changes. Prefer the stamp written into the embedded
@@ -356,6 +367,8 @@ function New-RebarSettings {
         RecordPipelines = $false; LockFiles = (Get-DefaultLockFiles); BackupOn = $true; BackupKeep = 10
         # MetricsPrompted stays true: Rebar never pops a metrics/diagnostics opt-in.
         Switches = @(); DisclaimerAccepted = ""; MetricsPrompted = $true; IncludeScreenshots = $false; LogsDir = ""
+        # Launcher version the recommended-settings prompt was answered for (empty: not yet).
+        RecommendedFor = ""
     }
     Set-SettingsPreset -Settings $settings -Preset (Get-DefaultPresetName)
     $settings
@@ -466,6 +479,7 @@ function Get-SettingRules {
         BackupOn           = @{ Kind = "bool" }
         BackupKeep         = @{ Kind = "int"; Min = 1; Max = 50 }
         DisclaimerAccepted = @{ Kind = "string" }
+        RecommendedFor     = @{ Kind = "string" }
         MetricsPrompted    = @{ Kind = "bool" }
         IncludeScreenshots = @{ Kind = "bool" }
         LogsDir            = @{ Kind = "path" }

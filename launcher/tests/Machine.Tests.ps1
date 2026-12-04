@@ -221,3 +221,34 @@ $noDllDir = [IO.Path]::Combine($root, "empty-sys32")
 [void][IO.Directory]::CreateDirectory($noDllDir)
 $d3dMissing = Test-Direct3D12 -SystemDir $noDllDir
 Assert-True ($d3dMissing.IsWindows -and -not $d3dMissing.HasDll -and -not $d3dMissing.Enabled -and $d3dMissing.Detail.Contains("d3d12.dll")) "missing d3d12.dll reports disabled with clear reason"
+
+# ---------------------------------------------------------------- page file and signed D3D12
+
+Assert-Equal 0 (Get-PageFileMostGb @()) "no page file is 0 GB"
+Assert-Equal 32 (Get-PageFileMostGb @("C:\pagefile.sys 16384 32768")) "a fixed maximum is its GB"
+Assert-Equal 10 (Get-PageFileMostGb @("C:\pagefile.sys 1024 2048", "D:\page files\pagefile.sys 4096 8192")) "paths with spaces keep their maximums"
+Assert-Equal -1 (Get-PageFileMostGb @("?:\pagefile.sys")) "a system-managed entry is not a fixed maximum"
+Assert-Equal -1 (Get-PageFileMostGb @("C:\pagefile.sys 0 0")) "0 0 is system managed"
+$fixed = Get-PageFilePreflightText -RamGb 32 -PagingFiles @("C:\pagefile.sys 4096 8192")
+Assert-True ($fixed.Contains("32 GB of RAM") -and $fixed.Contains("page file of at most 8 GB") -and $fixed.Contains("View advanced system settings") -and $fixed.Contains("Play anyway?")) "a small fixed page file names the Windows clicks"
+Assert-True ($null -eq (Get-PageFilePreflightText -RamGb 32 -PagingFiles @("C:\pagefile.sys 16384 20480"))) "52 GB in all is enough"
+Assert-True ($null -eq (Get-PageFilePreflightText -RamGb 64 -PagingFiles @())) "64 GB of RAM and no page file is enough"
+$tight = Get-PageFilePreflightText -RamGb 32 -PagingFiles @("?:\pagefile.sys") -PageNowGb 3 -ReadDriveGb { param($d) if ($d -eq "C:") { @(2, 100) } else { $null } }
+Assert-True ($null -ne $tight -and $tight.Contains("manages the page file") -and $tight.Contains("Play anyway?")) "a managed page file that cannot grow far enough is named"
+$room = Get-PageFilePreflightText -RamGb 32 -PagingFiles @("C:\pagefile.sys 0 0") -PageNowGb 8 -ReadDriveGb { param($d) @(40, 500) }
+Assert-True ($null -eq $room) "a managed page file with room to grow is quiet"
+$unsigned = [IO.Path]::Combine($root, "unsigned-build")
+[void][IO.Directory]::CreateDirectory([IO.Path]::Combine($unsigned, "D3D12"))
+$fakeExe = [IO.Path]::Combine($unsigned, "rebar.exe")
+$fakeDll = [IO.Path]::Combine($unsigned, "D3D12\D3D12Core.dll")
+[IO.File]::WriteAllText($fakeExe, "exe")
+[IO.File]::WriteAllText($fakeDll, "not a signed dll")
+if (-not (Test-WineHost)) {
+    Assert-False (Test-MicrosoftSigned $fakeDll) "a text file is not Microsoft-signed"
+    $said = Remove-UnsignedD3d12 $fakeExe
+    Assert-True ($said.Contains("not signed by Microsoft") -and $said.Contains("get-d3d12") -and -not [IO.File]::Exists($fakeDll)) "an unsigned D3D12Core.dll is not kept"
+}
+$kernel = [IO.Path]::Combine([Environment]::SystemDirectory, "kernel32.dll")
+if ([IO.File]::Exists($kernel)) {
+    Assert-True (Test-MicrosoftSigned $kernel) "kernel32.dll is signed by Microsoft"
+}

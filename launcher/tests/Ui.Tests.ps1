@@ -178,6 +178,27 @@ $saved = Read-RebarSettings ([IO.Path]::Combine($root, "rebar-launcher-settings.
 Assert-Equal (Get-RebarVersion) ([string]$saved.Settings.DisclaimerAccepted) "the acceptance is saved for this version"
 Assert-Equal "Build not contained" $e.ReadyText.Text "the Launch card says why it is not ready"
 
+# Recommended settings: once per launcher version, and only if the player agrees (`rebar rig`).
+Assert-True ($null -eq (Get-RecommendedSettingsLead (Get-RebarVersion) (Get-RebarVersion))) "the same version does not ask"
+Assert-True ((Get-RecommendedSettingsLead "" (Get-RebarVersion)).Contains("rebar rig")) "the first answer names rig"
+Assert-True ((Get-RecommendedSettingsLead "0.0.1" (Get-RebarVersion)).StartsWith("Rebar was updated.")) "a newer launcher asks again"
+Assert-True (Test-ShouldPromptRecommended $app) "this window has not answered for this version"
+$app.RigText = { "preset LOW" }
+$script:rigApplied = $false
+$app.RigApply = { $script:rigApplied = $true; "applied" }
+$app.DialogAnswers.Enqueue("Keep mine")
+Show-RecommendedSettings $app
+Assert-Equal "Recommended settings" $app.DialogLog[$app.DialogLog.Count - 1].Title "the prompt is the recommended settings"
+Assert-True ($app.DialogLog[$app.DialogLog.Count - 1].Message.Contains("preset LOW")) "the prompt shows rig's picks"
+Assert-Equal (Get-RebarVersion) ([string]$app.Settings.RecommendedFor) "declining records this version"
+Assert-False $script:rigApplied "declining does not run rig --apply"
+Assert-False (Test-ShouldPromptRecommended $app) "the same version is not asked again"
+$app.Settings.RecommendedFor = "0.0.1"
+$app.DialogAnswers.Enqueue("Use recommended")
+Show-RecommendedSettings $app
+Assert-True $script:rigApplied "agreeing runs rig --apply"
+Assert-Equal (Get-RebarVersion) ([string]$app.Settings.RecommendedFor) "agreeing records this version too"
+
 Assert-True (Wait-Ui { $null -eq $app.HashJob }) "the builds are hashed in the background"
 Assert-True ($e.BuildSha.Text.StartsWith("SHA-256 ") -and -not $e.BuildSha.Text.Contains("hashing")) "the selected build's hash is shown"
 Assert-Equal (Get-FileSha256 $exeB) (Get-CachedSha256 $exeB $app.HashCache) "the cached hash is the file's"
@@ -816,7 +837,6 @@ try {
     Stop-UiJobs $v2App
 }
 
-# ---------------------------------------------------------------- a firewall that cannot be read
 # ---------------------------------------------------------------- a firewall that cannot be read
 
 # The COM firewall object fails (its service stopped): the window must still be built, show why,

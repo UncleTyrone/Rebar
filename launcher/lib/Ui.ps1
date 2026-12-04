@@ -411,6 +411,7 @@ function Get-D3d12NoticeText($D3d12Result) {
     $lines.Add("1. Update Windows 10 or Windows 11 via Windows Update (Direct3D 12 is built into Windows).")
     $lines.Add("2. Install the latest GPU driver from amd.com/en/support, nvidia.com/drivers, or intel.com/download.")
     $lines.Add("3. Run dxdiag (Display tab) to verify Feature Levels include 12_0 or higher.")
+    $lines.Add("On Windows 10, rebar get-d3d12 fetches Microsoft's newer runtime into a D3D12 folder beside rebar.exe and keeps the file only when Microsoft signed it. The question is skipped under Wine.")
     $lines -join "`r`n"
 }
 
@@ -436,6 +437,54 @@ function Show-D3d12InstallNotice($App) {
             Set-Status $App "Direct3D 12 is still not enabled." "warn"
         }
     }
+}
+
+function Test-ShouldPromptRecommended($App) {
+    # True once the disclaimer is accepted, a build is selected, and this launcher
+    # version has not been answered yet (first start, or the version changed).
+    if ($null -eq $App -or $null -eq $App.Settings -or $App.DisclaimerOpen) { return $false }
+    $exe = [string]$App.Settings.Exe
+    if ($exe -eq "" -or -not [IO.File]::Exists($exe)) { return $false }
+    $null -ne (Get-RecommendedSettingsLead ([string]$App.Settings.RecommendedFor) (Get-RebarVersion))
+}
+
+function Get-RigText($App) {
+    # `rebar rig` with nothing written. Tests set App.RigText to a script block.
+    if ($null -ne $App -and $null -ne $App.RigText) { return (& $App.RigText) }
+    $exe = [string]$App.Settings.Exe
+    (& $exe "rig" 2>&1 | Out-String)
+}
+
+function Invoke-RigApply($App) {
+    # `rebar rig --apply`: the picks replace the settings file, the player's rows included.
+    # Tests set App.RigApply to a script block.
+    if ($null -ne $App -and $null -ne $App.RigApply) { return (& $App.RigApply) }
+    $exe = [string]$App.Settings.Exe
+    (& $exe "rig" "--apply" 2>&1 | Out-String)
+}
+
+function Show-RecommendedSettings($App) {
+    # Asks once per launcher version. Either answer is recorded. Agreeing runs
+    # `rebar rig --apply`; declining leaves the settings file as it is.
+    $lead = Get-RecommendedSettingsLead ([string]$App.Settings.RecommendedFor) (Get-RebarVersion)
+    if ($null -eq $lead) { return }
+    $picks = ""
+    try { $picks = ([string](Get-RigText $App)).Trim() }
+    catch { $picks = "rebar rig could not be read: $($_.Exception.Message)" }
+    $answer = Show-RebarDialog -Title "Recommended settings" -Kind "question" -Buttons @("Use recommended", "Keep mine") `
+        -Message ($lead + "`r`n`r`n" + $picks)
+    if ($answer -eq "Use recommended") {
+        try {
+            [void](Invoke-RigApply $App)
+            Set-Status $App "The recommended settings are set." "ok"
+        } catch {
+            Set-Status $App "Could not apply the recommended settings: $($_.Exception.Message)" "bad"
+        }
+    } else {
+        Set-Status $App "Settings kept as they are." "info"
+    }
+    $App.Settings.RecommendedFor = Get-RebarVersion
+    Save-AppSettings $App
 }
 
 function Invoke-UiD3d12Click($App, $Control, $Info) {
@@ -745,6 +794,7 @@ function New-RebarWindow {
     Update-ReadyState $app
 
     if ([string]$app.Settings.DisclaimerAccepted -ne (Get-RebarVersion)) { Show-Disclaimer $app }
+    elseif (-not $app.Headless -and (Test-ShouldPromptRecommended $app)) { Show-RecommendedSettings $app }
     if ($app.Notes.Count -gt 0) { Set-Status $app "Some saved settings were invalid; defaults used." "warn" }
     else { Set-Status $app "Ready." "ok" }
 
@@ -1069,6 +1119,7 @@ function Invoke-UiDisclaimerAccept($App, $Control, $Info) {
     Update-ReadyState $App
     Set-Status $App "Notice accepted ($(Get-RebarVersion))." "ok"
     if (-not $App.Headless -and (Test-ShouldShowD3d12Notice $App)) { Show-D3d12InstallNotice $App }
+    if (-not $App.Headless -and (Test-ShouldPromptRecommended $App)) { Show-RecommendedSettings $App }
 }
 
 # ---------------------------------------------------------------- Play: builds and containment
@@ -1439,6 +1490,20 @@ function Invoke-UiLaunch($App, $Control, $Info) {
     Read-SwitchGrid $App
     Save-AppSettings $App
     Set-LaunchProblems $App @()
+    if (-not $App.Headless) {
+        $removed = Remove-UnsignedD3d12 ([string]$App.Settings.Exe)
+        if ($removed) {
+            [void](Show-RebarDialog -Title "Direct3D 12" -Kind "warn" -Message $removed)
+        }
+        $page = Get-LivePageFileWarning
+        if ($page) {
+            $answer = Show-RebarDialog -Title "Page file" -Kind "warn" -Buttons @("Cancel", "Play anyway") -Message $page
+            if ($answer -ne "Play anyway") {
+                Set-Status $App "Launch cancelled: the page file is too small." "warn"
+                return
+            }
+        }
+    }
     # Before the first launch, and whenever a key game file changed since the last passing check.
     $game = (Get-RebarPaths $App.Folders).GameExe
     if ($null -ne $App.Reference -and [IO.File]::Exists($game) -and (Test-GameCheckNeeded $App.CheckCache $App.Reference $App.Folders.GameDir)) {

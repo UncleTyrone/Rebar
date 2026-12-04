@@ -364,3 +364,209 @@ namespace Rebar {
         return [pscustomobject]@{ IsWindows = $true; HasDll = $true; Enabled = $false; HResult = -1; Detail = "Direct3D 12 check failed: $($_.Exception.Message)" }
     }
 }
+
+function Get-MemoryNeededGb {
+    # RAM and page file together, in GB, that the game needs at least. Past that
+    # limit allocations fail and the title stops ("Failed to allocate").
+    52
+}
+
+function ConvertTo-PageFileEntry([string]$Entry) {
+    # One registry line: path, whether Windows manages the size, and the maximum
+    # in MB when it does not. A path may hold spaces; the last two words are the
+    # sizes. $null for a blank line.
+    $words = @(([string]$Entry).Trim() -split '\s+' | Where-Object { $_ -ne "" })
+    if ($words.Count -eq 0) { return $null }
+    if ($words[0].StartsWith("?") -or $words.Count -lt 3) {
+        return [pscustomobject]@{ Path = $words[0]; Managed = $true; MaxMb = 0 }
+    }
+    $min = 0L; $max = 0L
+    $ok = [long]::TryParse($words[$words.Count - 2], [ref]$min) -and [long]::TryParse($words[$words.Count - 1], [ref]$max)
+    $path = ($words[0..($words.Count - 3)] -join " ")
+    if (-not $ok) { return [pscustomobject]@{ Path = ($words -join " "); Managed = $true; MaxMb = 0; Broken = $true } }
+    if ($min -eq 0 -and $max -eq 0) { return [pscustomobject]@{ Path = $path; Managed = $true; MaxMb = 0 } }
+    [pscustomobject]@{ Path = $path; Managed = $false; MaxMb = $max }
+}
+
+function Get-PageFileMostGb([string[]]$PagingFiles) {
+    # The most the page files may grow to, in GB. -1 when Windows manages a size
+    # (it grows as needed) or an entry cannot be read. 0 with no page file.
+    # $null files: they could not be read.
+    if ($null -eq $PagingFiles) { return -1 }
+    $sum = 0.0
+    foreach ($file in @($PagingFiles)) {
+        $entry = ConvertTo-PageFileEntry $file
+        if ($null -eq $entry) { continue }
+        if ($entry.Managed -or ($entry.PSObject.Properties["Broken"] -and $entry.Broken)) { return -1 }
+        $sum += $entry.MaxMb / 1024.0
+    }
+    $sum
+}
+
+function Get-ManagedPageFileWarning {
+    # For a page file whose size Windows manages: $null when it can grow far enough,
+    # else the warning. Windows grows such a file only as far as the drive's free
+    # space and its own cap (three times the RAM or 4 GB, at most an eighth of the
+    # drive) let it.
+    param(
+        [string[]]$PagingFiles,
+        [double]$RamGb,
+        [double]$PageNowGb,
+        [scriptblock]$ReadDriveGb
+    )
+    if ($null -eq $PagingFiles) { return $null }
+    $drives = New-Object System.Collections.Generic.List[string]
+    foreach ($file in @($PagingFiles)) {
+        $entry = ConvertTo-PageFileEntry $file
+        if ($null -eq $entry) { continue }
+        $broken = $entry.PSObject.Properties["Broken"] -and $entry.Broken
+        if ($broken -or -not $entry.Managed) { return $null }
+        $path = [string]$entry.Path
+        if (-not $path.StartsWith("?") -and ($path.Length -lt 2 -or $path[1] -ne ':')) { return $null }
+        if ($path.StartsWith("?")) {
+            $drive = [Environment]::GetEnvironmentVariable("SystemDrive")
+            if (-not $drive) { $drive = "C:" }
+        } else {
+            $drive = $path.Substring(0, 2)
+        }
+        if (-not $drives.Contains($drive.ToUpperInvariant())) { $drives.Add($drive.ToUpperInvariant()) }
+    }
+    if ($drives.Count -eq 0) { return $null }
+    $free = 0.0; $cap = 0.0
+    foreach ($d in $drives) {
+        $gb = & $ReadDriveGb $d
+        if ($null -eq $gb) { return $null }
+        $free += [double]$gb[0]
+        $cap += [Math]::Min([Math]::Max(3 * $RamGb, 4), [double]$gb[1] / 8)
+    }
+    $reach = $RamGb + [Math]::Min($PageNowGb + $free, $cap)
+    if ($reach -ge (Get-MemoryNeededGb)) { return $null }
+    $where = $drives -join ", "
+    $byDisk = ($PageNowGb + $free) -lt $cap -and ($RamGb + $cap) -ge (Get-MemoryNeededGb)
+    $room = if ($byDisk) { "{0:0} GB free there" -f $free } else { "Windows grows it to at most {0:0} GB there" -f $cap }
+    $fix = if ($byDisk) {
+        "free at least {0:0} GB on {1}, or put the page file on a drive with more free space (Start, type `"View advanced system settings`", then Performance: Settings, Advanced, Virtual memory: Change)" -f [Math]::Ceiling((Get-MemoryNeededGb) - $reach), $where
+    } else {
+        "set a page file of a fixed size instead (Start, type `"View advanced system settings`", then Performance: Settings, Advanced, Virtual memory: Change; untick `"Automatically manage`", choose `"Custom size`" with a maximum of at least {0:0} MB)" -f ([Math]::Ceiling((Get-MemoryNeededGb) - $RamGb) * 1024)
+    }
+    @"
+Windows manages the page file's size, but it can grow only so far: Windows can give programs at most about $("{0:0}" -f $reach) GB of memory on this PC ($("{0:0}" -f $RamGb) GB of RAM, a page file of $("{0:0}" -f $PageNowGb) GB now on $where, $room).
+
+While the game runs, the test PC uses about 48 GB of it. When Windows runs out, the game stops, often with "Failed to allocate".
+
+Fix: $fix, then restart Windows.
+
+Play anyway?
+"@.Trim()
+}
+
+function Get-PageFilePreflightText {
+    # The warning before a start, or $null when Windows can give the game enough
+    # memory. $PagingFiles is the registry's "path min max" lines (MB). $ReadDriveGb
+    # is called with a drive ("C:") and returns free GB, total GB, or $null.
+    param(
+        [double]$RamGb,
+        [string[]]$PagingFiles,
+        [double]$PageNowGb = 0,
+        [scriptblock]$ReadDriveGb = { $null }
+    )
+    $most = Get-PageFileMostGb $PagingFiles
+    if ($most -lt 0) { return Get-ManagedPageFileWarning $PagingFiles $RamGb $PageNowGb $ReadDriveGb }
+    if (($RamGb + $most) -ge (Get-MemoryNeededGb)) { return $null }
+    $file = if ($most -eq 0) { "no page file" } else { "a page file of at most {0:0} GB" -f $most }
+    $needed = [Math]::Ceiling((Get-MemoryNeededGb) - $RamGb) * 1024
+    @"
+Windows can give programs at most $("{0:0}" -f ($RamGb + $most)) GB of memory on this PC: $("{0:0}" -f $RamGb) GB of RAM and $file.
+
+While the game runs, the test PC uses about 48 GB of it. When Windows runs out, the game stops, often with "Failed to allocate".
+
+Fix: Start, type "View advanced system settings", then Performance: Settings, Advanced, Virtual memory: Change. Tick "Automatically manage paging file size for all drives" (or set a maximum of at least $("{0:0}" -f $needed) MB), then restart Windows.
+
+Play anyway?
+"@.Trim()
+}
+
+function Get-LivePageFileWarning {
+    # This PC's page-file warning, or $null when there is enough room or it cannot be read.
+    if (-not ("Rebar.MemoryStatus" -as [type])) {
+        Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+namespace Rebar {
+  [StructLayout(LayoutKind.Sequential)]
+  public class MemoryStatus {
+    public uint Length = 64;
+    public uint Load;
+    public ulong TotalPhys, AvailPhys, TotalPageFile, AvailPageFile, TotalVirtual, AvailVirtual, AvailExtended;
+  }
+  public static class MemoryNative {
+    [DllImport("kernel32.dll")] public static extern bool GlobalMemoryStatusEx(MemoryStatus s);
+  }
+}
+"@
+    }
+    $s = New-Object Rebar.MemoryStatus
+    if (-not [Rebar.MemoryNative]::GlobalMemoryStatusEx($s)) { return $null }
+    $files = $null
+    try {
+        $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management")
+        if ($null -ne $key) { $files = @($key.GetValue("PagingFiles")) }
+    } catch { $files = $null }
+    $ram = $s.TotalPhys / 1073741824.0
+    $now = [Math]::Max(0, ($s.TotalPageFile - $s.TotalPhys) / 1073741824.0)
+    Get-PageFilePreflightText -RamGb $ram -PagingFiles $files -PageNowGb $now -ReadDriveGb {
+        param($drive)
+        try {
+            $info = New-Object System.IO.DriveInfo $drive
+            return @($info.AvailableFreeSpace / 1073741824.0, $info.TotalSize / 1073741824.0)
+        } catch { return $null }
+    }
+}
+
+function Test-WineHost {
+    # Proton and Wine export wine_get_version from ntdll. Their Direct3D 12 is
+    # vkd3d-proton, which does not load Microsoft's D3D12 folder.
+    try {
+        if (-not ("Rebar.WineNative" -as [type])) {
+            Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+namespace Rebar {
+  public static class WineNative {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetModuleHandleW(string name);
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi)] public static extern IntPtr GetProcAddress(IntPtr module, string name);
+    public static bool IsWine() {
+      IntPtr ntdll = GetModuleHandleW("ntdll.dll");
+      return ntdll != IntPtr.Zero && GetProcAddress(ntdll, "wine_get_version") != IntPtr.Zero;
+    }
+  }
+}
+"@
+        }
+        return [Rebar.WineNative]::IsWine()
+    } catch { return $false }
+}
+
+function Test-MicrosoftSigned([string]$Path) {
+    # A valid Authenticode signature whose signer is Microsoft. A missing file is not.
+    if (-not [IO.File]::Exists($Path)) { return $false }
+    try {
+        $sig = Get-AuthenticodeSignature -LiteralPath $Path
+        if ($sig.Status -ne "Valid" -or $null -eq $sig.SignerCertificate) { return $false }
+        $subject = [string]$sig.SignerCertificate.Subject
+        return $subject -match 'CN=Microsoft Corporation' -or $subject -match 'O=Microsoft Corporation'
+    } catch { return $false }
+}
+
+function Remove-UnsignedD3d12([string]$ExePath) {
+    # Deletes D3D12\D3D12Core.dll beside $ExePath when it is not signed by Microsoft,
+    # and returns the sentence to show. A signed file, a missing file, and Wine are left
+    # alone ($null): Wine's Direct3D 12 does not read that folder.
+    if (Test-WineHost) { return $null }
+    if ([string]$ExePath -eq "" -or -not [IO.File]::Exists($ExePath)) { return $null }
+    $dll = [IO.Path]::Combine([IO.Path]::GetDirectoryName($ExePath), "D3D12", "D3D12Core.dll")
+    if (-not [IO.File]::Exists($dll)) { return $null }
+    if (Test-MicrosoftSigned $dll) { return $null }
+    Remove-Item -LiteralPath $dll -Force
+    "D3D12Core.dll beside this build was not signed by Microsoft, so it was not kept. rebar get-d3d12 fetches Microsoft's runtime and keeps it only when Microsoft signed it."
+}
