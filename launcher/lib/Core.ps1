@@ -362,7 +362,7 @@ function New-RebarSettings {
     # 30 s once both are on), guard 0.6 GB, the PR tester's lock watched, saves backed up before
     # each launch (newest 10 kept).
     $settings = [ordered]@{
-        Exe = ""; Preset = ""; Console = ""; RayTracing = $false; Resolution = "default"; KeepLogs = $false; AdvancedLogging = $false; LogLevel = "warn"
+        Exe = ""; Preset = ""; Console = ""; RayTracing = $false; Resolution = "default"; BorderlessFullscreen = $false; KeepLogs = $false; AdvancedLogging = $false; LogLevel = "warn"
         SaveChoice = "keep"; Evidence = $false; ShotEvery = 30; GuardOn = $true; GuardGB = 0.6
         RecordPipelines = $false; LockFiles = (Get-DefaultLockFiles); BackupOn = $true; BackupKeep = 10
         # MetricsPrompted stays true: Rebar never pops a metrics/diagnostics opt-in.
@@ -466,6 +466,7 @@ function Get-SettingRules {
         Console            = @{ Kind = "choice"; Allowed = (Get-Consoles) }
         RayTracing         = @{ Kind = "bool" }
         Resolution         = @{ Kind = "choice"; Allowed = @((Get-RebarResolutions).Keys) }
+        BorderlessFullscreen = @{ Kind = "bool" }
         KeepLogs           = @{ Kind = "bool" }
         AdvancedLogging    = @{ Kind = "bool" }
         LogLevel           = @{ Kind = "choice"; Allowed = (Get-LogLevels) }
@@ -619,6 +620,11 @@ function Get-LaunchSetOverrides($Settings) {
     }
     if ($Settings.RayTracing) { $sets["REBAR_BVH_BUILDER"] = "1" }
     else { $sets["REBAR_BVH_BUILDER"] = "0" }
+    if ($Settings.Contains("BorderlessFullscreen") -and $Settings.BorderlessFullscreen) {
+        $sets["REBAR_FULLSCREEN"] = "1"
+    } else {
+        $sets["REBAR_FULLSCREEN"] = "0"
+    }
     $resKey = ""
     if ($Settings.Contains("Resolution")) { $resKey = [string]$Settings.Resolution }
     $resModes = Get-RebarResolutions

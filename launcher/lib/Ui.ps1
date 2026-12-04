@@ -863,6 +863,7 @@ function Connect-RebarHandlers($App) {
     Add-UiHandler $e.ContainCheck "Click" "Invoke-UiContainCheck"
     foreach ($ev in "Checked", "Unchecked") {
         Add-UiHandler $e.RayTracing $ev "Invoke-UiPlayOptionChanged"
+        if ($e.ContainsKey("BorderlessFullscreen")) { Add-UiHandler $e.BorderlessFullscreen $ev "Invoke-UiPlayOptionChanged" }
         Add-UiHandler $e.AdvancedLogging $ev "Invoke-UiPlayOptionChanged"
         if ($e.ContainsKey("PlayKeepLogs")) { Add-UiHandler $e.PlayKeepLogs $ev "Invoke-UiPlayKeepLogsChanged" }
     }
@@ -1309,6 +1310,9 @@ function Set-PlayView($App) {
     $App.Loading = $true
     try {
         $e.RayTracing.IsChecked = [bool]$s.RayTracing
+        if ($e.ContainsKey("BorderlessFullscreen")) {
+            $e.BorderlessFullscreen.IsChecked = [bool]($s.Contains("BorderlessFullscreen") -and $s.BorderlessFullscreen)
+        }
         if ($s.Console -eq "series-s") { $e.ConsoleS.IsChecked = $true } else { $e.ConsoleX.IsChecked = $true }
         if ($e.ContainsKey("ResolutionPicker")) {
             $resKey = if ($s.Contains("Resolution")) { [string]$s.Resolution } else { "default" }
@@ -1329,6 +1333,7 @@ function Read-PlayView($App) {
     $s = $App.Settings
     $e = $App.El
     $s.RayTracing = [bool]$e.RayTracing.IsChecked
+    if ($e.ContainsKey("BorderlessFullscreen")) { $s.BorderlessFullscreen = [bool]$e.BorderlessFullscreen.IsChecked }
     if ($e.ConsoleS.IsChecked) { $s.Console = "series-s" } else { $s.Console = "series-x" }
     if ($e.ContainsKey("ResolutionPicker") -and $e.ResolutionPicker.SelectedIndex -ge 0) { $s.Resolution = $App.ResolutionKeys[$e.ResolutionPicker.SelectedIndex] }
     $s.AdvancedLogging = [bool]$e.AdvancedLogging.IsChecked
@@ -1414,6 +1419,7 @@ function Update-ReadyState($App) {
     if ($running) {
         $e.Launch.Visibility = "Collapsed"; $e.Stop.Visibility = "Visible"
         if ($e.ContainsKey("ResolutionPicker")) { $e.ResolutionPicker.IsEnabled = $false }
+        if ($e.ContainsKey("BorderlessFullscreen")) { $e.BorderlessFullscreen.IsEnabled = $false }
         $e.ReadyText.Text = "Running"
         $e.ReadyDot.Fill = Get-UiBrush $App "Teal"
         Set-Pulse $e.ReadyDot $true
@@ -1422,6 +1428,7 @@ function Update-ReadyState($App) {
     }
     Set-Pulse $e.ReadyDot $false
     if ($e.ContainsKey("ResolutionPicker")) { $e.ResolutionPicker.IsEnabled = $true }
+    if ($e.ContainsKey("BorderlessFullscreen")) { $e.BorderlessFullscreen.IsEnabled = $true }
     $e.Launch.Visibility = "Visible"; $e.Stop.Visibility = "Collapsed"
     $exe = [string]$App.Settings.Exe
     $game = (Get-RebarPaths $App.Folders).GameExe

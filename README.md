@@ -204,7 +204,7 @@ input gets slightly more delay.
 | **FPS AT THE TOP** *(live)* | ON, OFF | **ON** | The line at the top of the screen with the frame rate and how long each frame takes. | Negligible. |
 | **FPS AND STATS POSITION** *(live)* | TOP LEFT, TOP RIGHT, BOTTOM LEFT, BOTTOM RIGHT | **TOP LEFT** | Which corner the fps line and the stats panel sit in. Pick one that does not cover the game's own HUD. | None. |
 | **HDR (TURN ON WINDOWS HDR)** | OFF, ON | **OFF** | ON: the game renders HDR for your screen's brightness. Turn on HDR in Windows first (Win+Alt+B). The menu says what this display can do. OFF: SDR. | Needs HDR on in Windows; otherwise the game stays SDR. |
-| **FULLSCREEN (NO BORDER)** | OFF, ON | **OFF** | ON fills the screen with a borderless window. OFF is a normal window you can move and resize. | No real difference. |
+| **BORDERLESS FULLSCREEN** | OFF, ON | **OFF** | ON fills the monitor with a borderless window (also the launcher Play checkbox **Borderless fullscreen**). OFF is a normal window you can move and resize. Alt+Enter toggles it while running. | No real difference. |
 
 ### STATS PANEL
 
@@ -1064,7 +1064,7 @@ For logs and tests:
 | `REBAR_FPS_LINE` | 0, 1 | 1 (on) | The line at the top of the screen with the frame rate and how long each frame takes. Changes at once. Also in F1: DISPLAY AND INFO > FPS AT THE TOP. | Negligible. |
 | `REBAR_HUD_SIDE` | left, right, bottom-left, bottom-right | left | Which corner the frame-rate line and the stats panel sit in (left and right are the top corners). Pick one where they do not cover the game's own display, such as health (top left) or cash and ammunition (top right). Changes at once. Also in F1: DISPLAY AND INFO > FPS AND STATS POSITION. | None. |
 | `REBAR_FRAME_INTERVAL_MS` | ms, 0 to 1000; 0 = no wait | not set (rebar.exe paces by FRAME RATE CAP) | The time between frames, in place of the game's own: 16.667 for 60 fps, 0 for no wait. Overrides the F1 FRAME RATE CAP; use it for a cap the menu does not offer. | Lower allows more fps; a cap never raises fps. |
-| `REBAR_FULLSCREEN` | 0 or unset = window, 1 = on, stretch | off (not set) | 1 fills the screen with a borderless window, keeping the picture's shape (black bars where the screen's shape differs). stretch fills the whole screen. Off is a normal window you can move and resize. Also in F1: DISPLAY AND INFO > FULLSCREEN (NO BORDER). | No real difference. |
+| `REBAR_FULLSCREEN` | 0 or unset = window, 1 = on, stretch | off (not set) | 1 fills the monitor with a borderless window, keeping the picture's shape (black bars where the screen's shape differs). stretch fills the whole screen. Off is a normal window you can move and resize. Launcher Play: **Borderless fullscreen**. F1: DISPLAY AND INFO > BORDERLESS FULLSCREEN. | No real difference. |
 | `REBAR_FULLSCREEN_BARS` | 0 = off | on (not set) | In fullscreen, a black window fills the bars beside or above a picture that does not match the screen's shape. 0 shows the desktop there instead. | None. |
 | `REBAR_FULLSCREEN_RES` | WIDTHxHEIGHT, e.g. 2560x1440 | the screen's size | The screen size fullscreen fits the picture into, if Windows reports the wrong one. | None. |
 | `REBAR_ICON` | game, 0, or a .ico or .png file path | game (the game's own logo) | The window and taskbar icon: the game's logo from your installation, 0 for the plain Windows icon, or a picture file of your own. | None. |

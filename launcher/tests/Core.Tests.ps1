@@ -262,6 +262,11 @@ $playSet = New-RebarSettings
 $playSet.Exe = "Q:\builds\rebar\rebar.exe"
 Assert-True ((Get-GameArguments $playSet $folders) -match '^play "Q:\\games\\Game Files\\game_scarlett_master\.exe"') "rebar.exe uses play <GameExe>"
 Assert-True ((Get-GameArguments $playSet $folders) -match 'REBAR_BVH_BUILDER=1') "play gets RT via --set"
+Assert-True ((Get-LaunchSetOverrides $playSet)["REBAR_FULLSCREEN"] -eq "0") "borderless fullscreen off by default"
+$playSet.BorderlessFullscreen = $true
+Assert-equal "1" (Get-LaunchSetOverrides $playSet)["REBAR_FULLSCREEN"] "borderless fullscreen sets REBAR_FULLSCREEN=1"
+Assert-True ((Get-GameArguments $playSet $folders) -match 'REBAR_FULLSCREEN=1') "play gets fullscreen via --set"
+$playSet.BorderlessFullscreen = $false
 
 $plainEnv = Get-GameEnvironment $playSet $folders
 Assert-equal $folders.GameDir $plainEnv["REBAR_GAME_DIR"] "REBAR_GAME_DIR is set"

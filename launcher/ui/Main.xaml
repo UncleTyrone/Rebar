@@ -196,6 +196,10 @@
                     <TextBlock x:Name="ResolutionNote" Style="{StaticResource Caption}" FontSize="11" Foreground="{StaticResource Dim}" Margin="0,4,0,0"
                                TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                                Text="Series X default (2/3 render scale to 4K)"/>
+                    <CheckBox x:Name="BorderlessFullscreen" Margin="0,8,0,0" VerticalAlignment="Center"
+                              ToolTip="Fills the monitor with a borderless window (REBAR_FULLSCREEN=1). Same as F1 DISPLAY AND INFO &gt; FULLSCREEN (NO BORDER). Alt+Enter also toggles it while the game runs.">
+                      <TextBlock Text="Borderless fullscreen" FontSize="12.5" FontWeight="SemiBold"/>
+                    </CheckBox>
                     <!-- Row B: Console profile + Preset -->
                     <Grid Margin="0,8,0,0">
                       <Grid.ColumnDefinitions>

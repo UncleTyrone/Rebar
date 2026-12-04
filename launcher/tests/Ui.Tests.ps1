@@ -20,7 +20,7 @@ $theme = [IO.Path]::Combine($appRoot, "ui\Theme.xaml")
 
 $main = ConvertFrom-RebarXaml -Path ([IO.Path]::Combine($appRoot, "ui\Main.xaml")) -ThemePath $theme
 Assert-True ($main.Root -is [System.Windows.Window]) "Main.xaml loads as a Window"
-foreach ($name in "Root", "PlayBgLayer", "PlayBgRect", "Launch", "Stop", "BuildPicker", "ContainPill", "RayTracing", "ResolutionPicker", "ResolutionNote", "PresetPicker", "CheckRows", "RunsList", "SwitchGrid", "Folder_Root", "DisclaimerHost", "D3d12Status", "D3d12Dot", "D3d12Text", "PlayKeepLogs", "CheckBrowseGame", "PreloadBrowseGame", "AdvancedFoldersExpander", "ShaderStatus", "ShaderDot", "ShaderText", "WarmupHost", "WarmupBuild", "WarmupStep", "WarmupBar", "WarmupDetail", "WarmupElapsed", "WarmupCancel", "LogsDirBox", "LogsDirBrowse", "LogsDirSave", "LogsDirStatus") {
+foreach ($name in "Root", "PlayBgLayer", "PlayBgRect", "Launch", "Stop", "BuildPicker", "ContainPill", "RayTracing", "ResolutionPicker", "ResolutionNote", "BorderlessFullscreen", "PresetPicker", "CheckRows", "RunsList", "SwitchGrid", "Folder_Root", "DisclaimerHost", "D3d12Status", "D3d12Dot", "D3d12Text", "PlayKeepLogs", "CheckBrowseGame", "PreloadBrowseGame", "AdvancedFoldersExpander", "ShaderStatus", "ShaderDot", "ShaderText", "WarmupHost", "WarmupBuild", "WarmupStep", "WarmupBar", "WarmupDetail", "WarmupElapsed", "WarmupCancel", "LogsDirBox", "LogsDirBrowse", "LogsDirSave", "LogsDirStatus") {
     Assert-True ($main.Names.ContainsKey($name)) "Main.xaml has $name"
 }
 Assert-False ($main.Names.ContainsKey("CreditsStrip")) "Main.xaml has no credits strip"
@@ -148,6 +148,7 @@ Assert-Equal 2 @($app.Builds).Count "both builds are listed"
 Assert-Equal $exeB ([string]$app.Settings.Exe) "the newest build is selected"
 Assert-Equal "Rebar-9f8e7d6-release" ([string]$e.BuildPicker.SelectedItem.Name) "the picker shows it"
 Assert-True ([bool]$e.RayTracing.IsChecked) "ray tracing is on by default"
+Assert-False ([bool]$e.BorderlessFullscreen.IsChecked) "borderless fullscreen is off by default"
 Assert-True ([bool]$e.ConsoleX.IsChecked) "Series X is the default console"
 Assert-Equal (Get-DefaultPresetName) ([string]$e.PresetPicker.SelectedItem) "the Rebar default preset is picked"
 Assert-True $app.DisclaimerOpen "the disclaimer shows at first start"
@@ -792,6 +793,15 @@ try {
     Assert-Equal "1440p-native" ([string]$v2App.Settings.Resolution) "changing ResolutionPicker updates Settings.Resolution"
     Assert-Equal "1440p native" ([string]$v2App.El.ResolutionPicker.SelectedItem) "ResolutionPicker displays clean '1440p native' label"
     Assert-True ($v2App.El.ResolutionNote.Text.Contains("2560x1440") -and $v2App.El.ResolutionNote.Text.Contains("1.0")) "ResolutionNote updates with selected mode env vars"
+
+    # 7b. Borderless fullscreen checkbox reaches Settings and --set
+    Assert-False ([bool]$v2App.Settings.BorderlessFullscreen) "BorderlessFullscreen starts off"
+    $v2App.El.BorderlessFullscreen.IsChecked = $true
+    Read-PlayView $v2App
+    Assert-True ([bool]$v2App.Settings.BorderlessFullscreen) "checking BorderlessFullscreen updates Settings"
+    Assert-equal "1" (Get-LaunchSetOverrides $v2App.Settings)["REBAR_FULLSCREEN"] "BorderlessFullscreen sets REBAR_FULLSCREEN=1"
+    $v2App.El.BorderlessFullscreen.IsChecked = $false
+    Read-PlayView $v2App
 
     # 8. Set-CheckView hides CheckEmpty whenever CheckRows has items (prevents overlap on cached pass)
     $v2App.CheckResult = $null
