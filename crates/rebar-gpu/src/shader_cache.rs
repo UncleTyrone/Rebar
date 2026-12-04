@@ -433,6 +433,75 @@ fn variant_key(base: [u8; 32], link: Option<&MeshLink<'_>>, masked: bool) -> [u8
     key
 }
 
+/// The title's batch culling programs, by the first 16 hex digits of their
+/// containers' BLAKE3. Translated with a floor under their stores
+/// ([`cull_floor_mb`], [`emit::with_store_floor`]).
+const CULLS: [&str; 4] = [
+    "17af15c4015cb4b6",
+    "55679a0547649d0b",
+    "89d08e561897d4e5",
+    "fdd56d97a806bcca",
+];
+
+/// The byte of the bindless table at which the culling programs' view of the
+/// whole heap sits (heap index `(table + 5920) >> 5`).
+const CULL_VIEW: u32 = 5920;
+
+/// `REBAR_CULL_FLOOR_MB` (16 by default; `0`: off): in the culling programs
+/// ([`CULLS`]), threads whose byte of the whole-heap view lies below this
+/// many MiB skip stores and atomics through it.
+fn cull_floor_mb() -> u32 {
+    static MB: OnceLock<u32> = OnceLock::new();
+    *MB.get_or_init(|| parse_cull_floor(std::env::var("REBAR_CULL_FLOOR_MB").ok().as_deref()))
+}
+
+fn parse_cull_floor(value: Option<&str>) -> u32 {
+    value
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(16)
+        .min(2047)
+}
+
+fn cull_floor(container: &[u8]) -> Option<u32> {
+    let mb = cull_floor_mb();
+    if mb == 0 {
+        return None;
+    }
+    let hash = blake3::hash(container).to_hex();
+    let hash = &hash[..16];
+    if !CULLS.contains(&hash) {
+        return None;
+    }
+    static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.iter().any(|s| s == hash) {
+        said.push(hash.to_owned());
+        tracing::info!(
+            shader = hash,
+            mb,
+            "REBAR_CULL_FLOOR_MB: this culling program's stores through its view of the title's whole heap are skipped below that many MiB of it (=0: off)"
+        );
+    }
+    Some(mb)
+}
+
+fn floor_translated(hash: &str, mb: u32, stores: u32) {
+    if stores == 0 {
+        tracing::warn!(
+            shader = hash,
+            mb,
+            "REBAR_CULL_FLOOR_MB: no store of this culling program was found to go through the view at byte 5920 of its table: nothing keeps it from the first bytes of the title's heap"
+        );
+    } else {
+        tracing::info!(
+            shader = hash,
+            mb,
+            stores,
+            "REBAR_CULL_FLOOR_MB: culling program translated with the floor"
+        );
+    }
+}
+
 fn shader_variant_as(
     container: &[u8],
     link: Option<MeshLink<'_>>,
@@ -440,6 +509,7 @@ fn shader_variant_as(
 ) -> Result<HostShader, String> {
     let masked = variant_masked(link.as_ref(), masked);
     use rebar_shader::emit;
+    let floor = cull_floor(container);
     // Programs the run's title profile names as addressing shared memory past their own size
     // (role `lds_unbounded`, `REBAR_LDS_UNBOUNDED=0`: bounded as every other).
     static ANY_LDS: OnceLock<bool> = OnceLock::new();
@@ -460,13 +530,23 @@ fn shader_variant_as(
             Some(MeshLink::Pixel { .. }) => emit::link_pixel(c),
             Some(MeshLink::Mesh(pixel)) => emit::link_mesh(c, *pixel),
         };
+        let floored = || match floor {
+            None => run(),
+            Some(mb) => {
+                let (out, stores) = emit::with_store_floor(CULL_VIEW, mb << 20, run);
+                if out.is_ok() {
+                    floor_translated(&hash[..16], mb, stores);
+                }
+                out
+            }
+        };
         let lds_free = unbounded(c);
         emit::with_program(&hash[..16], || {
             let go = || {
                 if masked {
-                    emit::with_pixel_mask(run)
+                    emit::with_pixel_mask(floored)
                 } else {
-                    run()
+                    floored()
                 }
             };
             let out = if lds_free {
@@ -497,7 +577,14 @@ fn shader_variant_as(
         })
         .map_err(|e| e.to_string())
     };
-    let key = variant_key(build(), link.as_ref(), masked);
+    let mut key = variant_key(build(), link.as_ref(), masked);
+    if let Some(mb) = floor {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&key);
+        hasher.update(b"cull-floor");
+        hasher.update(&mb.to_le_bytes());
+        key = *hasher.finalize().as_bytes();
+    }
     let shader = match CACHE.get() {
         // A program with a loop limit of its own (`REBAR_SHADER_LOOP_LIMIT_OF`) has its own
         // key, the variant's with the limit; every other program keeps the one it had.

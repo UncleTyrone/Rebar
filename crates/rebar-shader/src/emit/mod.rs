@@ -266,6 +266,49 @@ pub(crate) const DEPTH_BEFORE_SHADER: u32 = 1 << 12;
 /// STENCIL_OP_VAL_EXPORT_ENABLE and MASK_EXPORT_ENABLE.
 const DEPTH_STENCIL_COVERAGE_EXPORT: u32 = 0b111 | (1 << 8);
 
+thread_local! {
+    /// ([`with_store_floor`]) The byte of its table the view's descriptor is
+    /// loaded from, and the floor.
+    static STORE_FLOOR: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
+    /// The stores given the check since [`with_store_floor`] began.
+    static STORE_FLOOR_SITES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// While `f` translates, the program's raw stores and atomic operations
+/// through one view are bounded from below: the view whose descriptor the
+/// program loads from byte `table_byte` of a table, at bytes of the view
+/// from `floor` on. A thread whose byte lies below the floor skips the
+/// operation as a thread that is switched off does (the check joins the
+/// operation's lane guard; an atomic then gives what its register held).
+/// Loads are as they were, and so is every other view.
+///
+/// `rebar-gpu` names the title's batch culling programs
+/// (`REBAR_CULL_FLOOR_MB`, `shader_cache::CULLS`): their view is the
+/// title's whole heap, and adds of theirs that stray to its first
+/// bytes change the title's descriptor records and list nodes.
+///
+/// Also gives how many stores got the check. (Ported from Sandbar /
+/// ReVIctory fork, commit c8e29fa7.)
+pub fn with_store_floor<T>(table_byte: u32, floor: u32, f: impl FnOnce() -> T) -> (T, u32) {
+    let before = STORE_FLOOR.replace(Some((table_byte, floor)));
+    let sites = STORE_FLOOR_SITES.replace(0);
+    let out = f();
+    STORE_FLOOR.set(before);
+    let given = STORE_FLOOR_SITES.replace(sites);
+    (out, given)
+}
+
+/// ([`with_store_floor`]) The view's table byte and the floor, while one is
+/// asked for on this thread.
+pub(crate) fn store_floor() -> Option<(u32, u32)> {
+    STORE_FLOOR.get()
+}
+
+/// ([`with_store_floor`]) One more store got the check.
+pub(crate) fn store_floor_given() {
+    STORE_FLOOR_SITES.set(STORE_FLOOR_SITES.get() + 1);
+}
+
 #[cfg(test)]
 thread_local! {
     /// [`early_depth`] for the tests of one thread.
