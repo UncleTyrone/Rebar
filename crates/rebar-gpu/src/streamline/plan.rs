@@ -365,6 +365,17 @@ impl Camera {
         camera
     }
 
+    /// The camera DLSS upscaling is told about: [`Self::planes_in_order`]
+    /// when `in_order` (`REBAR_DLSS_PLANES_ORDER=1`, from stasadance's
+    /// PR #3743 on the old GitHub repo), else as named.
+    pub fn for_upscaling(&self, in_order: bool) -> Camera {
+        if in_order {
+            self.planes_in_order()
+        } else {
+            *self
+        }
+    }
+
     /// The size the motion vectors cover.
     pub fn motion_size(&self) -> [u32; 2] {
         if self.display_motion_vectors() {
@@ -840,6 +851,21 @@ mod tests {
         assert_eq!(endless.planes_in_order(), endless);
         (endless.near, endless.far) = (0.15, 0.0);
         assert_eq!(endless.planes_in_order(), endless);
+    }
+
+    /// `REBAR_DLSS_PLANES_ORDER` (#3743): on, upscaling takes the planes in
+    /// order; off, as the title names them (far first), unchanged.
+    #[test]
+    fn upscaling_planes_in_order_only_when_asked() {
+        let mut named = camera(FFX_DEPTH_INVERTED);
+        (named.near, named.far) = (10_000.0, 0.05);
+        assert_eq!(named.for_upscaling(false), named);
+        let on = named.for_upscaling(true);
+        assert_eq!((on.near, on.far), (0.05, 10_000.0));
+        let c = on.constants([1.0, 1.0], [1.0, 1.0]);
+        assert_eq!((c.camera_near, c.camera_far), (0.05, 10_000.0));
+        let off = named.for_upscaling(false).constants([1.0, 1.0], [1.0, 1.0]);
+        assert_eq!((off.camera_near, off.camera_far), (10_000.0, 0.05));
     }
 
     #[test]
