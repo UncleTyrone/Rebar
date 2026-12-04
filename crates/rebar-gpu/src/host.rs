@@ -2794,6 +2794,11 @@ fn inplace_notes(level: u8, late: bool) -> (bool, bool) {
 /// the code documents as unsupported or as placement weakening. A run's log then says which
 /// exceptions are in force, instead of the switches being invisible unless the reader knows them.
 fn say_separation_switches() {
+    #[cfg(all(windows, not(feature = "diagnostics")))]
+    tracing::info!(
+        allocator = crate::heap::name(),
+        "the allocator of our own code (REBAR_ALLOCATOR=system: the system's heap)"
+    );
     const NAMED: &[&str] = &[
         "REBAR_CARD_BUFFERS_MIN_KB",
         "REBAR_CARD_ALL",

@@ -63,11 +63,15 @@ mod pooled;
 pub mod screenshot;
 mod spin;
 
-/// mimalloc instead of the Windows heap: our threads make and free many
-/// small blocks a frame (lists, steps, tables). Diagnostics builds count
-/// every block over it (`copystat`'s `Counting`). After HotScarlett (GPL-3.0),
-/// which measured it with fat LTO; mimalloc is MIT.
-#[cfg(not(all(windows, feature = "diagnostics")))]
+/// mimalloc or the system heap (`REBAR_ALLOCATOR=system`): see [`heap`].
+/// Diagnostics builds count every block over it (`copystat`'s `Counting`).
+#[cfg(windows)]
+mod heap;
+#[cfg(all(windows, not(feature = "diagnostics")))]
+#[global_allocator]
+static HEAP: heap::Heap = heap::Heap;
+/// Non-Windows release builds: mimalloc only.
+#[cfg(all(not(windows), not(feature = "diagnostics")))]
 #[global_allocator]
 static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[cfg(windows)]
