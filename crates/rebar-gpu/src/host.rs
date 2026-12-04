@@ -142,6 +142,7 @@ fn notice_on_wine() -> bool {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn no_resizable_bar(name: &str) -> bool {
     let n = name.to_ascii_uppercase();
     let nvidia_old =
@@ -697,12 +698,33 @@ pub(crate) fn with_copy_queue_sync(
 /// A hint only: nothing reads or writes differently, and a card under its
 /// budget pages nothing.
 fn residency_priority_on() -> bool {
-    let on = crate::asked_for!("REBAR_RESIDENCY_PRIORITY");
-    static SAID: std::sync::Once = std::sync::Once::new();
-    if on {
-        SAID.call_once(|| tracing::info!("REBAR_RESIDENCY_PRIORITY=1: render targets, depth and memory shaders write get a high residency priority"));
-    }
-    on
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = crate::switch::stem_os("RESIDENCY_PRIORITY").is_some_and(|v| v == "1")
+            || crate::asked_for!("REBAR_RESIDENCY_PRIORITY");
+        if !asked {
+            return false;
+        }
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        let total = if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 {
+            m.ullTotalPhys
+        } else {
+            0
+        };
+        let min_gb = crate::switch::stem_var("RESIDENCY_PRIORITY_MIN_GB")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(24);
+        let on = total >= min_gb << 30;
+        tracing::info!(
+            on,
+            pc_memory_mb = total >> 20,
+            min_gb,
+            "memory the card uses every frame marked high priority for residency (REBAR_RESIDENCY_PRIORITY=1)"
+        );
+        on
+    })
 }
 
 /// The residency priority [`residency_priority_on`] gives a resource of
@@ -1184,6 +1206,8 @@ fn sweep_pass(reclaimed_request: bool, now: u64) {
         let _s = crate::timeline::span("sweep: residency");
         crate::residency::refresh();
     }
+    #[cfg(windows)]
+    crate::descriptor::release_stale_slots();
     send::tick();
     let pressured = crate::residency::pressured();
     if pressured {
@@ -1398,6 +1422,9 @@ struct BuryPool {
 fn bury_pool() -> Option<&'static BuryPool> {
     static POOL: OnceLock<Option<&'static BuryPool>> = OnceLock::new();
     *POOL.get_or_init(|| {
+        if crate::switch::stem_os("BURY_ASIDE").is_some_and(|v| v == "0") {
+            return None;
+        }
         let pool: &'static BuryPool = Box::leak(Box::new(BuryPool {
             queue: Mutex::new(std::collections::VecDeque::new()),
             ready: std::sync::Condvar::new(),
@@ -1953,6 +1980,15 @@ pub(crate) fn removal_context() -> String {
 /// address in every build, breadcrumbs with hardware ray tracing): called by
 /// whoever finds the host device removed. Always: a crash path.
 pub(crate) fn log_removal_context() {
+    static MEMORY_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if video_look() != 0 && !MEMORY_SAID.swap(true, Ordering::Relaxed) {
+        for line in removal_memory() {
+            tracing::error!("{line}");
+        }
+        if let Some(host) = host() {
+            host.log_video_memory("where the removal was found");
+        }
+    }
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if SAID.swap(true, Ordering::Relaxed) {
         return;
@@ -2056,6 +2092,117 @@ pub(crate) static VIDEO_MEMORY: [std::sync::atomic::AtomicU64; 4] =
 /// When [`VIDEO_MEMORY`] was stored: [`now_ms`] plus one (0: never).
 pub(crate) static VIDEO_MEMORY_AT: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+
+/// The card's memory at every look since the last [`video_memory_row`]: the
+/// card's own in use at most, its budget at least, the PC's shared in use at
+/// most, and the looks.
+static VIDEO_PEAK: [std::sync::atomic::AtomicU64; 4] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(u64::MAX),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+static MEMORY_HISTORY: Mutex<std::collections::VecDeque<[u64; 6]>> =
+    Mutex::new(std::collections::VecDeque::new());
+const MEMORY_ROWS: usize = 16;
+
+fn video_look() -> u8 {
+    static ON: OnceLock<u8> = OnceLock::new();
+    *ON.get_or_init(|| {
+        match crate::switch::stem_var("VIDEO_LOOK").as_deref().map(str::trim) {
+            Some("0") => 0,
+            Some("2") => 2,
+            _ => 1,
+        }
+    })
+}
+
+fn commit_now() -> (u64, u64, u64, u64) {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetPerformanceInfo, K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION,
+        PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: plain data the calls fill in, our own process.
+    unsafe {
+        let mut p: PERFORMANCE_INFORMATION = std::mem::zeroed();
+        p.cb = size_of::<PERFORMANCE_INFORMATION>() as u32;
+        K32GetPerformanceInfo(&mut p, p.cb);
+        let mut c: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        c.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb);
+        let page = p.PageSize as u64;
+        (
+            p.CommitTotal as u64 * page,
+            p.CommitLimit as u64 * page,
+            p.PhysicalAvailable as u64 * page,
+            c.PagefileUsage as u64,
+        )
+    }
+}
+
+fn memory_row_text(row: &[u64; 6]) -> String {
+    format!(
+        "at {} ms: the card's own in use at most {} MB, its budget at least {} MB, the PC's shared in use at most {} MB, the PC's commit {} MB ({} looks)",
+        row[0],
+        row[1] >> 20,
+        if row[2] == u64::MAX {
+            0
+        } else {
+            row[2] >> 20
+        },
+        row[3] >> 20,
+        row[4] >> 20,
+        row[5]
+    )
+}
+
+fn video_memory_row() {
+    let on = video_look();
+    if on == 0 {
+        return;
+    }
+    let most = VIDEO_PEAK[0].swap(0, Ordering::Relaxed);
+    let least = VIDEO_PEAK[1].swap(u64::MAX, Ordering::Relaxed);
+    let shared = VIDEO_PEAK[2].swap(0, Ordering::Relaxed);
+    let looks = VIDEO_PEAK[3].swap(0, Ordering::Relaxed);
+    if looks == 0 {
+        return;
+    }
+    let (commit, _, _, _) = commit_now();
+    let row = [now_ms(), most, least, shared, commit, looks];
+    {
+        let mut history = MEMORY_HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+        if history.len() == MEMORY_ROWS {
+            history.pop_front();
+        }
+        history.push_back(row);
+    }
+    if on == 2 {
+        tracing::info!("video memory since the last row: {}", memory_row_text(&row));
+    }
+}
+
+fn removal_memory() -> Vec<String> {
+    let (commit, limit, free, private) = commit_now();
+    let peak = [0, 1, 2, 3].map(|i| VIDEO_PEAK[i].load(Ordering::Relaxed));
+    let mut lines = vec![format!(
+        "memory when the host device went: the process {} MB private; the PC {} MB free, {} MB committed of a limit of {} MB; since the last row: {}",
+        private >> 20,
+        free >> 20,
+        commit >> 20,
+        limit >> 20,
+        memory_row_text(&[now_ms(), peak[0], peak[1], peak[2], commit, peak[3]])
+    )];
+    let history = MEMORY_HISTORY.lock().unwrap_or_else(|e| e.into_inner());
+    lines.extend(
+        history
+            .iter()
+            .map(|row| format!("memory before the removal, {}", memory_row_text(row))),
+    );
+    lines
+}
 
 /// After submissions: shader-written ranges compared and copied back into
 /// title memory (microseconds, bytes that differed), since the last
@@ -3891,8 +4038,44 @@ struct PreludeJob {
 unsafe impl Send for PreludeJob {}
 unsafe impl Sync for PreludeJob {}
 
+/// Whether a submission's preludes are recorded on a thread of their own
+/// (`REBAR_PRELUDE_AWAY` / `VICTORY_PRELUDE_AWAY`; `0`: on this thread; `ab`: by turns).
+fn prelude_away() -> bool {
+    static MODE: OnceLock<u8> = OnceLock::new();
+    let mode = *MODE.get_or_init(|| {
+        match crate::switch::stem_var("PRELUDE_AWAY")
+            .as_deref()
+            .map(str::trim)
+        {
+            Some("0") => 0,
+            Some("ab") => {
+                tracing::info!(
+                    "preludes recorded on a thread of their own by turns, 20 seconds each (REBAR_PRELUDE_AWAY=ab)"
+                );
+                2
+            }
+            _ => 1,
+        }
+    });
+    if mode != 2 {
+        return mode == 1;
+    }
+    static STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+    let unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let on = (unix_ms / 20_000).is_multiple_of(2);
+    if STATE.swap(u8::from(on), Ordering::Relaxed) != u8::from(on) {
+        tracing::info!("prelude-away switch {unix_ms} {}", if on { "on" } else { "off" });
+    }
+    on
+}
+
 /// Whether prelude recording runs on a dedicated worker thread (`REBAR_ASYNC_PRELUDES=0` disables).
 fn async_preludes_on() -> bool {
+    if crate::switch::stem_os("PRELUDE_AWAY").is_some() {
+        return prelude_away();
+    }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("REBAR_ASYNC_PRELUDES").is_none_or(|v| v != "0"))
 }
@@ -4903,6 +5086,64 @@ const SCRATCH_CHUNK: u64 = 4 << 20;
 const SCRATCH_FIRST: u64 = 256 << 10;
 /// The most bytes of chunks kept while no list holds them.
 const SPARE_MOST: u64 = 128 << 20;
+const LIST_UPLOAD_POOL_LIMIT: u64 = 64 << 20;
+
+/// [`SPARE_MOST`], or `REBAR_SPARE_MOST_MB` / `VICTORY_SPARE_MOST_MB`.
+fn spare_most() -> u64 {
+    static MOST: OnceLock<u64> = OnceLock::new();
+    *MOST.get_or_init(|| {
+        crate::switch::stem_var("SPARE_MOST_MB")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(SPARE_MOST, |mb| mb.clamp(16, 4096) << 20)
+    })
+}
+
+/// The most bytes of scratch chunks kept for the next lists (`REBAR_SCRATCH_KEEP_MB`; not given: as
+/// [`SPARE_KEPT`] / [`spare_most`] by host RAM).
+fn scratch_keep() -> Option<u64> {
+    static MODE: OnceLock<Option<(u64, u64, bool)>> = OnceLock::new();
+    let (a, b, turns) = (*MODE.get_or_init(|| {
+        let v = crate::switch::stem_var("SCRATCH_KEEP_MB")?;
+        let mb = |x: &str| x.trim().parse::<u64>().ok().map(|m| m << 20);
+        if let Some(rest) = v.trim().strip_prefix("ab:") {
+            let mut it = rest.split(':');
+            let (a, b) = (it.next().and_then(mb)?, it.next().and_then(mb)?);
+            tracing::info!(a, b, "bytes of scratch chunks kept by turns (REBAR_SCRATCH_KEEP_MB)");
+            Some((a, b, true))
+        } else {
+            let k = mb(&v)?;
+            Some((k, k, false))
+        }
+    }))?;
+    if !turns {
+        return Some(a);
+    }
+    static STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+    let unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let on = (unix_ms / 20_000).is_multiple_of(2);
+    if STATE.swap(u8::from(on), Ordering::Relaxed) != u8::from(on) {
+        tracing::info!("scratch-keep switch {unix_ms} {}", if on { "on" } else { "off" });
+    }
+    Some(if on { b } else { a })
+}
+
+/// Spare scratch chunks kept while host memory is pressured (`REBAR_SPARE_WARM_MB`; 128 unless set).
+fn spare_warm() -> u64 {
+    static WARM: OnceLock<u64> = OnceLock::new();
+    *WARM.get_or_init(|| {
+        crate::switch::stem_var("SPARE_WARM_MB")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(128 << 20, |mb| mb.min(4096) << 20)
+    })
+}
+
+/// Under memory pressure: copy-source pools stay at 64 MiB (`REBAR_LIST_UPLOAD_FLOOR=0`: 16 MiB).
+fn list_upload_floor() -> bool {
+    static FLOOR: OnceLock<bool> = OnceLock::new();
+    *FLOOR.get_or_init(|| crate::switch::stem_os("LIST_UPLOAD_FLOOR").is_none_or(|v| v != "0"))
+}
 /// The few bytes of chunks kept even when the PC's memory is short
 /// ([`spare_trim_to`]).
 const SPARE_FLOOR: u64 = 16 << 20;
@@ -5214,11 +5455,13 @@ fn give_chunks_to(chunks: Vec<(Chunk, u64)>, shared: bool) {
         let mut spare = pool.lock().unwrap_or_else(|e| e.into_inner());
         for (chunk, size) in chunks {
             let back = if scratch_pool() {
-                let limit = if keep_freed() && !crate::residency::limited_host_ram() {
-                    SPARE_KEPT
-                } else {
-                    SPARE_MOST
-                };
+                let limit = scratch_keep().unwrap_or_else(|| {
+                    if keep_freed() && !crate::residency::limited_host_ram() {
+                        SPARE_KEPT
+                    } else {
+                        spare_most()
+                    }
+                });
                 let other = ALIVE[4].load(Ordering::Relaxed).saturating_sub(spare.bytes);
                 spare.give(chunk, size, limit.saturating_sub(other))
             } else {
@@ -5273,11 +5516,13 @@ fn give_chunks_to(chunks: Vec<(Chunk, u64)>, shared: bool) {
 fn spare_what_fits(chunks: Vec<(Chunk, u64)>) -> Vec<(Chunk, u64)> {
     let mut kept = Vec::new();
     let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
-    let limit = if keep_freed() && !crate::residency::limited_host_ram() {
-        SPARE_KEPT
-    } else {
-        SPARE_MOST
-    };
+    let limit = scratch_keep().unwrap_or_else(|| {
+        if keep_freed() && !crate::residency::limited_host_ram() {
+            SPARE_KEPT
+        } else {
+            spare_most()
+        }
+    });
     for (chunk, size) in chunks {
         match spare.give(chunk, size, limit) {
             None => {
@@ -5370,9 +5615,11 @@ fn trim_spare_uploads() {
 /// so a test can replay it.
 fn spare_trim_to(keeps: bool, critical: bool) -> u64 {
     if keeps {
-        SPARE_MOST
+        spare_most()
     } else if critical {
         0
+    } else if list_upload_floor() {
+        LIST_UPLOAD_POOL_LIMIT.min(spare_most())
     } else {
         SPARE_FLOOR
     }
@@ -7034,6 +7281,24 @@ fn split_send() -> bool {
     // it here, before the first submission is published, and the answer
     // stays (the thread that lands flights takes the same one).
     (crate::asked_for!("REBAR_SUBMIT_SPLIT") || split2::on()) && can_publish()
+}
+
+/// `REBAR_SPLIT_SUBMIT` / `VICTORY_SPLIT_SUBMIT=N` (off by default): one
+/// `ExecuteCommandLists` per N runs instead of one call for all.
+fn split_submit() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        let n = crate::switch::stem_var("SPLIT_SUBMIT")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
+        if n > 0 {
+            tracing::info!(
+                runs_per_call = n,
+                "submissions split into one ExecuteCommandLists per {n} runs (REBAR_SPLIT_SUBMIT)"
+            );
+        }
+        n
+    })
 }
 
 /// What publishing a submission for [`sender`] needs ([`split_send`]'s text
@@ -12638,11 +12903,17 @@ impl Host {
             h.lists.push(Some(behind));
             h.firsts.iter_mut().for_each(|first| *first += 1);
         }
-        let cuts: Vec<usize> = h
+        let mut cuts: Vec<usize> = h
             .parts
             .iter()
             .filter_map(|&n| h.firsts.get(n).copied())
             .collect();
+        if let n @ 1.. = split_submit() {
+            cuts.extend(h.firsts.iter().copied().skip(n).step_by(n));
+            cuts.retain(|&c| c > 0 && c < h.lists.len());
+            cuts.sort_unstable();
+            cuts.dedup();
+        }
         if let Some(fills) = h.fills.take() {
             for (dst, src, was) in fills {
                 // SAFETY: the fill's upload memory, kept with its list until the flight lands.
@@ -12992,6 +13263,7 @@ impl Host {
         }
         let was_working = working(true);
         submitting(1, runs.len());
+        self.video_memory_look();
         // The round of the heaps' records asked for when the title submitted
         // these lists, if that is known (`crate::heap_marks`, 0: not).
         let heaps_mark = if late { crate::heap_marks::needed() } else { 0 };
@@ -13040,7 +13312,14 @@ impl Host {
                 );
                 let first_ranges = ranges.clone();
                 SPLIT[8].fetch_add(ahead.so_far(), Ordering::Relaxed);
-                let first = crate::watch::ask_first(first_ranges);
+                let guarded = if !crate::watch::guard_first() {
+                    Vec::new()
+                } else if crate::watch::copy_walk_once() {
+                    batch.guarded.clone()
+                } else {
+                    guarded_refreshes(runs)
+                };
+                let first = crate::watch::ask_first(first_ranges, guarded);
                 ahead.part(0);
                 first
             });
@@ -13059,6 +13338,12 @@ impl Host {
         ahead.part(12);
         next("submit: waiting for flights it reads from");
         let mut waited_for_flights = false;
+        if let Some(taken) = &own
+            && !taken.placed_wait().is_empty()
+            && card_steps::wait_for_placed(taken.placed_wait())
+        {
+            waited_for_flights = true;
+        }
         // Fills left to [`beside`].
         let mut put_beside: Vec<(usize, usize)> = Vec::new();
         if !late {
@@ -13216,17 +13501,27 @@ impl Host {
         // One write-watch asking for everything the submission refreshes
         // (`REBAR_ASK_ONCE`): per copy, the span of its refreshed ranges.
         if crate::watch::once() {
-            if (!pipe_early && asked_first.is_none()) || own.is_some() {
+            let others: usize = runs
+                .iter()
+                .skip(usize::from(own.is_some()))
+                .map(|l| l.deferred().copies.len())
+                .sum();
+            let asked_early = pipe_early || asked_first.is_some();
+            if crate::watch::copy_walk_once() && asked_early && batch.spans_steps == others {
+                if let Some(own) = &own {
+                    batch.copy_spans_first(own.list());
+                }
+            } else if !pipe_early || own.is_some() {
                 batch.copy_spans(runs);
-                let Batch { spans, ranges, .. } = &mut batch;
-                ranges.clear();
-                ranges.extend(
-                    spans
-                        .iter()
-                        .filter(|s| s.0.asked_ahead())
-                        .map(|s| (s.1, s.2)),
-                );
             }
+            let Batch { spans, ranges, .. } = &mut batch;
+            ranges.clear();
+            ranges.extend(
+                spans
+                    .iter()
+                    .filter(|s| s.0.asked_ahead())
+                    .map(|s| (s.1, s.2)),
+            );
             SPLIT[8].fetch_add(split.so_far(), Ordering::Relaxed);
             next("submit: asking the write watch");
             if pipe_early {
@@ -13260,6 +13555,11 @@ impl Host {
                         crate::askline::fresh(false);
                     }
                 }
+            }
+            if crate::watch::copy_walk_once() {
+                crate::watch::guard_ahead(&batch.guarded);
+            } else {
+                crate::watch::guard_ahead(&guarded_refreshes(runs));
             }
             split.part(0);
             next("submit: title bytes under flights' writes");
@@ -13738,10 +14038,16 @@ impl Host {
                 lists.push(Some(behind));
                 firsts.iter_mut().for_each(|first| *first += 1);
             }
-            let cuts: Vec<usize> = parts
+            let mut cuts: Vec<usize> = parts
                 .iter()
                 .filter_map(|&n| firsts.get(n).copied())
                 .collect();
+            if let n @ 1.. = split_submit() {
+                cuts.extend(firsts.iter().copied().skip(n).step_by(n));
+                cuts.retain(|&c| c > 0 && c < lists.len());
+                cuts.sort_unstable();
+                cuts.dedup();
+            }
             // Fills on learned pages, done when the card gets here
             // ([`card_steps::put_off`]).
             if let Some(fills) = own
@@ -13854,6 +14160,17 @@ impl Host {
         #[cfg(not(feature = "diagnostics"))]
         let groups = [&lists[..]];
         submitting(2, runs.len());
+        let cuts: Vec<usize> = match split_submit() {
+            0 => Vec::new(),
+            _ if groups.len() != 1 => Vec::new(),
+            n => firsts
+                .iter()
+                .copied()
+                .skip(n)
+                .step_by(n)
+                .filter(|&c| c > 0 && c < lists.len())
+                .collect(),
+        };
         for (i, group) in groups.iter().enumerate() {
             *submitted += 1;
             let started = std::time::Instant::now();
@@ -13863,7 +14180,15 @@ impl Host {
             // SAFETY: closed lists; the fence and event are ours.
             unsafe {
                 before_send(&self.queue);
-                self.queue.ExecuteCommandLists(group);
+                if cuts.is_empty() || group.len() != lists.len() {
+                    self.queue.ExecuteCommandLists(group);
+                } else {
+                    let mut from = 0;
+                    for to in cuts.iter().copied().chain([group.len()]) {
+                        self.queue.ExecuteCommandLists(&group[from..to]);
+                        from = to;
+                    }
+                }
                 self.card_sent();
                 if let Err(e) = self.queue.Signal(&self.fence, *submitted) {
                     fail(format_args!(
@@ -17642,6 +17967,12 @@ fn coming_at_submit() -> bool {
 /// spread over the threads kept for the snapshots (`crate::shadow::wide`).
 /// The write-watch journal and the guards are behind their own locks, as
 /// they are for the title's threads.
+/// `REBAR_JOURNAL_SHORT=1`: write-watch journal checks one copy at a time.
+fn journal_short() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_os("JOURNAL_SHORT").is_some_and(|v| v == "1"))
+}
+
 fn wide_refresh() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -17684,6 +18015,30 @@ mod wide_refresh_tests {
 /// lists of a world submission sample the same textures, and a texture in
 /// physical-page memory is hashed whole each time it is checked. Checked
 /// once, it is checked again only after a step that writes title memory.
+/// The ranges `(start, end)` refreshed of copies of view memory in `runs`.
+fn guarded_refreshes(runs: &[&HostList]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for list in runs {
+        for step in &list.deferred().copies {
+            let Step::Refresh(shadow, at, len) = step else {
+                continue;
+            };
+            if shadow.guarded_copy() {
+                out.push((*at, *at + *len));
+            }
+        }
+    }
+    out
+}
+
+/// The refreshes among a list's steps: copy, title address, bytes.
+fn refreshes_of(steps: &[Step]) -> impl Iterator<Item = (&std::sync::Arc<crate::shadow::Shadow>, usize, usize)> {
+    steps.iter().filter_map(|step| match step {
+        Step::Refresh(shadow, address, len) => Some((shadow, *address, *len)),
+        _ => None,
+    })
+}
+
 #[derive(Default)]
 struct Batch {
     refreshes: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
@@ -17728,6 +18083,13 @@ struct Batch {
     /// copy (by address) is in it.
     spans: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
     spans_at: ByCopy<usize>,
+    /// Room for [`Batch::copy_spans_first`]'s spans while it puts them first.
+    spans_room: Vec<(std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
+    spans_room_at: ByCopy<usize>,
+    /// View-memory refresh ranges for [`crate::watch::guard_ahead`].
+    guarded: Vec<(usize, usize)>,
+    /// How many steps the lists of [`Batch::copy_spans`]'s walk had then.
+    spans_steps: usize,
     /// Room for the submission's one asking's ranges, and for
     /// [`Batch::refresh_front`]'s walk over the steps.
     ranges: Vec<(usize, usize)>,
@@ -18163,6 +18525,10 @@ impl Batch {
         self.front = false;
         self.spans.clear();
         self.spans_at.clear();
+        self.spans_room.clear();
+        self.spans_room_at.clear();
+        self.guarded.clear();
+        self.spans_steps = 0;
         self.ranges.clear();
         self.touches.clear();
         self.front_at.clear();
@@ -18210,32 +18576,79 @@ impl Batch {
     fn copy_spans(&mut self, runs: &[&HostList]) {
         self.spans.clear();
         self.spans_at.clear();
-        // (Most come several times on end.)
-        let mut last = (0, 0);
+        self.guarded.clear();
+        self.spans_steps = 0;
         for list in runs {
-            for step in &list.deferred().copies {
-                let Step::Refresh(shadow, address, len) = step else {
-                    continue;
-                };
-                let (from, to) = (*address, *address + *len);
-                let key = std::sync::Arc::as_ptr(shadow) as usize;
-                let at = if last.0 == key && key != 0 {
-                    last.1
-                } else {
-                    match self.spans_at.entry(key) {
-                        std::collections::hash_map::Entry::Occupied(at) => *at.get(),
-                        std::collections::hash_map::Entry::Vacant(place) => {
-                            place.insert(self.spans.len());
-                            self.spans.push((shadow.clone(), from, to));
-                            self.spans.len() - 1
-                        }
+            self.spans_steps += self.copy_spans_of(list);
+        }
+    }
+
+    fn copy_spans_of(&mut self, list: &HostList) -> usize {
+        let deferred = list.deferred();
+        self.copy_spans_steps(refreshes_of(&deferred.copies));
+        deferred.copies.len()
+    }
+
+    fn copy_spans_steps<'a>(
+        &mut self,
+        refreshes: impl Iterator<Item = (&'a std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
+    ) {
+        let mut last = (0, 0);
+        for (shadow, address, len) in refreshes {
+            let (from, to) = (address, address + len);
+            if shadow.guarded_copy() {
+                self.guarded.push((from, to));
+            }
+            let key = std::sync::Arc::as_ptr(shadow) as usize;
+            let at = if last.0 == key && key != 0 {
+                last.1
+            } else {
+                match self.spans_at.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(at) => *at.get(),
+                    std::collections::hash_map::Entry::Vacant(place) => {
+                        place.insert(self.spans.len());
+                        self.spans.push((shadow.clone(), from, to));
+                        self.spans.len() - 1
                     }
-                };
-                last = (key, at);
-                let span = &mut self.spans[at];
-                (span.1, span.2) = (span.1.min(from), span.2.max(to));
+                }
+            };
+            last = (key, at);
+            let span = &mut self.spans[at];
+            (span.1, span.2) = (span.1.min(from), span.2.max(to));
+        }
+    }
+
+    fn copy_spans_first(&mut self, first: &HostList) {
+        let deferred = first.deferred();
+        self.copy_spans_first_steps(refreshes_of(&deferred.copies));
+    }
+
+    fn copy_spans_first_steps<'a>(
+        &mut self,
+        first: impl Iterator<Item = (&'a std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
+    ) {
+        let (mut spans, mut spans_at) =
+            (std::mem::take(&mut self.spans_room), std::mem::take(&mut self.spans_room_at));
+        std::mem::swap(&mut self.spans, &mut spans);
+        std::mem::swap(&mut self.spans_at, &mut spans_at);
+        self.spans.clear();
+        self.spans_at.clear();
+        self.copy_spans_steps(first);
+        for (shadow, from, to) in spans.drain(..) {
+            let key = std::sync::Arc::as_ptr(&shadow) as usize;
+            match self.spans_at.entry(key) {
+                std::collections::hash_map::Entry::Occupied(at) => {
+                    let span = &mut self.spans[*at.get()];
+                    (span.1, span.2) = (span.1.min(from), span.2.max(to));
+                }
+                std::collections::hash_map::Entry::Vacant(place) => {
+                    place.insert(self.spans.len());
+                    self.spans.push((shadow, from, to));
+                }
             }
         }
+        self.spans_room = spans;
+        self.spans_room_at = spans_at;
     }
 
     /// [`stale_under_flights`] of the submission's refreshes, from
@@ -21112,6 +21525,7 @@ impl Meter {
         crate::shadow::class_line(frames);
         crate::descriptor::sync_line(frames);
         late_line(frames);
+        video_memory_row();
         crate::queue::behind_line(frames);
         crate::streamline::line(frames);
         crate::resource::slot_evict_line();
@@ -21119,6 +21533,9 @@ impl Meter {
         crate::cardmeter::line(frames);
         crate::askline::line(frames);
         crate::memcalls::line(frames);
+        // (Says nothing unless `REBAR_BACKING_STATS=1`.)
+        #[cfg(feature = "diagnostics")]
+        crate::backing::line(frames);
         two_queues::line(frames);
         #[cfg(feature = "diagnostics")]
         spans::line(frames);
@@ -21278,10 +21695,15 @@ impl Meter {
         #[cfg(feature = "diagnostics")]
         let slow = crate::watch::slow_asks();
         // Over the same frames as the counts above.
-        #[cfg(feature = "diagnostics")]
         let drops = crate::pipeline::take_drops();
         if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
             self.logged = std::time::Instant::now();
+            #[cfg(feature = "diagnostics")]
+            {
+                for line in crate::shadow::watched_lengths() {
+                    tracing::info!("{line}");
+                }
+            }
             #[cfg(feature = "diagnostics")]
             self.each.line();
             crate::procmem::line();
@@ -21294,6 +21716,46 @@ impl Meter {
                 "placed texture views: {} writes of another view of the texture a slot showed (it kept the old view until the new was made)",
                 crate::descriptor::host::KEPT_VIEWS.load(Ordering::Relaxed)
             );
+            {
+                static WINDOW: AtomicU64 = AtomicU64::new(0);
+                static CENSUS_ON: OnceLock<bool> = OnceLock::new();
+                const N: usize = 1 << 16;
+                let (journal, fast) = crate::watch::journal_entries();
+                let census_on = *CENSUS_ON.get_or_init(|| crate::switch::on_if_one("KEPT_CENSUS"));
+                let census = census_on
+                    .then(|| {
+                        crate::descriptor::with_view_heap(|heap| {
+                            let slots = heap.slots().max(1);
+                            let from = (WINDOW.fetch_add(N as u64, Ordering::Relaxed) as usize) % slots;
+                            let (kept, stale) = heap.kept_census(from, N);
+                            (from, slots, kept, stale)
+                        })
+                    })
+                    .flatten();
+                let released = crate::descriptor::host::STALE_RELEASED
+                    .each_ref()
+                    .map(|a| a.load(Ordering::Relaxed));
+                if !census_on {
+                    tracing::info!(
+                        "host slots made null since the start (REBAR_RELEASE_STALE_SLOTS): {} slots, {} MB; the write \
+                         watch's journal: {journal} pages ({fast} in the fast map); slots that keep a released \
+                         resource are counted with KEPT_CENSUS=1",
+                        released[0],
+                        released[1] >> 20,
+                    );
+                }
+                if let Some((from, slots, kept, stale)) = census {
+                    tracing::info!(
+                        "host slots {from}..{} of {slots}: {kept} keep a host resource, {stale} of them made from a view whose \
+                         resource was released (they keep its card memory until written again); made null since the start \
+                         (REBAR_RELEASE_STALE_SLOTS): {} slots, {} MB; the write watch's journal: {journal} pages ({fast} in \
+                         the fast map)",
+                        (from + N).min(slots),
+                        released[0],
+                        released[1] >> 20,
+                    );
+                }
+            }
             crate::texture::hoist::line();
             heap_order::line();
             crate::tiles::status();
@@ -21745,6 +22207,16 @@ impl Meter {
                     "CS_DefragHeap_ComputeRelocations since start"
                 );
             }
+            for (why, n) in drops.iter().take(if cfg!(feature = "diagnostics") {
+                40
+            } else {
+                12
+            }) {
+                tracing::info!(
+                    "dropped {:.1}/frame without a host pipeline: {why}",
+                    *n as f64 / frames
+                );
+            }
             #[cfg(feature = "diagnostics")]
             {
                 let put = [0, 1, 2, 3]
@@ -21758,12 +22230,6 @@ impl Meter {
                 );
                 traffic::line(self.copy_stats_frames as f64);
                 crate::copystat::log(std::mem::take(&mut self.copy_stats_frames) as f64);
-                for (why, n) in drops.iter().take(40) {
-                    tracing::info!(
-                        "dropped {:.1}/frame without a host pipeline: {why}",
-                        *n as f64 / frames
-                    );
-                }
             }
         }
         if self.caption.is_none() {
@@ -22871,11 +23337,11 @@ fn fullscreen_fit_on() -> bool {
         trim("REBAR_NATIVE_WIDE")
     };
     crate::fullscreen_fit_wanted(
-        trim("REBAR_FULLSCREEN").as_deref(),
+        crate::env_stem::fullscreen_var().as_deref().map(str::trim),
         trim("REBAR_FIT_BARS").as_deref(),
         trim("REBAR_FULLSCREEN_BARS").as_deref(),
         wide.as_deref(),
-        trim("REBAR_FSR_FRAMEGEN").as_deref(),
+        crate::env_stem::fsr_framegen_var().as_deref().map(str::trim),
         std::env::var_os("REBAR_FULLSCREEN_RES").is_some(),
     )
 }
@@ -22900,9 +23366,10 @@ fn fullscreen_output_size(source: (u32, u32)) -> Option<((u32, u32), (u32, u32))
     static AS: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
     if !*ENABLED.get_or_init(|| {
         let on = fullscreen_fit_on();
-        if std::env::var("REBAR_FULLSCREEN").as_deref().map(str::trim) == Ok("1")
+        if crate::env_stem::fullscreen_var().as_deref().map(str::trim) == Some("1")
             && !on
-            && std::env::var("REBAR_FSR_FRAMEGEN").is_ok_and(|v| matches!(v.trim(), "1" | "4"))
+            && crate::env_stem::fsr_framegen_var()
+                .is_some_and(|v| matches!(v.trim(), "1" | "4"))
         {
             tracing::info!(
                 "no black bars: FSR frame generation is on (REBAR_FSR_FRAMEGEN); the picture is stretched to the monitor as before"
@@ -23614,10 +24081,33 @@ impl Host {
                 );
             }
         }
+        if video_look() != 0 {
+            VIDEO_PEAK[0].fetch_max(own.CurrentUsage, Ordering::Relaxed);
+            VIDEO_PEAK[1].fetch_min(own.Budget, Ordering::Relaxed);
+            VIDEO_PEAK[2].fetch_max(shared.CurrentUsage, Ordering::Relaxed);
+            VIDEO_PEAK[3].fetch_add(1, Ordering::Relaxed);
+        }
         Some((
             [budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage],
             own.Budget,
         ))
+    }
+
+    fn video_memory_look(&self) {
+        if video_look() == 0 {
+            return;
+        }
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let now = now_ms();
+        let last = LAST.load(Ordering::Relaxed);
+        if now < last + 100
+            || LAST
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            return;
+        }
+        let _ = self.video_memory();
     }
 
     /// Both of the system's memory groups for this process, in bytes: for
@@ -23777,6 +24267,26 @@ impl Host {
         }
     }
 
+    /// Whether this card can use Resizable BAR (GPU upload heaps): NVIDIA RTX 30
+    /// series and newer (Ampere, device 0x22xx+), AMD RX 5000 series and newer
+    /// (RDNA 1, device 0x73xx+). Older cards (Turing, Polaris, Vega) get the
+    /// same "not supported" answer with the BIOS setting on or off (#82).
+    fn card_supports_rebar(&self) -> bool {
+        let Some(adapter) = self.adapter.as_ref() else {
+            return false;
+        };
+        // SAFETY: a plain DXGI query.
+        let desc = match unsafe { adapter.GetDesc1() } {
+            Ok(d) => d,
+            Err(_) => return false,
+        };
+        match desc.VendorId {
+            0x10DE => desc.DeviceId >= 0x2200, // NVIDIA: Ampere and newer
+            0x1002 => desc.DeviceId >= 0x7300, // AMD: RDNA 1 and newer
+            _ => false,
+        }
+    }
+
     /// Whether buffers can lie in the card's memory and be mapped by the CPU
     /// (`D3D12_HEAP_TYPE_GPU_UPLOAD`: a resizable BAR, and a system and driver
     /// that offer it); logged once.
@@ -23813,19 +24323,8 @@ impl Host {
                         "is lost (device removed) far less often",
                         "",
                     ]);
-                } else if no_resizable_bar(&adapter_name()) {
-                    let name = adapter_name();
-                    // A BIOS setting does nothing for these cards (#82): say so, no advice.
-                    tracing::warn!(
-                        card = %name,
-                        "the CPU cannot map the card's memory: this card has no Resizable BAR; slower, less tested"
-                    );
-                    crate::start_notice::add(&[
-                        "This card has no Resizable BAR, so its memory",
-                        "is not mapped: slower, and nothing to change",
-                        "",
-                    ]);
-                } else {
+                } else if self.card_supports_rebar() {
+                    // The card can use Resizable BAR but it is off (or the driver is too old).
                     tracing::warn!(
                         "the CPU cannot map the card's memory: Resizable BAR is off in the BIOS (or the driver is too old for GPU upload heaps); slower, less tested, and in players' logs about three times as many device losses an hour"
                     );
@@ -23833,6 +24332,17 @@ impl Host {
                         "Resizable BAR is off: turn it on in the BIOS",
                         "(Above 4G Decoding and Re-Size BAR) for speed,",
                         "and the card is lost (device removed) far less often",
+                        "",
+                    ]);
+                } else {
+                    // The card cannot use Resizable BAR at all (Turing, Polaris, Vega, ...).
+                    tracing::warn!(
+                        "the CPU cannot map the card's memory: this card does not support Resizable BAR; slower, less tested, and in players' logs about three times as many device losses an hour"
+                    );
+                    crate::start_notice::add(&[
+                        "This card's memory is not mapped by the CPU",
+                        "(no Resizable BAR support); slower, less tested,",
+                        "and the card is lost (device removed) more often",
                         "",
                     ]);
                 }
