@@ -198,6 +198,57 @@ mod tests {
         assert!(!keeps_canvas(ULTRAWIDE_WIDTH, HEIGHT));
     }
 
+    /// With a title profile folder and executable from `REBAR_PROFILE_TEST_DIR`
+    /// and `REBAR_PROFILE_TEST_EXE` (or `REBAR_DISPLAY_PROFILE_TEST_IMAGE`):
+    /// see foxhound `display.rs` test `a_profile_plans_the_canvas_on_its_image`.
+    #[test]
+    #[ignore = "needs a title profile and its executable"]
+    fn a_profile_plans_the_canvas_on_its_image() {
+        let Some(exe) = super::super::profile_test::display_profile_test_image() else {
+            eprintln!(
+                "skipped: set REBAR_DISPLAY_PROFILE_TEST_IMAGE or REBAR_PROFILE_TEST_DIR and REBAR_PROFILE_TEST_EXE"
+            );
+            return;
+        };
+        let Some(dir) = std::env::var_os("REBAR_PROFILE_TEST_DIR")
+            .or_else(|| std::env::var_os("VICTORY_PROFILE_TEST_DIR"))
+        else {
+            eprintln!("skipped: REBAR_PROFILE_TEST_DIR names no title profile folder");
+            return;
+        };
+        use rebar_loader::patch_groups::{plan_prepared, write_prepared};
+        use rebar_profile::Values;
+        let dir = std::path::PathBuf::from(dir);
+        let bytes = std::fs::read(&exe).unwrap();
+        let text = std::fs::read_to_string(dir.join("profile.toml")).unwrap();
+        let profile =
+            rebar_profile::Profile::parse(&text, &dir, blake3::hash(&bytes).as_bytes()).unwrap();
+        assert!(
+            profile.has_group("interface_canvas"),
+            "the profile has no interface_canvas group"
+        );
+        let image = rebar_loader::prepare(&bytes).unwrap();
+        let changed = |runs: &[(u64, Vec<u8>)]| -> usize {
+            let mut copy = rebar_loader::prepare(&bytes).unwrap();
+            write_prepared(runs, &mut copy);
+            image.bytes.iter().zip(&copy.bytes).filter(|(a, b)| a != b).count()
+        };
+        let scale = Values::default().f32("scene_scale", 1.0);
+        let plain = Values::default()
+            .u32("output_width", WIDTH)
+            .u32("output_height", HEIGHT)
+            .u32("scanout_bytes", scanout_bytes(WIDTH, HEIGHT).unwrap());
+        let mode = Values::default()
+            .u32("output_width", CANVAS.0)
+            .u32("output_height", CANVAS.1)
+            .u32("scanout_bytes", canvas_scanout_bytes(WIDTH, HEIGHT).unwrap());
+        let interface = Values::default().u32("output_width", WIDTH).u32("output_height", HEIGHT);
+        let output_plain = plan_prepared(&profile, &[("native_output", &plain)], &image).unwrap();
+        let output_canvas = plan_prepared(&profile, &[("native_output", &mode)], &image).unwrap();
+        assert!(changed(&output_canvas) < changed(&output_plain));
+        let _ = (scale, interface, output_plain);
+    }
+
     #[test]
     fn the_canvas_reservation_holds_both_surfaces() {
         // The size measured for a 2560x1440 output beside the 4K canvas.

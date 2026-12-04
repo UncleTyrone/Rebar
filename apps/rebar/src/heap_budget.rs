@@ -364,7 +364,8 @@ mod tests {
     use super::*;
 
     fn retail() -> Option<Vec<u8>> {
-        Some(std::fs::read(std::env::var_os("REBAR_DISPLAY_PROFILE_TEST_IMAGE")?).unwrap())
+        let path = super::profile_test::display_profile_test_image()?;
+        Some(std::fs::read(path).unwrap())
     }
 
     /// With the retail executable named by `REBAR_DISPLAY_PROFILE_TEST_IMAGE`

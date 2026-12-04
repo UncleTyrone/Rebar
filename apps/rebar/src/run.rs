@@ -4,6 +4,9 @@ use anyhow::{Context, Result};
 
 use crate::{Console, Unimplemented};
 
+#[path = "profile_test.rs"]
+mod profile_test;
+
 #[path = "native_1440p.rs"]
 mod native_1440p;
 

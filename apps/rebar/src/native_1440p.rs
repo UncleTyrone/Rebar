@@ -489,7 +489,7 @@ mod tests {
 
     #[test]
     fn patches_the_retail_image_for_1440p() {
-        let Some(path) = std::env::var_os("REBAR_DISPLAY_PROFILE_TEST_IMAGE") else {
+        let Some(path) = super::profile_test::display_profile_test_image() else {
             return;
         };
         let bytes = std::fs::read(path).unwrap();
@@ -530,7 +530,7 @@ mod tests {
     /// second patch refused (the bytes are no longer the stock ones).
     #[test]
     fn patches_the_renderer_to_its_temporal_pass() {
-        let Some(path) = std::env::var_os("REBAR_DISPLAY_PROFILE_TEST_IMAGE") else {
+        let Some(path) = super::profile_test::display_profile_test_image() else {
             return;
         };
         let bytes = std::fs::read(path).unwrap();
@@ -549,7 +549,7 @@ mod tests {
     /// FidelityFX mode.
     #[test]
     fn patches_the_upscaler_path() {
-        let Some(path) = std::env::var_os("REBAR_DISPLAY_PROFILE_TEST_IMAGE") else {
+        let Some(path) = super::profile_test::display_profile_test_image() else {
             return;
         };
         let bytes = std::fs::read(path).unwrap();
@@ -600,7 +600,7 @@ mod tests {
     /// the temporal scene scale alone, and is refused once it is set.
     #[test]
     fn patches_the_native_scene() {
-        let Some(path) = std::env::var_os("REBAR_DISPLAY_PROFILE_TEST_IMAGE") else {
+        let Some(path) = super::profile_test::display_profile_test_image() else {
             return;
         };
         let bytes = std::fs::read(path).unwrap();
