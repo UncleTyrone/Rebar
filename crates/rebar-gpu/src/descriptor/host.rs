@@ -10032,6 +10032,7 @@ fn make_twinned(
             if let Some(console_va) = tlas_view_va(view)
                 && crate::hwrt::active()
             {
+                crate::rtcard::stale::add(crate::rtcard::stale::TLAS_HEAP_VIEWS, 1);
                 let (host_va, kept) = crate::hwrt::tlas_for_descriptor(console_va)?;
                 // SAFETY: a slot of our heap and a live host structure.
                 unsafe {

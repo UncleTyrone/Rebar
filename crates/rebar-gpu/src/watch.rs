@@ -4830,6 +4830,7 @@ fn placeholders_freed(at: usize, len: usize) {
 /// The runtime gave the title memory at `[at, at + len)`, allocated or
 /// committed: what was known of holes there is asked again.
 pub fn title_memory_allocated(at: usize, len: usize) {
+    crate::rtcard::stale::allocated(at, len);
     res_invalidate(at, len);
     crate::arena::mirror::pool_allocated(at, len);
     refusals_given(at, len);
