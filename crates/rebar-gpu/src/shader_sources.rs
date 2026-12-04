@@ -144,6 +144,13 @@ RWStructuredBuffer<float4> points : register(u2);
 // (`keep_depth`); read too where `kept` says so.
 RWStructuredBuffer<float> depths : register(u3);
 static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
+// `REBAR_AMBIENT_HOLD` (#305): the slow mean's share of a point's light (0:
+// the old 0.2), and the mean falls four times slower than it rises, so a lamp
+// leaving the view no longer darkens the room at once.
+#ifndef HOLD
+#define HOLD 0.0
+#endif
+static const float MEAN_SHARE = HOLD > 0.0 ? HOLD : 0.2;
 
 // The point seen at a texel, in metres from the eye (x right, y up, z away).
 float3 seen(int2 p, float2 size) {
@@ -185,7 +192,8 @@ void mean() {
     for (uint i = 0; i < CELLS; i++) sum += cells[i].rgb;
     float4 was = cells[CELLS];
     float3 now = sum / CELLS;
-    float3 slow = was.a > 0.0 ? lerp(was.rgb, now, follow) : now;
+    float rate = HOLD > 0.0 && dot(now, LUMA) < dot(was.rgb, LUMA) ? follow * 0.25 : follow;
+    float3 slow = was.a > 0.0 ? lerp(was.rgb, now, rate) : now;
     cells[CELLS] = float4(slow, 1.0);
     if (floor_share <= 0.0) return;
     // How far the view is, as the resolve pass last measured it from the scene's depth
@@ -342,7 +350,7 @@ void reflect_light(uint3 at : SV_DispatchThreadID) {
     // for an even spread of directions, a little less for a smooth image.
     float3 found = all + 2.0 * float3(dot(sr.xyz, ray), dot(sg.xyz, ray), dot(sb.xyz, ray)) / sum;
     found = clamp(found, 0.1 * all, 3.0 * all);
-    found = lerp(found, cells[CELLS].rgb, 0.2) * level;
+    found = lerp(found, cells[CELLS].rgb, MEAN_SHARE) * level;
     // Not under the room's floor in a close view (`REBAR_AMBIENT_FLOOR`).
     if (floor_share > 0.0) found = max(found, cells[FLOOR].rgb * floor_share * saturate(cells[FLOOR].a) * level);
     found = any(isnan(found)) || any(isinf(found)) ? 0.0 : max(found, 0.0);
@@ -468,7 +476,7 @@ void raise(uint3 at : SV_DispatchThreadID) {
     float3 all = float3(sr.w, sg.w, sb.w) / sum;
     found = all + 1.2 * float3(dot(sr.xyz, n), dot(sg.xyz, n), dot(sb.xyz, n)) / sum;
     found = clamp(found, 0.2 * all, 2.5 * all);
-    found = lerp(found, cells[CELLS].rgb, 0.2) * level * open;
+    found = lerp(found, cells[CELLS].rgb, MEAN_SHARE) * level * open;
     // Not under the room's floor in a close view (`REBAR_AMBIENT_FLOOR`): a wall that fills the
     // view sends out what is already dark, and the estimate, taken from the view, would follow it.
     if (floor_share > 0.0) found = max(found, cells[FLOOR].rgb * floor_share * saturate(cells[FLOOR].a) * level * open);
@@ -1231,9 +1239,10 @@ pub(crate) const AMBIENT_PASSES: [(&str, &str); 10] = [
 ];
 
 /// [`AMBIENT`] as one pass compiles it (`ambient.rs`).
+/// `hold` is `REBAR_AMBIENT_HOLD`'s share (0: off, the shader's old 0.2).
 #[allow(dead_code)]
-pub(crate) fn ambient_source(part: &str) -> String {
-    format!("#define {part}\n{AMBIENT}")
+pub(crate) fn ambient_source(part: &str, hold: f32) -> String {
+    format!("#define {part}\n#define HOLD {hold:?}\n{AMBIENT}")
 }
 
 /// An argument clamp ([`INDIRECT_CLAMP`], [`INDIRECT_BATCH_CLAMP`]) with its three settings
@@ -1270,7 +1279,7 @@ pub(crate) fn forms() -> Vec<(String, &'static str, &'static str)> {
         (SEND_SCATTER.to_owned(), "main", "cs_5_1"),
     ];
     for (part, entry) in AMBIENT_PASSES {
-        out.push((ambient_source(part), entry, "cs_5_1"));
+        out.push((ambient_source(part, 0.0), entry, "cs_5_1"));
     }
     for source in [INDIRECT_CLAMP, INDIRECT_BATCH_CLAMP] {
         for widest in INDIRECT_WIDEST {

@@ -279,6 +279,29 @@ fn band_now() -> Option<Band> {
 
 /// The multiples of the estimate the title's leftover light is kept
 /// between ([`bounds_of`]).
+/// `REBAR_AMBIENT_HOLD=<share>` (0 to 0.9; unset or 0: off): how much of a
+/// point's light comes from the room's slow mean instead of what is on screen
+/// now (0.2 without it), with the mean falling four times slower than it
+/// rises. For rooms that go dark when their lamp leaves the view (#305).
+fn hold() -> f32 {
+    static HOLD: OnceLock<f32> = OnceLock::new();
+    *HOLD.get_or_init(|| {
+        let share = std::env::var("REBAR_AMBIENT_HOLD")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .unwrap_or(0.0);
+        let share = if share.is_finite() {
+            share.clamp(0.0, 0.9)
+        } else {
+            0.0
+        };
+        if share > 0.0 {
+            tracing::info!(share, "the stand-in holds the room's light (REBAR_AMBIENT_HOLD)");
+        }
+        share
+    })
+}
+
 fn bounds() -> (f32, f32) {
     match band_now() {
         Some(band) => bounds_of(Some(band), crate::pipeline::rays_found()),
@@ -558,7 +581,7 @@ fn make(
     let mut root: Option<ID3D12RootSignature> = None;
     let mut pipeline = |part: &str, entry| -> windows::core::Result<ID3D12PipelineState> {
         let code = crate::host::compile(
-            &crate::shader_sources::ambient_source(part),
+            &crate::shader_sources::ambient_source(part, hold()),
             entry,
             s!("cs_5_1"),
         )?;
@@ -1258,7 +1281,7 @@ mod tests {
         ];
         for (part, entry) in passes {
             let code = crate::host::compile(
-                &crate::shader_sources::ambient_source(part),
+                &crate::shader_sources::ambient_source(part, 0.0),
                 entry,
                 s!("cs_5_1"),
             );
@@ -1527,11 +1550,11 @@ mod tests {
 
     #[test]
     fn kept_depth_covers_4k() {
-        assert_eq!(DEPTH_BYTES, 3840 * 2160 * 4);
-        assert!(u64::from(2560u32) * 1440 * 4 <= DEPTH_BYTES);
-        assert!(u64::from(3440u32) * 1440 * 4 <= DEPTH_BYTES);
-        assert!(u64::from(3840u32) * 2160 * 4 <= DEPTH_BYTES);
-        assert!(u64::from(3840u32) * 2160 * 4 + 4 > DEPTH_BYTES);
+        assert_eq!(DEPTH_BYTES, 3840u64 * 2160 * 4);
+        assert!(2560u64 * 1440 * 4 <= DEPTH_BYTES);
+        assert!(3440u64 * 1440 * 4 <= DEPTH_BYTES);
+        assert!(3840u64 * 2160 * 4 <= DEPTH_BYTES);
+        assert!(3840u64 * 2160 * 4 + 4 > DEPTH_BYTES);
     }
 
     #[test]
