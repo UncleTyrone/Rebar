@@ -117,6 +117,14 @@ const FAULTS: usize = 128;
 const FAULTS_ALL: usize = 2048;
 /// Frames over which every page is looked at once.
 const SWEEP: usize = 128;
+
+/// `REBAR_BY_ADDRESS_UNWATCHED=1` (off): a page shaders touch by address that
+/// is committed but has no write-watch answer is given an arena page anyway
+/// (taken whole at every look), instead of being turned down every frame.
+fn by_address_unwatched() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on_if_one("BY_ADDRESS_UNWATCHED"))
+}
 /// The faulted pages' budget in MiB when none is given.
 const FAULT_MB: u64 = 1024;
 
@@ -478,8 +486,11 @@ impl Memory {
             return false;
         }
         let at = (page * PAGE) as usize;
-        let ours = crate::texture::committed(at as *const u8, PAGE as usize)
-            && crate::watch::writes(at, at + PAGE as usize, true).is_some();
+        let committed = crate::texture::committed(at as *const u8, PAGE as usize);
+        let watched = committed && crate::watch::writes(at, at + PAGE as usize, true).is_some();
+        // `REBAR_BY_ADDRESS_UNWATCHED=1` (off): admit committed pages the write
+        // watch has no answer for (title-chosen reserves without watch/view).
+        let ours = watched || (committed && by_address_unwatched());
         if !ours {
             self.refused.insert(page);
             self.stats.unknown += 1;
