@@ -15,7 +15,9 @@
 //!   proxies; every present tags the depth and motion vectors of the last
 //!   upscaling submitted before it, with constants made from it, and sends
 //!   the latency markers Frame Generation needs (Reflex on while it is).
-//!   Needs the line of submissions (`REBAR_THIN=1` or
+//!   `REBAR_FRAMEGEN_MARKERS` (on unless `0`) sets those markers on the
+//!   title's frame begin / first submit / present; missing marks still fall
+//!   back to Present. Needs the line of submissions (`REBAR_THIN=1` or
 //!   `REBAR_ASYNC_SUBMIT=1`).
 //! - `REBAR_STREAMLINE_DIR`: the folder of `sl.interposer.dll`, its plugins
 //!   and NGX's DLLs (default [`DEFAULT_DIR`]).
@@ -390,6 +392,101 @@ static CALLS: Mutex<Calls> = Mutex::new(Calls {
 
 fn calls() -> std::sync::MutexGuard<'static, Calls> {
     CALLS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Latency markers set where the title does what they name
+/// (`REBAR_FRAMEGEN_MARKERS`, on unless `0`), for frame generation's and
+/// Reflex's pacing: the simulation begins when the title's frame does (its
+/// wait for the frame's tick returns), it ends and the render submission
+/// begins at the title's first submission after its last present, and the
+/// submission ends at its present. Off, or where one was not seen, the
+/// marker is set at our present of the frame, as all four were before: the
+/// title's thread had then gone on for most of a frame, and our present
+/// runs on the line's thread after its submissions.
+///
+/// A frame is its present's number ([`crate::queue`]): the title's next
+/// present is the frame its markers are set for.
+fn title_markers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_FRAMEGEN_MARKERS").is_none_or(|v| v != "0"))
+}
+
+/// Of [`MARKED`], by the marker they keep.
+const M_SIMULATION_START: usize = 0;
+const M_SIMULATION_END: usize = 1;
+const M_RENDER_SUBMIT_START: usize = 2;
+const M_RENDER_SUBMIT_END: usize = 3;
+
+/// The frames each marker of the title's ([`title_markers`]) was set for, the
+/// last [`RING`] of them by frame: the title runs a frame or two ahead of our
+/// present on the line's thread, which looks its frame up here.
+const RING: usize = 8;
+static MARKED: [[AtomicU32; RING]; 4] =
+    [const { [const { AtomicU32::new(0) }; RING] }; 4];
+
+fn marked(slot: usize, frame: u32) -> bool {
+    MARKED[slot][frame as usize % RING].load(Relaxed) == frame
+}
+
+/// Since the last frame-rate line: markers of the end of the simulation and
+/// of the render submission set at our present for want of the title's, and
+/// all of them.
+static TITLE_MARKERS_MISSED: AtomicU64 = AtomicU64::new(0);
+static TITLE_MARKERS_ALL: AtomicU64 = AtomicU64::new(0);
+
+/// Sets `marker` for `frame` on the title's thread unless it is set for that
+/// frame already; whether it is set now (or was).
+fn mark_title(slot: usize, marker: u32, frame: u32) -> bool {
+    if !title_markers() || !FG_READY.load(Acquire) || !SWAP_CHAIN_PROXIED.load(Acquire) {
+        return false;
+    }
+    if marked(slot, frame) {
+        return true;
+    }
+    let (Some(sl), Some(set)) = (SL.get(), FUNCTIONS.get().and_then(|f| f.pcl_set_marker)) else {
+        return false;
+    };
+    let Some(token) = frame_token(sl, frame) else {
+        return false;
+    };
+    let began = std::time::Instant::now();
+    // SAFETY: a marker for a token of ours.
+    unsafe { set(marker, token) };
+    spent(T_MARKERS, began);
+    MARKED[slot][frame as usize % RING].store(frame, Relaxed);
+    true
+}
+
+/// The title's frame begins: its simulation does, for its next present
+/// (`presented`: the presents so far).
+pub(crate) fn title_frame_begins(presented: u64) {
+    mark_title(
+        M_SIMULATION_START,
+        abi::SIMULATION_START,
+        presented.wrapping_add(1) as u32,
+    );
+}
+
+/// The title submits lists: at the first since its last present its
+/// simulation ends and the frame's render submission begins.
+pub(crate) fn title_submits(presented: u64) {
+    let frame = presented.wrapping_add(1) as u32;
+    if marked(M_RENDER_SUBMIT_START, frame) {
+        return;
+    }
+    // (In order: the simulation's start first, if the frame's begin was not
+    // seen.)
+    mark_title(M_SIMULATION_START, abi::SIMULATION_START, frame);
+    mark_title(M_SIMULATION_END, abi::SIMULATION_END, frame);
+    mark_title(M_RENDER_SUBMIT_START, abi::RENDER_SUBMIT_START, frame);
+}
+
+/// The title presents frame `frame`: its render submission ends.
+pub(crate) fn title_presents(frame: u64) {
+    let frame = frame as u32;
+    if marked(M_RENDER_SUBMIT_START, frame) {
+        mark_title(M_RENDER_SUBMIT_END, abi::RENDER_SUBMIT_END, frame);
+    }
 }
 
 // Counters since the last frame-rate line: upscalings done by DLSS, failed,
@@ -3089,6 +3186,14 @@ fn record(
     record_mode(list, textures, camera, pre_exposure, id, None)
 }
 
+/// `REBAR_DLSS_PLANES_ORDER=1` (read once; off by default): DLSS upscaling
+/// is told the camera's planes in order, nearer first ([`plan::Camera::for_upscaling`];
+/// from stasadance's PR #3743 on the old GitHub repo), and its constants are logged
+/// 8 in a row every 240 upscalings. Unset or any other value: the planes as named.
+fn dlss_planes_order_on() -> bool {
+    crate::asked_for!("REBAR_DLSS_PLANES_ORDER")
+}
+
 fn record_mode(
     list: *mut c_void,
     textures: &Textures,
@@ -3241,7 +3346,35 @@ fn record_mode(
         std::time::Instant::now(),
     ));
     let token = frame_token(sl, id as u32).ok_or("no frame token")?;
-    let constants = camera.constants(plan.asked.jitter, plan.asked.mvec);
+    // `REBAR_DLSS_PLANES_ORDER=1` (read once, off by default; from
+    // stasadance's PR #3743 on the old GitHub repo): the nearer
+    // plane as the near one, as frame generation has it. The title names the
+    // far plane first (near 10000, far 0.05, inverted depth), which as named
+    // made an endless projection from 10000 on and DLSS linearised depth
+    // against it (a smear, worst where depth tells most apart). Off: the
+    // planes as named, as upscaling was recorded before.
+    let in_order = dlss_planes_order_on();
+    let constants = camera
+        .for_upscaling(in_order)
+        .constants(plan.asked.jitter, plan.asked.mvec);
+    if in_order {
+        // The jitter sequence and the rest of what upscaling is told, now and then: a smear
+        // that comes and goes is matched to these by time.
+        static N: AtomicU64 = AtomicU64::new(0);
+        let n = N.fetch_add(1, Relaxed);
+        if n % 240 < 8 {
+            tracing::info!(
+                n,
+                render = ?camera.render,
+                jitter = ?constants.jitter_offset,
+                mvec_scale = ?constants.mvec_scale,
+                reset = constants.reset,
+                near = constants.camera_near,
+                far = constants.camera_far,
+                "DLSS: upscaling constants (8 in a row every 240)"
+            );
+        }
+    }
     // SAFETY: constants for this frame and viewport.
     let code = unsafe { (sl.set_constants)(&constants, token, &viewport) };
     if code != 0 {
@@ -3666,13 +3799,23 @@ pub(crate) fn present_begins(frame: u64, planes: Planes<'_>, video: bool) -> Opt
         spent(T_MARKERS, began);
     };
     let mut calls = calls();
-    if calls.simulating != Some(frame) {
+    // Those the title's threads did not set ([`title_markers`]), here.
+    let set = |slot: usize| title_markers() && marked(slot, frame);
+    if calls.simulating != Some(frame) && !set(M_SIMULATION_START) {
         mark(abi::SIMULATION_START);
     }
     calls.simulating = None;
-    mark(abi::SIMULATION_END);
-    mark(abi::RENDER_SUBMIT_START);
-    mark(abi::RENDER_SUBMIT_END);
+    for (slot, marker) in [
+        (M_SIMULATION_END, abi::SIMULATION_END),
+        (M_RENDER_SUBMIT_START, abi::RENDER_SUBMIT_START),
+        (M_RENDER_SUBMIT_END, abi::RENDER_SUBMIT_END),
+    ] {
+        if !set(slot) {
+            mark(marker);
+            TITLE_MARKERS_MISSED.fetch_add(1, Relaxed);
+        }
+    }
+    TITLE_MARKERS_ALL.fetch_add(3, Relaxed);
     let fresh = {
         let latest = SUBMITTED.lock().unwrap_or_else(|e| e.into_inner());
         latest
@@ -4164,7 +4307,11 @@ pub(crate) fn present_ends(presenting: Option<Presenting>) {
     // SAFETY: a marker for this frame's token.
     unsafe { marker(abi::PRESENT_END, token) };
     let mut calls = calls();
-    if let Some(next) = frame_token(sl, frame.wrapping_add(1)) {
+    // (With the title's markers its frame's begin sets the next one's, unless
+    // it began already: then the present of this one is too late for it.)
+    if !title_markers()
+        && let Some(next) = frame_token(sl, frame.wrapping_add(1))
+    {
         // SAFETY: as above, for the next frame.
         unsafe { marker(abi::SIMULATION_START, next) };
         calls.simulating = Some(frame.wrapping_add(1));
@@ -4794,7 +4941,9 @@ fn texture(
             &mut made,
         )?
     };
-    made.ok_or_else(windows::core::Error::empty)
+    let made = made.ok_or_else(windows::core::Error::empty)?;
+    crate::cardledger::made(device, &made, crate::cardledger::Kind::Streamline);
+    Ok(made)
 }
 
 /// The end of the DLSS line for the upscalings recorded with the card's
@@ -4856,14 +5005,20 @@ pub(crate) fn line(frames: f64) {
         );
     }
     if plan.framegen {
+        let (missed, all) = (
+            TITLE_MARKERS_MISSED.swap(0, Relaxed),
+            TITLE_MARKERS_ALL.swap(0, Relaxed),
+        );
         tracing::info!(
-            "DLSS Frame Generation: {on} presents with it on, {off} off, {shown} frames shown by it (status {:#x}){}",
+            "DLSS Frame Generation: {on} presents with it on, {off} off, {shown} frames shown by it (status {:#x}){}; latency markers set where the title does it: {} of {all} (REBAR_FRAMEGEN_MARKERS={})",
             FG_STATUS.load(Relaxed),
             if FG_READY.load(Relaxed) && SWAP_CHAIN_PROXIED.load(Relaxed) {
                 ""
             } else {
                 "; not running (see above)"
-            }
+            },
+            all.saturating_sub(missed),
+            u8::from(title_markers()),
         );
         // Where the time of a frame goes in Streamline's calls.
         let t: Vec<u64> = TIMES.iter().map(|t| t.swap(0, Relaxed)).collect();
