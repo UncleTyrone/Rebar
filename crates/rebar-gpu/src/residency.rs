@@ -303,9 +303,61 @@ pub(crate) fn allow_staging_growth(bake: bool) -> bool {
     has_growth_reserve(sample_commit(now), bake)
 }
 
+/// The budgets of a smaller PC: with 32 GiB of RAM or less, or forced with
+/// `REBAR_RESIDENCY_LIMITED=1` (`=0` forces them off). On a 48 GiB PC with
+/// a 12 GB RDNA2 card the driver still lost the device as the world streamed
+/// in until these were forced on (Belobug fix loop, iterations 17-18).
 pub(crate) fn limited_host_ram() -> bool {
     static LIMITED: OnceLock<bool> = OnceLock::new();
-    *LIMITED.get_or_init(|| memory_status().is_some_and(|s| s.ullTotalPhys <= 32 * GIB))
+    *LIMITED.get_or_init(|| {
+        let forced = crate::switch::stem_var("RESIDENCY_LIMITED");
+        let limited = match forced.as_deref().map(str::trim) {
+            Some("1") => true,
+            Some("0") => false,
+            _ => memory_status().is_some_and(|s| s.ullTotalPhys <= 32 * GIB),
+        };
+        if forced.is_some() {
+            tracing::info!(limited, "host-memory budgets of a smaller PC (REBAR_RESIDENCY_LIMITED)");
+        }
+        limited
+    })
+}
+
+/// `REBAR_PRESSURE_RELATIVE=1` (off): host memory pressure by the PC's own
+/// sizes ([`next_pressure_relative`]) instead of the fixed 3/4 GB to enter and
+/// 5/6 GB to leave, which a 32 GB PC is under for all of play and a 16 GB
+/// one would never leave; and under it the texture budget halves instead of
+/// a flat 64 MB ([`prefetch_limit`]). Read once.
+pub(crate) fn pressure_relative() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_os("PRESSURE_RELATIVE").is_some_and(|v| v == "1"))
+}
+
+/// [`pressure_relative`]'s rule. Commit first (what fails: uploads refused at
+/// the commit limit): entered at a headroom of max(3 GB, 8 % of the commit
+/// limit) or less, left at 1.5 times that. Physical memory second, by the
+/// PC's RAM (the page file takes the rest): entered at 6 % of it free or
+/// less, never under 1.5 GiB, left at 10 %, never under 2.5 GiB (it was
+/// measured on a 32 GB PC only, where the floors do not bind: without them
+/// a 20 GB PC entered at 1.2 GB free). Either enters; both must clear to
+/// leave.
+fn next_pressure_relative(
+    was: bool,
+    physical: u64,
+    commit: u64,
+    total_physical: u64,
+    commit_limit: u64,
+) -> bool {
+    let commit_line = (3 * GIB).max(commit_limit / 100 * 8);
+    let (physical_in, physical_out) = (
+        (total_physical / 100 * 6).max(1536 * MIB),
+        (total_physical / 10).max(2560 * MIB),
+    );
+    if was {
+        commit < commit_line / 2 * 3 || physical < physical_out
+    } else {
+        commit <= commit_line || physical <= physical_in
+    }
 }
 
 /// PCs with under 24 GiB of RAM. Windows lets a card share at most half the
@@ -395,7 +447,50 @@ pub(crate) fn refresh() {
         );
     }
     let was = pressured();
-    let pressure = next_pressure(was, physical, commit);
+    // (Entered in the last 512 MiB, where the growth is not counted, it is not over right above them.)
+    let next = if pressure_relative() {
+        next_pressure_relative(
+            was,
+            physical,
+            commit,
+            status.ullTotalPhys,
+            status.ullTotalPageFile,
+        )
+    } else {
+        next_pressure(was, physical, commit)
+    };
+    let pressure = next || was && status.ullAvailPageFile < 768 * MIB;
+    // Time under pressure, by the clock (calls come at most once a second, and
+    // further apart in stalls), said about once a minute: [window start ms,
+    // last call ms, ms under pressure in the window].
+    {
+        static WINDOW: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+        let now = crate::host::coarse_ms();
+        if WINDOW[0].load(Ordering::Relaxed) == 0 {
+            WINDOW[0].store(now, Ordering::Relaxed);
+            WINDOW[1].store(now, Ordering::Relaxed);
+        }
+        let since_last = now.saturating_sub(WINDOW[1].swap(now, Ordering::Relaxed));
+        if was {
+            WINDOW[2].fetch_add(since_last, Ordering::Relaxed);
+        }
+        let seen = now.saturating_sub(WINDOW[0].load(Ordering::Relaxed));
+        if seen >= 60_000 {
+            let under = WINDOW[2].swap(0, Ordering::Relaxed);
+            WINDOW[0].store(now, Ordering::Relaxed);
+            let (seen, under) = (seen / 1000, under / 1000);
+            tracing::info!(
+                "host memory pressure in the last {seen} s: {under} s (physical free {} MB of {} MB, commit left {} MB under the \
+                 limit of {} MB, which the pagefiles may grow by {} MB more; REBAR_PRESSURE_RELATIVE={})",
+                physical >> 20,
+                status.ullTotalPhys >> 20,
+                status.ullAvailPageFile >> 20,
+                status.ullTotalPageFile >> 20,
+                commit_growth(&status) >> 20,
+                u8::from(pressure_relative()),
+            );
+        }
+    }
     if pressure != was {
         PRESSURED.store(pressure, Ordering::Relaxed);
         if pressure {
@@ -404,6 +499,8 @@ pub(crate) fn refresh() {
                 frame = crate::frame::current(),
                 physical_free_mib = physical >> 20,
                 available_commit_mib = commit >> 20,
+                under_commit_limit_mib = status.ullAvailPageFile >> 20,
+                pagefile_growth_mib = commit_growth(&status) >> 20,
                 buffer_mirror_span_mib = crate::shadow::live_span_bytes() >> 20,
                 texture_staging_mib = crate::texture::live_staging_bytes() >> 20,
                 spare_scratch_mib = crate::host::ALIVE[4].load(Ordering::Relaxed) >> 20,
@@ -433,6 +530,14 @@ pub(crate) fn physical_free() -> u64 {
 
 pub(crate) fn pressured() -> bool {
     PRESSURED.load(Ordering::Relaxed)
+}
+
+/// True when commit is close to running out: 4 GiB or less of it left, or
+/// [`critical_commit`]. Not "host memory pressure" ([`pressured`]), which a
+/// PC of 32 GB is under for all of play; for caches whose absence costs
+/// time on every frame (`shadow::snapshot_pool_cap`, `ahead`).
+pub(crate) fn commit_close() -> bool {
+    sample_commit(crate::host::coarse_ms()) < 4 * GIB || critical_commit()
 }
 
 /// How long host copies of placed textures whose title memory is no longer
@@ -494,6 +599,9 @@ pub(crate) fn prefetch_limit(
 ) -> u64 {
     if critical {
         bytes.min(16 << 20)
+    } else if pressure && pressure_relative() && !(limited && staging >= GIB) {
+        // (Graded: half the budget, not a cliff.)
+        bytes / 2
     } else if pressure || (limited && staging >= GIB) {
         bytes.min(64 << 20)
     } else {
@@ -720,6 +828,13 @@ pub(crate) fn direct_live_bytes() -> u64 {
         .sum()
 }
 
+/// Live counts and bytes of directly backed windows and title buffers.
+pub(crate) fn direct_live() -> [(u64, u64); DIRECT] {
+    DIRECT_LIVE
+        .each_ref()
+        .map(|[n, b]| (n.load(Ordering::Relaxed), b.load(Ordering::Relaxed)))
+}
+
 /// Why a copy that asked for direct backing did not get it (the copy then went the old way).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum NoDirect {
@@ -809,16 +924,7 @@ pub(crate) fn placement_line(memory: Option<[[u64; 4]; 2]>) {
     if reasons.ends_with(", ") {
         reasons.truncate(reasons.len() - 2);
     }
-    let ((dw_n, dw_b), (db_n, db_b)) = (
-        (
-            DIRECT_LIVE[0][0].load(Ordering::Relaxed),
-            DIRECT_LIVE[0][1].load(Ordering::Relaxed),
-        ),
-        (
-            DIRECT_LIVE[1][0].load(Ordering::Relaxed),
-            DIRECT_LIVE[1][1].load(Ordering::Relaxed),
-        ),
-    );
+    let [(dw_n, dw_b), (db_n, db_b)] = direct_live();
     let direct_total = (
         DIRECT_TOTAL[0][0].load(Ordering::Relaxed) + DIRECT_TOTAL[1][0].load(Ordering::Relaxed),
         DIRECT_TOTAL[0][1].load(Ordering::Relaxed) + DIRECT_TOTAL[1][1].load(Ordering::Relaxed),
@@ -888,6 +994,40 @@ pub(crate) fn placement_line(memory: Option<[[u64; 4]; 2]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_title_backing_counts_as_direct_placement() {
+        // Isolate live and cumulative accounting from other placement tests.
+        const CHILD: &str = "REBAR_TEST_DIRECT_PLACEMENT";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "residency::tests::only_title_backing_counts_as_direct_placement",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        direct_add(true, 2 * MIB);
+        direct_add(false, 3 * MIB);
+        assert_eq!(direct_live(), [(1, 2 * MIB), (1, 3 * MIB)]);
+        direct_freed(true, 2 * MIB);
+        direct_freed(false, 3 * MIB);
+        assert_eq!(direct_live(), [(0, 0), (0, 0)]);
+        let total = DIRECT_TOTAL
+            .each_ref()
+            .map(|[n, b]| (n.load(Ordering::Relaxed), b.load(Ordering::Relaxed)));
+        assert_eq!(total, [(1, 2 * MIB), (1, 3 * MIB)]);
+    }
 
     #[test]
     fn heap_classes_come_from_the_heap_the_api_reports() {

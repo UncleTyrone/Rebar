@@ -141,6 +141,30 @@ pub(crate) fn card() -> Option<ID3D12Resource> {
     Some(made.0)
 }
 
+/// Buffers the CPU maps kept in store under host memory pressure.
+const SHARED_PRESSURE_FLOOR: usize = 64;
+
+/// Whether the store of buffers the CPU maps is trimmed and not refilled
+/// under host memory pressure (`REBAR_AHEAD_PRESSURE=0`: not).
+fn ahead_pressure() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_os("AHEAD_PRESSURE").is_none_or(|v| v != "0"))
+}
+
+fn should_refill_shared(shared: usize, want: usize, pressured: bool, critical: bool) -> bool {
+    !pressured && !critical && shared < want
+}
+
+fn shared_trim_len(len: usize, pressured: bool, critical: bool) -> usize {
+    if critical {
+        0
+    } else if pressured {
+        len.min(SHARED_PRESSURE_FLOOR)
+    } else {
+        len
+    }
+}
+
 // Opt-in: only idle, never-issued buffers are affected. The original path is unchanged.
 fn adaptive() -> bool {
     std::env::var_os("REBAR_LOWSPEC_ADAPTIVE").is_some_and(|v| v == "1")
@@ -340,7 +364,45 @@ fn fill() {
             }
             sampled = Some(std::time::Instant::now());
         }
-        let shared = SHARED.lock().unwrap_or_else(|e| e.into_inner()).len();
+        // With commit close to running out the store of buffers the CPU maps
+        // is not filled again and is cut to [`SHARED_PRESSURE_FLOOR`], with
+        // commit critically short to none (MiniVI 4c9282361, Androtim,
+        // GPL-3.0, which did so under any "host memory pressure": a 32 GB PC
+        // is under it for all of play; `REBAR_AHEAD_PRESSURE=0`: never).
+        let (pressured, critical) = if ahead_pressure() {
+            (
+                crate::residency::commit_close(),
+                crate::residency::critical_commit(),
+            )
+        } else {
+            (false, false)
+        };
+        let shared = {
+            let mut pool = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+            let target = shared_trim_len(pool.len(), pressured, critical);
+            let dropped: Vec<_> = if target < pool.len() {
+                pool.drain(target..).collect()
+            } else {
+                Vec::new()
+            };
+            let len = pool.len();
+            drop(pool);
+            if !dropped.is_empty() {
+                static TRIMS: AtomicUsize = AtomicUsize::new(0);
+                let n = TRIMS.fetch_add(1, Ordering::Relaxed) + 1;
+                if n <= 8 || n.is_power_of_two() {
+                    tracing::info!(
+                        trims = n,
+                        let_go = dropped.len(),
+                        kept = len,
+                        critical,
+                        "buffers made ahead let go: commit close to running out (REBAR_AHEAD_PRESSURE=0: kept)"
+                    );
+                }
+            }
+            drop(dropped);
+            len
+        };
         let card = CARD.lock().unwrap_or_else(|e| e.into_inner()).len();
         let card_wanted = CARD_WANTED.load(Ordering::Relaxed);
         // On the card only while it has room to spare: a store there must not take what
@@ -350,7 +412,7 @@ fn fill() {
                 .video_memory()
                 .is_none_or(|[budget, used, ..]| used + SIZE <= budget / 100 * card_pct());
         let (more_shared, more_card) = (
-            shared < want && !ram_high,
+            should_refill_shared(shared, want, pressured, critical) && !ram_high,
             card < card_want && card_room && !ram_high && !card_high,
         );
         if !more_shared && !more_card {
@@ -378,7 +440,9 @@ fn fill() {
         // commit reach its cap in ~95 s of world load (issue #1520). What is
         // there keeps being served; the loop comes back once the pressure is
         // gone.
-        if crate::residency::pressured() || crate::residency::critical_commit() {
+        if !ahead_pressure()
+            && (crate::residency::pressured() || crate::residency::critical_commit())
+        {
             std::thread::sleep(std::time::Duration::from_millis(200));
             continue;
         }

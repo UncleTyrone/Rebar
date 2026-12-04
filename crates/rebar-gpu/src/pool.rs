@@ -28,6 +28,18 @@ use windows::core::{GUID, HRESULT, IUnknown, Interface};
 /// Bytes of a block; pieces of more than half of one are not pooled (with
 /// blocks made ahead, [`ahead`]: of more than one).
 const BLOCK: u64 = 64 << 20;
+
+/// Bytes of a texture block in the card's memory (`REBAR_TEXTURE_BLOCK_MB` / `VICTORY_TEXTURE_BLOCK_MB`).
+fn texture_block() -> u64 {
+    static SIZE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *SIZE.get_or_init(|| {
+        crate::switch::stem_var("TEXTURE_BLOCK_MB")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|mb| mb.is_power_of_two() && (8..=256).contains(mb))
+            .map_or(BLOCK, |mb| mb << 20)
+    })
+}
+
 const GROWTH_BACKOFF_MS: u64 = 500;
 /// Blocks with nothing in them that are kept.
 const SPARE: usize = 2;
@@ -734,24 +746,63 @@ impl<B: Clone> Pool<B> {
         }
         self.rested(now);
         let mut found = None;
-        if self.best_fits() {
-            found = self.best_fit(len, align, ripe);
-        } else {
-            // The fullest block with room first ([`fullest_first`]), else the
-            // first one with room.
-            let mut order: Vec<usize> = (0..self.blocks.len()).collect();
-            if fullest_first() {
-                order.sort_by_key(|&i| {
-                    std::cmp::Reverse(self.blocks[i].as_ref().map_or(0, |b| b.held))
+        let allow_grow = ripe.ahead > 0 && self.may_grow(now);
+        let by_arrival = arrival() && allow_grow && self.fit == Fit::Textures;
+        if by_arrival {
+            if let Some(i) = self
+                .blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| {
+                    b.as_ref()
+                        .filter(|b| ripe.is(b) && !b.free.whole(BLOCK))
+                        .map(|b| (b.since, i))
+                })
+                .max_by_key(|(since, _)| *since)
+                .map(|(_, i)| i)
+                && let Some(start) = self.blocks[i].as_mut().and_then(|b| b.free.take(len, align))
+            {
+                found = Some((i, start));
+            }
+            if found.is_none() {
+                found = self.blocks.iter_mut().enumerate().find_map(|(i, b)| {
+                    let b = b.as_mut().filter(|b| ripe.is(b) && b.free.whole(BLOCK))?;
+                    let start = b.free.take(len, align)?;
+                    b.since = crate::host::now_ms();
+                    Some((i, start))
                 });
             }
-            for i in order {
-                if let Some(block) = self.blocks[i].as_mut()
-                    && ripe.is(block)
-                    && let Some(start) = block.free.take(len, align)
-                {
-                    found = Some((i, start));
-                    break;
+            if found.is_some() {
+                ARRIVALS[0].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        if self.best_fits() {
+            if found.is_none() {
+                found = self.best_fit(len, align, ripe);
+            }
+        } else if found.is_none() {
+            if pack_fullest() {
+                let fullest = self
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, b)| b.as_ref().filter(|b| ripe.is(b)).map(|b| (b.held, i)))
+                    .max_by_key(|(held, _)| *held)
+                    .map(|(_, i)| i);
+                found = fullest.and_then(|i| {
+                    self.blocks[i]
+                        .as_mut()
+                        .and_then(|b| b.free.take(len, align).map(|start| (i, start)))
+                });
+            } else {
+                for i in 0..self.blocks.len() {
+                    if let Some(block) = self.blocks[i].as_mut()
+                        && ripe.is(block)
+                        && let Some(start) = block.free.take(len, align)
+                    {
+                        found = Some((i, start));
+                        break;
+                    }
                 }
             }
         }
@@ -962,6 +1013,42 @@ impl<B: Clone> Pool<B> {
     }
 }
 
+/// Whether a piece is cut from the fullest block it fits in, not the first
+/// (`REBAR_POOL_PACK=1`; off unless asked for): the emptiest blocks are
+/// left to drain, so that they go back whole ([`texture_block`]'s reason).
+fn pack() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_os("POOL_PACK").is_some_and(|v| v == "1"))
+}
+
+/// Whether a texture goes into the newest block of the card's memory that has
+/// a place for it, and into a new block when none of the newest has, while
+/// the card has room (`REBAR_POOL_ARRIVAL=1`; off unless set). Only when the
+/// card has no room do the holes of older blocks take new textures.
+fn arrival() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_os("POOL_ARRIVAL").is_some_and(|v| v == "1"))
+}
+
+/// Since the start, of the card's texture blocks: pieces put in the newest
+/// block ([`arrival`]), blocks made for them, and blocks let go.
+static ARRIVALS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Whether a texture the card has no room for tries the free space in card
+/// blocks before the PC's memory (`REBAR_PC_HOLES=0`: straight to the
+/// PC's memory, as before).
+pub(crate) fn holes_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match crate::switch::stem_var("PC_HOLES") {
+        Some(v) => v.trim() != "0",
+        None => std::env::var("REBAR_TEX_PARK_HOLES").map_or(true, |v| v.trim() != "0"),
+    })
+}
+
+/// Textures that went into free space of card blocks in place of the PC's
+/// memory, and those that found no place there ([`texture_in_holes`]).
+pub(crate) static HOLES_USED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
 /// Whether a piece is cut from the fullest block that has room for it
 /// (`REBAR_POOL_FULLEST=0`: from the first one, as before). Cut from the
 /// first one, new textures filled the holes old ones left in every block, so
@@ -972,6 +1059,16 @@ impl<B: Clone> Pool<B> {
 fn fullest_first() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("REBAR_POOL_FULLEST").is_none_or(|v| v != "0"))
+}
+
+/// Fullest-block placement: Foxhound [`pack`] when `REBAR_POOL_PACK` is set,
+/// else Rebar's [`fullest_first`].
+fn pack_fullest() -> bool {
+    if crate::switch::stem_os("POOL_PACK").is_some() {
+        pack()
+    } else {
+        fullest_first()
+    }
 }
 
 /// A pool's blocks at one moment: how many there are and how many of them
@@ -1501,7 +1598,7 @@ fn park_less_settle(used: u64) {
         return;
     }
     let less = PARK_LESS.load(Ordering::Relaxed);
-    let other = used.saturating_sub(card_texture_blocks() * BLOCK);
+    let other = used.saturating_sub(card_texture_blocks() * texture_block());
     let base = PARK_LESS_BASE
         .fetch_min(other, Ordering::Relaxed)
         .min(other);
@@ -1537,8 +1634,7 @@ const PARK_PHYS_FLOOR_DEFAULT_MB: u64 = 1024;
 const PARK_COMMIT_FLOOR_DEFAULT_MB: u64 = 2048;
 
 fn park_holes() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("REBAR_TEX_PARK_HOLES").map_or(true, |v| v.trim() != "0"))
+    holes_first()
 }
 
 /// The bytes texture blocks may take now for a pass that found `room`.
@@ -2422,10 +2518,30 @@ fn give_back_to(
 ///
 /// # Safety
 /// `desc` is a valid description.
-pub(crate) unsafe fn texture(
+/// Like [`texture`], but only in free space of blocks already made: no
+/// block is made for it, so the card's memory in use does not grow. For a
+/// texture that would go to the PC's memory for want of room
+/// ([`holes_first`]). `None`: no block has a place for it.
+///
+/// # Safety
+/// `desc` is a valid description.
+pub(crate) unsafe fn texture_in_holes(
     device: &ID3D12Device,
     desc: *const D3D12_RESOURCE_DESC,
     state: D3D12_RESOURCE_STATES,
+) -> Option<ID3D12Resource> {
+    let made = unsafe { texture_with_grow(device, desc, state, false) };
+    HOLES_USED[usize::from(made.is_none())].fetch_add(1, Ordering::Relaxed);
+    made
+}
+
+/// # Safety
+/// `desc` is a valid description.
+unsafe fn texture_with_grow(
+    device: &ID3D12Device,
+    desc: *const D3D12_RESOURCE_DESC,
+    state: D3D12_RESOURCE_STATES,
+    allow_grow: bool,
 ) -> Option<ID3D12Resource> {
     if !on() {
         return None;
@@ -2449,14 +2565,10 @@ pub(crate) unsafe fn texture(
     if info.SizeInBytes == u64::MAX {
         return None;
     }
-    // For the census ([`stats_on`]): what its piece would be at multiples of
-    // 4 KiB, if it does not lie at those and the host would have it there.
     let small =
         if stats_on() && info.Alignment > u64::from(D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT) {
-            // SAFETY: the caller's description.
             let mut at = unsafe { *desc };
             at.Alignment = u64::from(D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT);
-            // SAFETY: a plain query.
             let there = unsafe { device.GetResourceAllocationInfo(0, &[at]) };
             if there.SizeInBytes != u64::MAX && there.Alignment == at.Alignment {
                 there.SizeInBytes
@@ -2470,47 +2582,38 @@ pub(crate) unsafe fn texture(
     if park_on() && !card_hole_allowed() {
         return None;
     }
+    let ripe: fn() -> Ripe = if allow_grow { Ripe::now } else { || Ripe::ALL };
     #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
-    let (piece, heap, again) = take_from(
-        pool,
-        info.SizeInBytes,
-        info.Alignment.max(1),
-        Ripe::now,
-        || {
-            if park_on() && !card_block_allowed() {
-                return None;
-            }
-            let desc = D3D12_HEAP_DESC {
-                SizeInBytes: BLOCK,
-                Properties: D3D12_HEAP_PROPERTIES {
-                    Type: D3D12_HEAP_TYPE_DEFAULT,
-                    ..Default::default()
-                },
-                Alignment: 0,
-                Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES | crate::host::fresh(1),
-            };
-            let mut heap: Option<ID3D12Heap> = None;
-            // SAFETY: plain creation.
-            if let Err(e) = unsafe { device.CreateHeap(&desc, &mut heap) } {
-                crate::residency::allocation_error(&e);
-                tracing::warn!(error = %e, "no block of texture memory");
-            }
-            if let Some(h) = &heap {
-                // (Whole and spare until textures are placed in it.)
-                crate::cardledger::heap(h, crate::cardledger::Kind::TextureBlockSpare);
-            }
-            if let Some(h) = &heap
-                && let Err(e) = crate::host::resident_soon(device, h, true)
-            {
-                tracing::warn!(error = %e, "a block of texture memory is not resident");
-                return None;
-            }
-            heap
-        },
-    )?;
+    let (piece, heap, again) = take_from(pool, info.SizeInBytes, info.Alignment.max(1), ripe, || {
+        if !allow_grow || park_on() && !card_block_allowed() {
+            return None;
+        }
+        let desc = D3D12_HEAP_DESC {
+            SizeInBytes: BLOCK,
+            Properties: D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_DEFAULT,
+                ..Default::default()
+            },
+            Alignment: 0,
+            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES | crate::host::fresh(1),
+        };
+        let mut heap: Option<ID3D12Heap> = None;
+        if let Err(e) = unsafe { device.CreateHeap(&desc, &mut heap) } {
+            crate::residency::allocation_error(&e);
+            tracing::warn!(error = %e, "no block of texture memory");
+        }
+        if let Some(h) = &heap {
+            crate::cardledger::heap(h, crate::cardledger::Kind::TextureBlockSpare);
+        }
+        if let Some(h) = &heap
+            && let Err(e) = crate::host::resident_soon(device, h, true)
+        {
+            tracing::warn!(error = %e, "a block of texture memory is not resident");
+            return None;
+        }
+        heap
+    })?;
     let mut made: Option<ID3D12Resource> = None;
-    // SAFETY: the piece is no one else's; the heap lives while a piece of
-    // it is taken.
     let result =
         unsafe { device.CreatePlacedResource(&heap, piece.start, &d, state, None, &mut made) };
     match (result, made) {
@@ -2554,6 +2657,14 @@ pub(crate) unsafe fn texture(
             None
         }
     }
+}
+
+pub(crate) unsafe fn texture(
+    device: &ID3D12Device,
+    desc: *const D3D12_RESOURCE_DESC,
+    state: D3D12_RESOURCE_STATES,
+) -> Option<ID3D12Resource> {
+    unsafe { texture_with_grow(device, desc, state, true) }
 }
 
 /// Whether upload buffers and shared buffers (the PC's memory, which the

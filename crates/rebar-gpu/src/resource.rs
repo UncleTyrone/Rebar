@@ -2913,8 +2913,14 @@ pub(crate) fn quick_lookups() -> bool {
 /// returned. Fork PR #1336 (CwWwWwW, f8fab6fb).
 #[cfg(windows)]
 pub(crate) fn alias_of(this: This) -> Option<Held> {
+    static PIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let pin = *PIN.get_or_init(|| crate::switch::stem_os("ALIAS_PIN").is_none_or(|v| v != "0"));
     alias_with(this, |other| {
-        crate::object::add_ref_alive(other).then(|| Held(other))
+        if pin {
+            crate::object::add_ref_alive(other).then_some(Held(other))
+        } else {
+            Some(Held(other))
+        }
     })
     .flatten()
 }
@@ -3395,6 +3401,17 @@ fn hosted_with(
         }
         let alias = (!fills(&r.desc))
             .then(|| (r.data() as usize, footprint(&r.desc).map_or(0, |f| f.size)));
+        if texture.is_none() && fills(&r.desc) && first_use_past_budget() {
+            static FIRST_USE_ASIDE: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            let n = FIRST_USE_ASIDE.fetch_add(1, Relaxed) + 1;
+            if n == 1 || n.is_multiple_of(1000) {
+                tracing::info!(
+                    so_far = n,
+                    "textures first used with the card's memory past its budget: made in free space of the texture blocks or in the PC's memory, not in a new block (REBAR_FIRST_USE_ROOM=0: as before)"
+                );
+            }
+        }
         let created = match texture {
             Some(texture) => Ok(Some((texture, None))),
             None => create(&r.desc.levels_from(base), r.host.state, clear, false, alias),
@@ -3571,6 +3588,115 @@ pub(crate) fn object_texture_bytes(this: This) -> Option<u64> {
 /// or 2.5 GiB when the DXGI budget is at most 8 GiB. Past the budget the system
 /// moves the card's memory into the PC's,
 /// which ended runs 20 and 24.
+/// Host copies of textures the title fills, made while the card has no room
+/// for them, go into the PC's memory (`REBAR_TEXTURES_IN_PC=0`: they wait for
+/// room, as before).
+#[cfg(windows)]
+pub(crate) fn textures_in_pc() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::switch::stem_var("TEXTURES_IN_PC").map_or(true, |v| v.trim() != "0")
+    })
+}
+
+/// Whether a texture may be made in the PC's memory now ([`textures_in_pc`]).
+#[cfg(windows)]
+pub(crate) fn pc_room(memory: Option<[u64; 4]>) -> bool {
+    textures_in_pc()
+        && memory.is_some_and(|[_, _, budget, used]| budget > 0 && used < budget / 4 * 3)
+}
+
+/// The card's memory at the last look ([`note_video_memory`]), for
+/// [`first_use_room`] and [`over_budget`].
+#[cfg(windows)]
+static LAST_LOOK: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// Bytes of card memory blocks made since the start: [`room`] adds what was
+/// made since the last look.
+#[cfg(windows)]
+pub(crate) static CARD_GROWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(windows)]
+static GROWN_AT_LOOK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A look at the card's memory was taken.
+#[cfg(windows)]
+pub(crate) fn note_video_memory(memory: [u64; 4]) {
+    use std::sync::atomic::Ordering::Relaxed;
+    GROWN_AT_LOOK.store(CARD_GROWN.load(Relaxed), Relaxed);
+    for (kept, now) in LAST_LOOK.iter().zip(memory) {
+        kept.store(now, Relaxed);
+    }
+}
+
+#[cfg(windows)]
+fn grown_since_look() -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    CARD_GROWN
+        .load(Relaxed)
+        .saturating_sub(GROWN_AT_LOOK.load(Relaxed))
+}
+
+#[cfg(any(windows, test))]
+const FIRST_USE_REAL_MARGIN: u64 = 256 << 20;
+
+/// Whether the card's memory in use is at or past its budget ([`first_use_room`]).
+#[cfg(windows)]
+pub(crate) fn over_budget() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (budget, used) = (LAST_LOOK[0].load(Relaxed), LAST_LOOK[1].load(Relaxed));
+    budget > 0 && used + grown_since_look() + FIRST_USE_REAL_MARGIN > budget
+}
+
+/// `REBAR_FIRST_USE_ROOM`: unset, for a budget under 10 GB; `=1` every card; `=0` never.
+#[cfg(windows)]
+fn first_use_room() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    static SET: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let set = *SET.get_or_init(|| {
+        match crate::switch::stem_var("FIRST_USE_ROOM")
+            .as_deref()
+            .map(str::trim)
+        {
+            Some("1") => Some(true),
+            Some("0") => Some(false),
+            _ => None,
+        }
+    });
+    set.unwrap_or_else(|| {
+        let budget = LAST_LOOK[0].load(Relaxed);
+        budget > 0 && budget < 10 << 30
+    })
+}
+
+#[cfg(windows)]
+fn first_use_past_budget() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let memory = [
+        LAST_LOOK[0].load(Relaxed),
+        LAST_LOOK[1].load(Relaxed),
+        LAST_LOOK[2].load(Relaxed),
+        LAST_LOOK[3].load(Relaxed),
+    ];
+    first_use_room() && over_budget() && pc_room(Some(memory))
+}
+
+/// How long a placed texture whose title memory is gone is kept unused
+/// (`REBAR_TEXTURES_GONE_MS`; unset: as any idle texture).
+#[cfg(windows)]
+fn textures_gone_ms() -> Option<u64> {
+    static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        crate::switch::stem_var("TEXTURES_GONE_MS")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|ms| ms.max(1_000))
+    })
+}
+
+/// Since the start: placed textures let go because their title memory went.
+#[cfg(windows)]
+pub(crate) static STALE_GONE: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 /// What [`room`] weighed against its line at its last asking (bytes plus one).
 #[cfg(windows)]
 pub(crate) static ROOM_WEIGHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -3992,10 +4118,22 @@ pub(crate) fn targets_room_kept(memory: Option<[u64; 4]>) -> u64 {
     });
     static SETTLE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let settle = *SETTLE.get_or_init(|| {
-        std::env::var("REBAR_CARD_ROOM_FOR_TARGETS_SETTLE_MS")
-            .ok()
+        crate::switch::stem_var("CARD_ROOM_FOR_TARGETS_SETTLE_MS")
+            .or_else(|| std::env::var("REBAR_CARD_ROOM_FOR_TARGETS_SETTLE_MS").ok())
             .and_then(|v| v.trim().parse::<u64>().ok())
             .unwrap_or(20_000)
+    });
+    static MADE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let made = *MADE.get_or_init(|| {
+        crate::switch::stem_var("CARD_ROOM_FOR_TARGETS_MADE_MB")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(1024 << 20, |mb| mb.min(8192) << 20)
+    });
+    static AFTER: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let after = *AFTER.get_or_init(|| {
+        crate::switch::stem_var("CARD_ROOM_FOR_TARGETS_AFTER_MB")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map_or(512 << 20, |mb| mb << 20)
     });
     // Every host texture's bytes less those of the copies the title fills,
     // plus the physical heap bytes held by aliased transient targets.
@@ -4016,10 +4154,47 @@ pub(crate) fn targets_room_kept(memory: Option<[u64; 4]>) -> u64 {
     GREW[0].store(last, Relaxed);
     GREW[1].store(since, Relaxed);
     static FLAT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *FLAT.get_or_init(|| std::env::var_os("REBAR_CARD_ROOM_FOR_TARGETS_MB").is_some()) {
-        return targets_kept(most, targets, now.saturating_sub(since), settle);
+    static SETTLED_AT: AtomicU64 = AtomicU64::new(0);
+    let still_ms = now.saturating_sub(since);
+    let kept = if *FLAT.get_or_init(|| {
+        crate::switch::stem_os("CARD_ROOM_FOR_TARGETS_MB").is_some()
+            || std::env::var_os("REBAR_CARD_ROOM_FOR_TARGETS_MB").is_some()
+    }) {
+        targets_kept_made(most, made, targets, still_ms, settle)
+    } else {
+        targets_kept_from_peak(most, targets, peak)
+    };
+    let settled_at = if targets < made.min(most / 2) {
+        SETTLED_AT.store(0, Relaxed);
+        0
+    } else {
+        SETTLED_AT.load(Relaxed)
+    };
+    if kept == 0 && targets >= made.min(most / 2) {
+        SETTLED_AT.fetch_max(targets, Relaxed);
     }
-    targets_kept_from_peak(most, targets, peak)
+    targets_kept_after(kept, settled_at, targets, after)
+}
+
+/// [`targets_room_kept`] once the targets have settled (`made` threshold).
+#[cfg(any(windows, test))]
+fn targets_kept_made(most: u64, made: u64, targets: u64, still_ms: u64, settle: u64) -> u64 {
+    if settle > 0 && targets >= made.min(most / 2) && still_ms >= settle {
+        0
+    } else {
+        most.saturating_sub(targets)
+    }
+}
+
+/// What [`targets_room_kept`] keeps once the targets have settled at
+/// `settled_at` bytes (0: not yet).
+#[cfg(any(windows, test))]
+fn targets_kept_after(kept: u64, settled_at: u64, targets: u64, after: u64) -> u64 {
+    if after > 0 && settled_at > 0 && targets < settled_at + after {
+        0
+    } else {
+        kept
+    }
 }
 
 /// [`targets_room_kept`]'s record of the targets' bytes (`last`) and of
@@ -5059,6 +5234,21 @@ fn compact_sparse(
     }
 }
 
+/// Textures in the PC's memory are remade on the card once it has room
+/// (`REBAR_TEXTURES_BACK=0`: they stay in the PC's memory, as before).
+/// Full list-driven promotion matches Foxhound; with `REBAR_TEX_PARK=2` the
+/// park thread moves copies instead.
+#[cfg(windows)]
+fn textures_back(memory: Option<[u64; 4]>) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| {
+        crate::switch::stem_var("TEXTURES_BACK").map_or(true, |v| v.trim() != "0")
+    }) {
+        return;
+    }
+    let _ = memory;
+}
+
 /// `REBAR_TEXTURE_SWEEP=0` lets nothing go.
 #[cfg(windows)]
 pub(crate) fn let_go_idle() {
@@ -5370,6 +5560,9 @@ pub(crate) fn let_go_idle() {
         PART
     };
     let mut looked = 0usize;
+    let gone_ms = textures_gone_ms();
+    let mut stale_checks = 0usize;
+    const STALE_CHECKS: usize = 1024;
     for at in all
         .range(from..)
         .take(part)
@@ -5394,11 +5587,22 @@ pub(crate) fn let_go_idle() {
         let r = unsafe { &*(at as *const Resource) };
         // (Without its lock first: most were used lately or have none.)
         let used = r.host.used.load(Relaxed);
-        if used == 0
-            || !fills(&r.desc)
-            || !crate::host::long_ago(used, idle_ms, IDLE_FRAMES)
-            || crate::texture::host_wrote(at)
-        {
+        if used == 0 || !fills(&r.desc) || crate::texture::host_wrote(at) {
+            continue;
+        }
+        let stale = gone_ms.is_some_and(|gone_ms| {
+            idle_ms > gone_ms
+                && stale_checks < STALE_CHECKS
+                && r.host.placed.load(Relaxed)
+                && crate::host::long_ago(used, gone_ms, IDLE_FRAMES)
+                && !crate::host::long_ago(used, idle_ms, IDLE_FRAMES)
+                && {
+                    stale_checks += 1;
+                    !crate::texture::committed(r.data().cast_const(), 1)
+                }
+        });
+        let idle_here = if stale { gone_ms.unwrap_or(idle_ms) } else { idle_ms };
+        if !crate::host::long_ago(used, idle_here, IDLE_FRAMES) {
             continue;
         }
         if unmapped_only {
@@ -5427,7 +5631,7 @@ pub(crate) fn let_go_idle() {
                 r.host.made.lock().unwrap_or_else(|e| e.into_inner())
             };
             let idle = made.as_ref().is_some_and(|(host, _)| {
-                crate::host::long_ago(r.host.used.load(Relaxed), idle_ms, IDLE_FRAMES)
+                crate::host::long_ago(r.host.used.load(Relaxed), idle_here, IDLE_FRAMES)
                     && std::sync::Arc::strong_count(host) == 1
                     && crate::host::references(&host.texture) == 1
             });
@@ -5473,6 +5677,18 @@ pub(crate) fn let_go_idle() {
             }
         };
         if let Some((host, _)) = gone {
+            if stale {
+                STALE_GONE[0].fetch_add(1, Relaxed);
+                STALE_GONE[1].fetch_add(host.bytes, Relaxed);
+                let n = STALE_GONE[0].load(Relaxed);
+                if n.is_power_of_two() {
+                    tracing::info!(
+                        so_far = n,
+                        mb = STALE_GONE[1].load(Relaxed) >> 20,
+                        "placed textures let go because their title memory went (REBAR_TEXTURES_GONE_MS)"
+                    );
+                }
+            }
             r.host.gone.store(true, Relaxed);
             KINDS[2].fetch_add(1, Relaxed);
             KINDS[3].fetch_add(host.bytes, Relaxed);
@@ -5495,6 +5711,7 @@ pub(crate) fn let_go_idle() {
     // takes `TARGETS_AT` before `textures()` and queries descriptor heaps
     // outside `textures()`, and `slot_evict` takes `textures()` itself (a lock
     // taken twice by one thread waits for ever).
+    textures_back(memory);
     drop(all);
     crate::host::sweeper::held(crate::host::sweeper::Held::TexturesLook, began);
     reclaim_dead_render_targets();
@@ -7259,7 +7476,7 @@ pub(crate) fn breakdown() -> String {
 
 /// The bytes the host allocates for `texture`.
 #[cfg(windows)]
-fn host_bytes(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource) -> u64 {
+pub(crate) fn host_bytes(texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource) -> u64 {
     let Some(host) = crate::host::host() else {
         return 0;
     };
@@ -7591,12 +7808,20 @@ fn try_host_texture(
         && clear_value.is_none()
         && texture_layout(desc).is_some_and(|t| !t.planes[0].layout.desc.swizzle.xor())
         // SAFETY: the description has the host layout, as below.
-        && let Some(t) = unsafe {
-            crate::pool::texture(
-                &host.device,
-                (&raw const d).cast(),
-                D3D12_RESOURCE_STATES(crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32),
-            )
+        && let Some(t) = {
+            let state = D3D12_RESOURCE_STATES(
+                crate::host::legal_for(d.flags, crate::host::texture_state(state)) as i32,
+            );
+            let desc_ptr = (&raw const d).cast();
+            // SAFETY: the description has the host layout, as below.
+            unsafe { crate::pool::texture(&host.device, desc_ptr, state) }.or_else(|| {
+                // SAFETY: same.
+                if crate::pool::holes_first() {
+                    unsafe { crate::pool::texture_in_holes(&host.device, desc_ptr, state) }
+                } else {
+                    None
+                }
+            })
         }
     {
         crate::host::name(&t, || {

@@ -217,6 +217,33 @@ fn linear_buffer_from(host: &crate::host::Host, total: u64) -> Option<(ID3D12Res
 /// textures.
 pub(crate) static DETILED: [std::sync::atomic::AtomicU64; 3] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// Diagnostics (`REBAR_DETILE_COUNT=1`): detiles after a named write.
+pub(crate) fn detile_count_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_os("DETILE_COUNT").is_some_and(|v| v == "1"))
+}
+
+/// Longest guarded texture turn interval (`REBAR_TEXTURE_TURN_MAX`, power-of-two frames, default 8).
+pub(crate) fn texture_turn_max() -> u64 {
+    static FRAMES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *FRAMES.get_or_init(|| {
+        let frames = crate::switch::stem_var("TEXTURE_TURN_MAX")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(8);
+        frames.next_power_of_two()
+    })
+}
+
+/// Texture look pacing (`REBAR_TEXTURE_LOOK_MS`; unset or `0`: uncapped).
+pub(crate) fn texture_look_ms() -> Option<u64> {
+    static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        let ms = crate::switch::stem_var("TEXTURE_LOOK_MS")
+            .and_then(|v| v.trim().parse().ok())?;
+        (ms != 0).then_some(ms)
+    })
+}
 /// Since the last frame-rate line: the bytes detiled either way, by
 /// swizzle mode (`rebar_formats::texture::Swizzle` numbers 0 to 27).
 pub(crate) static BY_MODE: [std::sync::atomic::AtomicU64; 28] =
