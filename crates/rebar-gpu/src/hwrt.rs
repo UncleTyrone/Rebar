@@ -1253,9 +1253,33 @@ const FEEDBACK_LOST_FRAMES: u64 = 600;
 /// Frames between two looks at the card's budget.
 const BUDGET_LOOK_FRAMES: u64 = 300;
 
+/// ...or, on a card with at least [`BLAS_BUDGET_BIG_CARD`] of its own
+/// (an RTX 5090: some 30 GB local budget), at most this. Driving there kept
+/// the 1.5 GB cap full (1,522 MB live, 6,064 BLASes evicted in 8 minutes,
+/// each named again built again on the frame thread) with 20 GB free.
+const BLAS_BUDGET_MOST_BIG: u64 = 4096 << 20;
+/// See [`BLAS_BUDGET_MOST_BIG`].
+const BLAS_BUDGET_BIG_CARD: u64 = 28 << 30;
+
 /// The BLAS budget for a card's local budget of `local` bytes (0: unknown).
+/// `REBAR_HW_RT_BLAS_BUDGET_MB` sets it outright.
 fn blas_budget(local: u64) -> u64 {
-    (local / 100 * BLAS_BUDGET_SHARE).clamp(BLAS_BUDGET_LEAST, BLAS_BUDGET_MOST)
+    static ASKED: OnceLock<Option<u64>> = OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
+        crate::switch::stem_var("HW_RT_BLAS_BUDGET_MB")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|mb| mb << 20)
+    });
+    asked.unwrap_or_else(|| blas_budget_for(local))
+}
+
+fn blas_budget_for(local: u64) -> u64 {
+    let most = if local >= BLAS_BUDGET_BIG_CARD {
+        BLAS_BUDGET_MOST_BIG
+    } else {
+        BLAS_BUDGET_MOST
+    };
+    (local / 100 * BLAS_BUDGET_SHARE).clamp(BLAS_BUDGET_LEAST, most)
 }
 
 /// BLAS memory since the start: made, and let go after the last fence that
@@ -6021,7 +6045,8 @@ mod tests {
     // --- BLAS budget, least recently used out (#3706) ---
 
     use super::{
-        BlasLru, BlasMemory, Ledger, LiveBlas, OwnedBuild, OwnedGeometry, blas_budget, marked,
+        BlasLru, BlasMemory, Ledger, LiveBlas, OwnedBuild, OwnedGeometry, blas_budget,
+        blas_budget_for, marked,
     };
 
     fn blas(dest: u64, flags: u32) -> OwnedBuild {
@@ -6058,9 +6083,11 @@ mod tests {
 
     #[test]
     fn the_budget_is_a_tenth_of_the_cards_capped_at_1_5_gb() {
-        assert_eq!(blas_budget(0), 256 << 20, "unknown: the least");
-        assert_eq!(blas_budget(10_000 << 20), 1000 << 20);
-        assert_eq!(blas_budget(22_000 << 20), 1536 << 20, "RTX 4090: capped");
+        assert_eq!(blas_budget_for(0), 256 << 20, "unknown: the least");
+        assert_eq!(blas_budget_for(10_000 << 20), 1000 << 20);
+        assert_eq!(blas_budget_for(22_000 << 20), 1536 << 20, "RTX 4090: capped");
+        assert_eq!(blas_budget_for(30_500 << 20), 3050 << 20, "RTX 5090: a tenth");
+        assert_eq!(blas_budget_for(64_000 << 20), 4096 << 20, "larger: capped higher");
     }
 
     /// Nothing is judged on a frame whose TLASes have not come back: a BLAS
