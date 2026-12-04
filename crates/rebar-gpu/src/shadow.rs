@@ -6267,10 +6267,10 @@ fn wc_bar(len: u64) -> bool {
 
 fn wc_bar_allowed(mode: Option<&str>, cutoff: Option<u64>, len: u64) -> bool {
     match mode {
-        Some("1") => {
-            let min = wc_bar_min_kb().max(cutoff.unwrap_or(0));
+        Some("1") => cutoff.is_some_and(|cutoff| {
+            let min = wc_bar_min_kb().max(cutoff);
             len >= min
-        }
+        }),
         Some("2") => true,
         _ => false,
     }
