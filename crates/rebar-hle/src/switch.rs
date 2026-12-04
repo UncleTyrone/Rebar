@@ -37,6 +37,7 @@ pub(crate) fn stem_parse<T: std::str::FromStr>(stem: &str) -> Option<T> {
 }
 
 /// Whether the environment variable `name` switches something on (`=1`, not `0`).
+#[allow(dead_code)] // Foxhound env switch helper; stem_os/on_unless_zero cover call sites
 pub(crate) fn rebar_on(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|v| v != OsStr::new("0"))
 }

@@ -1514,6 +1514,7 @@ pub(crate) mod stream_log {
     }
 
     /// `REBAR_DSTORAGE_LOG_MEM_KB=<n>`: an X line per title memory call of n KiB or more.
+    #[allow(dead_code)] // hooked from xmem map paths when DSTORAGE_LOG_MEM_KB is set
     pub(crate) fn memory(call: std::fmt::Arguments, at: usize, bytes: usize) {
         static LEAST: OnceLock<Option<usize>> = OnceLock::new();
         let least = *LEAST.get_or_init(|| {
@@ -3451,9 +3452,7 @@ fn sample_bcpack(bc: u8, size: usize, source: &[u8]) {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     const LIMIT: u64 = 256 << 20;
     let dir = DIR.get_or_init(|| {
-        let Some(raw) = crate::switch::stem_os("BCPACK_SAMPLES") else {
-            return None;
-        };
+        let raw = crate::switch::stem_os("BCPACK_SAMPLES")?;
         let dir = std::path::PathBuf::from(raw);
         if let Err(e) = rebar_core::ensure_outside_repo(&dir) {
             tracing::warn!("dstorage: REBAR_BCPACK_SAMPLES refused: {e}");

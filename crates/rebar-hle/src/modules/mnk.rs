@@ -360,12 +360,12 @@ fn config() -> Option<Arc<Bindings>> {
         if first || file.0.as_ref() != Some(&path) || stamp != file.1 {
             file.0 = Some(path.clone());
             file.1 = stamp;
-            if let Ok(text) = std::fs::read_to_string(&path) {
-                if let Ok(b) = parse(&text) {
-                    file.2 = b;
-                    if !first {
-                        tracing::info!("controls read again from CONTROLS_FILE");
-                    }
+            if let Ok(text) = std::fs::read_to_string(&path)
+                && let Ok(b) = parse(&text)
+            {
+                file.2 = b;
+                if !first {
+                    tracing::info!("controls read again from CONTROLS_FILE");
                 }
             }
         }
