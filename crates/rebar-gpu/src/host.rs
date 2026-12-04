@@ -2323,6 +2323,57 @@ fn vram_budget_cap() -> Option<u64> {
     })
 }
 
+/// Cards whose system budget is under this get [`small_card_headroom`] taken off it.
+const SMALL_CARD_BUDGET: u64 = 7680 << 20;
+
+/// What a small card's budget is planned under, in bytes, when no `REBAR_VRAM_BUDGET_MB` is
+/// given (`REBAR_SMALL_CARD_HEADROOM_MB`, 512 by default, 0 turns it off, at most 2048).
+///
+/// The planners weigh DXGI's use against the budget, but DLSS, the driver and the swap chain
+/// take card memory after them that none of them counts: without this room a 6 GB laptop sat
+/// over budget and Windows moved card memory into the PC on its own (frames of 2–7 s, #247).
+fn small_card_headroom() -> u64 {
+    static MB: OnceLock<u64> = OnceLock::new();
+    *MB.get_or_init(|| {
+        std::env::var("REBAR_SMALL_CARD_HEADROOM_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(512)
+            .min(2048)
+    }) << 20
+}
+
+/// The budget planned with for a system budget of `system` bytes: `cap` when given (the
+/// player's limit, as before); else, on a card under [`SMALL_CARD_BUDGET`], `system` less
+/// `headroom`, never under 2 GiB nor over `system`; else `system`.
+fn planned_budget(system: u64, cap: Option<u64>, headroom: u64) -> u64 {
+    if let Some(cap) = cap {
+        return system.min(cap);
+    }
+    if system == 0 || system >= SMALL_CARD_BUDGET || headroom == 0 {
+        return system;
+    }
+    system.saturating_sub(headroom).max(2048 << 20).min(system)
+}
+
+#[cfg(test)]
+mod planned_budget_tests {
+    use super::planned_budget;
+    const MB: u64 = 1 << 20;
+
+    #[test]
+    fn small_cards_plan_under_their_budget_others_as_before() {
+        assert_eq!(planned_budget(5116 * MB, None, 512 * MB), 4604 * MB);
+        assert_eq!(planned_budget(5116 * MB, Some(4096 * MB), 512 * MB), 4096 * MB);
+        assert_eq!(planned_budget(5116 * MB, Some(8192 * MB), 512 * MB), 5116 * MB);
+        assert_eq!(planned_budget(11_000 * MB, None, 512 * MB), 11_000 * MB);
+        assert_eq!(planned_budget(0, None, 512 * MB), 0);
+        assert_eq!(planned_budget(5116 * MB, None, 0), 5116 * MB);
+        assert_eq!(planned_budget(2300 * MB, None, 512 * MB), 2048 * MB);
+        assert_eq!(planned_budget(1500 * MB, None, 512 * MB), 1500 * MB);
+    }
+}
+
 /// What of a `budget` (bytes) of the card's memory is left free while frame generation runs and
 /// no limit is given (`REBAR_VRAM_BUDGET_MB`): a sixteenth, 256 MB at least and 512 MB at
 /// most (`REBAR_FRAMEGEN_RESERVE_MB=<n>` says another, 0: none). Frame generation makes its own
@@ -23268,7 +23319,15 @@ impl Host {
     /// instead, ~150,000 slots were held back a 5 s line for a minute of the
     /// cutscene). Looked at twice a second.
     fn sweep_every_ms(&self) -> u64 {
-        const PRESSED_MS: u64 = 1500;
+        // The pressed interval, `REBAR_SWEEP_PRESSED_MS` (1,500 by default): with a full
+        // texture budget each sweep cost 107–110 ms of a frame on Darner's measure.
+        static PRESSED_MS: OnceLock<u64> = OnceLock::new();
+        let pressed_ms = *PRESSED_MS.get_or_init(|| {
+            std::env::var("REBAR_SWEEP_PRESSED_MS")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(1500)
+        });
         static EVERY: OnceLock<u64> = OnceLock::new();
         let every = *EVERY.get_or_init(|| {
             std::env::var("REBAR_SWEEP_EVERY_MS")
@@ -23276,7 +23335,7 @@ impl Host {
                 .and_then(|v| v.trim().parse().ok())
                 .unwrap_or(15_000)
         });
-        if every <= PRESSED_MS {
+        if every <= pressed_ms {
             return every;
         }
         static LOOKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -23311,13 +23370,13 @@ impl Host {
             if PRESSED.swap(pressed, Ordering::Relaxed) != pressed {
                 tracing::info!(
                     pressed,
-                    every_ms = if pressed { PRESSED_MS } else { every },
+                    every_ms = if pressed { pressed_ms } else { every },
                     "sweeps behind flights"
                 );
             }
         }
         if PRESSED.load(Ordering::Relaxed) {
-            PRESSED_MS
+            pressed_ms
         } else {
             every
         }
@@ -23376,11 +23435,24 @@ impl Host {
             VIDEO_MEMORY_AT.store(now_ms() + 1, Ordering::Release);
         }
         // (`REBAR_VRAM_BUDGET_MB`: no more than that is taken as the budget; without it,
-        // frame generation's share is left free. Lower by what DLSS's failures took off it:
+        // a small card is planned under its budget, [`small_card_headroom`], then frame
+        // generation's share is left free. Lower by what DLSS's failures took off it:
         // with frame generation's share, a quarter of the budget at most.)
-        let (base, reserve) = match vram_budget_cap() {
-            Some(cap) => (own.Budget.min(cap), 0),
-            None => (own.Budget, framegen_reserve(own.Budget)),
+        let planned = planned_budget(own.Budget, vram_budget_cap(), small_card_headroom());
+        static SAID_HEADROOM: std::sync::Once = std::sync::Once::new();
+        if planned < own.Budget && vram_budget_cap().is_none() {
+            SAID_HEADROOM.call_once(|| {
+                tracing::info!(
+                    system_mb = own.Budget >> 20,
+                    planned_mb = planned >> 20,
+                    "small card: planned under the system's budget (REBAR_SMALL_CARD_HEADROOM_MB=0 turns it off)"
+                );
+            });
+        }
+        let (base, reserve) = if vram_budget_cap().is_some() {
+            (planned, 0)
+        } else {
+            (planned, framegen_reserve(planned))
         };
         let shed = DLSS_SHED.load(Ordering::Relaxed);
         let (budget, held) = budget_after(base, reserve, shed);
