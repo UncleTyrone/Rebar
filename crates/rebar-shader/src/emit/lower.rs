@@ -117,6 +117,7 @@ pub(crate) struct Lowered {
     pub has_abort: bool,
     /// Whether the program counts the lanes the loop limit stops ([`Lower::count_cut_lanes`]).
     #[cfg(test)]
+    #[allow(dead_code)] // set when lowering; no test reads it yet
     pub counts_cut_lanes: bool,
     /// Group barriers emitted (a wait for every thread of the group).
     #[cfg(test)]
