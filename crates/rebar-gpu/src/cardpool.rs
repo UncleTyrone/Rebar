@@ -388,6 +388,10 @@ pub struct Pool {
     /// ([`behind_reserved`]): a heap made earlier would take the range
     /// behind the front.
     back_heap: Option<ID3D12Heap>,
+    /// With [`back_in_place_asked`]: the back itself, a heap of the PC's
+    /// memory cached for the CPU, with a buffer over all of it ([`back_in_place`]).
+    /// The card reads and writes it in place: no copy on the card.
+    back_in_place: Option<(ID3D12Heap, ID3D12Resource)>,
     /// The card's side of the copy of the part of the title's buffer before
     /// the card part (in the PC's memory there), made with the buffer.
     lead_heap: Option<ID3D12Heap>,
@@ -841,6 +845,7 @@ pub fn reserve(size: u64) -> Option<(u64, u64, u64)> {
                 front_heap: heap,
                 front_buffer: buffer,
                 back_heap: None,
+                back_in_place: None,
                 lead_heap: None,
             });
             FRONT[1].store(at + front, Relaxed);
@@ -1334,7 +1339,7 @@ pub fn behind_reserved() {
     let Some(host) = crate::host::host() else {
         return;
     };
-    if pool.back == 0 {
+    if pool.back == 0 || pool.back_in_place.is_some() {
         return;
     }
     match make_heap(&host.device, D3D12_HEAP_TYPE_DEFAULT, pool.back) {
@@ -1373,6 +1378,159 @@ pub(crate) fn the_front_heap() -> Option<ID3D12Heap> {
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .map(|p| p.front_heap.clone())
+}
+
+/// `REBAR_POOL_BACK_IN_PLACE=1` (off by default): the card pools' back
+/// (cached memory behind the card part, which the title's CPU reads) is a
+/// heap of ours in the PC's memory at the back's address ([`back_in_place`]).
+/// The title's pages mapped there are left out (`rebar-hle`'s `xmem`), and
+/// buffers whole in the back are placed over it ([`placed_in_front`]).
+pub fn back_in_place_asked() -> bool {
+    crate::asked_for!("REBAR_POOL_BACK_IN_PLACE")
+}
+
+/// Whether the back is in place ([`back_in_place_asked`], and made so).
+pub fn back_is_in_place() -> bool {
+    BACK_IN_PLACE.load(Relaxed)
+}
+
+static BACK_IN_PLACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether `[at, at + len)` touches the back while it is in place
+/// ([`back_is_in_place`]).
+pub fn in_back_in_place(at: u64, len: u64) -> bool {
+    back_is_in_place() && touches(FRONT[1].load(Relaxed), WHOLE[1].load(Relaxed), at, len)
+}
+
+/// A heap of the PC's memory cached for the CPU, `size` bytes, a buffer over
+/// it mapped for the CPU, and where it is mapped.
+fn cached_heap(
+    device: &ID3D12Device,
+    size: u64,
+) -> windows::core::Result<(ID3D12Heap, ID3D12Resource, u64)> {
+    let desc = D3D12_HEAP_DESC {
+        SizeInBytes: size,
+        Properties: D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_CUSTOM,
+            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
+            MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+            ..Default::default()
+        },
+        Alignment: 0,
+        Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+    };
+    let mut heap: Option<ID3D12Heap> = None;
+    // SAFETY: a valid description; the out pointer is ours.
+    unsafe { device.CreateHeap(&desc, &mut heap)? };
+    let heap = heap.ok_or_else(windows::core::Error::empty)?;
+    let mut buffer: Option<ID3D12Resource> = None;
+    // SAFETY: a buffer over the whole heap; the out pointer is ours.
+    unsafe {
+        device.CreatePlacedResource(
+            &heap,
+            0,
+            &buffer_desc(size),
+            D3D12_RESOURCE_STATE_COMMON,
+            None,
+            &mut buffer,
+        )?
+    };
+    let buffer = buffer.ok_or_else(windows::core::Error::empty)?;
+    let mut at = std::ptr::null_mut();
+    // SAFETY: our buffer, mapped whole for the process's life.
+    unsafe { buffer.Map(0, None, Some(&mut at))? };
+    Ok((heap, buffer, at as u64))
+}
+
+/// The free ranges below `target` that `len` bytes would fit in (on the
+/// granularity), each held by a reservation of ours: the driver's mapping,
+/// taken from the bottom up, then has only `target` left. Their holds.
+fn hold_below(target: u64, len: u64) -> Vec<u64> {
+    let mut holds = Vec::new();
+    for (start, end) in free_ranges(target, u64::MAX, u64::MAX) {
+        let start = start.next_multiple_of(GRANULE);
+        let end = end.min(target) / GRANULE * GRANULE;
+        if end > start && end - start >= len {
+            if holds.len() == MOST_FILLERS {
+                break;
+            }
+            let hold = hold_at(start, end - start);
+            if hold != 0 {
+                holds.push(hold);
+            }
+        }
+    }
+    holds
+}
+
+/// Called by `xmem` in place of reserving the back for the title, with
+/// [`back_in_place_asked`]: the back made a heap of ours whose mapping lies
+/// at the back's address. True: made; false: not (the back is copied as always).
+pub fn back_in_place() -> bool {
+    if !back_in_place_asked() {
+        return false;
+    }
+    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(pool) = pool.as_mut() else {
+        return false;
+    };
+    let Some(host) = crate::host::host() else {
+        return false;
+    };
+    let target = pool.base + pool.front;
+    if pool.back == 0 {
+        return false;
+    }
+    let fillers = hold_below(target, pool.back);
+    let_go_of_the_room_behind();
+    let made = cached_heap(&host.device, pool.back);
+    let release = |hold: u64| {
+        // SAFETY: our own reservation.
+        unsafe {
+            windows_sys::Win32::System::Memory::VirtualFree(
+                hold as *mut _,
+                0,
+                windows_sys::Win32::System::Memory::MEM_RELEASE,
+            )
+        };
+    };
+    let held = fillers.len();
+    fillers.into_iter().for_each(release);
+    match made {
+        Ok((heap, buffer, at)) if at == target => {
+            crate::host::name(&buffer, || {
+                format!(
+                    "title memory {at:#x}+{:#x} behind the card's memory, in place",
+                    pool.back
+                )
+            });
+            pool.back_in_place = Some((heap, buffer));
+            BACK_IN_PLACE.store(true, Relaxed);
+            tracing::info!(
+                at = format_args!("{at:#x}"),
+                back = format_args!("{:#x}", pool.back),
+                held,
+                "card pools: the back in place: a heap of the PC's memory cached for the CPU at the back's address; the card reads it there, no copy (REBAR_POOL_BACK_IN_PLACE)"
+            );
+            true
+        }
+        Ok((_, buffer, at)) => {
+            // SAFETY: mapped when made; the heap goes with the buffer.
+            unsafe { buffer.Unmap(0, None) };
+            tracing::warn!(
+                at = format_args!("{at:#x}"),
+                wanted = format_args!("{target:#x}"),
+                held,
+                there = %occupants(target, pool.back),
+                "card pools: the back's heap was not mapped at the back's address; the back is copied as always (REBAR_POOL_BACK_IN_PLACE)"
+            );
+            false
+        }
+        Err(e) => {
+            tracing::warn!(%e, "card pools: no heap of the PC's memory for the back; the back is copied as always (REBAR_POOL_BACK_IN_PLACE)");
+            false
+        }
+    }
 }
 
 /// A buffer of `size` bytes over the back heap from its start: the card's
@@ -1450,6 +1608,19 @@ pub(crate) fn placed_in_front(start: u64, len: u64) -> Option<crate::inplace::Pl
     }
     let pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
     let pool = pool.as_ref()?;
+    if let Some((heap, buffer)) = &pool.back_in_place
+        && let Some(bias) = front_bias(pool.base + pool.front, pool.back, start, len)
+    {
+        // SAFETY: a live buffer.
+        let gpu = unsafe { buffer.GetGPUVirtualAddress() } + bias;
+        return Some(crate::inplace::Placed {
+            buffer: buffer.clone(),
+            heap: heap.clone(),
+            gpu,
+            bias,
+            keep: None,
+        });
+    }
     let bias = front_bias(pool.base, pool.front, start, len)?;
     // SAFETY: a live buffer.
     let gpu = unsafe { pool.front_buffer.GetGPUVirtualAddress() } + bias;
@@ -1589,7 +1760,12 @@ pub(crate) fn reserved_for(start: u64, size: u64) -> Option<(ID3D12Resource, u64
             )
         };
     };
-    let back_heap = pool.back_heap.as_ref();
+    // (The back in place: its tiles are the title's own memory.)
+    let back_heap = pool
+        .back_in_place
+        .as_ref()
+        .map(|(h, _)| h)
+        .or(pool.back_heap.as_ref());
     if back_tiles > 0 && back_heap.is_none() {
         return None;
     }
@@ -1630,7 +1806,8 @@ pub(crate) fn reserved_for(start: u64, size: u64) -> Option<(ID3D12Resource, u64
         lead_tiles,
         front_tiles,
         back_tiles,
-        "card pools: the title's buffer across the card part: that part the title's own bytes on the card, before and behind it copies"
+        back_in_place = pool.back_in_place.is_some(),
+        "card pools: the title's buffer across the card part: that part the title's own bytes on the card, before and behind it copies (behind it the title's own memory with the back in place)"
     );
     Some((reserved, pool.base, front_end))
 }

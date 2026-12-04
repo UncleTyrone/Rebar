@@ -18,6 +18,7 @@
 //! | constant buffers there | copied by the card into a ring of ours (`REBAR_CARD_FILLS`) |
 //! | the 16 GiB arena | not watched, refreshed as its writers tell (`REBAR_ARENA_UPLOAD`) |
 //! | cached GPU memory the title reads back | the card writes it in place (`REBAR_LAND_IN_PLACE=2`) |
+//! | the cached back of the 185 MiB reservation | a heap of the PC's memory at its address, read by the card in place (`REBAR_POOL_BACK_IN_PLACE`) |
 //! | the rest | as always |
 //!
 //! It only gives those switches their defaults: one set by hand wins (a part
@@ -27,7 +28,7 @@
 //! the card's memory (the title reads it: its streaming thread ran 6x longer).
 
 /// The defaults `optimistic` gives, in order.
-const OPTIMISTIC: [(&str, &str, &str); 4] = [
+const OPTIMISTIC: [(&str, &str, &str); 5] = [
     (
         "REBAR_CARD_POOLS",
         "185:38:47",
@@ -47,6 +48,11 @@ const OPTIMISTIC: [(&str, &str, &str); 4] = [
         "REBAR_LAND_IN_PLACE",
         "2",
         "cached GPU memory the title reads back written by the card in place",
+    ),
+    (
+        "REBAR_POOL_BACK_IN_PLACE",
+        "1",
+        "the cached back of the 185 MiB reservation in the PC's memory, read by the card in place",
     ),
 ];
 

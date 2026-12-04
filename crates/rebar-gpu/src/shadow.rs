@@ -12848,14 +12848,16 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
             if let Some((reserved, card_start, front_end)) =
                 crate::cardpool::reserved_for(key.0, size)
                 && let Some(heap) = crate::cardpool::the_front_heap()
-                && let Some(back) = if key.0 + len > front_end {
+                && let Some(back) = if key.0 + len > front_end
+                    && !crate::cardpool::back_is_in_place()
+                {
                     crate::cardpool::back_buffer(
                         (key.0 + len - front_end).next_multiple_of(1 << 16),
                     )
                     .and_then(|side| pool_copy(front_end, key.0 + len - front_end, side))
                     .map(Some)
                 } else {
-                    // (Nothing behind the card part.)
+                    // (Nothing behind the card part, or the back in place.)
                     Some(None)
                 }
                 && let Some(lead) = if key.0 < card_start {
@@ -12882,6 +12884,16 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
                 entry.shadow = Some(shadow);
                 return BufferHit::Found(entry.shadow.clone());
             }
+        }
+        // Whole in the card pools' back in place: the title's own memory.
+        #[cfg(windows)]
+        if crate::cardpool::in_back_in_place(key.0, len)
+            && let Some(placed) = crate::cardpool::placed_in_front(key.0, len)
+        {
+            let shadow = Arc::new(Shadow::placed(placed, key.0, len, false));
+            remember_placed(&shadow);
+            entry.shadow = Some(shadow);
+            return BufferHit::Found(entry.shadow.clone());
         }
         // Renderer port 1 (`crate::port`, `REBAR_PORT_CONSTANTS=1`): the
         // title's 32-bit graphics heap in place, big or not.

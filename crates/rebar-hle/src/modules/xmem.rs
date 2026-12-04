@@ -562,18 +562,22 @@ fn virtual_alloc_traced(
         let back_at = at + lead + front;
         // (Nothing behind when the card part runs to the end. The room behind
         // held, if it was, let go just before.)
+        // (With REBAR_POOL_BACK_IN_PLACE=1 the back is a heap of the GPU
+        // side's whose mapping lies at its address: nothing to reserve.)
         let behind = before
-            && (size == (lead + front) as usize || {
-                rebar_gpu::cardpool::let_go_of_the_room_behind();
-                XMemVirtualAlloc(
-                    back_at as *mut c_void,
-                    size - (lead + front) as usize,
-                    kind,
-                    flags,
-                    protect,
-                ) as u64
-                    == back_at
-            });
+            && (size == (lead + front) as usize
+                || rebar_gpu::cardpool::back_in_place()
+                || {
+                    rebar_gpu::cardpool::let_go_of_the_room_behind();
+                    XMemVirtualAlloc(
+                        back_at as *mut c_void,
+                        size - (lead + front) as usize,
+                        kind,
+                        flags,
+                        protect,
+                    ) as u64
+                        == back_at
+                });
         if behind {
             rebar_gpu::cardpool::behind_reserved();
             return at as *mut c_void;
@@ -2719,6 +2723,41 @@ fn front_pages_noted(address: usize, n: usize, pages: *const usize) {
     }
 }
 
+/// The title maps `n` pages into the back in place at `address`: said, with
+/// how many of them are shown at other addresses now and how many hold bytes
+/// other than zero (the back's heap starts zeroed).
+#[cfg(windows)]
+fn back_pages_said(address: usize, n: usize, pages: *const usize) {
+    if pages.is_null() {
+        tracing::info!(
+            address = format_args!("{address:#x}"),
+            size = format_args!("{:#x}", n * PAGE),
+            "card pools: the title's XMemMapPhysicalPages into the back in place (no pages: unmapped), left out"
+        );
+        return;
+    }
+    // SAFETY: the title passes `n` pages.
+    let all = unsafe { std::slice::from_raw_parts(pages, n) };
+    let elsewhere = pages_shown(all, 0, n * PAGE).len();
+    let mut not_zero = 0;
+    if cfg!(feature = "diagnostics") {
+        for i in 0..n {
+            if let Some(mut w) = page_window(all, i * PAGE, PAGE)
+                && w.bytes().iter().any(|&b| b != 0)
+            {
+                not_zero += 1;
+            }
+        }
+    }
+    tracing::info!(
+        address = format_args!("{address:#x}"),
+        size = format_args!("{:#x}", n * PAGE),
+        shown_elsewhere = elsewhere,
+        not_zero = %if cfg!(feature = "diagnostics") { not_zero.to_string() } else { "-".to_owned() },
+        "card pools: the title's XMemMapPhysicalPages into the back in place, left out (REBAR_POOL_BACK_IN_PLACE)"
+    );
+}
+
 /// Of `pages`, those mapped into a front: told as `what` (at most 64 lines).
 #[cfg(windows)]
 fn front_pages_touched(what: &str, pages: &[usize], bytes: usize, at: usize) {
@@ -2738,7 +2777,8 @@ fn front_pages_touched(what: &str, pages: &[usize], bytes: usize, at: usize) {
             bytes,
             at = format_args!("{at:#x}"),
             front_at = format_args!("{:#x}", hits[0]),
-            "card pools: {what} into the front's physical pages (the front does not show them)"
+            back = rebar_gpu::cardpool::in_back_in_place(hits[0] as u64, 1),
+            "card pools: {what} into the front's physical pages (the front does not show them; back=true: the back in place's)"
         );
     }
 }
@@ -3148,6 +3188,14 @@ pub extern "system" fn XMemMapPhysicalPages(
         front_pages_noted(address as usize, n, pages);
         return address;
     }
+    // Into the back in place (`REBAR_POOL_BACK_IN_PLACE=1`): its memory is a
+    // heap of the GPU side's.
+    #[cfg(windows)]
+    if rebar_gpu::cardpool::in_back_in_place(address as u64, (n * PAGE) as u64) {
+        back_pages_said(address as usize, n, pages);
+        front_pages_noted(address as usize, n, pages);
+        return address;
+    }
     // The same pages mapped elsewhere too: told.
     #[cfg(windows)]
     if !pages.is_null() && rebar_gpu::cardpool::front().is_some() {
@@ -3300,10 +3348,11 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
                 )
             })
             .collect();
-        for &(a, p) in all
-            .iter()
-            .filter(|&&(a, _)| rebar_gpu::cardpool::in_front(a as u64, PAGE as u64))
-        {
+        let left_out = |a: *mut c_void| {
+            rebar_gpu::cardpool::in_front(a as u64, PAGE as u64)
+                || rebar_gpu::cardpool::in_back_in_place(a as u64, PAGE as u64)
+        };
+        for &(a, p) in all.iter().filter(|&&(a, _)| left_out(a)) {
             FRONT_PAGES
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -3312,7 +3361,7 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
         let kept: Vec<_> = all
             .iter()
             .copied()
-            .filter(|&(a, _)| !rebar_gpu::cardpool::in_front(a as u64, PAGE as u64))
+            .filter(|&(a, _)| !left_out(a))
             .collect();
         if !pages.is_null() {
             let kept_pages: Vec<usize> = kept.iter().map(|&(_, p)| p).collect();
@@ -5619,8 +5668,10 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
         && rebar_gpu::cardpool::in_reservation(address as u64, size as u64)
     {
         let front = rebar_gpu::cardpool::in_front(address as u64, size as u64);
+        // (The back in place is a heap's mapping too, no placeholder.)
+        let back = rebar_gpu::cardpool::in_back_in_place(address as u64, size as u64);
         // SAFETY: the title's own arguments, on the back's placeholder.
-        let ok = front || unsafe { VirtualFree(address, size, kind) } != 0;
+        let ok = front || back || unsafe { VirtualFree(address, size, kind) } != 0;
         tracing::info!(
             address = format_args!("{address:p}"),
             size = format_args!("{size:#x}"),
