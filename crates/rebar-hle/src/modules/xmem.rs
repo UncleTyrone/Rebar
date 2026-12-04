@@ -1874,7 +1874,7 @@ fn page_table_mut() -> RwLockWriteGuard<'static, Pages> {
 }
 
 /// Whether the title's physical pages are a temporary file's on Windows
-/// (`REBAR_FILE_PHYSICAL=1`; off unless set) instead of the pagefile's.
+/// (`REBAR_FILE_PHYSICAL`; on unless `=0`) instead of the pagefile's.
 ///
 /// A pagefile-backed section is charged to commit as its pages are committed.
 /// A file's pages are not. The file is temporary and deleted when the section
@@ -1883,9 +1883,9 @@ fn page_table_mut() -> RwLockWriteGuard<'static, Pages> {
 /// GPU-importable ([`Section::native_gpu_importable`]).
 fn file_physical() -> bool {
     static ON: LazyLock<bool> = LazyLock::new(|| {
-        let asked = std::env::var_os("REBAR_FILE_PHYSICAL").is_some_and(|v| v == "1");
-        if !file_physical_enabled(asked, on_wine()) {
-            if asked {
+        let on = std::env::var_os("REBAR_FILE_PHYSICAL").is_none_or(|v| v != "0");
+        if !file_physical_enabled(on, on_wine()) {
+            if on && on_wine() {
                 tracing::warn!(
                     "REBAR_FILE_PHYSICAL is not used under Wine: sparse files there, the pagefile otherwise"
                 );
@@ -1895,7 +1895,7 @@ fn file_physical() -> bool {
         remove_left_over_files();
         tracing::info!(
             dir = %file_physical_dir().display(),
-            "the title's physical pages are a temporary file's (REBAR_FILE_PHYSICAL=1)"
+            "the title's physical pages are a temporary file's (REBAR_FILE_PHYSICAL)"
         );
         true
     });

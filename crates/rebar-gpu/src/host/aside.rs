@@ -102,9 +102,9 @@ pub(crate) fn begin(
 
 /// The texture side of the pass over the heap's views (`crate::draw`
 /// `texture_pass`) on a thread of its own, "rebar-textures"
-/// (`REBAR_HEAP_TEXTURES_ASIDE=1`; off unless set: on the thread that
-/// records the list, as before; it takes effect with `REBAR_UPLOAD_AHEAD=1`
-/// and `REBAR_SHOW_AFTER=1`). After another port of this layer.
+/// (`REBAR_HEAP_TEXTURES_ASIDE`; on unless `=0`: on the thread that
+/// records the list when off; it takes effect with `REBAR_UPLOAD_AHEAD=1`
+/// and `REBAR_SHOW_AFTER=1`).
 ///
 /// The pass made host textures and their staging and recorded their uploads
 /// into the list of whichever recording thread first bound the heap in a
@@ -121,7 +121,7 @@ pub(crate) fn begin(
 /// next lists, a few milliseconds at a time.
 pub(crate) fn textures_switch() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("REBAR_HEAP_TEXTURES_ASIDE").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("REBAR_HEAP_TEXTURES_ASIDE").is_none_or(|v| v != "0"))
 }
 
 /// What a slot handed back to the lists by the texture pass beside them

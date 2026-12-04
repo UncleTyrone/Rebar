@@ -244,7 +244,7 @@ struct Last {
     hash_stale: bool,
 }
 
-/// `REBAR_TEXTURE_PARTIAL=1` (off): a texture whose write the write watch
+/// `REBAR_TEXTURE_PARTIAL` (on unless `=0`): a texture whose write the write watch
 /// or the guards named, with a list of the pages written, is read again only
 /// in the swizzle blocks those pages touch and detiled only there, into the
 /// staging buffer that holds its last whole detile
@@ -256,7 +256,7 @@ struct Last {
 /// upload stays whole.
 pub(crate) fn partial() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("REBAR_TEXTURE_PARTIAL").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("REBAR_TEXTURE_PARTIAL").is_none_or(|v| v != "0"))
 }
 
 /// The most of a texture, in percent of its bytes (blocks touched), that is

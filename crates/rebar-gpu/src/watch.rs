@@ -6575,14 +6575,14 @@ fn lock_trim() -> bool {
 }
 
 /// Whether title memory the title decommits or releases is noted written
-/// when the call has succeeded (`REBAR_DECOMMIT_NOTED=1`; off unless set).
+/// when the call has succeeded (`REBAR_DECOMMIT_NOTED`; on unless `=0`).
 ///
 /// Its pages read as zeros from then on, and again after a commit, with no
 /// write-watch bit set. A host copy kept the bytes from before until the
 /// title wrote there again. Noted written, the next refresh takes the zeros.
 fn decommit_noted() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("REBAR_DECOMMIT_NOTED").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("REBAR_DECOMMIT_NOTED").is_none_or(|v| v != "0"))
 }
 
 /// What the title's free call of `[at, at + len)` takes, or with no length

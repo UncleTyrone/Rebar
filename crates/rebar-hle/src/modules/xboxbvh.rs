@@ -182,7 +182,7 @@ pub(crate) fn module() -> HleModule {
 }
 
 /// Whether the library's builds, copies, rehydrations and validations are skipped
-/// (`REBAR_BVH_STUB=1`; off unless set): only while nothing of ours uses what they
+/// (`REBAR_BVH_STUB`; on unless `=0`): only while nothing of ours uses what they
 /// make. Not with the title's structure builder (`REBAR_BVH_BUILDER=1`), a census
 /// (`REBAR_HW_RT_CENSUS=1`), or hardware ray tracing (`REBAR_HW_RT=1`, whose host
 /// structures are built from these calls by the DXR forwarders above).
@@ -193,10 +193,10 @@ pub(crate) fn module() -> HleModule {
 pub fn stub() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let asked = std::env::var_os("REBAR_BVH_STUB").is_some_and(|v| v == "1");
+        let on = std::env::var_os("REBAR_BVH_STUB").is_none_or(|v| v != "0");
         let builder = std::env::var_os("REBAR_BVH_BUILDER").is_some_and(|v| v == "1");
         let census = std::env::var_os("REBAR_HW_RT_CENSUS").is_some_and(|v| v == "1");
-        stub_decided(asked, builder, census, rebar_gpu::hwrt::requested())
+        stub_decided(on, builder, census, rebar_gpu::hwrt::requested())
     })
 }
 

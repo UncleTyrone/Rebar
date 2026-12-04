@@ -2686,7 +2686,7 @@ fn execute(request: &Request, landed: impl FnOnce()) -> Result<(), HRESULT> {
     Ok(())
 }
 
-/// `REBAR_DSTORAGE_SAME=1` (off): a request for a piece read before, into the
+/// `REBAR_DSTORAGE_SAME` (on unless `=0`): a request for a piece read before, into the
 /// same destination, whose bytes there still hash to what the read before
 /// left, completes at once without reading. The card-pool write guard
 /// ([`rebar_gpu::card_may_have_written`]) refuses the skip when a copy on the
@@ -2699,11 +2699,11 @@ mod same {
     pub(super) fn on() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| {
-            let on = std::env::var_os("REBAR_DSTORAGE_SAME").is_some_and(|v| v == "1");
+            let on = std::env::var_os("REBAR_DSTORAGE_SAME").is_none_or(|v| v != "0");
             if on {
                 super::super::xmem::count_let_go();
                 tracing::info!(
-                    "dstorage: a repeat into a destination that holds what it would get completes at once (REBAR_DSTORAGE_SAME=1)"
+                    "dstorage: a repeat into a destination that holds what it would get completes at once (REBAR_DSTORAGE_SAME)"
                 );
             }
             on

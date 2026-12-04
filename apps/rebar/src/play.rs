@@ -93,6 +93,14 @@ const SETTINGS: &[(&str, &str)] = &[
     ("REBAR_INDIRECT_BATCH", "2"),
     ("REBAR_UPLOAD_AHEAD", "1"),
     ("REBAR_SHOW_AFTER", "1"),
+    // Foxhound H6/H5 soak defaults (unset also means on in code; `=0` turns each off)
+    ("REBAR_HEAP_TEXTURES_ASIDE", "1"),
+    ("REBAR_TEXTURE_PARTIAL", "1"),
+    ("REBAR_DECOMMIT_NOTED", "1"),
+    ("REBAR_DSTORAGE_SAME", "1"),
+    ("REBAR_FILE_PHYSICAL", "1"),
+    // Skip unused Xbox BVH builder calls when HW RT / builder / census are off
+    ("REBAR_BVH_STUB", "1"),
     // a slot written with another texture shows what it showed until the new one's upload has
     // run, not the neutral stand-in (discussion #4669, PR #4602); cam-city60: stand-in shown
     // 77,554 times a minute at the old default, 0 at 2, same fps
