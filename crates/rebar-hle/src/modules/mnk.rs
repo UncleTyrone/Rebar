@@ -270,6 +270,82 @@ fn parse(file: &str) -> Result<Bindings, String> {
     Ok(b)
 }
 
+/// Foxhound launcher controls (`<function> <key> [<key>]` with keys in hex).
+const FOXHOUND_FUNCTIONS: [(&str, &str); 24] = [
+    ("menu", "Menu"),
+    ("view", "View"),
+    ("a", "A"),
+    ("b", "B"),
+    ("x", "X"),
+    ("y", "Y"),
+    ("up", "DpadUp"),
+    ("down", "DpadDown"),
+    ("left", "DpadLeft"),
+    ("right", "DpadRight"),
+    ("lb", "LB"),
+    ("rb", "RB"),
+    ("ls", "LS"),
+    ("rs", "RS"),
+    ("lt", "LT"),
+    ("rt", "RT"),
+    ("move_up", "MoveUp"),
+    ("move_down", "MoveDown"),
+    ("move_left", "MoveLeft"),
+    ("move_right", "MoveRight"),
+    ("look_up", "LookUp"),
+    ("look_down", "LookDown"),
+    ("look_left", "LookLeft"),
+    ("look_right", "LookRight"),
+];
+
+fn is_foxhound_controls(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.split('#').next().unwrap_or("").trim();
+        !line.is_empty() && !line.contains('=') && line.split_whitespace().count() >= 2
+    })
+}
+
+fn parse_foxhound_hex(text: &str) -> Result<Bindings, String> {
+    let mut out = Bindings::empty();
+    let mut ini = String::from("# Imported from Foxhound hex controls\n");
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut words = line.split_whitespace();
+        let Some(name) = words.next() else { continue };
+        let name_lc = name.to_ascii_lowercase();
+        if name_lc == "sensitivity" {
+            if let Some(v) = words.next().and_then(|w| w.parse::<f32>().ok()) {
+                out.sensitivity = v.clamp(0.05, 20.0);
+                ini.push_str(&format!("Sensitivity={v}\n"));
+            }
+            continue;
+        }
+        if matches!(name_lc.as_str(), "mouse" | "invert_y" | "deadzone" | "curve" | "full_at") {
+            continue;
+        }
+        let Some((_, rebar_name)) = FOXHOUND_FUNCTIONS.iter().find(|(n, _)| *n == name_lc) else {
+            continue;
+        };
+        let keys: Vec<u8> = words
+            .filter_map(|w| u8::from_str_radix(w, 16).ok().filter(|k| *k > 0))
+            .collect();
+        if keys.is_empty() {
+            continue;
+        }
+        let hex_keys: Vec<String> = keys.iter().map(|k| format!("0X{k:02X}")).collect();
+        ini.push_str(&format!("{rebar_name}={}\n", hex_keys.join(",")));
+        if let Some((_, bit)) = BUTTONS.iter().find(|(n, _)| n.eq_ignore_ascii_case(rebar_name)) {
+            out.buttons.extend(keys.into_iter().map(|k| (k, *bit)));
+        } else if let Some(index) = AXES.iter().position(|s| s.eq_ignore_ascii_case(rebar_name)) {
+            out.axes[index].extend(keys);
+        }
+    }
+    Ok(out)
+}
+
 fn bindings_path() -> Option<std::ffi::OsString> {
     crate::switch::stem_os("CONTROLS_FILE")
         .filter(|p| !p.is_empty())
@@ -278,16 +354,64 @@ fn bindings_path() -> Option<std::ffi::OsString> {
 
 fn load() -> Option<Bindings> {
     let file = bindings_path()?;
-    match std::fs::read_to_string(file)
-        .map_err(|e| e.to_string())
-        .and_then(|s| parse(&s))
-    {
-        Ok(b) => Some(b),
+    let path = std::path::Path::new(&file);
+    match std::fs::read_to_string(&file).map_err(|e| e.to_string()) {
+        Ok(text) => {
+            if is_foxhound_controls(&text) {
+                match parse_foxhound_hex(&text) {
+                    Ok(b) => {
+                        let ini = path.with_extension("ini");
+                        if ini != path {
+                            if let Ok(imported) = bindings_to_ini(&b) {
+                                let _ = std::fs::write(&ini, imported);
+                                tracing::info!(path = %ini.display(), "hex controls imported to bindings.ini");
+                            }
+                        }
+                        Some(b)
+                    }
+                    Err(e) => {
+                        eprintln!("Mouse and keyboard disabled: {e}");
+                        None
+                    }
+                }
+            } else {
+                match parse(&text) {
+                    Ok(b) => Some(b),
+                    Err(e) => {
+                        eprintln!("Mouse and keyboard disabled: {e}");
+                        None
+                    }
+                }
+            }
+        }
         Err(e) => {
             eprintln!("Mouse and keyboard disabled: {e}");
             None
         }
     }
+}
+
+fn bindings_to_ini(b: &Bindings) -> Result<String, String> {
+    let mut out = format!("Sensitivity={}\n", b.sensitivity);
+    for (name, bit) in BUTTONS {
+        let keys: Vec<String> = b
+            .buttons
+            .iter()
+            .filter(|&&(_, on)| on == *bit)
+            .map(|&(k, _)| format!("0X{k:02X}"))
+            .collect();
+        if !keys.is_empty() {
+            out.push_str(&format!("{name}={}\n", keys.join(",")));
+        }
+    }
+    for (name, axes) in AXES.iter().zip(b.axes.iter()) {
+        if axes.is_empty() {
+            continue;
+        }
+        let keys: Vec<String> = axes.iter().map(|k| format!("0X{k:02X}")).collect();
+        out.push_str(&format!("{name}={}\n", keys.join(",")));
+    }
+    Ok(out)
 }
 
 /// The keys bound to each gamepad control, first choice first, for the keyboard prompts
@@ -718,5 +842,16 @@ DpadDown = wheeldown",
         let mut w = Wheel::default();
         w.scroll(120 * 100);
         assert_eq!(w.queue.len(), WHEEL_QUEUE_MAX);
+    }
+
+    #[test]
+    fn foxhound_hex_controls_map_to_bindings() {
+        let b = parse_foxhound_hex("a 0D 20\nmove_up 57\nlt 5A").unwrap();
+        assert!(b.buttons.iter().any(|&(k, bit)| k == 0x0D && bit == A));
+        assert!(b.buttons.iter().any(|&(k, bit)| k == 0x20 && bit == A));
+        assert_eq!(b.axes[4], vec![b'W']);
+        assert_eq!(b.axes[0], vec![b'Z']);
+        assert!(is_foxhound_controls("a 0D"));
+        assert!(!is_foxhound_controls("A=0D"));
     }
 }
