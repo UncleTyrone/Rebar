@@ -373,6 +373,13 @@ fn no_defer() -> bool {
     crate::asked_for!("REBAR_HWRT_NO_DEFER")
 }
 
+/// `REBAR_HWRT_NO_EVICT=1` (diagnostic, off by default): no BLAS is
+/// evicted past the BLAS memory budget (#3706); they go only when the title
+/// frees their memory.
+fn no_evict() -> bool {
+    crate::asked_for!("REBAR_HWRT_NO_EVICT")
+}
+
 /// `REBAR_HWRT_EVENTS=1` (diagnostic): per-frame log of what changed RT state.
 fn events_on() -> bool {
     crate::asked_for!("REBAR_HWRT_EVENTS")
@@ -3986,6 +3993,9 @@ impl HwRtManager {
     /// ([`BlasMemory`]); named again, they are built again (`blas_work`).
     /// Never one waiting, nor one without a request to build it from.
     fn evict_over_budget(&self, frame: u64, waiting: &std::collections::HashSet<u64>) {
+        if no_evict() {
+            return;
+        }
         let budget = self.blas_budget_now(frame);
         let live: Vec<LiveBlas> = {
             let map = self.as_map.read().unwrap_or_else(|e| e.into_inner());
