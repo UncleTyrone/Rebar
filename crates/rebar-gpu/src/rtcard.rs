@@ -414,6 +414,9 @@ fn say() {
 ///   cached, other), with the inputs and record-time reads, shader-written
 ///   and differing bytes by class; every 600 frames the 10 copies RT read
 ///   most.
+// Counters reserved for Sandbar rtcard fill/meshlet-check hooks not fully
+// wired under Rebar's card-input stack yet (`HWRT_STALE_STATS` subset).
+#[allow(dead_code)]
 pub(crate) mod stale {
     use std::sync::atomic::{AtomicU64, Ordering};
 

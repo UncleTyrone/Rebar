@@ -1017,6 +1017,7 @@ fn lows(times: &VecDeque<f32>) -> Option<(f64, usize)> {
     Some((1e3 / mean.max(0.001), hitches))
 }
 
+#[allow(clippy::too_many_arguments)] // F3 stats: counters, lows/hitches, VRAM, parts
 fn numbers(
     c: [f64; COUNTERS],
     ms: f64,

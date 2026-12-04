@@ -736,6 +736,7 @@ fn meshlet_layout(ib_va: u64, icount: u32) -> Option<MeshletLayout> {
 ///
 /// # Safety
 /// `l` is the layout of readable title memory ([`meshlet_layout`]).
+#[allow(dead_code)] // used by meshlet_source_len / HWRT_MESHLET_CHECK path
 #[inline]
 unsafe fn meshlet_triangle(l: &MeshletLayout, packed: u32) -> Option<[u64; 3]> {
     let i0_loc = packed & 0x7F;
@@ -765,6 +766,7 @@ unsafe fn meshlet_triangle(l: &MeshletLayout, packed: u32) -> Option<[u64; 3]> {
 /// meshlets and packed triangles, and the vertex indices up to the last any
 /// decoded triangle names (they follow the packed triangles). `None` where
 /// the decode gives nothing.
+#[allow(dead_code)] // HWRT_MESHLET_CHECK stamp extent; CPU decode uses meshlet_layout
 fn meshlet_source_len(ib_va: u64, icount: u32) -> Option<u64> {
     let l = meshlet_layout(ib_va, icount)?;
     let packed_ptr = (l.ib + l.packed_tris_off) as *const u32;
