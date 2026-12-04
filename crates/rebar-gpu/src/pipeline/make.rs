@@ -245,21 +245,51 @@ fn dead_rt_left_out(shaders: &[Arc<Shader>], policy: DeadRtPolicy) -> Option<&'s
     None
 }
 
-/// Shader hashes whose pipelines are left out in every build
-/// (`REBAR_LEAVE_OUT=<16 hex digits>[,..]`; `REBAR_SKIP_PIPELINES` does
-/// the same in diagnostics builds only). The decal heap's
-/// `CS_DefragHeap_ComputeRelocations` (02384a60fda6f2d0), translatable for
-/// 32-lane hosts through host waves that meet by spinning, took 11.85 ms of
-/// the card a frame in the first gameplay area (timing run, 2026-11-26).
+/// Shader hashes whose pipelines are left out in every build: those of the
+/// title profile's `leave_out` role (not with `REBAR_LEAVE_OUT_PROFILE=0`, to
+/// run them without another profile), those of its `water.leave_out` role with
+/// `REBAR_WATER_LEAVE_OUT=1`, and those named in `REBAR_LEAVE_OUT=<16 hex
+/// digits>[,..]` (`REBAR_SKIP_PIPELINES` does the same in diagnostics builds
+/// only). A program a 32-lane host runs only through waves that meet by
+/// spinning took 11.85 ms of the card a frame in a timing run (2026-11-26).
 fn leave_out() -> &'static [String] {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     HASHES.get_or_init(|| {
-        std::env::var("REBAR_LEAVE_OUT")
+        let mut all: Vec<String> = std::env::var("REBAR_LEAVE_OUT")
             .unwrap_or_default()
             .split(',')
             .map(|h| h.trim().to_ascii_lowercase())
             .filter(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-            .collect()
+            .collect();
+        if std::env::var_os("REBAR_LEAVE_OUT_PROFILE").is_none_or(|v| v != "0") {
+            all.extend(crate::title::hashes("leave_out").iter().cloned());
+        }
+        if std::env::var_os("REBAR_WATER_LEAVE_OUT").is_some_and(|v| v == "1") {
+            all.extend(crate::title::hashes("water.leave_out").iter().cloned());
+        }
+        all.sort();
+        all.dedup();
+        // What the profile's pipeline roles hold, said once: an empty role's rule names no
+        // pipeline (a run without a profile looked the same in the log as one with it).
+        let n = |role: &str| {
+            crate::title::hashes(role).len() + usize::from(crate::title::name(role).is_some())
+        };
+        let profile = rebar_profile::get().is_some();
+        tracing::info!(
+            profile,
+            left_out = all.len(),
+            profile_left_out = n("leave_out"),
+            rt_resolve = n("rt_resolve"),
+            scene_input = n("scene_input"),
+            bake = n("bake"),
+            "pipelines named for leaving out, hit resolves, first-scene inputs and bakes (0: that role is empty, its rule names no pipeline)"
+        );
+        if all.is_empty() && !profile {
+            tracing::warn!(
+                "no pipeline is left out by name: no title profile is loaded and REBAR_LEAVE_OUT is not set"
+            );
+        }
+        all
     })
 }
 
@@ -315,7 +345,7 @@ fn walks_left_out_from(profile_names_them: bool, hw_rt: bool, asked: bool) -> bo
 
 fn left_out(shaders: &[Arc<Shader>], dead_rt: DeadRtPolicy) -> Option<&'static str> {
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
-        return Some("named in REBAR_LEAVE_OUT, left out");
+        return Some("named in REBAR_LEAVE_OUT or the title profile, left out");
     }
     if water_light_left_out(shaders) {
         return Some(
