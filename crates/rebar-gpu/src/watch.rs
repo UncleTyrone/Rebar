@@ -6574,6 +6574,79 @@ fn lock_trim() -> bool {
     *ON.get_or_init(|| std::env::var_os("REBAR_LOCK_TRIM").is_none_or(|v| v != "0"))
 }
 
+/// Whether title memory the title decommits or releases is noted written
+/// when the call has succeeded (`REBAR_DECOMMIT_NOTED=1`; off unless set).
+///
+/// Its pages read as zeros from then on, and again after a commit, with no
+/// write-watch bit set. A host copy kept the bytes from before until the
+/// title wrote there again. Noted written, the next refresh takes the zeros.
+fn decommit_noted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_DECOMMIT_NOTED").is_some_and(|v| v == "1"))
+}
+
+/// What the title's free call of `[at, at + len)` takes, or with no length
+/// the whole allocation at `at`. `None` without [`decommit_noted`].
+pub fn title_memory_freeing_span(at: usize, len: usize) -> Option<(usize, usize)> {
+    if !decommit_noted() {
+        return None;
+    }
+    let end = if len != 0 {
+        at.saturating_add(len)
+    } else {
+        allocation_end(at, at)
+    };
+    (end > at).then_some((at, end))
+}
+
+/// The title decommitted or released `[at, end)` (the call succeeded): its
+/// pages are noted written ([`decommit_noted`]).
+pub fn title_memory_decommitted(at: usize, end: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !decommit_noted() || end <= at {
+        return;
+    }
+    let (first, last) = (at / PAGE, end.div_ceil(PAGE));
+    const MOST: usize = 1 << 12;
+    let ranges: Vec<(usize, usize)> = if last - first <= MOST {
+        vec![(first, last)]
+    } else {
+        crate::shadow::spans()
+            .into_iter()
+            .map(|(start, bytes, _)| (start as usize, (start + bytes) as usize))
+            .filter(|&(a, b)| a < end && at < b)
+            .map(|(a, b)| (a.max(at) / PAGE, b.min(end).div_ceil(PAGE)))
+            .collect()
+    };
+    let mut noted = 0u64;
+    {
+        let mut j = journal_mut();
+        let now = next_asking();
+        j.ahead_asked = j.ahead_asked.max(now);
+        for (a, b) in ranges {
+            for page in a..b {
+                j.note(page, WHOLE, now);
+                noted += 1;
+            }
+        }
+    }
+    let calls = DECOMMITTED[0].fetch_add(1, Relaxed) + 1;
+    let pages = DECOMMITTED[1].fetch_add(noted, Relaxed) + noted;
+    if calls <= 16 || calls.is_power_of_two() {
+        tracing::info!(
+            calls,
+            pages,
+            at = format_args!("{at:#x}"),
+            bytes = end - at,
+            "title memory decommitted or released: its pages noted written, so host copies take the zeros (REBAR_DECOMMIT_NOTED)"
+        );
+    }
+}
+
+/// Since the start: [`title_memory_decommitted`] calls and the pages they noted.
+pub(crate) static DECOMMITTED: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 /// The runtime mapped a view of the physical bytes `[offset, offset + len)`
 /// of `section` (`crate::inplace::title_memory_view`): the view is
 /// writable, so the same bytes guarded at another view must be checked

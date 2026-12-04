@@ -12000,6 +12000,25 @@ fn take_longer() -> bool {
     *ON.get_or_init(|| std::env::var_os("REBAR_WINDOW_TAKE").is_some_and(|v| v == "1"))
 }
 
+/// Whether a copy of ours may hold bytes the card wrote over `[address, address + len)`,
+/// so a repeat read into that title memory must not be skipped.
+///
+/// A shadow that was declared shader-written, or that still has a write in flight,
+/// counts. So does a card-pool block that has taken a write notice
+/// ([`crate::cardpool::card_generation`]): the card's copy is not the title's
+/// bytes until that notice is copied back. A range that only touches the edge
+/// of a copy is treated as written too.
+pub fn card_may_have_written(address: u64, len: u64) -> bool {
+    if crate::cardpool::card_generation(address, len) != 0 {
+        return true;
+    }
+    let end = address.saturating_add(len.max(1));
+    if let Some(copy) = peek(address, len) {
+        return copy.written() || copy.writes_pending_in(address as usize, end as usize);
+    }
+    peek(address, 1).is_some() || peek(end.saturating_sub(1), 1).is_some()
+}
+
 /// The copy [`find`] gives for a range inside a title buffer, if it was made.
 pub(crate) fn peek(address: u64, len: u64) -> Option<Arc<Shadow>> {
     let end = address.checked_add(len.max(1))?;

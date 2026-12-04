@@ -2149,6 +2149,9 @@ struct Hosted {
     gone: std::sync::atomic::AtomicBool,
     /// A texture of [`PLACED_TEXTURES`].
     placed: std::sync::atomic::AtomicBool,
+    /// Shown from this level on while only part of its memory is mapped
+    /// (`REBAR_PARTLY_CLAMP`; 0: from where its views say).
+    partly: std::sync::atomic::AtomicU32,
     /// [`TARGETS_ADDED`] plus one when [`alias_with`] last found no target at this address
     /// (`REBAR_THIN_LOOKUPS`). 0: not asked.
     no_alias_at: std::sync::atomic::AtomicU64,
@@ -7482,6 +7485,82 @@ fn try_host_texture(
     Ok(texture.map(|t| (t, None)))
 }
 
+/// Whether a texture uploaded while only part of its memory is mapped is
+/// shown from its first whole level (`REBAR_PARTLY_CLAMP=0`: from the level
+/// the title's view names, as before).
+pub(crate) fn partly_clamp() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_PARTLY_CLAMP").is_none_or(|v| v != "0"))
+}
+
+/// The most detailed level, from `first` on, whose memory lies inside the
+/// first `mapped` bytes of what a view from `first` reads.
+#[cfg(windows)]
+pub(crate) fn first_whole_level(desc: &[u32; 14], first: u32, mapped: u64) -> u32 {
+    let levels = (desc[7] >> 16).clamp(1, 16);
+    let Some(all) = placed_bytes_from(desc, first) else {
+        return first;
+    };
+    if mapped >= all || first + 1 >= levels {
+        return first;
+    }
+    if placed_bytes_from(desc, first + 1).is_none_or(|next| next >= all) {
+        return first;
+    }
+    (first + 1..levels)
+        .find(|&level| placed_bytes_from(desc, level).is_some_and(|bytes| bytes <= mapped))
+        .unwrap_or(levels - 1)
+}
+
+/// How the level a partly mapped texture is shown from moves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LevelMove {
+    Same,
+    Fewer,
+    More,
+}
+
+/// From `was` to `now`, each the level a texture is shown from, 0 meaning
+/// from where its views say.
+pub(crate) fn level_move(was: u32, now: u32) -> LevelMove {
+    match (was, now) {
+        _ if was == now => LevelMove::Same,
+        (0, _) => LevelMove::Fewer,
+        (_, 0) => LevelMove::More,
+        _ if now > was => LevelMove::Fewer,
+        _ => LevelMove::More,
+    }
+}
+
+/// Title texture `this` is shown from level `level` on (0: from where its
+/// views say). Whether that changed.
+#[cfg(windows)]
+pub(crate) fn show_whole_from(this: This, level: u32) -> bool {
+    !this.is_null()
+        && resource(this)
+            .host
+            .partly
+            .swap(level, std::sync::atomic::Ordering::Relaxed)
+            != level
+}
+
+/// The level [`show_whole_from`] set (0: none).
+#[cfg(windows)]
+pub(crate) fn shown_whole_from(this: This) -> u32 {
+    if this.is_null() {
+        0
+    } else {
+        resource(this)
+            .host
+            .partly
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// Since the start: views moved to their first whole level.
+pub(crate) static PARTLY_CLAMPED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 /// The host copy of title texture `this` if it is made and was made
 /// without memory of its own (`crate::tiles`); it is not made here.
 #[cfg(windows)]
@@ -7682,6 +7761,7 @@ fn hand_out_resource(
             creation: std::sync::atomic::AtomicU8::new(0),
             gone: std::sync::atomic::AtomicBool::new(false),
             placed: std::sync::atomic::AtomicBool::new(false),
+            partly: std::sync::atomic::AtomicU32::new(0),
             no_alias_at: std::sync::atomic::AtomicU64::new(0),
             wanted: std::sync::atomic::AtomicU32::new(u32::MAX),
             grown: std::sync::atomic::AtomicBool::new(false),

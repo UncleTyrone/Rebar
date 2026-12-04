@@ -5549,6 +5549,51 @@ impl State {
                     }
                     partly = Some(mapped);
                 }
+                // Shown from its first whole level while it is partly mapped
+                // (`REBAR_PARTLY_CLAMP`). A move toward fewer levels is safe
+                // at once; more levels wait until this look's upload has run.
+                if crate::resource::partly_clamp() {
+                    let from = match partly {
+                        Some(mapped) => {
+                            let level = crate::resource::first_whole_level(resource, first, mapped);
+                            if level > first { level } else { 0 }
+                        }
+                        None => 0,
+                    };
+                    if let Some(texture) = crate::resource::texture_at(address, resource) {
+                        let was = crate::resource::shown_whole_from(texture);
+                        match crate::resource::level_move(was, from) {
+                            crate::resource::LevelMove::Fewer => {
+                                if list.is_some() {
+                                    crate::resource::show_whole_from(texture, from);
+                                    crate::resource::PARTLY_CLAMPED
+                                        .fetch_add(1, Ordering::Relaxed);
+                                    if let Some(list) = list {
+                                        list.defer_host(move || {
+                                            crate::descriptor::host::levels_changed_after(address)
+                                        });
+                                    }
+                                } else {
+                                    hand_back(false, again_in == 1);
+                                    continue;
+                                }
+                            }
+                            crate::resource::LevelMove::More if list.is_none() => {
+                                hand_back(false, again_in == 1);
+                                continue;
+                            }
+                            crate::resource::LevelMove::More => {
+                                if let Some(list) = list {
+                                    crate::resource::show_whole_from(texture, from);
+                                    list.defer_host(move || {
+                                        crate::descriptor::host::levels_changed_after(address)
+                                    });
+                                }
+                            }
+                            crate::resource::LevelMove::Same => {}
+                        }
+                    }
+                }
             } else if let Some(View::Shader(object, _)) = &held
                 && let Some(len) = crate::resource::object_texture_bytes(*object as This)
             {
