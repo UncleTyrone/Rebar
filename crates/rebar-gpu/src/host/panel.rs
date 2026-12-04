@@ -13,6 +13,7 @@
 //! of its theme, scaled by the picture's height. The start's notice and the
 //! advisor (F2), at the top in the middle, are drawn the same way.
 
+use std::collections::VecDeque;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Once, OnceLock};
@@ -48,6 +49,14 @@ const HISTORY: usize = 240;
 /// What each graph shows, written in its corner.
 const GRAPH_NAMES: [&str; GRAPHS] = ["FPS/60", "CPU", "RAM/PC", "VRAM"];
 const GRAPH_COLOURS: [Rgb; GRAPHS] = [theme::CYAN, theme::PINK, theme::AMBER, theme::MINT];
+
+/// Frame times kept for 1% low and hitches ([`lows`]); cleared while hidden.
+const FRAMES: usize = 600;
+const FRAME_GRAPH: usize = 240;
+const FRAME_GRAPH_MS: f32 = 2e3 / 30.0;
+const FRAME_TARGET_MS: f32 = 1e3 / 30.0;
+const FRAME_GRAPH_NAME: &str = "FRAME MS";
+const HITCH_MS: f32 = 80.0;
 
 /// The VRAM bar's parts under this many bytes are joined into [`OTHER`].
 const PIECE_LEAST: u64 = 100 << 20;
@@ -351,7 +360,11 @@ fn box_size(kind: Kind, pct: u32) -> (u32, u32) {
         Kind::Stats => {
             let m = stats_measures(pct);
             let (rows, small, dividers) = STATS_MOST;
-            let graphs = m.divider + GRAPHS as u32 * (m.graph + m.graph_gap) - m.graph_gap;
+            let graphs = m.divider
+                + m.frame_graph
+                + m.graph_gap
+                + GRAPHS as u32 * (m.graph + m.graph_gap)
+                - m.graph_gap;
             let bars = m.graph_gap + BARS * (m.graph + m.graph_gap);
             (
                 m.width,
@@ -743,6 +756,8 @@ fn fsr_upscaler(version: &str, mode: Option<crate::streamline::Mode>, upscaling:
 struct Numbers {
     ms: f64,
     worst: f64,
+    low: Option<f64>,
+    hitches: usize,
     cost: f64,
     c: [f64; COUNTERS],
     pc: Pc,
@@ -789,6 +804,18 @@ fn rows(n: &Numbers, parts: Parts) -> Vec<StatRow> {
     };
     let mut groups: Vec<Vec<StatRow>> = Vec::new();
     if parts.fps {
+        let low = match n.low {
+            Some(low) => metric(
+                "1% LOW",
+                format!("{low:.1}"),
+                if low < fps * 0.6 {
+                    theme::AMBER
+                } else {
+                    theme::TEXT
+                },
+            ),
+            None => metric("1% LOW", "--".to_owned(), theme::MUTED),
+        };
         groups.push(vec![
             StatRow::Metric {
                 label: "FPS".to_owned(),
@@ -798,7 +825,17 @@ fn rows(n: &Numbers, parts: Parts) -> Vec<StatRow> {
                 small: false,
             },
             metric("FRAME", format!("{ms:.1} MS"), theme::TEXT),
+            low,
             metric("LONGEST", format!("{:.0} MS", n.worst), theme::MUTED),
+            metric(
+                "HITCHES",
+                format!("{}", n.hitches),
+                if n.hitches > 0 {
+                    theme::AMBER
+                } else {
+                    theme::MUTED
+                },
+            ),
         ]);
     }
     if parts.game {
@@ -968,10 +1005,23 @@ fn below(n: &Numbers, parts: Parts) -> Vec<StatRow> {
 
 /// The numbers now. `c`: [`Counters`] per frame, `output` the picture's size.
 #[allow(clippy::too_many_arguments)]
+fn lows(times: &VecDeque<f32>) -> Option<(f64, usize)> {
+    if times.is_empty() {
+        return None;
+    }
+    let mut sorted: Vec<f32> = times.iter().copied().collect();
+    sorted.sort_unstable_by(|a, b| b.total_cmp(a));
+    let slowest = &sorted[..sorted.len().div_ceil(100)];
+    let mean = slowest.iter().map(|&t| f64::from(t)).sum::<f64>() / slowest.len() as f64;
+    let hitches = sorted.iter().take_while(|&&t| t >= HITCH_MS).count();
+    Some((1e3 / mean.max(0.001), hitches))
+}
+
 fn numbers(
     c: [f64; COUNTERS],
     ms: f64,
     worst: f64,
+    lows: Option<(f64, usize)>,
     cost: f64,
     pc: Pc,
     output: (u32, u32),
@@ -998,6 +1048,8 @@ fn numbers(
     Numbers {
         ms,
         worst,
+        low: lows.map(|(low, _)| low),
+        hitches: lows.map_or(0, |(_, hitches)| hitches),
         cost,
         c,
         pc,
@@ -1048,6 +1100,7 @@ struct StatsMeasures {
     divider_at: u32,
     graph: u32,
     graph_gap: u32,
+    frame_graph: u32,
 }
 
 fn stats_measures(pct: u32) -> StatsMeasures {
@@ -1065,6 +1118,7 @@ fn stats_measures(pct: u32) -> StatsMeasures {
         divider_at: s(2, lp),
         graph: s(14, lp),
         graph_gap: s(4, lp),
+        frame_graph: s(30, lp),
     }
 }
 
@@ -1074,6 +1128,7 @@ fn stats_measures(pct: u32) -> StatsMeasures {
 #[derive(Debug, PartialEq)]
 struct StatsPlaces {
     rows: Vec<u32>,
+    frame: Option<u32>,
     graphs: Vec<u32>,
     below: Vec<u32>,
     height: u32,
@@ -1100,12 +1155,14 @@ fn stats_places(rows: &[StatRow], graphs: bool, below: &[StatRow], pct: u32) -> 
         tops.push(y);
         y += row_step(&m, row);
     }
-    // A dividing line, unless the graphs and what is under them are all there is.
-    if (graphs || !below.is_empty()) && !rows.is_empty() {
-        y += m.divider;
-    }
     let mut graph_tops = Vec::new();
+    let mut frame = None;
     if graphs {
+        if !rows.is_empty() {
+            y += m.divider;
+        }
+        frame = Some(y);
+        y += m.frame_graph + m.graph_gap;
         for _ in 0..GRAPHS {
             graph_tops.push(y);
             y += m.graph + m.graph_gap;
@@ -1114,6 +1171,8 @@ fn stats_places(rows: &[StatRow], graphs: bool, below: &[StatRow], pct: u32) -> 
         if !below.is_empty() {
             y += m.graph_gap;
         }
+    } else if !below.is_empty() && !rows.is_empty() {
+        y += m.divider;
     }
     let mut below_tops = Vec::with_capacity(below.len());
     for row in below {
@@ -1122,9 +1181,20 @@ fn stats_places(rows: &[StatRow], graphs: bool, below: &[StatRow], pct: u32) -> 
     }
     StatsPlaces {
         rows: tops,
+        frame,
         graphs: graph_tops,
         below: below_tops,
         height: y + m.bottom,
+    }
+}
+
+fn frame_colour(ms: f32) -> Rgb {
+    if ms <= FRAME_TARGET_MS + 0.5 {
+        theme::MINT
+    } else if ms <= 50.0 {
+        theme::AMBER
+    } else {
+        theme::CORAL
     }
 }
 
@@ -1228,6 +1298,7 @@ fn draw_row(c: &mut Canvas, row: &StatRow, y: u32, w: u32, pct: u32) {
 fn render_stats(
     rows: &[StatRow],
     graphs: Option<&[Vec<f32>]>,
+    frame_ms: &[f32],
     below: &[StatRow],
     pct: u32,
 ) -> Option<(Canvas, u32)> {
@@ -1245,8 +1316,8 @@ fn render_stats(
     for (row, &y) in rows.iter().zip(&places.rows) {
         draw_row(&mut c, row, y, w, pct);
     }
-    if let (Some(&first), false) = (
-        places.graphs.first().or(places.below.first()),
+    if let (Some(first), false) = (
+        places.frame.or(places.graphs.first()).or(places.below.first()),
         rows.is_empty(),
     ) {
         let at = first - m.divider + m.divider_at;
@@ -1255,6 +1326,43 @@ fn render_stats(
     if let Some(history) = graphs {
         let (x0, x1) = (m.pad, w - m.pad);
         let across = x1 - x0;
+        let lp = layout_scale(pct);
+        if let Some(top) = places.frame {
+            let high = m.frame_graph;
+            c.fill_rect(x0, top, x1, top + high, theme::GRAPH_BG);
+            let wide = s(2, lp).max(1);
+            let pitch = wide + (wide / 2).max(1);
+            let bars = (across / pitch) as usize;
+            let kept = frame_ms.len().min(FRAME_GRAPH).min(bars);
+            let recent = &frame_ms[frame_ms.len() - kept..];
+            let at = top + high
+                - ((FRAME_TARGET_MS / FRAME_GRAPH_MS) * high as f32).round() as u32;
+            c.fill_rect(x0, at, x1, at + line, theme::DIVIDER);
+            for (back, &ms) in recent.iter().rev().enumerate() {
+                let bx = x1 - back as u32 * pitch - wide;
+                let bar = ((ms / FRAME_GRAPH_MS).clamp(0.06, 1.0) * high as f32)
+                    .round()
+                    .max(1.0) as u32;
+                c.fill_rect(bx, top + high - bar, bx + wide, top + high, frame_colour(ms));
+            }
+            let face = Face::mono(text_px(9, pct), true);
+            let patch = c.text_width(FRAME_GRAPH_NAME, face).max(0) as u32 + 2 * line + 2;
+            c.fill_rect(
+                x0,
+                top,
+                (x0 + patch).min(x1),
+                top + (face.px + 2 * line).min(high),
+                theme::GRAPH_BG,
+            );
+            c.text(
+                x0 as i32 + 2,
+                top as i32,
+                FRAME_GRAPH_NAME,
+                face,
+                theme::TEXT,
+                0,
+            );
+        }
         for (i, &top) in places.graphs.iter().enumerate() {
             c.fill_rect(x0, top, x1, top + m.graph, theme::GRAPH_BG);
             let samples = history.get(i).map_or(&[][..], Vec::as_slice);
@@ -1682,6 +1790,10 @@ pub(super) struct Panel {
     output: (u32, u32),
     /// The graphs' samples, 0 to 1 of their scales ([`GRAPHS`]).
     history: Vec<Vec<f32>>,
+    /// Every frame's time in ms, the last [`FRAMES`], for 1% low and the frame-time graph.
+    frame_times: VecDeque<f32>,
+    frame_at: Option<Instant>,
+    frame_ms: Vec<f32>,
     /// [`cpu_times`] at the last text, and when.
     cpu: Option<((u64, u64, u64), Instant)>,
 }
@@ -1710,6 +1822,9 @@ impl Panel {
             failed_at: None,
             output: (0, 0),
             history: vec![Vec::new(); GRAPHS],
+            frame_times: VecDeque::with_capacity(FRAMES),
+            frame_at: None,
+            frame_ms: Vec::new(),
             cpu: None,
         }
     }
@@ -1755,9 +1870,18 @@ impl Panel {
         }
         if !shown().load(Ordering::Relaxed) {
             self.frames = 0;
+            self.frame_at = None;
+            self.frame_times.clear();
             return;
         }
         let now = Instant::now();
+        if let Some(at) = self.frame_at.replace(now) {
+            if self.frame_times.len() == FRAMES {
+                self.frame_times.pop_front();
+            }
+            self.frame_times
+                .push_back(((now - at).as_secs_f64() * 1e3) as f32);
+        }
         if self.frames == 0 {
             // Shown from here on, whatever the hidden gap was: a window
             // that keeps it in `since` and `last` prints the gap as a
@@ -1782,14 +1906,30 @@ impl Panel {
         let ms = elapsed.as_secs_f64() * 1e3 / frames;
         let pc = self.sample(1e3 / ms.max(0.001), host);
         let parts = parts();
-        let mut numbers = numbers(c, ms, self.worst, cost, pc, self.output, host, parts);
-        let times = smoothed(self.times, time_samples(&c, ms));
-        self.times = Some(times);
-        numbers.submit = time_pieces(&times);
+        let mut numbers = numbers(
+            c,
+            ms,
+            self.worst,
+            lows(&self.frame_times),
+            cost,
+            pc,
+            self.output,
+            host,
+            parts,
+        );
+        let submit = smoothed(self.times, time_samples(&c, ms));
+        self.times = Some(submit);
+        numbers.submit = time_pieces(&submit);
         self.rows = rows(&numbers, parts);
         self.below = below(&numbers, parts);
         self.shown_below = hovered(&self.below, self.hover);
         self.graphs = parts.graphs;
+        self.frame_ms.clear();
+        self.frame_ms.extend(
+            self.frame_times
+                .iter()
+                .skip(self.frame_times.len().saturating_sub(FRAME_GRAPH)),
+        );
         self.made = true;
         self.changed = true;
         (self.since, self.frames, self.worst) = (now, 0, 0.0);
@@ -1865,6 +2005,7 @@ impl Panel {
             && let Some((canvas, drawn)) = render_stats(
                 &self.rows,
                 self.graphs.then_some(&self.history[..]),
+                &self.frame_ms,
                 &self.shown_below,
                 pct,
             )
@@ -2553,6 +2694,8 @@ mod tests {
         Numbers {
             ms: 9999.9,
             worst: 99_999.0,
+            low: Some(22.0),
+            hitches: 1,
             cost: 99_999.0,
             c,
             pc: Pc {
@@ -2624,7 +2767,7 @@ mod tests {
         assert!(labels(NONE).is_empty());
         assert_eq!(
             labels(Parts { fps: true, ..NONE }),
-            ["FPS", "FRAME", "LONGEST"]
+            ["FPS", "FRAME", "1% LOW", "LONGEST", "HITCHES"]
         );
         assert_eq!(labels(Parts { game: true, ..NONE }), ["CONSOLE", "BUILD"]);
         assert_eq!(
@@ -2676,7 +2819,7 @@ mod tests {
                 cost: true,
                 ..NONE
             }),
-            ["FPS", "FRAME", "LONGEST", "-", "THIS PANEL"]
+            ["FPS", "FRAME", "1% LOW", "LONGEST", "HITCHES", "-", "THIS PANEL"]
         );
         let all = labels(ALL);
         assert_eq!(all.iter().filter(|l| *l == "-").count(), 7);
@@ -2785,7 +2928,7 @@ mod tests {
         let bars = below(&fullest(), ALL);
         for pct in SCALES {
             let (canvas, drawn) =
-                render_stats(&full, Some(&history), &bars, pct).expect("a picture");
+                render_stats(&full, Some(&history), &[], &bars, pct).expect("a picture");
             let (w, most) = box_size(Kind::Stats, pct);
             assert_eq!((canvas.width, canvas.height), (w, most));
             assert_eq!(drawn, stats_places(&full, true, &bars, pct).height);
@@ -2833,7 +2976,8 @@ mod tests {
     fn graphs_are_bars_of_their_samples() {
         for pct in SCALES {
             let graphs = vec![vec![0.0, 1.0], vec![0.5], Vec::new(), vec![1.0; HISTORY]];
-            let (canvas, drawn) = render_stats(&[], Some(&graphs), &[], pct).expect("a picture");
+            let (canvas, drawn) =
+                render_stats(&[], Some(&graphs), &[], &[], pct).expect("a picture");
             let places = stats_places(&[], true, &[], pct);
             let m = stats_measures(pct);
             let (left, right) = (m.pad, m.width - m.pad - 1);
@@ -3117,6 +3261,7 @@ mod tests {
         let (canvas, drawn) = render_stats(
             &rows(&fullest(), ALL),
             Some(&history),
+            &[16.0, 20.0, 45.0],
             &below(&fullest(), ALL),
             pct,
         )
@@ -3158,6 +3303,7 @@ mod tests {
         let (canvas, drawn) = render_stats(
             &rows(&usual, Parts { cost: false, ..ALL }),
             Some(&history),
+            &[40.0, 38.0, 36.0],
             &[],
             pct,
         )
