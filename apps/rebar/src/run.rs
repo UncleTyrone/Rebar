@@ -690,7 +690,27 @@ pub fn run(
         );
     }
     let mode_asked = std::mem::replace(&mut asked.mode, mode);
-    let available = rebar_hle::streamline::init(&asked);
+    // On Series X, Streamline loads only with the profile upscaler route
+    // (`upscaler_path` and `scene_scale`). `REBAR_STREAMLINE_NO_ROUTE=1`:
+    // load anyway (foxhound parity).
+    let route = rebar_profile::get().is_some_and(|p| {
+        p.has_group("upscaler_path") && p.has_group("scene_scale")
+    });
+    let no_route_override = std::env::var_os("REBAR_STREAMLINE_NO_ROUTE")
+        .or_else(|| std::env::var_os("VICTORY_STREAMLINE_NO_ROUTE"))
+        .is_some_and(|v| v == "1");
+    let skip_streamline = matches!(console, Console::SeriesX)
+        && !route
+        && (asked.any() || asked.fsr_framegen)
+        && !no_route_override;
+    let available = if skip_streamline {
+        println!(
+            "upscaling      DLSS, FSR and frame generation need a title profile with the upscaler route: none is loaded, the title's own output and upscaling run (REBAR_STREAMLINE_NO_ROUTE=1: load anyway)"
+        );
+        rebar_hle::streamline::Available::default()
+    } else {
+        rebar_hle::streamline::init(&asked)
+    };
     if s_larger && !available.dlss {
         asked.mode = mode_asked;
     }
@@ -1211,6 +1231,12 @@ pub fn run(
         // SAFETY: the image stays mapped, and nothing of it has run yet.
         let known = build.map_or(&[][..], |b| b.write_sites);
         unsafe { rebar_loader::write_sites::apply_asked(&image_name, image.base(), size, known) };
+        // Opt-in RAGE 9 LOD, culling, shadow, volumetric, and foliage distance switches
+        // (`REBAR_LOD_SCALE`, `REBAR_SMALL_CULL`, `REBAR_VEHICLE_LOD_BIAS`, etc.; all off by default).
+        #[cfg(windows)]
+        unsafe {
+            rebar_loader::detail::apply_asked(image.base(), size)
+        };
     }
     // Descriptor heap hooks (REBAR_HEAP_HOOKS=1): every store of the title's
     // into its view heap goes through our view of its pages and notes its
