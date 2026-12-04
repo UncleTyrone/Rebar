@@ -696,7 +696,8 @@ function New-RebarWindow {
         Run = $null; Memory = $null; Preload = $null; PreloadRunning = $false; PreloadTick = 0; Warmup = $null; LaunchAfterWarmup = $false; Compile = $null; Prereqs = $null
         Elevated = $null; Jobs = (New-Object System.Collections.Generic.List[object])
         Loading = $false; Page = ""; DisclaimerOpen = $false; ShowingError = $false; SwitchTable = $null
-        SaveKeys = @((Get-SaveChoices).Keys); ResolutionKeys = @((Get-RebarResolutions).Keys); OfferLegacyRoot = ""
+        SaveKeys = @((Get-SaveChoices).Keys); ResolutionKeys = @((Get-RebarResolutions).Keys)
+        PlayerLabels = @("Player 1 (the saves so far)", "Player 2", "Player 3", "Player 4"); OfferLegacyRoot = ""
         DialogAnswers = (New-Object System.Collections.Generic.Queue[string]); DialogLog = (New-Object System.Collections.Generic.List[object])
         Opened = (New-Object System.Collections.Generic.List[string]); Errors = (New-Object System.Collections.Generic.List[string])
         StatusLog = (New-Object System.Collections.Generic.List[string])
@@ -741,6 +742,9 @@ function New-RebarWindow {
 
     # fixed lists
     $app.El.PresetPicker.ItemsSource = @((Get-RebarPresets).Keys)
+    if ($app.El.ContainsKey("PlayerPicker")) {
+        $app.El.PlayerPicker.ItemsSource = @($app.PlayerLabels)
+    }
     if ($app.El.ContainsKey("ResolutionPicker")) {
         $app.El.ResolutionPicker.ItemsSource = @((Get-RebarResolutions).Values | ForEach-Object { [string]$_.Label })
     }
@@ -870,6 +874,7 @@ function Connect-RebarHandlers($App) {
     Add-UiHandler $e.ConsoleX "Checked" "Invoke-UiPlayOptionChanged"
     Add-UiHandler $e.ConsoleS "Checked" "Invoke-UiPlayOptionChanged"
     if ($e.ContainsKey("ResolutionPicker")) { Add-UiHandler $e.ResolutionPicker "SelectionChanged" "Invoke-UiPlayOptionChanged" }
+    if ($e.ContainsKey("PlayerPicker")) { Add-UiHandler $e.PlayerPicker "SelectionChanged" "Invoke-UiPlayOptionChanged" }
     Add-UiHandler $e.LogLevel "SelectionChanged" "Invoke-UiPlayOptionChanged"
     Add-UiHandler $e.SaveChoice "SelectionChanged" "Invoke-UiPlayOptionChanged"
     Add-UiHandler $e.PresetPicker "SelectionChanged" "Invoke-UiPresetPicked"
@@ -1314,6 +1319,12 @@ function Set-PlayView($App) {
             $e.BorderlessFullscreen.IsChecked = [bool]($s.Contains("BorderlessFullscreen") -and $s.BorderlessFullscreen)
         }
         if ($s.Console -eq "series-s") { $e.ConsoleS.IsChecked = $true } else { $e.ConsoleX.IsChecked = $true }
+        if ($e.ContainsKey("PlayerPicker")) {
+            $player = if ($s.Contains("Player")) { [string]$s.Player } else { "1" }
+            $playerIdx = [array]::IndexOf(@(Get-Players), $player)
+            if ($playerIdx -lt 0) { $playerIdx = 0 }
+            $e.PlayerPicker.SelectedIndex = $playerIdx
+        }
         if ($e.ContainsKey("ResolutionPicker")) {
             $resKey = if ($s.Contains("Resolution")) { [string]$s.Resolution } else { "default" }
             $resIdx = [array]::IndexOf($App.ResolutionKeys, $resKey)
@@ -1335,6 +1346,9 @@ function Read-PlayView($App) {
     $s.RayTracing = [bool]$e.RayTracing.IsChecked
     if ($e.ContainsKey("BorderlessFullscreen")) { $s.BorderlessFullscreen = [bool]$e.BorderlessFullscreen.IsChecked }
     if ($e.ConsoleS.IsChecked) { $s.Console = "series-s" } else { $s.Console = "series-x" }
+    if ($e.ContainsKey("PlayerPicker") -and $e.PlayerPicker.SelectedIndex -ge 0) {
+        $s.Player = @(Get-Players)[$e.PlayerPicker.SelectedIndex]
+    }
     if ($e.ContainsKey("ResolutionPicker") -and $e.ResolutionPicker.SelectedIndex -ge 0) { $s.Resolution = $App.ResolutionKeys[$e.ResolutionPicker.SelectedIndex] }
     $s.AdvancedLogging = [bool]$e.AdvancedLogging.IsChecked
     if ($null -ne $e.LogLevel.SelectedItem) { $s.LogLevel = [string]$e.LogLevel.SelectedItem }

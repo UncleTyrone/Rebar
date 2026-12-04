@@ -219,6 +219,8 @@ function Get-SwitchNamePattern { '^REBAR_[A-Z0-9_]+$' }
 
 function Get-Consoles { @("series-x", "series-s") }
 
+function Get-Players { @("1", "2", "3", "4") }
+
 function Get-LogLevels { @("warn", "info") }
 
 function Get-SaveChoices {
@@ -233,7 +235,8 @@ function Get-ReservedSwitches {
     [ordered]@{
         REBAR_GAME_DIR       = "is the game folder (set in Settings, Folders)"
         REBAR_CACHE_DIR      = "is the cache folder (set in Settings, Folders)"
-        REBAR_DATA_DIR       = "is the data folder (set in Settings, Folders)"
+        REBAR_DATA_DIR       = "is the data folder (set in Settings, Folders or Player)"
+        REBAR_GAMERTAG       = "is set by the Player (saves) row"
         REBAR_FIDELITYFX_DIR = "is the FidelityFX folder (set in Settings, Folders)"
         REBAR_BVH_BUILDER    = "is set by the Ray tracing toggle"
         REBAR_LOG            = "is set by Advanced logging and the Log level list"
@@ -363,6 +366,8 @@ function New-RebarSettings {
     # each launch (newest 10 kept).
     $settings = [ordered]@{
         Exe = ""; Preset = ""; Console = ""; RayTracing = $false; Resolution = "default"; BorderlessFullscreen = $false; KeepLogs = $false; AdvancedLogging = $false; LogLevel = "warn"
+        # Player 1 keeps Folders.DataDir / %LOCALAPPDATA%\rebar\data; 2-4 get data-profileN + REBAR_GAMERTAG.
+        Player = "1"
         SaveChoice = "keep"; Evidence = $false; ShotEvery = 30; GuardOn = $true; GuardGB = 0.6
         RecordPipelines = $false; LockFiles = (Get-DefaultLockFiles); BackupOn = $true; BackupKeep = 10
         # MetricsPrompted stays true: Rebar never pops a metrics/diagnostics opt-in.
@@ -443,6 +448,7 @@ function Get-SettingsProblems($Settings) {
         if ($value -eq "") { $problems.Add("Switch row ${row}: $name has no value (delete the row to leave it unset).") }
     }
     if ((Get-Consoles) -notcontains $Settings.Console) { $problems.Add("Console profile '$($Settings.Console)' is not one of: $((Get-Consoles) -join ', ').") }
+    if ((Get-Players) -notcontains [string]$Settings.Player) { $problems.Add("Player '$($Settings.Player)' is not one of: $((Get-Players) -join ', ').") }
     if ((Get-LogLevels) -notcontains $Settings.LogLevel) { $problems.Add("Log level '$($Settings.LogLevel)' is not one of: $((Get-LogLevels) -join ', ').") }
     if (-not (Get-SaveChoices).Contains([string]$Settings.SaveChoice)) { $problems.Add("Save choice '$($Settings.SaveChoice)' is unknown.") }
     if ($Settings.ShotEvery -lt 1 -or $Settings.ShotEvery -gt 600) { $problems.Add("Screenshots every $($Settings.ShotEvery) s: pick 1 to 600 seconds.") }
@@ -465,6 +471,7 @@ function Get-SettingRules {
         Preset             = @{ Kind = "choice"; Allowed = @((Get-RebarPresets).Keys) }
         Console            = @{ Kind = "choice"; Allowed = (Get-Consoles) }
         RayTracing         = @{ Kind = "bool" }
+        Player             = @{ Kind = "choice"; Allowed = (Get-Players) }
         Resolution         = @{ Kind = "choice"; Allowed = @((Get-RebarResolutions).Keys) }
         BorderlessFullscreen = @{ Kind = "bool" }
         KeepLogs           = @{ Kind = "bool" }
@@ -595,6 +602,13 @@ function Get-GameEnvironment($Settings, $Folders) {
     $envs["REBAR_GAME_DIR"] = [string]$Folders.GameDir
     $envs["REBAR_CACHE_DIR"] = [string]$Folders.CacheDir
     $envs["REBAR_DATA_DIR"] = [string]$Folders.DataDir
+    # Players 2-4: saves and settings in a data folder of their own (beside Player 1's data).
+    $player = [string]$Settings.Player
+    if ($player -eq "2" -or $player -eq "3" -or $player -eq "4") {
+        $local = [Environment]::GetFolderPath("LocalApplicationData")
+        $envs["REBAR_DATA_DIR"] = [IO.Path]::Combine($local, "rebar", "data-profile$player")
+        $envs["REBAR_GAMERTAG"] = "Player $player"
+    }
     if ([string]$Folders.FidelityFxDir -ne "") { $envs["REBAR_FIDELITYFX_DIR"] = [string]$Folders.FidelityFxDir }
     # Profile search root: this launcher's folder (rebar.exe's folder is searched too).
     $launcherDir = Split-Path -Parent $PSScriptRoot

@@ -429,6 +429,8 @@ const KEPT: &[&str] = &[
     "REBAR_GAME_DIR",
     "REBAR_CACHE_DIR",
     "REBAR_DATA_DIR",
+    // Launcher Player 2–4 row: gamertag beside a data-profileN folder.
+    "REBAR_GAMERTAG",
     "REBAR_STREAMLINE_DIR",
     "REBAR_FIDELITYFX_DIR",
     "REBAR_LOG",
@@ -3694,6 +3696,7 @@ mod tests {
             "REBAR_CACHE_DIR",
             "REBAR_CACHE_DIR_PICKED",
             "REBAR_DATA_DIR",
+            "REBAR_GAMERTAG",
         ] {
             assert!(!stale_switch(name), "{name}");
         }
@@ -4413,6 +4416,7 @@ REBAR_MENU_S_RES=360
             "REBAR_ADAPTER",
             "REBAR_CACHE_DIR",
             "REBAR_DATA_DIR",
+            "REBAR_GAMERTAG",
             "REBAR_WHEEL_SCROLL_INVERT",
             "REBAR_MAP_DRAG_SENS",
             "REBAR_MAP_DRAG_INVERT",

@@ -64,7 +64,9 @@ nothing imports it. By name, as by import, a title gets only host DLLs
 override where import binding would.
 `QueryApiImpl` hands out our runtime objects by provider and interface id
 (`rebar-hle::modules::xgameruntime` lists the areas); online areas answer
-as an offline console. Game saves are files under `REBAR_DATA_DIR`.
+as an offline console. Game saves are files under `REBAR_DATA_DIR` (or a
+per-player `data-profileN` folder from the launcher's Player row; see
+[saves.md](saves.md)).
 
 Title storage is a drive on the console, and titles build paths on that.
 `rebar-hle::modules::files` binds every path-taking title import

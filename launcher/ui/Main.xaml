@@ -200,6 +200,12 @@
                               ToolTip="Fills the monitor with a borderless window (REBAR_FULLSCREEN=1). Same as F1 DISPLAY AND INFO &gt; FULLSCREEN (NO BORDER). Alt+Enter also toggles it while the game runs.">
                       <TextBlock Text="Borderless fullscreen" FontSize="12.5" FontWeight="SemiBold"/>
                     </CheckBox>
+                    <DockPanel Margin="0,8,0,0">
+                      <TextBlock DockPanel.Dock="Left" Text="Player (saves)" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"
+                                 ToolTip="Separate players on one PC: each has its own saves and game settings (a data folder of its own under %LOCALAPPDATA%\rebar) and its own name in the game (Player, Player 2, ...). Player 1 is the folder every earlier version used."/>
+                      <ComboBox x:Name="PlayerPicker" MinHeight="32" Height="32" FontSize="12" VerticalAlignment="Center"
+                                ToolTip="Separate players on one PC: each has its own saves and game settings (a data folder of its own under %LOCALAPPDATA%\rebar) and its own name in the game (Player, Player 2, ...). Player 1 is the folder every earlier version used."/>
+                    </DockPanel>
                     <!-- Row B: Console profile + Preset -->
                     <Grid Margin="0,8,0,0">
                       <Grid.ColumnDefinitions>

@@ -36,7 +36,9 @@ script launcher. Moved here from the README. Back to the [README](../README.md).
   `[paths]` entry in `rebar.toml`. Those entries take precedence over the
   `cache` and `data` defaults under `REBAR_HOME`. The Pareto launcher uses
   `cache-pareto` unless `REBAR_CACHE_DIR` is set. GPU drivers and third-party
-  SDKs manage their own internal caches separately.
+  SDKs manage their own internal caches separately. The launcher's **Player
+  (saves)** row can point players 2–4 at `%LOCALAPPDATA%\rebar\data-profileN`
+  and set `REBAR_GAMERTAG` (see [saves.md](saves.md)).
 - You need Windows 10 or 11, 32 GB of RAM or more, an SSD and an NVIDIA
   GeForce RTX card with a recent driver. This repository and its releases
   contain no game files.
