@@ -202,7 +202,7 @@ const SETTINGS: &[(&str, &str)] = &[
     // (731a39171b568298) was left out for smears behind characters, from
     // depth the early depth test (REBAR_EARLY_DEPTH, on) keeps right now:
     // both run with nothing seen wrong (2026-12-02, RTX 3080, Series S, DLSS
-    // Quality, frames captured). ULTRA PERFORMANCE still leaves out the haze.
+    // Quality, frames captured). ULTRA PERFORMANCE still leaves out both passes.
     // Pipelines the title makes are written down, for `rebar warm`
     ("REBAR_PIPELINE_BOOK", "1"),
     // Darner world recipe: workers not at THREAD_PRIORITY_LOWEST, and the slow
@@ -1161,8 +1161,10 @@ const ULTRA_MEMORY: &[(&str, &str)] = &[
     ("REBAR_VRAM_BUDGET_MB", "6144"),
     ("REBAR_MEMORY_CARD_MB", "1536"),
 ];
-/// ... and the pass it leaves out: the heat haze (the default runs it).
-const ULTRA_LEAVE_OUT: &str = "731a39171b568298";
+/// ... and the passes Darner ultra leaves out (defrag + heat haze). Default
+/// play runs both: defrag is ~26 us a dispatch now; heat haze no longer smears
+/// with early depth (see SETTINGS comment). Ultra still skips both for headroom.
+const ULTRA_LEAVE_OUT: &str = "02384a60fda6f2d0,731a39171b568298";
 
 /// The saved choices a safe start leaves out ([`safe_start`]).
 const SAFE_START_LEAVES_OUT: &[&str] = &[
