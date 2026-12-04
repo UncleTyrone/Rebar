@@ -339,7 +339,7 @@ enum Kind {
 /// The stats panel's width at 100%, and the most rows it shows (every part on): rows of a
 /// name and a number, rows of smaller text, and lines between parts.
 const STATS_WIDTH: u32 = 264;
-const STATS_MOST: (u32, u32, u32) = (21, 7, 7);
+const STATS_MOST: (u32, u32, u32) = (22, 7, 7);
 /// The most bars under the graphs ([`below`]).
 const BARS: u32 = 2;
 
@@ -2632,7 +2632,14 @@ mod tests {
                 picture: true,
                 ..NONE
             }),
-            ["SCENE", "OUTPUT", "DLSS", "FRAME GEN 6X", "RAY TRACING"]
+            [
+                "SCENE",
+                "OUTPUT",
+                "DLSS",
+                "FRAME GEN 6X",
+                "REFLEX",
+                "RAY TRACING"
+            ]
         );
         assert_eq!(
             labels(Parts { gpu: true, ..NONE }),

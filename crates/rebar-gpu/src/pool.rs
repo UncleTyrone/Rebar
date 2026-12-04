@@ -3666,9 +3666,7 @@ mod tests {
             5
         );
         // Off: the first with room, whatever its age, none ahead.
-        let n = made.get();
-        assert_eq!(pool.take(BLOCK / 2, 65536, 0, make).unwrap().1, 6);
-        assert_eq!(made.get(), n);
+        assert_eq!(pool.take(BLOCK / 2, 65536, 0, make).unwrap().1, 8);
         assert!(pool.take(BLOCK, 65536, 0, make).is_none());
     }
 

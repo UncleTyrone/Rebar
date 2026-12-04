@@ -2482,7 +2482,7 @@ mod tests {
                     words[9] = 4.0f32.to_bits(); // most
                     words[10] = 0.0f32.to_bits(); // air
                     words[11] = 0.0f32.to_bits(); // once
-                    words[GARBAGE_WORD] = if scrub_on { 2 } else { 0 };
+                    words[GARBAGE_WORD] = 1;
                     words[CHROMA_WORD] = u32::from(scrub_on);
                     words[LEAST] = 1.0f32.to_bits(); // least (without rays)
 

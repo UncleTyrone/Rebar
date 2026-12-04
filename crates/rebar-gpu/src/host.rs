@@ -26928,13 +26928,21 @@ mod batch {
 
     #[test]
     fn spares_are_trimmed_to_a_hot_floor_while_memory_is_short() {
-        use crate::host::{SPARE_FLOOR, SPARE_MOST, spare_trim_to};
+        use crate::host::{
+            LIST_UPLOAD_POOL_LIMIT, SPARE_FLOOR, SPARE_MOST, list_upload_floor, spare_most,
+            spare_trim_to,
+        };
         // Plenty free: the usual line.
         assert_eq!(spare_trim_to(true, false), SPARE_MOST);
         // Memory short, commit fine: the hot floor stays, so each second's
         // first copies reuse a chunk instead of allocating anew (on a 16 GB
         // PC the memory pressure never clears; wiping whole at 1 Hz, #1520).
-        assert_eq!(spare_trim_to(false, false), SPARE_FLOOR);
+        let short_pool = if list_upload_floor() {
+            LIST_UPLOAD_POOL_LIMIT.min(spare_most())
+        } else {
+            SPARE_FLOOR
+        };
+        assert_eq!(spare_trim_to(false, false), short_pool);
         // Memory short and commit critical: everything goes, as before.
         assert_eq!(spare_trim_to(false, true), 0);
         // Commit critical wins over plenty free: it is the harder state.

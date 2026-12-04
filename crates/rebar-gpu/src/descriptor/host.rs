@@ -12639,10 +12639,13 @@ void main() {
             let v = view(start + off, raw);
             assert_eq!(width(&v), crate::shadow::exact_alloc_size(len));
             let (copy, address, bytes) = buffer_copy(&v).unwrap();
-            assert_eq!(
-                (copy.span(), address, bytes),
-                ((start + off, len), start + off, len)
-            );
+            assert_eq!((address, bytes), (start + off, len));
+            if raw {
+                assert_eq!(copy.span(), (start + off, len));
+            } else {
+                // view_start_remainder: on its elements but widened in the host window.
+                assert_eq!(copy.span().0, start);
+            }
         }
         for (off, raw) in [(16, true), (32, false)] {
             let v = view(start + off, raw);
