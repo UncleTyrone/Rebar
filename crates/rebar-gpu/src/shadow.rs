@@ -13602,6 +13602,14 @@ pub(crate) fn small_buffer_in(address: u64, len: u64, most: u64) -> bool {
         .any(|(key, entry)| entry.end > address && entry.end - key.0 <= most)
 }
 
+/// Whether the card's limit for [`by_address`] copies counts bytes alive (on
+/// by default; `REBAR_BY_ADDRESS_ALIVE=0`: a running total of every copy
+/// placed or tried, as Foxhound's older path).
+fn by_address_alive() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on_unless_zero("BY_ADDRESS_ALIVE"))
+}
+
 /// A copy of the memory `[start, start + len)` (an arena of
 /// [`crate::memory`]'s, its directory, title memory around a small buffer)
 /// for the programs that find memory by address, on the card: the structures
@@ -13621,17 +13629,35 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
         .video_memory()
         .is_none_or(|[budget, used, ..]| crate::resource::card_copy_fits(budget, used, len));
     let (staging, data) = CardCpu::allocate(len)?;
-    let on_card = if room && take_under(&ARENA_CARD_BYTES, len, arena_card_most()) {
-        let made = host.uav_buffer(len);
-        match &made {
-            Some(buffer) => crate::cardledger::retag(buffer, crate::cardledger::Kind::RtArena),
-            None => {
-                ARENA_CARD_BYTES.fetch_sub(len, Ordering::Relaxed);
-            }
-        }
-        made
-    } else {
+    let alive = by_address_alive();
+    let most = arena_card_most();
+    let on_card = if !room {
         None
+    } else if alive {
+        if take_under(&ARENA_CARD_BYTES, len, most) {
+            let made = host.uav_buffer(len);
+            match &made {
+                Some(buffer) => crate::cardledger::retag(buffer, crate::cardledger::Kind::RtArena),
+                None => {
+                    ARENA_CARD_BYTES.fetch_sub(len, Ordering::Relaxed);
+                }
+            }
+            made
+        } else {
+            None
+        }
+    } else {
+        // Legacy cumulative total (does not free budget when a copy drops).
+        static USED: AtomicU64 = AtomicU64::new(0);
+        if USED.fetch_add(len, Ordering::Relaxed) + len <= most {
+            let made = host.uav_buffer(len);
+            if let Some(buffer) = &made {
+                crate::cardledger::retag(buffer, crate::cardledger::Kind::RtArena);
+            }
+            made
+        } else {
+            None
+        }
     };
     let (buffer, arena) = match on_card {
         Some(buffer) => (buffer, Arena::OnCard),
