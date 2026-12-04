@@ -1560,6 +1560,12 @@ impl Physical {
 struct Pages {
     next_page: usize,
     pages: HashMap<usize, Slice>,
+    /// Once numbers are given again ([`Pages::take`]): the free runs of
+    /// numbers below [`PAGE_LIMIT`], by their first, with their length in
+    /// numbers (a multiple of [`FRAMES`]). Made from `pages` once, then kept
+    /// by `take` and [`Pages::give_back`]: sorting every live page number
+    /// under the write lock at each allocation was the cost this removes.
+    free: Option<std::collections::BTreeMap<usize, usize>>,
 }
 
 /// The first page number given out; 0 stays unused.
@@ -1588,24 +1594,77 @@ impl Pages {
         // given, from `next_page` up, count as free there, and a later
         // `take` that fit in order gave one of them a second time.
         self.next_page = PAGE_LIMIT;
-        let mut used: Vec<usize> = self.pages.keys().copied().collect();
-        used.sort_unstable();
-        free_run(used, len)
+        let pages = &self.pages;
+        let free = self.free.get_or_insert_with(|| {
+            let mut used: Vec<usize> = pages.keys().copied().collect();
+            used.sort_unstable();
+            free_runs(used)
+        });
+        take_run(free, len)
+    }
+
+    /// Number `number` was freed: once numbers are given again, its run is
+    /// free ([`Pages::free`]), joined with the free runs beside it.
+    fn give_back(&mut self, number: usize) {
+        if let Some(free) = &mut self.free
+            && number < PAGE_LIMIT
+        {
+            give_run(free, number, FRAMES);
+        }
     }
 }
 
-/// The lowest `start` from [`FIRST_PAGE`] where `len` (a multiple of
-/// [`FRAMES`]) numbers up to [`PAGE_LIMIT`] are all outside `used`
-/// (sorted).
-fn free_run(used: impl IntoIterator<Item = usize>, len: usize) -> Option<usize> {
+/// The free runs (first, numbers) from [`FIRST_PAGE`] to [`PAGE_LIMIT`]
+/// between the numbers of `used` (sorted).
+fn free_runs(used: impl IntoIterator<Item = usize>) -> std::collections::BTreeMap<usize, usize> {
+    let mut runs = std::collections::BTreeMap::new();
     let mut start = FIRST_PAGE;
     for at in used.into_iter().chain([PAGE_LIMIT]) {
-        if at.checked_sub(start).is_some_and(|gap| gap >= len) {
-            return Some(start);
+        if at > start {
+            runs.insert(start, at - start);
         }
-        start = start.max(at.checked_add(FRAMES)?);
+        let Some(next) = at.checked_add(FRAMES) else {
+            break;
+        };
+        start = start.max(next);
     }
-    None
+    runs
+}
+
+/// The lowest run of `free` that holds `len` numbers is cut from its start,
+/// which is returned; `None` if no run does.
+fn take_run(free: &mut std::collections::BTreeMap<usize, usize>, len: usize) -> Option<usize> {
+    let (&start, &have) = free.iter().find(|&(_, &have)| have >= len)?;
+    free.remove(&start);
+    if have > len {
+        free.insert(start + len, have - len);
+    }
+    Some(start)
+}
+
+/// `len` numbers from `start` are free again: joined with the runs that end
+/// where it starts and start where it ends.
+fn give_run(free: &mut std::collections::BTreeMap<usize, usize>, mut start: usize, mut len: usize) {
+    if let Some((&before, &n)) = free.range(..start).next_back()
+        && before + n == start
+    {
+        free.remove(&before);
+        start = before;
+        len += n;
+    }
+    if let Some(n) = free.remove(&(start + len)) {
+        len += n;
+    }
+    free.insert(start, len);
+}
+
+/// The lowest `start` from [`FIRST_PAGE`] where `len` numbers up to
+/// [`PAGE_LIMIT`] are all outside `used` (sorted). Kept for the reuse test;
+/// allocations use [`free_runs`] / [`take_run`].
+#[cfg(test)]
+fn free_run(used: impl IntoIterator<Item = usize>, len: usize) -> Option<usize> {
+    let mut free = free_runs(used);
+    take_run(&mut free, len)
 }
 
 /// Where the title sees its pages: [`Physical::views`] the other way.
@@ -1624,6 +1683,37 @@ const SHORT: usize = 64;
 
 /// Taken after [`PHYSICAL`] where both are.
 static SHOWN: LazyLock<RwLock<Shown>> = LazyLock::new(Default::default);
+
+/// Whether [`Shown::forget`] bumps [`LET_GO`] (`REBAR_DSTORAGE_SAME`).
+static COUNT_LET_GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How often a page stopped being shown since [`count_let_go`]. One count for
+/// every unmap: a repeat read is skipped only when this is unchanged, which
+/// is stricter than a per-page count and still refuses a destination whose
+/// pages were let go.
+static LET_GO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// From now on an unmap is counted ([`pages_let_go`]).
+pub(crate) fn count_let_go() {
+    COUNT_LET_GO.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How often pages stopped being shown since [`count_let_go`], and a generation
+/// that stays 0 (the pair compares equal only when no unmap happened).
+pub(crate) fn pages_let_go(_pages: &[usize], _offset: usize, _len: usize) -> (u64, u32) {
+    (
+        LET_GO.load(std::sync::atomic::Ordering::Relaxed),
+        0,
+    )
+}
+
+/// [`pages_let_go`] for an address destination.
+pub(crate) fn address_let_go(_at: usize, _len: usize) -> (u64, u32, ()) {
+    (
+        LET_GO.load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        (),
+    )
+}
 
 fn shown_mut() -> RwLockWriteGuard<'static, Shown> {
     SHOWN.write().unwrap_or_else(|e| e.into_inner())
@@ -1645,6 +1735,9 @@ impl Shown {
     }
 
     fn forget(&mut self, base: usize, len: usize, slice: &Slice) {
+        if COUNT_LET_GO.load(std::sync::atomic::Ordering::Relaxed) {
+            LET_GO.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         if len / PAGE > SHORT {
             self.long.retain(|view| view.0 != base);
             return;
@@ -1768,6 +1861,7 @@ static PAGES: LazyLock<RwLock<Pages>> = LazyLock::new(|| {
         // Page numbers are opaque to titles.
         next_page: FIRST_PAGE,
         pages: HashMap::new(),
+        free: None,
     })
 });
 
@@ -2056,10 +2150,13 @@ pub extern "system" fn XMemFreePhysicalPages(n: usize, pages: *const usize) -> B
     let numbers = unsafe { std::slice::from_raw_parts(pages, n) }.to_vec();
     let mut table = page_table_mut();
     // Dropped without the lock: the last page of a section unmaps its window.
-    let gone: Vec<Slice> = numbers
-        .iter()
-        .filter_map(|number| table.pages.remove(number))
-        .collect();
+    let mut gone = Vec::new();
+    for number in &numbers {
+        if let Some(slice) = table.pages.remove(number) {
+            table.give_back(*number);
+            gone.push(slice);
+        }
+    }
     drop(table);
     if trace_sections() {
         let mut by_section = BTreeMap::new();
@@ -5106,9 +5203,19 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
         );
         return 1;
     }
+    // What it takes away reads as zeros from now on, with no write-watch bit
+    // set: found before the call, told after it succeeded
+    // (`REBAR_DECOMMIT_NOTED`).
+    let changes = kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) == 0;
+    let span = changes
+        .then(|| rebar_gpu::title_memory_freeing_span(address as usize, size))
+        .flatten();
     // SAFETY: the title's own arguments.
     let ok = unsafe { VirtualFree(address, size, kind) };
     if ok != 0 && kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) == 0 {
+        if let Some((start, end)) = span {
+            rebar_gpu::title_memory_decommitted(start, end);
+        }
         rebar_gpu::stream_retire::record_unmapped(address as usize, size);
     }
     if ok != 0
@@ -5936,6 +6043,7 @@ mod tests {
         let mut table = Pages {
             next_page: PAGE_LIMIT - 2 * FRAMES,
             pages: HashMap::new(),
+            free: None,
         };
         // The last numbers that fit, as before.
         assert_eq!(table.take(2), Some(PAGE_LIMIT - 2 * FRAMES));
