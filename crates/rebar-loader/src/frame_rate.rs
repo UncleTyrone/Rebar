@@ -145,6 +145,78 @@ pub fn parse_max_step(spec: &str) -> Option<f32> {
     (ms.is_finite() && (1000.0 / 15.0..=1000.0).contains(&ms)).then_some(ms / 1000.0)
 }
 
+/// Bytes of a settings object worth dumping.
+pub const SETTINGS_BYTES: usize = 0x400;
+
+/// Where a program keeps a settings object, from the title profile's places
+/// (`settings.root`, `settings.slot`, `settings.method`, `settings.offset`):
+/// a pointer at `root` in the image, the object at +8 of what it points to,
+/// whose method at vtable slot `slot` must be `method` in the image, and the
+/// settings at `offset` of that object.
+#[derive(Clone, Copy, Debug)]
+pub struct SettingsPlace {
+    pub root: usize,
+    pub slot: usize,
+    pub method: usize,
+    pub offset: usize,
+}
+
+/// A settings object as it is now: its address and [`SETTINGS_BYTES`]
+/// bytes, or `None` while the objects are not set up (or the method is not
+/// the expected one). Read with `ReadProcessMemory`, which fails rather than
+/// faults on memory not there.
+///
+/// # Safety
+/// `base` and `size` are the title image's, mapped.
+#[cfg(windows)]
+pub unsafe fn settings_snapshot(
+    base: usize,
+    size: usize,
+    place: SettingsPlace,
+) -> Option<(usize, Vec<u8>)> {
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    if place.root + 8 > size {
+        return None;
+    }
+    let read = |at: usize, len: usize| -> Option<Vec<u8>> {
+        let mut out = vec![0u8; len];
+        let mut got = 0usize;
+        // SAFETY: reads into `out`, of `len` bytes; the kernel checks `at`.
+        let ok = unsafe {
+            ReadProcessMemory(
+                GetCurrentProcess(),
+                at as *const _,
+                out.as_mut_ptr().cast(),
+                len,
+                &mut got,
+            )
+        };
+        (ok != 0 && got == len).then_some(out)
+    };
+    let u64_at =
+        |at: usize| read(at, 8).map(|b| u64::from_le_bytes(b.try_into().unwrap_or([0; 8])) as usize);
+    let root = u64_at(base + place.root).filter(|&p| p != 0)?;
+    let object = u64_at(root + 8).filter(|&p| p != 0)?;
+    let vtable = u64_at(object).filter(|&p| p != 0)?;
+    if u64_at(vtable + place.slot)? != base + place.method {
+        return None;
+    }
+    let at = object + place.offset;
+    Some((at, read(at, SETTINGS_BYTES)?))
+}
+
+/// One dump of the settings as text: a header line, then 16 bytes a line,
+/// offset first, hexadecimal.
+pub fn settings_text(label: &str, at: usize, bytes: &[u8]) -> String {
+    let mut s = format!("# {label} at {at:#x}\n");
+    for (i, row) in bytes.chunks(16).enumerate() {
+        let hex: Vec<String> = row.iter().map(|b| format!("{b:02x}")).collect();
+        s.push_str(&format!("{:04x}: {}\n", i * 16, hex.join(" ")));
+    }
+    s
+}
+
 /// A read of the setting to change: its offset in the image, what it is,
 /// and the length and BLAKE3 hash (hex) of the bytes there, compared first;
 /// the replacement goes at the start.
