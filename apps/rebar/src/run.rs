@@ -628,10 +628,25 @@ pub fn run(
             })?;
         // The display mode reported to the title stays the 3840x2160 default
         // (`dxgi::display_size`), as on Series S: the output is 1440p from the
-        // title's own settings (`native_1440p::prepare`).
+        // title's own settings (`native_1440p::prepare`), and the legacy UI
+        // stays on that 4K canvas. The frontend remap would draw that
+        // composite past the output scissor, so it stays off unless
+        // `REBAR_INTERFACE_CANVAS=0`.
         // SAFETY: nothing else runs yet; the title reads this later.
         unsafe {
             std::env::set_var("REBAR_NATIVE_1440P", "1");
+            if std::env::var("REBAR_INTERFACE_CANVAS").as_deref() == Ok("0") {
+                println!(
+                    "interface      laid out with the 1440p viewport remap (REBAR_INTERFACE_CANVAS=0)"
+                );
+            } else {
+                std::env::set_var("REBAR_INTERFACE_CANVAS", "1");
+                println!(
+                    "interface      on the console's 3840x2160 canvas, scaled by the program to the {}x{} output",
+                    native_1440p::width(),
+                    native_1440p::height()
+                );
+            }
         }
         match upscaler.map(|mode| (mode, native_1440p::prepare_upscaler(&mut prepared, mode))) {
             Some((mode, Ok(()))) => {
