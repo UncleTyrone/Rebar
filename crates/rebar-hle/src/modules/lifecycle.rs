@@ -305,11 +305,71 @@ fn spawn_backdrop(hwnd: HWND, screen_w: i32, screen_h: i32) {
     }
 }
 
+/// The same predicate as the present path's monitor-sized buffer
+/// (`rebar_gpu::fullscreen_fit_wanted`): fullscreen `1`, bars not turned off,
+/// not ultrawide, not FSR frame generation, and no forced `REBAR_FULLSCREEN_RES`.
+fn fit_bars_enabled() -> bool {
+    let trim = |name| std::env::var(name).ok().map(|v| v.trim().to_owned());
+    rebar_gpu::fullscreen_fit_wanted(
+        trim("REBAR_FULLSCREEN").as_deref(),
+        trim("REBAR_FIT_BARS").as_deref(),
+        trim("REBAR_FULLSCREEN_BARS").as_deref(),
+        trim("REBAR_NATIVE_WIDE").as_deref(),
+        trim("REBAR_FSR_FRAMEGEN").as_deref(),
+        std::env::var_os("REBAR_FULLSCREEN_RES").is_some(),
+    )
+}
+
+/// The monitor `hwnd` is on, in the pixels this process sees: left, top,
+/// width, height. `None` when the monitor cannot be asked.
+fn monitor_rect(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    // SAFETY: a window of this thread; the structure's size is set first.
+    unsafe {
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        let m = info.rcMonitor;
+        let (w, h) = (m.right - m.left, m.bottom - m.top);
+        (w > 0 && h > 0).then_some((m.left, m.top, w, h))
+    }
+}
+
 fn fullscreen(hwnd: HWND, orig_w: i32, orig_h: i32) {
     if !enabled("REBAR_FULLSCREEN") {
         return;
     }
     ensure_dpi_aware();
+    // Bars are drawn in the swap chain, into a buffer the size of this
+    // monitor. The window fills that monitor so the buffer is shown 1:1.
+    // `REBAR_FIT_BARS=0`, stretch, ultrawide and FSR frame generation keep
+    // the aspect-fitted window (or the stretched one) below.
+    if fit_bars_enabled()
+        && let Some((x, y, sw, sh)) = monitor_rect(hwnd)
+    {
+        // SAFETY: this thread owns the newly created top-level window.
+        unsafe {
+            enter_borderless(
+                hwnd,
+                RECT {
+                    left: x,
+                    top: y,
+                    right: x + sw,
+                    bottom: y + sh,
+                },
+            );
+        }
+        tracing::info!(
+            screen = ?(sw, sh),
+            "fullscreen window fills the monitor; the picture is fitted in the swap chain (REBAR_FIT_BARS=0: stretched)"
+        );
+        return;
+    }
     let stretch = std::env::var_os("REBAR_FULLSCREEN").is_some_and(|v| v == "stretch");
     // SAFETY: this thread owns the newly created top-level window.
     unsafe {

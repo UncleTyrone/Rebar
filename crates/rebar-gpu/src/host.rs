@@ -5866,8 +5866,7 @@ impl CardPlan {
             let declared_len = r.declared.1.saturating_sub(r.declared.0) as u64;
             // With the skip on, a declared span that still touches read-only
             // memory holds a range the guard kept whole: it is checked here.
-            if !checking
-                && crate::shadow::overlaps_gpu_readonly(r.declared.0 as u64, declared_len)
+            if !checking && crate::shadow::overlaps_gpu_readonly(r.declared.0 as u64, declared_len)
             {
                 crate::shadow::gpu_ro_guard_compared();
             }
@@ -17479,7 +17478,11 @@ fn split_line(frames: f64) {
         if t.iter().sum::<f64>() > 0.0 {
             tracing::info!(
                 "the texture pass per frame (REBAR_HEAP_TEXTURES_ASIDE={}): {:.1} ms on its thread beside the lists, {:.1} ms on the lists' threads ({:.1} of them the slots handed back to them); {:.1} slots given to the uploads ahead, {:.1} handed back to the lists ({} waiting there)",
-                if crate::draw::textures_aside() { "on" } else { "off" },
+                if crate::draw::textures_aside() {
+                    "on"
+                } else {
+                    "off"
+                },
                 t[0],
                 t[1] + t[2],
                 t[2],
@@ -20981,12 +20984,14 @@ impl Meter {
             }
             // `REBAR_GPU_RO_GUARD`, once a minute: that it ran, and whether it tripped.
             if crate::shadow::gpu_ro_guard() {
-                static AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+                static AT: std::sync::Mutex<Option<std::time::Instant>> =
+                    std::sync::Mutex::new(None);
                 let mut at = AT.lock().unwrap_or_else(|e| e.into_inner());
                 if at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60)) {
                     *at = Some(std::time::Instant::now());
-                    let [seen, kept, trips, straddles, compared] =
-                        crate::shadow::GUARD_STATS.each_ref().map(|a| a.load(Ordering::Relaxed));
+                    let [seen, kept, trips, straddles, compared] = crate::shadow::GUARD_STATS
+                        .each_ref()
+                        .map(|a| a.load(Ordering::Relaxed));
                     tracing::info!(
                         "the read-only skip's guard since the start (REBAR_GPU_RO_GUARD): {seen} declared ranges touching read-only \
                          memory, {kept} of them kept whole, {compared} spans holding them compared (only those are checked), tripped \
@@ -21684,11 +21689,48 @@ impl Host {
                 crate::compose::view(&over_desc)?,
             ))
         });
+        // Fullscreen: compose into a monitor-sized buffer when the picture's
+        // shape differs from the monitor's mode, or the picture is larger than
+        // that mode (a 3840×2160 output left to the swap chain's scaler went
+        // white). A movie or other placed rect is left as the caller asked.
+        let source_size = (desc.Width as u32, desc.Height);
+        let overlay_whole = match overlay {
+            Some((over, _)) => {
+                // SAFETY: a live overlay resource.
+                let over_desc = unsafe { over.GetDesc() };
+                placement[1].is_whole(over_desc.Width, over_desc.Height)
+            }
+            None => true,
+        };
+        let placed = !placement[0].is_whole(desc.Width, desc.Height) || !overlay_whole;
+        let fitted = if placed {
+            None
+        } else {
+            fullscreen_output_size(source_size)
+        };
+        if fitted.is_some() && base_view.is_none() {
+            tracing::warn!(
+                format = desc.Format.0,
+                "cannot letterbox this display format"
+            );
+            return bars_failed();
+        }
+        let mut placement = placement;
+        if let Some((_, mode)) = fitted {
+            let place =
+                crate::compose::placement_for_span(crate::compose::fit_span(source_size, mode));
+            placement = [place, place];
+        }
+        let letterbox = fitted.is_some();
         // The composer's work: the base plane's view format, and the overlay
-        // if there is one (both must be views a shader can read).
+        // if there is one (both must be views a shader can read). A fitted
+        // picture is drawn even when it covers the buffer, so a larger source
+        // is scaled by the composer instead of copied.
         let planes = match (base_view, over) {
             (Some(base_fmt), Some(over)) => Some((base_fmt, Some(over))),
-            (Some(base_fmt), None) if !placement[0].is_whole(desc.Width, desc.Height) => {
+            (Some(base_fmt), None)
+                if letterbox || !placement[0].is_whole(desc.Width, desc.Height) =>
+            {
                 Some((base_fmt, None))
             }
             _ => None,
@@ -21709,7 +21751,7 @@ impl Host {
             tracing::warn!(format = desc.Format.0, "cannot present this format");
             return None;
         };
-        let (width, height) = (desc.Width as u32, desc.Height);
+        let (width, height) = fitted.map(|(buffer, _)| buffer).unwrap_or(source_size);
         let mut presentation = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
         let Presentation { presenter, retry } = &mut *presentation;
         if presenter.is_none() {
@@ -21735,18 +21777,25 @@ impl Host {
             p.presents_tearing = false;
         }
         if planes.is_some() && p.composer.as_ref().is_none_or(|c| c.format() != format) {
-            let made = if composer_aside_on() {
+            // The fit has to draw this frame. Making the composer aside would
+            // present the picture unfitted while that thread is still working.
+            let made = if letterbox || !composer_aside_on() {
+                crate::compose::Composer::new(self, format).map_err(|e| e.to_string())
+            } else {
                 let Some(made) = composer_aside(format) else {
                     drop(presentation);
                     return self.present_planes(texture, state_u32, None, frame, video);
                 };
                 made
-            } else {
-                crate::compose::Composer::new(self, format).map_err(|e| e.to_string())
             };
             match made {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
+                    if letterbox {
+                        tracing::warn!(error = %e, "fullscreen fit composer not made");
+                        drop(presentation);
+                        return bars_failed();
+                    }
                     tracing::warn!(error = %e, "two-plane composer not made; showing base plane only");
                     // The mutex goes back first: the fallback present locks it again.
                     drop(presentation);
@@ -21804,6 +21853,11 @@ impl Host {
             match crate::compose::Composer::new(self, format) {
                 Ok(c) => p.composer = Some(c),
                 Err(e) => {
+                    if letterbox {
+                        tracing::warn!(error = %e, "fullscreen fit composer not made after resize");
+                        drop(presentation);
+                        return bars_failed();
+                    }
                     tracing::warn!(error = %e, "two-plane composer not made after resize; showing base plane only");
                     // The mutex goes back first: the fallback present locks it again.
                     drop(presentation);
@@ -21925,6 +21979,10 @@ impl Host {
                         drop(back);
                         // The mutex goes back first: the fallback present locks it again.
                         drop(presentation);
+                        if letterbox {
+                            tracing::warn!(%err, "could not record fullscreen aspect-ratio fit");
+                            return bars_failed();
+                        }
                         tracing::warn!(%err, "could not record display composite; presenting the base plane");
                         return self.present_planes(texture, state_u32, None, frame, video);
                     }
@@ -22549,6 +22607,139 @@ fn no_alt_enter(swap_chain: &IDXGISwapChain3, hwnd: HWND) {
                 tracing::warn!(error = %e, "swap chain has no parent factory; Alt+Enter not taken from DXGI")
             }
         }
+    }
+}
+
+/// Drawing the bars failed: none from now on (the next present goes out
+/// without them, its back buffer made again at the picture's size), and
+/// this present is skipped. Without this a failure showed nothing at all,
+/// every frame.
+static BARS_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn bars_failed<T>() -> Option<T> {
+    if !BARS_FAILED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            "black bars could not be drawn: the picture is shown without them from now on"
+        );
+    }
+    None
+}
+
+fn fullscreen_fit_on() -> bool {
+    let trim = |name| std::env::var(name).ok().map(|v| v.trim().to_owned());
+    crate::fullscreen_fit_wanted(
+        trim("REBAR_FULLSCREEN").as_deref(),
+        trim("REBAR_FIT_BARS").as_deref(),
+        trim("REBAR_FULLSCREEN_BARS").as_deref(),
+        trim("REBAR_NATIVE_WIDE").as_deref(),
+        trim("REBAR_FSR_FRAMEGEN").as_deref(),
+        std::env::var_os("REBAR_FULLSCREEN_RES").is_some(),
+    )
+}
+
+/// A monitor-sized target, and the shape the picture is fitted to, when the
+/// fullscreen picture needs bars, or when it is larger than the monitor's mode
+/// in pixels (the program's own 3840×2160 output on a smaller monitor: left to
+/// the swap chain's scaling, a player's picture was white; the composer now
+/// scales it into a monitor-sized buffer). Ultrawide keeps its existing fill.
+/// The fit is worked out from the mode in pixels, not from the size this
+/// process sees, which Windows' display scale rounds when the process is not
+/// DPI aware.
+///
+/// `REBAR_FIT_BARS=0` (and `REBAR_FULLSCREEN_BARS=0`): no bars, stretched as
+/// before. `REBAR_FIT_AS=<W>x<H>` (a test): the monitor is taken to be that
+/// size. After a failure to draw the bars ([`bars_failed`]), none for the
+/// rest of the session. Off while FSR frame generation is asked: its
+/// rectangle is the whole back buffer.
+fn fullscreen_output_size(source: (u32, u32)) -> Option<((u32, u32), (u32, u32))> {
+    static MONITOR: std::sync::OnceLock<((u32, u32), (u32, u32))> = std::sync::OnceLock::new();
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static AS: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    if !*ENABLED.get_or_init(|| {
+        let on = fullscreen_fit_on();
+        if std::env::var("REBAR_FULLSCREEN").as_deref().map(str::trim) == Ok("1")
+            && !on
+            && std::env::var("REBAR_FSR_FRAMEGEN").is_ok_and(|v| matches!(v.trim(), "1" | "4"))
+        {
+            tracing::info!(
+                "no black bars: FSR frame generation is on (REBAR_FSR_FRAMEGEN); the picture is stretched to the monitor as before"
+            );
+        }
+        on
+    }) || BARS_FAILED.load(Ordering::Relaxed)
+    {
+        return None;
+    }
+    let pretend = *AS.get_or_init(|| {
+        let text = std::env::var("REBAR_FIT_AS").ok()?;
+        let (w, h) = text.trim().split_once(['x', 'X'])?;
+        let size = (w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?);
+        (size.0 > 0 && size.1 > 0).then_some(size)
+    });
+    // The monitor as this process sees it (the fullscreen window the swap
+    // chain fills) and its mode in pixels, whose shape is the monitor's own.
+    let (monitor, mode) = if let Some(size) = pretend {
+        (size, size)
+    } else if let Some(&sizes) = MONITOR.get() {
+        sizes
+    } else {
+        let hwnd = title_window()?;
+        let sizes = monitor_sizes(hwnd)?;
+        if sizes.0 != sizes.1 {
+            tracing::info!(
+                seen = ?sizes.0,
+                mode = ?sizes.1,
+                "the monitor: this process sees it scaled (not DPI aware); its shape is taken from its mode"
+            );
+        }
+        let _ = MONITOR.set(sizes);
+        sizes
+    };
+    let fitted = crate::compose::fit_decision(source, monitor, mode)?;
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::info!(
+            ?source,
+            buffer = ?monitor,
+            ?mode,
+            bars = !crate::compose::same_shape(source, mode),
+            larger = source.0 > mode.0 || source.1 > mode.1,
+            "fullscreen: the picture is composed into a monitor-sized buffer"
+        );
+    });
+    Some(fitted)
+}
+
+/// The monitor of `hwnd`: its size as this process sees it (scaled by
+/// Windows' display scale when the process is not DPI aware), and its mode
+/// in pixels (`EnumDisplaySettingsW`; the seen size where there is none).
+fn monitor_sizes(hwnd: HWND) -> Option<((u32, u32), (u32, u32))> {
+    use windows::Win32::Graphics::Gdi::{
+        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW,
+        MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
+    };
+    // SAFETY: the queries fill correctly sized structures of ours, for a live
+    // window handle's monitor; the device name is the one they gave.
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if !GetMonitorInfoW(monitor, (&raw mut info).cast::<MONITORINFO>()).as_bool() {
+            return None;
+        }
+        let r = info.monitorInfo.rcMonitor;
+        let (width, height) = (r.right - r.left, r.bottom - r.top);
+        let seen = (width > 0 && height > 0).then_some((width as u32, height as u32))?;
+        let mut mode = DEVMODEW {
+            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        let named = windows::core::PCWSTR(info.szDevice.as_ptr());
+        let pixels = (EnumDisplaySettingsW(named, ENUM_CURRENT_SETTINGS, &mut mode).as_bool()
+            && mode.dmPelsWidth > 0
+            && mode.dmPelsHeight > 0)
+            .then_some((mode.dmPelsWidth, mode.dmPelsHeight));
+        Some((seen, pixels.unwrap_or(seen)))
     }
 }
 

@@ -40,6 +40,8 @@ mod chain;
 mod clobber;
 #[cfg(windows)]
 mod compose;
+#[cfg(windows)]
+pub use compose::fullscreen_fit_wanted;
 pub mod console;
 #[cfg(windows)]
 pub mod copycount;

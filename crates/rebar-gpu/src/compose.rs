@@ -57,6 +57,97 @@ impl Placement {
     }
 }
 
+/// How much of an output a picture of `source` fills without stretching:
+/// `[width, height]` as fractions of the output, the rest left as bars.
+pub(crate) fn fit_span(source: (u32, u32), output: (u32, u32)) -> [f32; 2] {
+    let (source_width, source_height) = (source.0 as f32, source.1 as f32);
+    let (output_width, output_height) = (output.0 as f32, output.1 as f32);
+    if source_height == 0.0 || output_height == 0.0 {
+        return [1.0, 1.0];
+    }
+    let source_aspect = source_width / source_height;
+    let output_aspect = output_width / output_height;
+    if source_aspect > output_aspect {
+        [1.0, output_aspect / source_aspect]
+    } else {
+        [source_aspect / output_aspect, 1.0]
+    }
+}
+
+/// Where a picture fitted by `span` lies in an output of `size`: top, left,
+/// width, height in pixels. Used by the fit tests; the present path places
+/// the same span as screen fractions ([`placement_for_span`]).
+#[cfg(test)]
+pub(crate) fn fit_rect(span: [f32; 2], (width, height): (u32, u32)) -> [u32; 4] {
+    let w = ((span[0] * width as f32).round() as u32).min(width);
+    let h = ((span[1] * height as f32).round() as u32).min(height);
+    [(height - h) / 2, (width - w) / 2, w, h]
+}
+
+/// [`fit_span`] as a screen placement: the picture centred, bars outside it.
+/// A span of the whole output is [`Placement::WHOLE`].
+pub(crate) fn placement_for_span(span: [f32; 2]) -> Placement {
+    let [sx, sy] = span;
+    if (sx - 1.0).abs() <= f32::EPSILON && (sy - 1.0).abs() <= f32::EPSILON {
+        return Placement::WHOLE;
+    }
+    let (left, top) = ((1.0 - sx) * 0.5, (1.0 - sy) * 0.5);
+    Placement {
+        source: None,
+        dest: Some([left, top, left + sx, top + sy]),
+    }
+}
+
+/// Whether a picture of `source` fills `output` without bars: their shapes
+/// within 0.5 % (a desktop scaled by 175 % is 2194×1234 to a process that is
+/// not DPI aware, and 1366×768 is sold as 16:9).
+pub(crate) fn same_shape(source: (u32, u32), output: (u32, u32)) -> bool {
+    if source.1 == 0 || output.1 == 0 {
+        return true;
+    }
+    let ratio =
+        (f64::from(source.0) / f64::from(source.1)) / (f64::from(output.0) / f64::from(output.1));
+    (ratio - 1.0).abs() <= 0.005
+}
+
+/// Buffer and fit-shape for a picture of `source` on a monitor this process
+/// sees as `monitor` whose mode in pixels is `mode`. `None` when the swap
+/// chain can show the picture as it is (the mode's shape, and no larger).
+pub(crate) fn fit_decision(
+    source: (u32, u32),
+    monitor: (u32, u32),
+    mode: (u32, u32),
+) -> Option<((u32, u32), (u32, u32))> {
+    let larger = source.0 > mode.0 || source.1 > mode.1;
+    (!same_shape(source, mode) || larger).then_some((monitor, mode))
+}
+
+/// Whether fullscreen fit is on. `fullscreen` is `REBAR_FULLSCREEN` (`1`
+/// letterboxes; `stretch` fills). `fit_bars` / `fullscreen_bars` of `0` turn
+/// the bars off. Ultrawide and FSR frame generation stretch, and a forced
+/// `REBAR_FULLSCREEN_RES` keeps the window path. The window module
+/// ([`crate::fullscreen_fit_wanted`]) uses this same predicate so the
+/// fullscreen window fills the monitor the swap chain is sized to.
+pub fn fullscreen_fit_wanted(
+    fullscreen: Option<&str>,
+    fit_bars: Option<&str>,
+    fullscreen_bars: Option<&str>,
+    native_wide: Option<&str>,
+    fsr_framegen: Option<&str>,
+    fullscreen_res_set: bool,
+) -> bool {
+    if fullscreen_res_set || fullscreen != Some("1") {
+        return false;
+    }
+    if fit_bars == Some("0") || fullscreen_bars == Some("0") {
+        return false;
+    }
+    if native_wide == Some("1") {
+        return false;
+    }
+    !matches!(fsr_framegen, Some("1") | Some("4"))
+}
+
 /// Root constants: each plane's source and place (8 each), whether there
 /// is a second plane, the shadow lift, whether the output is HDR10 (PQ),
 /// then the interface's paper white.
@@ -853,5 +944,103 @@ mod placement_tests {
             dest: Some([0.25, 0.0, 0.75, 1.0]),
         };
         assert_eq!(placed.uv(8, 8), [0.0, 0.0, 1.0, 1.0, 0.25, 0.0, 0.75, 1.0]);
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::{
+        Placement, fit_decision, fit_rect, fit_span, fullscreen_fit_wanted, placement_for_span,
+        same_shape,
+    };
+
+    fn close(got: [f32; 2], want: [f32; 2]) {
+        assert!(
+            (got[0] - want[0]).abs() < 1e-4 && (got[1] - want[1]).abs() < 1e-4,
+            "{got:?} {want:?}"
+        );
+    }
+
+    #[test]
+    fn fits_content_inside_the_output_without_distortion() {
+        close(fit_span((3840, 2160), (3440, 1440)), [2560.0 / 3440.0, 1.0]);
+        close(fit_span((3840, 2160), (2560, 1600)), [1.0, 0.9]);
+        close(fit_span((3440, 1440), (3840, 2160)), [1.0, 32.0 / 43.0]);
+        assert_eq!(fit_span((3840, 2160), (2560, 1440)), [1.0, 1.0]);
+    }
+
+    #[test]
+    fn the_fitted_rectangle_is_centred() {
+        assert_eq!(
+            fit_rect(fit_span((2560, 1440), (3440, 1440)), (3440, 1440)),
+            [0, 440, 2560, 1440]
+        );
+        assert_eq!(
+            fit_rect(fit_span((2560, 1440), (2560, 1600)), (2560, 1600)),
+            [80, 0, 2560, 1440]
+        );
+        assert_eq!(fit_rect([1.0, 1.0], (2560, 1440)), [0, 0, 2560, 1440]);
+    }
+
+    /// A picture larger than the monitor's mode is composed into a
+    /// monitor-sized buffer even with the monitor's shape (the program's own
+    /// 3840×2160 on a 2560×1440 monitor); one of its shape and no larger is
+    /// left to the swap chain; the fit follows the mode in pixels where the
+    /// process sees the monitor scaled.
+    #[test]
+    fn larger_pictures_are_scaled_down_by_the_composer() {
+        let qhd = (2560, 1440);
+        assert_eq!(fit_decision((3840, 2160), qhd, qhd), Some((qhd, qhd)));
+        assert_eq!(fit_decision((2560, 1440), qhd, qhd), None);
+        assert_eq!(fit_decision((1920, 1080), qhd, qhd), None);
+        assert_eq!(
+            fit_decision((2560, 1440), (1707, 1067), (2560, 1600)),
+            Some(((1707, 1067), (2560, 1600)))
+        );
+        assert_eq!(fit_decision((2560, 1440), (2194, 1234), (3840, 2160)), None);
+    }
+
+    #[test]
+    fn near_shapes_take_no_bars() {
+        assert!(same_shape((2560, 1440), (3840, 2160)));
+        assert!(same_shape((2560, 1440), (2194, 1234)));
+        assert!(same_shape((2560, 1440), (1366, 768)));
+        assert!(!same_shape((2560, 1440), (3440, 1440)));
+        assert!(!same_shape((2560, 1440), (2560, 1600)));
+        assert!(!same_shape((2560, 1440), (5120, 1440)));
+    }
+
+    #[test]
+    fn a_whole_span_is_the_whole_screen_and_bars_are_centred() {
+        assert_eq!(placement_for_span([1.0, 1.0]), Placement::WHOLE);
+        let bars = placement_for_span(fit_span((2560, 1440), (3440, 1440)));
+        let dest = bars.dest.expect("pillarbox");
+        assert!((dest[0] - (1.0 - 2560.0 / 3440.0) * 0.5).abs() < 1e-4);
+        assert_eq!(dest[1], 0.0);
+        assert!((dest[2] - (1.0 - dest[0])).abs() < 1e-4);
+        assert_eq!(dest[3], 1.0);
+    }
+
+    #[test]
+    fn fullscreen_fit_is_on_only_for_letterboxed_fullscreen() {
+        let on = |fullscreen, bars, wide, fsr, res| {
+            fullscreen_fit_wanted(fullscreen, bars, None, wide, fsr, res)
+        };
+        assert!(on(Some("1"), None, None, None, false));
+        assert!(!on(Some("stretch"), None, None, None, false));
+        assert!(!on(None, None, None, None, false));
+        assert!(!on(Some("1"), Some("0"), None, None, false));
+        assert!(!on(Some("1"), None, Some("1"), None, false));
+        assert!(!on(Some("1"), None, None, Some("1"), false));
+        assert!(!on(Some("1"), None, None, Some("4"), false));
+        assert!(!on(Some("1"), None, None, None, true));
+        assert!(!fullscreen_fit_wanted(
+            Some("1"),
+            None,
+            Some("0"),
+            None,
+            None,
+            false
+        ));
     }
 }
