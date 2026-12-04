@@ -38,14 +38,6 @@ const EXCEPTIONS: &[(&str, &str)] = &[
         "the memory model's before/after diagram (2400x1300) for README.md and docs/memory.md: our own drawing, no title bytes; only its .png type is off the allowlist (owner's decision, 2026-12-01)",
     ),
     (
-        "docs/images/porting-canvas-overview.png",
-        "README snapshot of the Darner/Foxhound/Sandbar→Rebar port map: our own diagram, no title bytes; .png off the allowlist",
-    ),
-    (
-        "docs/images/canvas-export/overview.html",
-        "HTML source used to regenerate docs/images/porting-canvas-overview.png: our own markup, no title bytes; .html off the allowlist",
-    ),
-    (
         "crates/rebar-formats/src/bcpack-tables.bin",
         "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (owner's decision, 2026-11-23; docs/asset-policy.md)",
     ),

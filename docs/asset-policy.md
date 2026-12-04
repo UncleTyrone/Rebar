@@ -35,9 +35,6 @@ In any form (files, string literals, fixtures, snapshots, docs):
   WPF pages) and `launcher/ui/play-background.jpg` (play-page background). Our
   own captures/assets, no title bytes; only their image types are off the
   text allowlist. WPF `.xaml` is an allowed text extension.
-* Donor port map: `docs/images/porting-canvas-overview.png` (README snapshot)
-  and `docs/images/canvas-export/overview.html` (regen source). Our own
-  diagram/markup, no title bytes; only their types are off the text allowlist.
 
 ## Where data lives
 

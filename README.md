@@ -1907,13 +1907,9 @@ That comparison did not stop at picking a base. We still pull the tips of
 [Sandbar](https://github.com/SandBar-developer/VIctory-SandBar), take every
 optional that is safe with Rebar’s card pools over resizable BAR, and leave
 alone the twin / page-buffer / gpu-owned paths that fight that model. The
-snapshot below is the state of that work on 2026-12-04: how large each tree
-is, how much of each donor already lives here, what came over in the last
-pull, and what stays out on purpose.
-
-<p align="center">
-  <img src="docs/images/porting-canvas-overview.png" alt="How Rebar sits against the Darner, Foxhound and Sandbar tips: scale, coverage, what was ported and what was left alone" width="900">
-</p>
+snapshot is maintained in Cursor Canvas: how large each tree is, how much of
+each donor already lives here, what has been ported, and what stays out on
+purpose.
 
 ## Where it stands
 
