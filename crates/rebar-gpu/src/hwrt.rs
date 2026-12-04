@@ -276,6 +276,69 @@ fn tx_copy_on() -> bool {
     *ON.get_or_init(|| !std::env::var_os("REBAR_HW_RT_TX_COPY").is_some_and(|v| v == "0"))
 }
 
+/// `REBAR_HWRT_TX_MISSING_OUT` (on unless `0`): a geometry whose transform
+/// has no usable copy is left out (inactive placeholder) instead of built
+/// at the origin with no transform.
+fn tx_missing_out() -> bool {
+    let out = crate::toggled!("REBAR_HWRT_TX_MISSING_OUT");
+    if out {
+        TX_MISSING.fetch_add(1, Ordering::Relaxed);
+    }
+    out
+}
+
+static TX_MISSING: AtomicU64 = AtomicU64::new(0);
+
+/// `REBAR_HWRT_EVENTS=1` (diagnostic): per-frame log of what changed RT state.
+fn events_on() -> bool {
+    crate::asked_for!("REBAR_HWRT_EVENTS")
+}
+
+static EVENTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+fn events_tick() {
+    if !events_on() {
+        return;
+    }
+    const N: usize = 12;
+    static LAST: Mutex<(u64, [u64; N], Option<std::time::Instant>)> =
+        Mutex::new((u64::MAX, [0; N], None));
+    let frame = crate::frame::current();
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.0 == frame {
+        return;
+    }
+    let s = |i: usize| STATS[i].load(Ordering::Relaxed);
+    let deferred = BUDGET[0].load(Ordering::Relaxed)
+        + BUDGET[1].load(Ordering::Relaxed)
+        + BUDGET[2].load(Ordering::Relaxed);
+    let now: [u64; N] = [
+        s(7),
+        s(2),
+        EVENTS[0].load(Ordering::Relaxed),
+        EVENTS[1].load(Ordering::Relaxed),
+        s(0) + s(10),
+        s(1),
+        deferred,
+        LRU[0].load(Ordering::Relaxed),
+        s(5),
+        LRU[2].load(Ordering::Relaxed),
+        SANITY[2].load(Ordering::Relaxed),
+        TX_MISSING.load(Ordering::Relaxed),
+    ];
+    let started = *last.2.get_or_insert_with(std::time::Instant::now);
+    if last.0 != u64::MAX {
+        let d: [u64; N] = std::array::from_fn(|i| now[i].saturating_sub(last.1[i]));
+        tracing::info!(
+            frame = last.0,
+            ms = started.elapsed().as_millis() as u64,
+            "hardware RT events (REBAR_HWRT_EVENTS): TLAS misses {}, TLAS builds {}, TLAS new buffers {}, BLAS new buffers {}, BLAS builds {}, refits {}, deferred {}, evicted {}, freed with title memory {}, rebuilt after eviction {}, geometries inactive {}, transform missing {}",
+            d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11],
+        );
+    }
+    *last = (frame, now, last.2);
+}
+
 /// `REBAR_HW_RT_BLAS=0` (a test, #31): no BLAS is built or refitted on the
 /// card. The inputs are still sanitised and size answers still written, so
 /// every TLAS is built with all its instances masked (a BLAS never shown).
@@ -3185,6 +3248,7 @@ impl HwRtManager {
             let mut map = self.as_map.write().unwrap_or_else(|e| e.into_inner());
             map.insert(console_va, entry.clone());
         }
+        EVENTS[usize::from(kind == AsKind::Blas)].fetch_add(1, Ordering::Relaxed);
         if kind == AsKind::Blas {
             self.as_map_version.fetch_add(1, Ordering::Release);
         } else {
@@ -4500,9 +4564,13 @@ impl HwRtManager {
                     }
                     staged |= 4;
                     tx_off
+                } else if tx_missing_out() {
+                    return None;
                 } else {
                     0
                 }
+            } else if tx_missing_out() {
+                return None;
             } else {
                 0
             }
@@ -5412,6 +5480,7 @@ pub fn copy_as(list: This, dest_va: u64, src_va: u64, mode: u32) {
 /// bound a pipeline of its own.
 pub(crate) fn execute_op(list: &HostList, op: HwRtOp) -> bool {
     let Some(mgr) = manager() else { return false };
+    events_tick();
     let mut bound = false;
     let _span = crate::timeline::span("hwrt: an op");
     // In the trail a device loss prints (`crate::host::log_removal_context`):
