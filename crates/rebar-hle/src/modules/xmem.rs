@@ -1370,6 +1370,28 @@ impl Section {
         })
     }
 
+    /// A section kept when it was let go ([`kept`]), as a new one shows it:
+    /// its committed pages zeroed through its window.
+    fn reused(k: kept::Kept) -> Self {
+        let mut zeroed = 0;
+        for (first, n) in kept::runs(&k.committed, k.pages) {
+            // SAFETY: committed pages of the section's own view, which no
+            // one else names (it was kept once nothing held it).
+            unsafe { std::ptr::write_bytes((k.window + first * PAGE) as *mut u8, 0, n * PAGE) };
+            zeroed += n * PAGE;
+        }
+        rebar_gpu::memcalls::fix(rebar_gpu::memcalls::Fix::SectionReused, 1);
+        rebar_gpu::memcalls::fix(rebar_gpu::memcalls::Fix::SectionZeroed, zeroed as u64);
+        Self {
+            handle: k.handle,
+            pages: k.pages,
+            backing: None,
+            reserved: true,
+            window: OnceLock::from(k.window),
+            committed: k.committed,
+        }
+    }
+
     /// File-backed sections are deliberately not eligible for native GPU
     /// heap imports: a successful host API call is not proof that this
     /// backing preserves GPU-visible bytes under Wine.
@@ -1470,7 +1492,25 @@ unsafe impl Sync for Section {}
 
 impl Drop for Section {
     fn drop(&mut self) {
-        use windows_sys::Win32::System::Memory::UnmapViewOfFile;
+        use rebar_gpu::memcalls::sys::UnmapViewOfFile;
+        // Kept for the next allocation of as many pages (`REBAR_SECTION_KEEP`):
+        // what the GPU side noted of it goes now, as for a section let go.
+        if kept::limit() != 0
+            && self.backing.is_none()
+            && self.reserved
+            && let Some(&base) = self.window.get()
+            && base != 0
+        {
+            rebar_gpu::title_memory_section_gone(self.handle as usize);
+            kept::put(kept::Kept {
+                handle: std::mem::replace(&mut self.handle, std::ptr::null_mut()),
+                pages: self.pages,
+                window: base,
+                committed: std::mem::take(&mut self.committed),
+                at: std::time::Instant::now(),
+            });
+            return;
+        }
         if let Some(&base) = self.window.get()
             && base != 0
         {
@@ -1492,6 +1532,159 @@ impl Drop for Section {
         // SAFETY: our handle. `backing` drops after this method, requesting
         // deletion only after this section and its Arc-owned views are gone.
         unsafe { CloseHandle(self.handle) };
+    }
+}
+
+/// Freed physical-page sections kept for the next allocation of as many
+/// pages (`REBAR_SECTION_KEEP=<MB>`; off by default, 0: off).
+mod kept {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{Duration, Instant};
+
+    use rebar_gpu::memcalls::{Fix, fix};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+
+    use super::PAGE;
+
+    pub(super) struct Kept {
+        pub handle: HANDLE,
+        pub pages: usize,
+        /// The view of the whole section, mapped.
+        pub window: usize,
+        /// Its committed pages, a bit each.
+        pub committed: Box<[AtomicU64]>,
+        pub at: Instant,
+    }
+
+    // SAFETY: a section handle and a view of ours, usable from any thread.
+    unsafe impl Send for Kept {}
+
+    impl Kept {
+        /// Lets it go: the view, the handle.
+        fn release(self) {
+            use rebar_gpu::memcalls::sys::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
+            // SAFETY: our view and handle, named by nothing else any more.
+            unsafe {
+                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.window as *mut _ });
+                CloseHandle(self.handle);
+            }
+            fix(Fix::SectionLetGo, 1);
+        }
+    }
+
+    /// A kept one older than this is let go at the next look.
+    pub(super) const MOST_AGE: Duration = Duration::from_secs(20);
+
+    static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+
+    /// The bytes kept at most; 0: none are.
+    pub(super) fn limit() -> usize {
+        static LIMIT: AtomicU64 = AtomicU64::new(u64::MAX);
+        let mut l = LIMIT.load(Ordering::Relaxed);
+        if l == u64::MAX {
+            l = std::env::var("REBAR_SECTION_KEEP")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(0)
+                << 20;
+            if LIMIT.swap(l, Ordering::Relaxed) == u64::MAX && l != 0 {
+                tracing::info!(
+                    mb = l >> 20,
+                    "freed physical-page sections are kept for the next allocation of as many pages (REBAR_SECTION_KEEP)"
+                );
+            }
+        }
+        l as usize
+    }
+
+    pub(super) fn to_let_go(kept: &[(usize, Duration)], add: usize, limit: usize) -> Vec<usize> {
+        let mut total: usize = kept.iter().map(|k| k.0).sum::<usize>() + add;
+        let mut out = Vec::new();
+        for (i, &(bytes, age)) in kept.iter().enumerate() {
+            if age > MOST_AGE || total > limit {
+                total -= bytes;
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    fn trim(kept: &mut Vec<Kept>, add: usize) -> Vec<Kept> {
+        let now = Instant::now();
+        let shape: Vec<(usize, Duration)> =
+            kept.iter().map(|k| (k.pages * PAGE, now - k.at)).collect();
+        let mut gone = Vec::new();
+        for i in to_let_go(&shape, add, limit()).into_iter().rev() {
+            gone.push(kept.remove(i));
+        }
+        gone
+    }
+
+    pub(super) fn put(section: Kept) {
+        let bytes = section.pages * PAGE;
+        if bytes > limit() {
+            section.release();
+            return;
+        }
+        let gone = {
+            let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+            let gone = trim(&mut kept, bytes);
+            kept.push(section);
+            gone
+        };
+        fix(Fix::SectionKept, 1);
+        gone.into_iter().for_each(Kept::release);
+    }
+
+    pub(super) fn take(pages: usize) -> Option<Kept> {
+        let (found, gone) = {
+            let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+            let gone = trim(&mut kept, 0);
+            let found = kept.iter().rposition(|k| k.pages == pages).map(|i| kept.remove(i));
+            (found, gone)
+        };
+        gone.into_iter().for_each(Kept::release);
+        if found.is_none() {
+            fix(Fix::SectionMissed, 1);
+        }
+        found
+    }
+
+    pub(super) fn runs(bits: &[AtomicU64], pages: usize) -> Vec<(usize, usize)> {
+        let set = |p: usize| bits[p / 64].load(Ordering::Acquire) >> (p % 64) & 1 != 0;
+        let mut out: Vec<(usize, usize)> = Vec::new();
+        for p in 0..pages.min(bits.len() * 64) {
+            if set(p) {
+                match out.last_mut() {
+                    Some((first, n)) if *first + *n == p => *n += 1,
+                    _ => out.push((p, 1)),
+                }
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_oldest_go_to_make_room_and_the_too_old_always() {
+            let s = Duration::from_secs(1);
+            assert_eq!(to_let_go(&[(10, 3 * s), (10, 2 * s), (10, s)], 10, 30), vec![0]);
+            assert!(to_let_go(&[(10, 3 * s), (10, 2 * s), (10, s)], 0, 30).is_empty());
+            assert_eq!(to_let_go(&[(10, 3 * s), (10, 2 * s), (10, s)], 15, 30), vec![0, 1]);
+            assert_eq!(to_let_go(&[(10, MOST_AGE + s), (10, s)], 0, 1000), vec![0]);
+        }
+
+        #[test]
+        fn runs_follow_the_committed_bits() {
+            let bits: Vec<AtomicU64> = vec![AtomicU64::new(0b1011 | 1 << 63), AtomicU64::new(0b1)];
+            assert_eq!(runs(&bits, 128), vec![(0, 2), (3, 1), (63, 2)]);
+            assert_eq!(runs(&bits, 2), vec![(0, 2)]);
+            assert!(runs(&[AtomicU64::new(0)], 64).is_empty());
+        }
     }
 }
 
@@ -1580,15 +1773,18 @@ impl Pages {
     /// lowest run of `n` freed ones. `None` if there is no such run.
     fn take(&mut self, n: usize) -> Option<usize> {
         let len = n.checked_mul(FRAMES)?;
-        let end = self.next_page.checked_add(len);
-        if let Some(end) = end.filter(|&end| end <= PAGE_LIMIT) {
+        let end = self.next_page.checked_add(len)?;
+        let reuse = crate::switch::on_unless_zero("PAGE_REUSE");
+        if end <= PAGE_LIMIT || !reuse {
             let first = self.next_page;
             self.next_page = end;
             return Some(first);
         }
         static REUSING: std::sync::Once = std::sync::Once::new();
         REUSING.call_once(|| {
-            tracing::info!("page numbers reach the title's 21 bits: freed ones given again");
+            tracing::info!(
+                "page numbers reach the title's 21 bits: freed ones are given again (REBAR_PAGE_REUSE=0: not)"
+            );
         });
         // From here on numbers come from the free runs only: those never
         // given, from `next_page` up, count as free there, and a later
@@ -1676,6 +1872,9 @@ struct Shown {
     pages: HashMap<(usize, usize), Vec<usize>>,
     /// Address, bytes, section, first page.
     long: Vec<(usize, usize, usize, usize)>,
+    /// How often a page stopped being shown at an address, by the page's
+    /// section and index; counted only when asked for ([`count_let_go`]).
+    let_go: HashMap<(usize, usize), u32>,
 }
 
 /// Pages of a view noted page by page in [`Shown::pages`].
@@ -1684,28 +1883,76 @@ const SHORT: usize = 64;
 /// Taken after [`PHYSICAL`] where both are.
 static SHOWN: LazyLock<RwLock<Shown>> = LazyLock::new(Default::default);
 
-/// Whether [`Shown::forget`] bumps [`LET_GO`] (`REBAR_DSTORAGE_SAME`).
+/// Whether [`Shown::let_go`] is kept ([`count_let_go`]).
 static COUNT_LET_GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// How often a page stopped being shown since [`count_let_go`]. One count for
-/// every unmap: a repeat read is skipped only when this is unchanged, which
-/// is stricter than a per-page count and still refuses a destination whose
-/// pages were let go.
-static LET_GO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// From now on an unmap is counted ([`pages_let_go`]).
+/// How often [`Shown::let_go`] was emptied for its size: a count from before
+/// says nothing about one from after.
+static LET_GO_EMPTIED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// From now on a page that stops being shown at an address is counted
+/// ([`pages_let_go`]): for the streaming lines of pieces read again
+/// (`REBAR_READS_AGAIN=1`).
 pub(crate) fn count_let_go() {
     COUNT_LET_GO.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// How often pages stopped being shown since [`count_let_go`], and a generation
-/// that stays 0 (the pair compares equal only when no unmap happened).
-pub(crate) fn pages_let_go(_pages: &[usize], _offset: usize, _len: usize) -> (u64, u32) {
-    (LET_GO.load(std::sync::atomic::Ordering::Relaxed), 0)
+/// How often the pages under bytes `[offset, offset + len)` of `pages`
+/// stopped being shown at an address since [`count_let_go`], summed, and how
+/// often the counts were emptied (two sums compare only with the same
+/// number there).
+pub(crate) fn pages_let_go(pages: &[usize], offset: usize, len: usize) -> (u64, u32) {
+    let numbers = pages
+        .get(offset / PAGE..(offset + len).div_ceil(PAGE))
+        .unwrap_or_default();
+    let slices: Vec<Slice> = {
+        let table = page_table();
+        numbers
+            .iter()
+            .filter_map(|n| table.pages.get(n).cloned())
+            .collect()
+    };
+    let shown = SHOWN.read().unwrap_or_else(|e| e.into_inner());
+    let sum = slices
+        .iter()
+        .filter_map(|slice| {
+            shown
+                .let_go
+                .get(&(Arc::as_ptr(&slice.section) as usize, slice.index))
+        })
+        .map(|&n| u64::from(n))
+        .sum();
+    (
+        sum,
+        LET_GO_EMPTIED.load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
-/// [`pages_let_go`] for an address destination.
-pub(crate) fn address_let_go(_at: usize, _len: usize) -> (u64, u32, ()) {
-    (LET_GO.load(std::sync::atomic::Ordering::Relaxed), 0, ())
+/// As [`pages_let_go`] for the pages that title addresses `[at, at + len)`
+/// show now, and how many of its 64 KiB pages show one (none: memory that is
+/// not pages of the books, or nothing mapped there).
+pub(crate) fn address_let_go(at: usize, len: usize) -> (u64, u32, usize) {
+    let slices: Vec<Slice> = {
+        let physical = physical();
+        (at / PAGE..at.saturating_add(len).div_ceil(PAGE))
+            .filter_map(|page| physical.slice_at(page * PAGE))
+            .collect()
+    };
+    let shown = SHOWN.read().unwrap_or_else(|e| e.into_inner());
+    let sum = slices
+        .iter()
+        .filter_map(|slice| {
+            shown
+                .let_go
+                .get(&(Arc::as_ptr(&slice.section) as usize, slice.index))
+        })
+        .map(|&n| u64::from(n))
+        .sum();
+    (
+        sum,
+        LET_GO_EMPTIED.load(std::sync::atomic::Ordering::Relaxed),
+        slices.len(),
+    )
 }
 
 fn shown_mut() -> RwLockWriteGuard<'static, Shown> {
@@ -1728,23 +1975,40 @@ impl Shown {
     }
 
     fn forget(&mut self, base: usize, len: usize, slice: &Slice) {
-        if COUNT_LET_GO.load(std::sync::atomic::Ordering::Relaxed) {
-            LET_GO.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
+        let section = Arc::as_ptr(&slice.section) as usize;
         if len / PAGE > SHORT {
+            let before = self.long.len();
             self.long.retain(|view| view.0 != base);
+            if self.long.len() != before && COUNT_LET_GO.load(std::sync::atomic::Ordering::Relaxed) {
+                for k in 0..len / PAGE {
+                    self.left((section, slice.index + k));
+                }
+            }
             return;
         }
-        let section = Arc::as_ptr(&slice.section) as usize;
         for k in 0..len / PAGE {
             let key = (section, slice.index + k);
             if let Some(at) = self.pages.get_mut(&key) {
+                let before = at.len();
                 at.retain(|&at| at != base + k * PAGE);
+                let left = at.len() != before;
                 if at.is_empty() {
                     self.pages.remove(&key);
                 }
+                if left && COUNT_LET_GO.load(std::sync::atomic::Ordering::Relaxed) {
+                    self.left(key);
+                }
             }
         }
+    }
+
+    /// The page `key` stopped being shown at an address ([`Shown::let_go`]).
+    fn left(&mut self, key: (usize, usize)) {
+        if self.let_go.len() >= 1 << 21 {
+            self.let_go.clear();
+            LET_GO_EMPTIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        *self.let_go.entry(key).or_default() += 1;
     }
 
     /// Where the title sees the page at `slice`: addresses and bytes.
@@ -2026,10 +2290,15 @@ pub extern "system" fn XMemAllocatePhysicalPages(
         .then(|| PAGE_FILES.get())
         .flatten()
         .map(PathBuf::as_path);
+    let reused = (dir.is_none() && !on_wine() && kept::limit() != 0)
+        .then(|| kept::take(n))
+        .flatten();
     // Wine sparse files stay fail-closed. On Windows, `REBAR_FILE_PHYSICAL=1`
     // tries a temporary file and falls back to the pagefile if that fails.
     let mut windows_file = false;
-    let made = if dir.is_none() && file_physical() {
+    let made = if let Some(k) = reused {
+        Ok(Section::reused(k))
+    } else if dir.is_none() && file_physical() {
         match windows_file_section(size, n) {
             Ok(section) => {
                 windows_file = true;
@@ -3857,6 +4126,7 @@ fn change(physical: &mut Physical, mut ops: Vec<Op>) -> bool {
                 if let Some((size, slice)) = physical.views.remove(&op.at) {
                     shown_mut().forget(op.at, size, &slice);
                 }
+                real_gone(op.at);
                 rebar_gpu::title_memory_unmapping(op.at, PAGE);
                 physical.holes.remove(&op.at);
                 if unlazy(op.at) {
@@ -3903,6 +4173,7 @@ fn change(physical: &mut Physical, mut ops: Vec<Op>) -> bool {
                     slice.section.handle as usize,
                     (slice.index * PAGE) as u64,
                 );
+                real_noted(op.at, PAGE, &slice);
                 rebar_gpu::stream_retire::record_mapped(
                     op.at,
                     PAGE,
@@ -4090,6 +4361,7 @@ fn map_as(physical: &mut Physical, base: usize, len: usize, slice: Slice, quiet:
         slice.section.handle as usize,
         (slice.index * PAGE) as u64,
     );
+    real_noted(base, len, &slice);
     rebar_gpu::stream_retire::record_mapped(
         base,
         len,
@@ -4305,6 +4577,7 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
         let Some((size, slice)) = physical.views.remove(&at) else {
             continue;
         };
+        real_gone(at);
         shown_mut().forget(at, size, &slice);
         if at < base || at + size > end {
             // Parts of it stay, and are mapped again below.
@@ -4756,6 +5029,72 @@ fn place(
     }
 }
 
+/// Whether the GPU side reads the title's page views that are mappings of
+/// the host's from the section's own view of their pages
+/// ([`Section::window`]), as it reads those in the books alone
+/// (`REBAR_VIEW_READ_WINDOW=1`; off unless asked for; needs
+/// `REBAR_SOFT_VIEWS`, whose read hook it goes through).
+fn window_reads() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(|| {
+        let on = std::env::var_os("REBAR_VIEW_READ_WINDOW").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!(
+                soft_views = soft_views() != 0,
+                "the GPU side reads the title's page views through the sections' own views (REBAR_VIEW_READ_WINDOW=1; works with REBAR_SOFT_VIEWS set)"
+            );
+        }
+        on
+    });
+    *ON
+}
+
+static REAL: LazyLock<RwLock<BTreeMap<usize, (usize, Slice)>>> = LazyLock::new(Default::default);
+static REAL_N: AtomicUsize = AtomicUsize::new(0);
+
+fn real_noted(base: usize, len: usize, slice: &Slice) {
+    if !window_reads() || len == 0 {
+        return;
+    }
+    let before = REAL.write().unwrap_or_else(|e| e.into_inner()).insert(base, (len, slice.clone()));
+    if before.is_none() {
+        REAL_N.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+fn real_gone(at: usize) {
+    if REAL_N.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    if REAL.write().unwrap_or_else(|e| e.into_inner()).remove(&at).is_some() {
+        REAL_N.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn real_read(at: usize, to: *mut u8, len: usize) -> (bool, usize) {
+    if REAL_N.load(Ordering::Acquire) == 0 {
+        return (false, len);
+    }
+    let (base, size, slice) = {
+        let real = REAL.read().unwrap_or_else(|e| e.into_inner());
+        match real.range(..=at).next_back().filter(|(base, view)| at < **base + view.0) {
+            Some((&base, (size, slice))) => (base, *size, slice.clone()),
+            None => return (false, real.range(at..).next().map_or(len, |(&next, _)| (next - at).min(len))),
+        }
+    };
+    let n = (base + size - at).min(len);
+    let (first, within) = ((at - base) / PAGE, (at - base) % PAGE);
+    let Some(window) = slice.section.window(slice.index + first, (within + n).div_ceil(PAGE)) else {
+        return (false, n);
+    };
+    // SAFETY: `n` committed bytes of the section's view (held by `slice`);
+    // the caller's `to` holds as many. The title's writes race as they do at
+    // its own view.
+    unsafe { std::ptr::copy_nonoverlapping((window + within) as *const u8, to, n) };
+    rebar_gpu::memcalls::fix(rebar_gpu::memcalls::Fix::ViewsReadWindow, 1);
+    rebar_gpu::memcalls::fix(rebar_gpu::memcalls::Fix::ViewsReadWindowBytes, n as u64);
+    (true, n)
+}
+
 /// For the GPU side (`rebar_gpu::SoftViews::read`): if a view in our
 /// books alone holds `at`, its bytes from there on, to its end or `len` at
 /// most, are copied from the pages to `to`: `(true, bytes copied)`. Else
@@ -4763,7 +5102,17 @@ fn place(
 /// (A view whose section has no view of ours, [`Section::window`], is made
 /// a mapping of the host's and answered as the second.)
 fn soft_read(at: usize, to: *mut u8, len: usize) -> (bool, usize) {
-    if len == 0 || !maybe_lazy(at, len) {
+    if len == 0 {
+        return (false, len);
+    }
+    let mut len = len;
+    if window_reads() {
+        match real_read(at, to, len) {
+            (true, n) => return (true, n),
+            (false, n) => len = n.max(1),
+        }
+    }
+    if !maybe_lazy(at, len) {
         return (false, len);
     }
     let found = {
@@ -4920,6 +5269,9 @@ fn materialize_for(at: usize, len: usize, touch: Touch) -> bool {
         // Its own placeholder is there ([`map_lazy`]).
         let made = show(base, size, &slice, true);
         unlazy(base);
+        if made {
+            real_noted(base, size, &slice);
+        }
         // Read-write, and there: the title writes through it from now on
         // with no fault. What the GPU side guarded of it in its books, and
         // the other views of its pages with it, counts as written.
@@ -4973,6 +5325,11 @@ pub struct WorkingSet {
 /// and what it uses: by default our process's commit, the layer's own
 /// memory included; with `REBAR_TITLE_MEMORY=own`, the title's own
 /// ([`rebar_gpu::procmem::title_own`]).
+fn used_is_title() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_eq("XMEM_USED", "title"))
+}
+
 fn title_memory() -> (usize, usize) {
     let mut counters = PROCESS_MEMORY_COUNTERS {
         cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
@@ -4982,10 +5339,20 @@ fn title_memory() -> (usize, usize) {
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
     let (gpu_optimal, standard) = rebar_gpu::console::current().title_memory();
     let limit = gpu_optimal + standard - TRANSFERRED.load(Ordering::Relaxed);
-    let own = title_memory_own()
-        .then(rebar_gpu::procmem::title_own)
-        .flatten();
-    (limit, title_used(counters.PagefileUsage, own))
+    let told_used = title_used_mb();
+    let own = if used_is_title() || title_memory_own() {
+        rebar_gpu::procmem::title_own()
+    } else {
+        None
+    };
+    let used = told_used.unwrap_or_else(|| title_used(counters.PagefileUsage, own));
+    (limit, used)
+}
+
+/// A test's figure for what the title uses (`REBAR_TITLE_USED_MB=<MiB>`).
+fn title_used_mb() -> Option<usize> {
+    static TOLD: OnceLock<Option<usize>> = OnceLock::new();
+    *TOLD.get_or_init(|| crate::switch::stem_parse::<usize>("TITLE_USED_MB").map(|mb| mb << 20))
 }
 
 /// `REBAR_TITLE_MEMORY=own`: the title is told what it holds itself, not
@@ -5027,20 +5394,59 @@ pub extern "system" fn GlobalMemoryStatusEx(status: *mut MEMORYSTATUSEX) -> BOOL
     if unsafe { windows_sys::Win32::System::SystemInformation::GlobalMemoryStatusEx(status) } == 0 {
         return 0;
     }
-    let (limit, used) = title_memory();
     // SAFETY: the host filled it, so it is there and of its size.
     let status = unsafe { &mut *status };
-    title_memory_status(status, limit as u64, used as u64);
-    static LOGGED: std::sync::Once = std::sync::Once::new();
-    LOGGED.call_once(|| {
+    let pc = (
+        status.ullTotalPhys,
+        status.ullAvailPhys,
+        status.dwMemoryLoad,
+        status.ullTotalPageFile,
+        status.ullAvailPageFile,
+    );
+    let (limit, used) = title_memory();
+    title_avail_apply(status, limit as u64, used as u64);
+    static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
+    let test_avail = title_avail_mb().is_some();
+    if asked.is_power_of_two() {
         tracing::info!(
+            asked,
             total_mb = status.ullTotalPhys >> 20,
             available_mb = status.ullAvailPhys >> 20,
-            load = status.dwMemoryLoad,
-            "the title asks the system's memory status"
+            load_percent = status.dwMemoryLoad,
+            pc_total_mb = pc.0 >> 20,
+            pc_available_mb = pc.1 >> 20,
+            pc_load_percent = pc.2,
+            commit_total_mb = status.ullTotalPageFile >> 20,
+            commit_available_mb = status.ullAvailPageFile >> 20,
+            pc_commit_total_mb = pc.3 >> 20,
+            pc_commit_available_mb = pc.4 >> 20,
+            virtual_available_mb = status.ullAvailVirtual >> 20,
+            test_figure = test_avail,
+            "the title asks the memory status (REBAR_TITLE_AVAIL_MB: a test's figure for what is free)"
         );
-    });
+    }
     1
+}
+
+fn title_avail_mb() -> Option<u64> {
+    static TOLD: OnceLock<Option<u64>> = OnceLock::new();
+    *TOLD.get_or_init(|| crate::switch::stem_parse::<u64>("TITLE_AVAIL_MB").map(|mb| mb << 20))
+}
+
+fn title_avail_apply(status: &mut MEMORYSTATUSEX, limit: u64, used: u64) {
+    if let Some(available) = title_avail_mb() {
+        let (gpu_optimal, standard) = rebar_gpu::console::current().title_memory();
+        let total = (gpu_optimal + standard) as u64;
+        let load = (total.min(used) * 100).checked_div(total).unwrap_or(100) as u32;
+        status.ullTotalPhys = total;
+        status.ullAvailPhys = available;
+        status.dwMemoryLoad = load;
+        status.ullTotalPageFile = total;
+        status.ullAvailPageFile = available;
+    } else {
+        title_memory_status(status, limit, used);
+    }
 }
 
 fn title_memory_status(status: &mut MEMORYSTATUSEX, limit: u64, used: u64) {
@@ -5062,36 +5468,31 @@ pub extern "system" fn XMemGetWorkingSetStatistics(_which: u32, out: *mut Workin
     if out.is_null() {
         return 0;
     }
-    let (title_limit, title_used) = title_memory();
+    let (title_limit, title_used_val) = title_memory();
     let stats = WorkingSet {
         title_limit,
-        title_used,
+        title_used: title_used_val,
         gpu_optimal_limit: rebar_gpu::console::current().title_memory().0,
         ..Default::default()
     };
-    // What the title is told, logged at the first asking and at every
-    // 1,024th: "used" is all the process has committed, the layer's own
-    // memory and the card's included (27 GB in run 60's gameplay against a
-    // limit of 13.5 GB). A title that budgets its streaming from these two
-    // figures believes it is far over its limit.
-    // shortcut: by default the figure is not the title's own memory alone
-    // (its heaps and the pages it mapped); `REBAR_TITLE_MEMORY=own` counts
-    // those ([`title_memory`]).
     static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let asked = ASKED.fetch_add(1, Ordering::Relaxed);
-    if asked.is_multiple_of(1024) {
+    let told = title_used_mb().is_some();
+    if asked.is_multiple_of(if told { 64 } else { 1024 }) || (asked + 1).is_power_of_two() {
         tracing::info!(
             asked = asked + 1,
             which = _which,
             limit_mb = stats.title_limit >> 20,
             used_mb = stats.title_used >> 20,
+            test_figure = told,
+            own_figure = used_is_title() || title_memory_own(),
             "the title asks how much memory it uses"
         );
     }
     static PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let peak = PEAK
-        .fetch_max(title_used, Ordering::Relaxed)
-        .max(title_used);
+        .fetch_max(stats.title_used, Ordering::Relaxed)
+        .max(stats.title_used);
     // SAFETY: checked non-null; the title passes room for the structure.
     unsafe { out.write(stats) };
     if has_working_set_tail(super::xgameruntime::runtime_build()) {

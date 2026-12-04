@@ -1513,6 +1513,21 @@ pub(crate) mod stream_log {
         }
     }
 
+    /// `REBAR_DSTORAGE_LOG_MEM_KB=<n>`: an X line per title memory call of n KiB or more.
+    pub(crate) fn memory(call: std::fmt::Arguments, at: usize, bytes: usize) {
+        static LEAST: OnceLock<Option<usize>> = OnceLock::new();
+        let least = *LEAST.get_or_init(|| {
+            if !on() {
+                return None;
+            }
+            let kb = crate::switch::stem_var("DSTORAGE_LOG_MEM_KB")?;
+            kb.trim().parse::<usize>().ok().map(|kb| kb << 10)
+        });
+        if least.is_some_and(|least| bytes != 0 && bytes >= least) {
+            line(format_args!("X\t{}\t{call}\t{at:x}\t{bytes}", now()));
+        }
+    }
+
     pub(super) fn request(job: &Job, started: std::time::Instant, result: &Result<(), HRESULT>) {
         if !on() {
             return;
@@ -1605,6 +1620,9 @@ fn work(scheduler: &'static Scheduler) {
         reading.end();
         walls_request(&job.request, &result, started);
         stream_log::request(&job, started, &result);
+        if result.is_ok() {
+            again::done(&job.request);
+        }
         if let Some(traced) = traced {
             traced.end(&job, &result);
         }
@@ -2655,7 +2673,20 @@ fn execute(request: &Request, landed: impl FnOnce()) -> Result<(), HRESULT> {
         return Ok(());
     }
     let tables = if bc != 0 {
-        Some(bcpack_tables()?)
+        match bcpack_tables() {
+            Ok(tables) => Some(tables),
+            Err(_hr) if neutral::on() => {
+                into_destination(request, size, |out| {
+                    neutral::fill(bc, out);
+                    Ok(out.len())
+                })
+                .map_err(|hr| fail(hr, "writing neutral blocks"))?;
+                neutral::note(size);
+                same::wrote(request);
+                return Ok(());
+            }
+            Err(hr) => return Err(hr),
+        }
     } else {
         None
     };
@@ -2670,6 +2701,9 @@ fn execute(request: &Request, landed: impl FnOnce()) -> Result<(), HRESULT> {
     } else {
         source
     };
+    if bc != 0 {
+        sample_bcpack(bc, size, &source);
+    }
     into_destination(request, size, |out| match tables {
         Some(tables) => bcpack::decode(bc, &source, out, tables)
             .map(|()| out.len())
@@ -2684,6 +2718,325 @@ fn execute(request: &Request, landed: impl FnOnce()) -> Result<(), HRESULT> {
     );
     same::wrote(request);
     Ok(())
+}
+
+/// File pieces read more than once (`REBAR_READS_AGAIN=1`; off, and then
+/// a flag is read for each request and nothing else): what had become of the
+/// memory a piece went to when the title read the same piece again.
+///
+/// Two lines every ten seconds; nothing is decided by them.
+mod again {
+    use super::super::xmem;
+    use super::*;
+    use std::time::Instant;
+
+    pub(super) fn on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let on = crate::switch::on_if_one("READS_AGAIN");
+            if on {
+                xmem::count_let_go();
+                tracing::info!(
+                    "file pieces read into pages again are counted, with what became of the pages of the read before (REBAR_READS_AGAIN=1)"
+                );
+            }
+            on
+        })
+    }
+
+    /// What became of the pages a piece went to, by the time it was read
+    /// again; in the order the lines give them.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(super) enum Fate {
+        /// Unmapped at some address in between.
+        LetGo,
+        /// Mapped all the while, and a slot shaders pick by index holds a
+        /// texture over them now.
+        Viewed,
+        /// Mapped all the while; no such slot.
+        Mapped,
+        /// In the runtime's books, shown at no address since.
+        Nowhere,
+        /// Given back by the title (pages), or nothing of the books is
+        /// shown there any more (an address).
+        Gone,
+        /// An address that showed no pages of the books, then or now: memory
+        /// of another kind, not asked about here.
+        NotAsked,
+    }
+
+    /// The fates there are.
+    const FATES: usize = 6;
+
+    /// From what the books and the GPU side say: whether the pages were
+    /// unmapped since, are still the title's, are shown at an address, and
+    /// how many slots hold a texture over them.
+    pub(super) fn fate(let_go: bool, known: bool, shown: bool, slots: usize) -> Fate {
+        match (let_go, known, shown, slots) {
+            (_, false, ..) => Fate::Gone,
+            (true, ..) => Fate::LetGo,
+            (_, _, false, _) => Fate::Nowhere,
+            (_, _, true, 0) => Fate::Mapped,
+            _ => Fate::Viewed,
+        }
+    }
+
+    /// Where a piece went: the pages its list named and the bytes of them,
+    /// or (no pages) the address and the bytes there; how often its pages
+    /// had been unmapped by then; and for an address how many pages of the
+    /// books it showed.
+    #[derive(Clone)]
+    struct Went {
+        pages: Vec<usize>,
+        at: usize,
+        offset: usize,
+        len: usize,
+        let_go: (u64, u32),
+        behind: usize,
+    }
+
+    impl Went {
+        fn of(request: &Request) -> Went {
+            let (offset, len) = Traced::bytes(request);
+            match list_of(request) {
+                Some(pages) => {
+                    let let_go = xmem::pages_let_go(&pages, offset, len);
+                    Went { pages, at: 0, offset, len, let_go, behind: 0 }
+                }
+                None => {
+                    let at = request.destination as usize;
+                    let (let_go, emptied, behind) = xmem::address_let_go(at, len);
+                    Went { pages: Vec::new(), at, offset: 0, len, let_go: (let_go, emptied), behind }
+                }
+            }
+        }
+
+        /// Whether a title address shows it now, and how many slots hold a
+        /// texture over it.
+        fn shown(&self) -> (bool, usize) {
+            if self.pages.is_empty() {
+                return (true, rebar_gpu::texture_slots_holding(self.at, self.len));
+            }
+            let at = xmem::shown_at(&self.pages, self.offset, self.len);
+            (!at.is_empty(), at.iter().map(|&(at, bytes)| rebar_gpu::texture_slots_holding(at, bytes)).sum())
+        }
+
+        fn fate(&self) -> Fate {
+            let (let_go, emptied, known) = if self.pages.is_empty() {
+                let (let_go, emptied, behind) = xmem::address_let_go(self.at, self.len);
+                if behind == 0 && self.behind == 0 {
+                    return Fate::NotAsked;
+                }
+                (let_go, emptied, behind > 0)
+            } else {
+                let (let_go, emptied) = xmem::pages_let_go(&self.pages, self.offset, self.len);
+                (let_go, emptied, xmem::pages_known(&self.pages, self.offset, self.len))
+            };
+            let (shown, slots) = self.shown();
+            fate(emptied == self.let_go.1 && let_go > self.let_go.0, known, shown, slots)
+        }
+
+        /// The same pages, or the same address.
+        fn same_place(&self, other: &Went) -> bool {
+            self.pages == other.pages && self.at == other.at
+        }
+    }
+
+    /// A piece of a file: when it was read first and last, how often, where
+    /// it went last, and what had become of the pages before at each later
+    /// read (into the same pages; into others).
+    struct Piece {
+        reads: u32,
+        first: Instant,
+        last: Instant,
+        went: Went,
+        fates: [[u32; FATES]; 2],
+    }
+
+    /// Since the last line.
+    #[derive(Default)]
+    struct Sums {
+        reads: u64,
+        bytes: u64,
+        again: u64,
+        again_bytes: u64,
+        /// Reads into memory a texture's slot showed when they finished.
+        viewed: u64,
+        /// Reads to an address.
+        plain: u64,
+        fates: [[u64; FATES]; 2],
+    }
+
+    struct State {
+        /// By file, offset in it and bytes there.
+        pieces: HashMap<(usize, u64, u32), Piece>,
+        sums: Sums,
+        said: Instant,
+    }
+
+    static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+    fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
+        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        f(state.get_or_insert_with(|| State { pieces: HashMap::new(), sums: Sums::default(), said: Instant::now() }))
+    }
+
+    /// Pieces kept; past it those read once are forgotten.
+    const MOST: usize = 1 << 18;
+
+    /// A request has finished and its bytes are where it put them.
+    pub(super) fn done(request: &Request) {
+        if !on() || request.options & MEMORY_SOURCE != 0 || request.destination.is_null() {
+            return;
+        }
+        let key = (request.source as usize, request.offset, request.source_size);
+        let went = Went::of(request);
+        let len = went.len;
+        let (viewed, plain) = (went.shown().1 > 0, went.pages.is_empty());
+        // (The books and the heaps' spans are asked with our lock let go.)
+        let before = with(|state| state.pieces.get(&key).map(|piece| piece.went.clone()));
+        let became = before.map(|before| (usize::from(!before.same_place(&went)), before.fate() as usize));
+        let now = Instant::now();
+        with(|state| {
+            let sums = &mut state.sums;
+            sums.reads += 1;
+            sums.bytes += len as u64;
+            sums.viewed += u64::from(viewed);
+            sums.plain += u64::from(plain);
+            if let Some((place, fate)) = became {
+                sums.again += 1;
+                sums.again_bytes += len as u64;
+                sums.fates[place][fate] += 1;
+            }
+            if state.pieces.len() >= MOST && !state.pieces.contains_key(&key) {
+                state.pieces.retain(|_, piece| piece.reads > 1);
+                if state.pieces.len() >= MOST {
+                    state.pieces.clear();
+                }
+            }
+            let piece = state.pieces.entry(key).or_insert_with(|| Piece {
+                reads: 0,
+                first: now,
+                last: now,
+                went: went.clone(),
+                fates: [[0; FATES]; 2],
+            });
+            piece.reads += 1;
+            piece.last = now;
+            piece.went = went;
+            if let Some((place, fate)) = became {
+                piece.fates[place][fate] += 1;
+            }
+            if now.duration_since(state.said).as_secs() >= 10 {
+                say(state, now);
+            }
+        });
+    }
+
+    /// The pieces read most often, most first: file, offset, bytes, reads,
+    /// milliseconds between two reads in the mean, and what became of the
+    /// pages.
+    type Worst = Vec<((usize, u64, u32), u32, u64, [[u32; FATES]; 2])>;
+
+    fn worst(pieces: &HashMap<(usize, u64, u32), Piece>, most: usize) -> Worst {
+        let mut again: Vec<_> = pieces.iter().filter(|(_, piece)| piece.reads > 1).collect();
+        again.sort_unstable_by_key(|&(key, piece)| (std::cmp::Reverse(piece.reads), *key));
+        again
+            .into_iter()
+            .take(most)
+            .map(|(key, piece)| {
+                let every = piece.last.duration_since(piece.first).as_millis() as u64 / u64::from(piece.reads - 1);
+                (*key, piece.reads, every, piece.fates)
+            })
+            .collect()
+    }
+
+    fn say(state: &mut State, now: Instant) {
+        let sums = std::mem::take(&mut state.sums);
+        let seconds = now.duration_since(state.said).as_secs_f64();
+        state.said = now;
+        let row = |r: [u64; FATES]| {
+            format!(
+                "{} unmapped in between, {} mapped all the while and under a texture's slot, {} mapped all the while with no texture's slot, {} shown nowhere since, {} given back, {} at an address that is not pages of the books",
+                r[0], r[1], r[2], r[3], r[4], r[5]
+            )
+        };
+        tracing::info!(
+            "file pieces read in the last {seconds:.0} s (REBAR_READS_AGAIN): {} reads of {} MB, {} of them to an address and the rest to page lists, {} of them ({} MB) of a piece read before; {} reads ended in memory a texture's slot showed; read again into the same place, that place: {}; read again into another place, the place of the read before: {}",
+            sums.reads,
+            sums.bytes >> 20,
+            sums.plain,
+            sums.again,
+            sums.again_bytes >> 20,
+            sums.viewed,
+            row(sums.fates[0]),
+            row(sums.fates[1])
+        );
+        let worst: Vec<String> = worst(&state.pieces, 8)
+            .into_iter()
+            .map(|((file, offset, bytes), reads, every, fates)| {
+                format!(
+                    "file {file:x} at {offset} of {bytes} bytes: {reads} reads, one every {every} ms, same place {:?}, another place {:?}",
+                    fates[0], fates[1]
+                )
+            })
+            .collect();
+        if !worst.is_empty() {
+            tracing::info!(
+                "the file pieces read most often since the start, of {} kept (what became of the place of the read before, in the order of the line before): {}",
+                state.pieces.len(),
+                worst.join("; ")
+            );
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Pages the title gave back are that, whatever else; pages unmapped
+        /// in between are that, whatever shows them now; pages that stayed
+        /// mapped are told by the slots over them.
+        #[test]
+        fn what_became_of_a_piece_s_pages() {
+            assert_eq!(fate(true, false, false, 0), Fate::Gone);
+            assert_eq!(fate(false, false, true, 3), Fate::Gone);
+            assert_eq!(fate(true, true, true, 3), Fate::LetGo);
+            assert_eq!(fate(true, true, false, 0), Fate::LetGo);
+            assert_eq!(fate(false, true, false, 0), Fate::Nowhere);
+            assert_eq!(fate(false, true, true, 0), Fate::Mapped);
+            assert_eq!(fate(false, true, true, 2), Fate::Viewed);
+            // The order the lines give them in.
+            assert_eq!(
+                [Fate::LetGo, Fate::Viewed, Fate::Mapped, Fate::Nowhere, Fate::Gone, Fate::NotAsked].map(|f| f as usize),
+                [0, 1, 2, 3, 4, 5]
+            );
+            assert_eq!(Fate::NotAsked as usize + 1, FATES);
+        }
+
+        /// The pieces read most often come first; one read once is not among
+        /// them; the time between reads is the mean over the reads.
+        #[test]
+        fn the_pieces_read_most_often() {
+            let start = Instant::now();
+            let piece = |reads: u32, ms: u64| Piece {
+                reads,
+                first: start,
+                last: start + std::time::Duration::from_millis(ms),
+                went: Went { pages: vec![1], at: 0, offset: 0, len: 1, let_go: (0, 0), behind: 0 },
+                fates: [[0; FATES]; 2],
+            };
+            let mut pieces = HashMap::new();
+            pieces.insert((1, 0, 10), piece(1, 0));
+            pieces.insert((1, 10, 10), piece(5, 400));
+            pieces.insert((2, 0, 10), piece(9, 1600));
+            pieces.insert((2, 10, 10), piece(2, 30));
+            let worst = worst(&pieces, 2);
+            assert_eq!(worst.len(), 2);
+            assert_eq!((worst[0].0, worst[0].1, worst[0].2), ((2, 0, 10), 9, 200));
+            assert_eq!((worst[1].0, worst[1].1, worst[1].2), ((1, 10, 10), 5, 100));
+        }
+    }
 }
 
 /// `REBAR_DSTORAGE_SAME` (on unless `=0`): a request for a piece read before, into the
@@ -2942,15 +3295,149 @@ fn inflate(source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
     })
 }
 
+mod neutral {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    pub(super) fn on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| crate::switch::on_unless_zero("BCPACK_NEUTRAL"))
+    }
+
+    fn put(block: &mut [u8; 16], at: usize, bits: usize, value: u32) {
+        for i in 0..bits {
+            if (value >> i) & 1 != 0 {
+                block[(at + i) / 8] |= 1 << ((at + i) % 8);
+            }
+        }
+    }
+
+    pub(super) fn block(bc: u8) -> ([u8; 16], usize) {
+        const GREY: [u8; 8] = [0x10, 0x84, 0x10, 0x84, 0, 0, 0, 0];
+        const HALF: [u8; 8] = [0x80, 0x80, 0, 0, 0, 0, 0, 0];
+        let mut b = [0u8; 16];
+        match bc {
+            1 => {
+                b[..8].copy_from_slice(&GREY);
+                (b, 8)
+            }
+            4 => {
+                b[..8].copy_from_slice(&HALF);
+                (b, 8)
+            }
+            3 => {
+                b[..8].copy_from_slice(&[0xff, 0xff, 0, 0, 0, 0, 0, 0]);
+                b[8..].copy_from_slice(&GREY);
+                (b, 16)
+            }
+            5 => {
+                b[..8].copy_from_slice(&HALF);
+                b[8..].copy_from_slice(&HALF);
+                (b, 16)
+            }
+            6 => {
+                put(&mut b, 0, 5, 0b00011);
+                for at in [5, 15, 25, 35, 45, 55] {
+                    put(&mut b, at, 10, 462);
+                }
+                (b, 16)
+            }
+            7 => {
+                put(&mut b, 0, 7, 1 << 6);
+                for at in [7, 14, 21, 28, 35, 42] {
+                    put(&mut b, at, 7, 64);
+                }
+                put(&mut b, 49, 7, 127);
+                put(&mut b, 56, 7, 127);
+                put(&mut b, 63, 1, 1);
+                put(&mut b, 64, 1, 1);
+                (b, 16)
+            }
+            _ => (b, 16),
+        }
+    }
+
+    pub(super) fn fill(bc: u8, out: &mut [u8]) {
+        let (b, n) = block(bc);
+        let mut chunks = out.chunks_exact_mut(n);
+        for chunk in &mut chunks {
+            chunk.copy_from_slice(&b[..n]);
+        }
+        chunks.into_remainder().fill(0);
+    }
+
+    static FILLS: AtomicU64 = AtomicU64::new(0);
+    static BYTES: AtomicU64 = AtomicU64::new(0);
+    static SAID: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn note(bytes: usize) {
+        static START: OnceLock<std::time::Instant> = OnceLock::new();
+        let n = FILLS.fetch_add(1, Relaxed) + 1;
+        let total = BYTES.fetch_add(bytes as u64, Relaxed) + bytes as u64;
+        let now = START.get_or_init(std::time::Instant::now).elapsed().as_secs() + 1;
+        let said = SAID.load(Relaxed);
+        if (said == 0 || now >= said + 60)
+            && SAID.compare_exchange(said, now, Relaxed, Relaxed).is_ok()
+        {
+            tracing::warn!(
+                requests = n,
+                mib = total / (1 << 20),
+                "dstorage: BCPack requests filled with flat grey blocks so far (no BCPack table file)"
+            );
+        }
+    }
+}
+
+fn sample_bcpack(bc: u8, size: usize, source: &[u8]) {
+    static DIR: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    static TAKEN: AtomicU64 = AtomicU64::new(0);
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    const LIMIT: u64 = 256 << 20;
+    let dir = DIR.get_or_init(|| {
+        let Some(raw) = crate::switch::stem_os("BCPACK_SAMPLES") else {
+            return None;
+        };
+        let dir = std::path::PathBuf::from(raw);
+        if let Err(e) = rebar_core::ensure_outside_repo(&dir) {
+            tracing::warn!("dstorage: REBAR_BCPACK_SAMPLES refused: {e}");
+            return None;
+        }
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::warn!("dstorage: REBAR_BCPACK_SAMPLES: {}: {e}", dir.display());
+            return None;
+        }
+        tracing::info!("dstorage: BCPack streams saved to {} (up to 256 MiB)", dir.display());
+        Some(dir)
+    });
+    let Some(dir) = dir else { return };
+    let len = source.len() as u64;
+    if TAKEN.fetch_add(len, Ordering::Relaxed) + len > LIMIT {
+        return;
+    }
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("bc{bc}-{size}-{n:06}.bin"));
+    if let Err(e) = std::fs::write(&path, source) {
+        tracing::debug!("dstorage: {}: {e}", path.display());
+    }
+}
+
 /// The BCPack format's constant tables, parsed once for the process. If
-/// they do not parse every BCPack request fails: one warning, then debug.
+/// they do not parse every BCPack request is filled with neutral blocks
+/// ([`neutral`]), or fails with `REBAR_BCPACK_NEUTRAL=0`.
 fn bcpack_tables() -> Result<&'static Tables, HRESULT> {
     static TABLES: OnceLock<Result<Tables, String>> = OnceLock::new();
     static WARNED: AtomicBool = AtomicBool::new(false);
     match TABLES.get_or_init(load_bcpack_tables) {
         Ok(tables) => Ok(tables),
         Err(why) if !WARNED.swap(true, Ordering::Relaxed) => {
-            tracing::warn!("dstorage: BCPack requests fail: {why} (more at debug)");
+            if neutral::on() {
+                tracing::warn!(
+                    "dstorage: BCPack textures are filled with flat grey blocks: {why}. Keep bcpack-tables.bin beside the title profile, \
+                     or load the profile again from the launcher (REBAR_BCPACK_NEUTRAL=0: such requests fail instead)"
+                );
+            } else {
+                tracing::warn!("dstorage: BCPack requests fail: {why} (more at debug)");
+            }
             Err(E_NOTIMPL)
         }
         Err(_) => {

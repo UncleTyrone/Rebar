@@ -199,8 +199,10 @@ const BACKDROP_PROP: PCWSTR = w!("rebar.backdrop");
 /// Fullscreen, the English keyboard and the mouse capture are asked for
 /// (`=1`, or the F1 menu): left unset, the window and input stay as before.
 pub(super) fn enabled(name: &str) -> bool {
-    std::env::var_os(name)
-        .is_some_and(|v| v == "1" || (name == "REBAR_FULLSCREEN" && v == "stretch"))
+    if name == "REBAR_FULLSCREEN" {
+        return rebar_gpu::fullscreen_os().is_some_and(|v| v == "1" || v == "stretch");
+    }
+    std::env::var_os(name).is_some_and(|v| v == "1")
 }
 
 /// Opts the process into Per-Monitor V2 DPI awareness (`REBAR_DPI_AWARE=0`
@@ -319,11 +321,11 @@ fn fit_bars_enabled() -> bool {
         trim("REBAR_NATIVE_WIDE")
     };
     rebar_gpu::fullscreen_fit_wanted(
-        trim("REBAR_FULLSCREEN").as_deref(),
+        rebar_gpu::fullscreen_var().as_deref().map(str::trim),
         trim("REBAR_FIT_BARS").as_deref(),
         trim("REBAR_FULLSCREEN_BARS").as_deref(),
         wide.as_deref(),
-        trim("REBAR_FSR_FRAMEGEN").as_deref(),
+        rebar_gpu::fsr_framegen_var().as_deref().map(str::trim),
         std::env::var_os("REBAR_FULLSCREEN_RES").is_some(),
     )
 }
@@ -346,6 +348,30 @@ fn monitor_rect(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
         let (w, h) = (m.right - m.left, m.bottom - m.top);
         (w > 0 && h > 0).then_some((m.left, m.top, w, h))
     }
+}
+
+/// `LAUNCHER_KEYS=1`: F1/F2 pressed in the title window are written to stdout
+/// (`rebar-key F1`) for the launcher to read.
+fn tell_launcher(wparam: usize, lparam: isize) -> bool {
+    use std::io::Write;
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let key = match wparam {
+        0x70 => "F1",
+        0x71 => "F2",
+        _ => return false,
+    };
+    if lparam & (1 << 30) != 0 || !*ON.get_or_init(|| crate::switch::on_if_one("LAUNCHER_KEYS")) {
+        return false;
+    }
+    // SAFETY: plain Win32 calls any process may use to restore focus to the launcher.
+    unsafe {
+        wm::AllowSetForegroundWindow(wm::ASFW_ANY);
+        wm::ClipCursor(std::ptr::null());
+    }
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "rebar-key {key}");
+    let _ = out.flush();
+    true
 }
 
 fn fullscreen(hwnd: HWND, orig_w: i32, orig_h: i32) {
@@ -378,7 +404,7 @@ fn fullscreen(hwnd: HWND, orig_w: i32, orig_h: i32) {
         );
         return;
     }
-    let stretch = std::env::var_os("REBAR_FULLSCREEN").is_some_and(|v| v == "stretch");
+    let stretch = rebar_gpu::fullscreen_os().is_some_and(|v| v == "stretch");
     // SAFETY: this thread owns the newly created top-level window.
     unsafe {
         let (cw, ch) = if orig_w > 0 && orig_h > 0 {
@@ -1156,7 +1182,11 @@ extern "system" fn window_proc(
                 return 0;
             }
         }
-        wm::WM_KEYDOWN if (lparam & (1 << 30)) == 0 && !f1_open => match wparam as u32 {
+        wm::WM_KEYDOWN if (lparam & (1 << 30)) == 0 && !f1_open => {
+            if tell_launcher(wparam, lparam) {
+                return 0;
+            }
+            match wparam as u32 {
             0x77 if super::gameinput::native_mouse_enabled() => {
                 // VK_F8 toggles vehicle camera auto-center bypass
                 crate::mousehook::toggle_vehicle_auto_center();
@@ -1178,7 +1208,8 @@ extern "system" fn window_proc(
                 return 0;
             }
             _ => {}
-        },
+            }
+        }
         wm::WM_ACTIVATE => {
             let active = wparam & 0xffff != wm::WA_INACTIVE as usize;
             if !active {

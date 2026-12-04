@@ -3808,8 +3808,21 @@ mod tests {
     #[test]
     #[ignore = "needs the format tables and reference chunks"]
     fn reference_chunks() {
-        let tables = std::env::var_os("REBAR_BCPACK_TABLES").expect("REBAR_BCPACK_TABLES");
-        let cases = std::env::var_os("REBAR_BCPACK_CASES").expect("REBAR_BCPACK_CASES");
+        let tables = std::env::var_os("REBAR_BCPACK_TABLES")
+            .or_else(|| std::env::var_os("VICTORY_BCPACK_TABLES"));
+        let require = std::env::var_os("REBAR_BCPACK_REQUIRE_TABLES")
+            .or_else(|| std::env::var_os("VICTORY_BCPACK_REQUIRE_TABLES"))
+            .is_some_and(|v| v == "1");
+        let tables = tables.unwrap_or_else(|| {
+            assert!(
+                !require,
+                "REBAR_BCPACK_REQUIRE_TABLES=1, and no BCPack table file is set"
+            );
+            panic!("REBAR_BCPACK_TABLES not set");
+        });
+        let cases = std::env::var_os("REBAR_BCPACK_CASES")
+            .or_else(|| std::env::var_os("VICTORY_BCPACK_CASES"))
+            .expect("REBAR_BCPACK_CASES");
         let t = Tables::parse(&std::fs::read(tables).unwrap()).unwrap();
         let mut n = 0;
         for entry in std::fs::read_dir(cases).unwrap() {

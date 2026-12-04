@@ -176,10 +176,21 @@ pub(crate) fn wheel_scroll(hwnd: HWND, delta: i32) {
     }
 }
 
+#[derive(Clone)]
 struct Bindings {
     buttons: Vec<(u8, u32)>,
     axes: [Vec<u8>; 10],
     sensitivity: f32,
+}
+
+impl Bindings {
+    fn empty() -> Self {
+        Self {
+            buttons: Vec::new(),
+            axes: std::array::from_fn(|_| Vec::new()),
+            sensitivity: 0.045,
+        }
+    }
 }
 
 fn key(name: &str) -> Option<u8> {
@@ -259,8 +270,14 @@ fn parse(file: &str) -> Result<Bindings, String> {
     Ok(b)
 }
 
+fn bindings_path() -> Option<std::ffi::OsString> {
+    crate::switch::stem_os("CONTROLS_FILE")
+        .filter(|p| !p.is_empty())
+        .or_else(|| std::env::var_os("REBAR_MNK_BINDINGS").filter(|p| !p.is_empty()))
+}
+
 fn load() -> Option<Bindings> {
-    let file = std::env::var_os("REBAR_MNK_BINDINGS")?;
+    let file = bindings_path()?;
     match std::fs::read_to_string(file)
         .map_err(|e| e.to_string())
         .and_then(|s| parse(&s))
@@ -323,11 +340,39 @@ fn bound_controls(b: &Bindings) -> Vec<(PadControl, Vec<u8>)> {
 }
 
 /// The bindings, read again each time F1's KEY BINDINGS wrote the file
-/// (`rebar_gpu::MNK_BINDINGS_CHANGED`); a file that no longer reads keeps the last ones.
+/// (`rebar_gpu::MNK_BINDINGS_CHANGED`), or when `CONTROLS_FILE` changes on disk;
+/// a file that no longer reads keeps the last ones.
 fn config() -> Option<Arc<Bindings>> {
     static CONFIG: Mutex<(u32, Option<Option<Arc<Bindings>>>)> = Mutex::new((0, None));
+    static FILE_READ: std::sync::LazyLock<
+        Mutex<(Option<std::ffi::OsString>, Option<std::time::SystemTime>, Bindings)>,
+    > = std::sync::LazyLock::new(|| Mutex::new((None, None, Bindings::empty())));
     let changed = rebar_gpu::MNK_BINDINGS_CHANGED.load(Relaxed);
     let mut c = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(path) = bindings_path() {
+        let stamp = std::fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok();
+        let mut file = FILE_READ.lock().unwrap_or_else(|e| e.into_inner());
+        let first = file.0.is_none();
+        if first || file.0.as_ref() != Some(&path) || stamp != file.1 {
+            file.0 = Some(path.clone());
+            file.1 = stamp;
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                if let Ok(b) = parse(&text) {
+                    file.2 = b;
+                    if !first {
+                        tracing::info!("controls read again from CONTROLS_FILE");
+                    }
+                }
+            }
+        }
+        if changed != c.0 {
+            c.0 = changed;
+            c.1 = Some(Some(Arc::new(file.2.clone())));
+        }
+        return c.1.clone().flatten();
+    }
     refresh(&mut c, changed, load)
 }
 

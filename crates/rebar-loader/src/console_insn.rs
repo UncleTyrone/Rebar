@@ -82,6 +82,29 @@ fn patches_clzero() -> bool {
     *ON.get_or_init(|| std::env::var_os("REBAR_PATCH_CLZERO").is_none_or(|v| v != "0"))
 }
 
+/// Whether a `clwb` is replaced in place by a same-length no-op (`clwb_nop`). On by default;
+/// `PATCH_CLWB=0` steps over each time.
+fn patches_clwb() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("REBAR_PATCH_CLWB")
+            .or_else(|| std::env::var_os("VICTORY_PATCH_CLWB"))
+            .is_none_or(|v| v != "0")
+    })
+}
+
+fn clwb_nop(code: &[u8]) -> Option<Vec<u8>> {
+    let at = code.iter().position(|&b| b == 0x0f)?;
+    if code[..at].contains(&0xf0) || code.get(at + 1) != Some(&0xae) {
+        return None;
+    }
+    let modrm = *code.get(at + 2)?;
+    let mut nop = code.to_vec();
+    nop[at + 1] = 0x1f;
+    nop[at + 2] = modrm & !0x38;
+    Some(nop)
+}
+
 /// `jmp rel32` at `at` to `to`, if it reaches.
 pub(crate) fn jump(at: usize, to: usize) -> Option<[u8; 5]> {
     let rel = i32::try_from(to as i64 - (at as i64 + 5)).ok()?;
@@ -718,9 +741,18 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
     match what {
         ConsoleOnly::Ud2 => return 0,
         ConsoleOnly::Clwb => {
-            // Nothing to write back on the PC. If it crosses a patch boundary, just emulate.
-            // SAFETY: the title's code, where the instruction just faulted.
-            unsafe { patch(rip, &code[..len], &[0x90; 16][..len], rip) };
+            if patches_clwb()
+                && let Some(nop) = clwb_nop(&code[..len])
+                && nop.len() == len
+                // SAFETY: the title's code at the fault; a no-op of the same length.
+                && unsafe { patch(rip, &code[..len], &nop, rip) }
+            {
+                #[cfg(feature = "diagnostics")]
+                sites::patched();
+            } else if len <= 16 {
+                // SAFETY: the title's code, where the instruction just faulted.
+                unsafe { patch(rip, &code[..len], &[0x90; 16][..len], rip) };
+            }
         }
         ConsoleOnly::Monitorx | ConsoleOnly::Mwaitx => {
             // Without a prefix, so 3 bytes: replaced, the next pass does not fault.

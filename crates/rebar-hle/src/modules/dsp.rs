@@ -28,6 +28,20 @@ use crate::{HleModule, hle_export};
 
 mod convolve;
 
+/// A convolution whose impulse response holds at most this many floats and is
+/// not computed passes its input through, louder ([`PASS_GAIN`]), where it was
+/// silence: the phone speaker that carries callers' voices is one.
+/// Off unless `REBAR_DSP_PASS=1`; mono streams only.
+const PASS_IR_FLOATS: u32 = 0x1_0000;
+
+/// How much louder a passed-through input is ([`PASS_IR_FLOATS`]).
+const PASS_GAIN: f32 = 5.0;
+
+fn pass_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on_if_one("DSP_PASS"))
+}
+
 /// Whether mono convolutions are computed (`REBAR_DSP_CONVOLVE=0`: not).
 fn convolve_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -96,6 +110,8 @@ struct SubmitState {
     last: u32,
     /// Set for a stream whose convolution is computed.
     convolver: Option<convolve::Convolver>,
+    /// Short mono convolution not computed: pass input through louder.
+    passes: bool,
 }
 
 pub struct Stream {
@@ -205,6 +221,11 @@ pub extern "system" fn XDspActivate(
     } else {
         None
     };
+    let passes = pass_on()
+        && convolver.is_none()
+        && kind == CONVOLUTION
+        && channels == 1
+        && ir_floats <= PASS_IR_FLOATS;
     tracing::debug!(
         kind,
         options,
@@ -212,6 +233,7 @@ pub extern "system" fn XDspActivate(
         channels,
         ir_floats,
         computed = convolver.is_some(),
+        passes,
         "audio DSP stream activated"
     );
     {
@@ -227,7 +249,11 @@ pub extern "system" fn XDspActivate(
         dsp,
         frames: desc.frames,
         channels: desc.channels,
-        submit: Mutex::new(SubmitState { last: 0, convolver }),
+        submit: Mutex::new(SubmitState {
+            last: 0,
+            convolver,
+            passes,
+        }),
         status: Box::new(Status {
             submitted: AtomicU32::new(0),
             completed: AtomicU32::new(0),
@@ -303,6 +329,20 @@ pub extern "system" fn XDspSubmitCommand(
         };
         convolver.process(input, output, gain());
         ramp(output, stream.frames, stream.channels, command.gains);
+    } else if submit.passes && !command.output.is_null() && !command.input.is_null() {
+        // SAFETY: the title's input and output buffers each hold one block of the stream.
+        unsafe {
+            std::ptr::copy(command.input, command.output, samples);
+            for sample in std::slice::from_raw_parts_mut(command.output, samples) {
+                *sample = (*sample * PASS_GAIN).clamp(-1.0, 1.0);
+            }
+        }
+        ramp(
+            unsafe { std::slice::from_raw_parts_mut(command.output, samples) },
+            stream.frames,
+            stream.channels,
+            command.gains,
+        );
     } else if !command.output.is_null() {
         // SAFETY: the title's output buffer holds one block of the stream.
         unsafe { std::ptr::write_bytes(command.output, 0, samples) };
