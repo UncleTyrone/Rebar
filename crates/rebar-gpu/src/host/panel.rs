@@ -1317,7 +1317,10 @@ fn render_stats(
         draw_row(&mut c, row, y, w, pct);
     }
     if let (Some(first), false) = (
-        places.frame.or(places.graphs.first()).or(places.below.first()),
+        places
+            .frame
+            .or_else(|| places.graphs.first().copied())
+            .or_else(|| places.below.first().copied()),
         rows.is_empty(),
     ) {
         let at = first - m.divider + m.divider_at;
