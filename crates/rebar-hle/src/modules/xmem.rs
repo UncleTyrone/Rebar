@@ -649,7 +649,10 @@ fn virtual_alloc_traced(
     let constrained = base.is_null();
     // A reservation can be watched at a title-chosen address too. Keep
     // placeholder operations and explicit requests for write watching as asked.
+    // `REBAR_WATCH_ALL_RESERVES=0` turns this off (Foxhound defaulted off; Rebar
+    // keeps it on unless explicitly disabled so by-address pages stay watched).
     let watch_placement = !constrained
+        && crate::switch::on_unless_zero("WATCH_ALL_RESERVES")
         && kind & MEM_RESERVE != 0
         && kind & (MEM_RESERVE_PLACEHOLDER | MEM_REPLACE_PLACEHOLDER | MEM_WRITE_WATCH) == 0;
     if constrained {
@@ -5404,6 +5407,9 @@ pub struct WorkingSet {
 /// ([`rebar_gpu::procmem::title_own`]).
 fn used_is_title() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
+    // `REBAR_XMEM_USED=title` (or legacy `VICTORY_XMEM_USED=title`): report the
+    // title's pages/commit instead of the process commit. Prefer
+    // `REBAR_TITLE_MEMORY=own` for the same idea on newer paths.
     *ON.get_or_init(|| crate::switch::stem_eq("XMEM_USED", "title"))
 }
 
