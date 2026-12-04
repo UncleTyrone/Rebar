@@ -22,6 +22,7 @@ pub(super) const HEIGHT: u32 = 1440;
 pub(super) const ULTRAWIDE_WIDTH: u32 = 3440;
 /// The 16:10 output (`REBAR_NATIVE_OUTPUT=1920x1200`): fewer pixels than
 /// [`WIDTH`] x [`HEIGHT`], inside the console profile's budget.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const WIDE_1610: (u32, u32) = (1920, 1200);
 
 /// Parses `REBAR_NATIVE_OUTPUT` / `VICTORY_NATIVE_OUTPUT` (`<w>x<h>`).
