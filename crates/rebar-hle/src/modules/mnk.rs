@@ -77,7 +77,11 @@ const BUTTONS: &[(&str, u32)] = &[
     ("DpadLeft", LEFT),
     ("DpadRight", RIGHT),
 ];
-const AXES: [&str; 6] = ["LT", "RT", "MoveLeft", "MoveRight", "MoveDown", "MoveUp"];
+/// The triggers, the left stick's four ways and the right stick's (look). The look keys
+/// let `REBAR_BINDINGS_ONLY=1` push the right stick from keys, beside the mouse (car jack
+/// and fishing need it pushed and held).
+const AXES: [&str; 10] =
+    ["LT", "RT", "MoveLeft", "MoveRight", "MoveDown", "MoveUp", "LookLeft", "LookRight", "LookDown", "LookUp"];
 
 /// The mouse wheel as two pseudo virtual keys. Real keyboards have no VK 0x0E or 0x0F (both
 /// unassigned, above the mouse buttons 0x01-0x06), so they cannot collide with a key.
@@ -164,7 +168,7 @@ pub(crate) fn wheel_scroll(hwnd: HWND, delta: i32) {
 
 struct Bindings {
     buttons: Vec<(u8, u32)>,
-    axes: [Vec<u8>; 6],
+    axes: [Vec<u8>; 10],
     sensitivity: f32,
 }
 
@@ -284,7 +288,7 @@ fn bound_controls(b: &Bindings) -> Vec<(PadControl, Vec<u8>)> {
         (LEFT, PadControl::Left),
         (RIGHT, PadControl::Right),
     ];
-    // In `AXES`' order.
+    // In `AXES`' order (look axes have no prompt: the right stick is the mouse).
     const AXIS_CONTROLS: [PadControl; 6] = [
         PadControl::LeftTrigger,
         PadControl::RightTrigger,
@@ -303,7 +307,7 @@ fn bound_controls(b: &Bindings) -> Vec<(PadControl, Vec<u8>)> {
     });
     let axes = AXIS_CONTROLS
         .iter()
-        .zip(&b.axes)
+        .zip(b.axes.iter().take(6))
         .map(|(&control, keys)| (control, keys.clone()));
     buttons.chain(axes).collect()
 }
@@ -347,6 +351,13 @@ fn refresh<B>(
 /// and the Y key the Y button (user report, v2026.11.30.01).
 pub(crate) fn bound_buttons() -> Option<Vec<(u8, u32)>> {
     config().map(|b| b.buttons.clone())
+}
+
+/// The keys `bindings.ini` binds to the triggers and the sticks, in `AXES`' order (LT, RT,
+/// MoveLeft, MoveRight, MoveDown, MoveUp, LookLeft, LookRight, LookDown, LookUp), for the
+/// native mouse path with `REBAR_BINDINGS_ONLY=1`; `None` while mouse and keyboard is off.
+pub(crate) fn bound_axes() -> Option<[Vec<u8>; 10]> {
+    config().map(|b| b.axes.clone())
 }
 
 pub(crate) fn enabled() -> bool {
