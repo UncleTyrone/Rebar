@@ -504,6 +504,64 @@ fn scale_key_sticks_live(pad: PadState, scale_right: bool) -> PadState {
     )
 }
 
+/// Whether a held key `held` is the key a binding names (`bound`): the same key, or the
+/// left or right one of a binding to plain Shift, Ctrl or Alt. The keyboard is read by its
+/// left and right keys only, so `A = Shift` in `bindings.ini` matched nothing, and the
+/// table's own button for Left Ctrl (the right stick's click, look behind) fired with it
+/// (codeberg #57).
+fn same_key(bound: u8, held: u8) -> bool {
+    bound == held
+        || matches!(
+            (bound, held),
+            (0x10, 0xA0 | 0xA1) | (0x11, 0xA2 | 0xA3) | (0x12, 0xA4 | 0xA5)
+        )
+}
+
+/// Whether `bindings.ini` replaces the stand-in pad's own keys instead of adding to them
+/// (`REBAR_BINDINGS_ONLY=1`; off by default: players used to the table's extra keys keep them).
+#[cfg(windows)]
+fn bindings_only() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_BINDINGS_ONLY").is_some_and(|v| v == "1"))
+}
+
+/// The stand-in pad from `bindings.ini` alone: `bound` its buttons, `axes` its trigger and
+/// stick keys in `mnk::AXES`' order (LT, RT, MoveLeft, MoveRight, MoveDown, MoveUp, LookLeft,
+/// LookRight, LookDown, LookUp; the mouse's look is merged in after). Driving,
+/// MoveUp and MoveDown also press the right and left triggers, as the table's W and S do.
+#[cfg(windows)]
+fn bound_only_pad(keys: &[KeyState], bound: &[(u8, u32)], axes: &[Vec<u8>; 10], driving: bool) -> PadState {
+    // A bound letter counts by its place, as the table's do ([`pad_key`]); other keys by
+    // their virtual key.
+    let held = |vk: u8| keys.iter().any(|k| pad_key(k) == vk || same_key(vk, k.virtual_key));
+    let axis = |i: usize| -> f32 {
+        if axes[i].iter().any(|&vk| held(vk)) {
+            1.0
+        } else {
+            0.0
+        }
+    };
+    let buttons = bound
+        .iter()
+        .fold(0, |all, &(vk, bit)| if held(vk) { all | bit } else { all });
+    let (lt, rt, left_x, up, down) = (axis(0), axis(1), axis(3) - axis(2), axis(5), axis(4));
+    let (left_trigger, right_trigger, left_y) = if driving {
+        (lt.max(down), rt.max(up), 0.0)
+    } else {
+        (lt, rt, up - down)
+    };
+    let (right_x, right_y) = (axis(7) - axis(6), axis(9) - axis(8));
+    PadState {
+        buttons,
+        left_trigger,
+        right_trigger,
+        left_x,
+        left_y,
+        right_x,
+        right_y,
+    }
+}
+
 fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
     // The legacy sampler recenters the cursor; raw-input aiming owns it in native mode.
     #[cfg(windows)]
@@ -512,6 +570,19 @@ fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
     {
         return scale_key_sticks_live(state, false);
     }
+    #[cfg(windows)]
+    let bound = mnk::bound_buttons();
+    #[cfg(not(windows))]
+    let bound: Option<Vec<(u8, u32)>> = None;
+    stand_in_pad(keys, seat, bound.as_deref())
+}
+
+/// The keys' stand-in pad. With mouse and keyboard on, `bindings.ini`'s buttons (`bound`)
+/// count, and a key it binds to a button drives only that, not also what the table has
+/// on it: a button (F was the left stick's click in the table and the Y button, get in a
+/// vehicle, in the file), a trigger or a stick (C is the right trigger in the table:
+/// bound to the B button, it pressed both).
+fn stand_in_pad(keys: &[KeyState], seat: VehicleSeat, bound: Option<&[(u8, u32)]>) -> PadState {
     let on_key = |vk: u8| -> f32 {
         if keys.iter().any(|k| pad_key(k) == vk) {
             1.0
@@ -519,30 +590,38 @@ fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
             0.0
         }
     };
-    let on = |control| on_key(fallback_key(control));
-    let driving = seat == VehicleSeat::Driver;
-    // With mouse and keyboard on, `bindings.ini`'s buttons count, and a key it binds
-    // drives only what it binds there, not also the table's button (F was the left
-    // stick's click in the table and the Y button, get in a vehicle, in the file).
-    #[cfg(windows)]
-    let bound = mnk::bound_buttons();
-    #[cfg(not(windows))]
-    let bound: Option<Vec<(u8, u32)>> = None;
-    let rebound = |vk: u8| {
-        bound
-            .as_ref()
-            .is_some_and(|b| b.iter().any(|&(key, _)| key == vk))
+    let rebound = |vk: u8| bound.is_some_and(|b| b.iter().any(|&(key, _)| same_key(key, vk)));
+    let on = |control| {
+        let vk = fallback_key(control);
+        if rebound(vk) {
+            0.0
+        } else {
+            on_key(vk)
+        }
     };
+    let driving = seat == VehicleSeat::Driver;
+    // `REBAR_BINDINGS_ONLY=1`: the file's keys replace the table's, buttons, triggers and the
+    // left stick alike, and the table's look keys (I/J/K/L) are off (the mouse looks); a key the
+    // file does not list does nothing (codeberg #312: View = M still fired on Tab).
+    #[cfg(windows)]
+    if bindings_only()
+        && let (Some(bound), Some(axes)) = (bound, mnk::bound_axes())
+    {
+        return scale_key_sticks_live(bound_only_pad(keys, bound, &axes, driving), true);
+    }
     let buttons = FALLBACK_BUTTONS
         .iter()
         .filter(|&&(vk, _)| {
             !(driving && matches!(vk, 0xA0..=0xA3)) && !rebound(vk) && on_key(vk) != 0.0
         })
         .fold(0, |all, (_, bit)| all | bit);
-    let buttons = bound.iter().flatten().fold(buttons, |all, &(vk, bit)| {
+    let buttons = bound.into_iter().flatten().fold(buttons, |all, &(vk, bit)| {
         // A bound letter counts by its place, as the table's do ([`pad_key`]); other keys
         // by their virtual key.
-        if keys.iter().any(|k| pad_key(k) == vk || k.virtual_key == vk) {
+        if keys
+            .iter()
+            .any(|k| pad_key(k) == vk || same_key(vk, k.virtual_key))
+        {
             all | bit
         } else {
             all
@@ -1040,6 +1119,12 @@ impl Hub {
             let scripted = remote_pads(&mut pads);
             #[cfg(not(windows))]
             let scripted = false;
+            // `REBAR_TRAINER=1`: the pads' buttons are published to a menu inside the title,
+            // and the ones driving it are held back while it is open ([`menu_share`]).
+            let held = menu_share::exchange(pads.iter().flatten().fold(0, |all, p| all | p.buttons));
+            for pad in pads.iter_mut().flatten() {
+                pad.buttons &= !held;
+            }
             let keys = source.keys();
             let mouse = source.mouse();
             let overlay = source.overlay(&pads, &keys);
@@ -6175,5 +6260,86 @@ mod raw {
         assert!(!raw_report(std::ptr::null(), &mut report));
         assert!(report.is_null());
         assert!(!raw_report(std::ptr::null(), std::ptr::null_mut()));
+    }
+}
+
+/// `REBAR_TRAINER=1` (off by default): a page shared with a mod menu running inside the title
+/// (the Z-ROX trainer). We publish the host pads' buttons there, and while the menu says it is
+/// open, the buttons that drive it (D-pad, A, B, LB, RB) are held back from the title, so they
+/// move the menu and not the game. The menu writes a heartbeat; one that stops (the menu gone)
+/// ends the hold within a second. Without the switch no page is mapped and nothing changes.
+///
+/// From Zettrox's `cgbj-controller-hold.patch` (Z-ROX), GPL-3.0, ported to this fork.
+mod menu_share {
+    use super::{A, B, DOWN, LEFT, LEFT_SHOULDER, RIGHT, RIGHT_SHOULDER, UP};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{LazyLock, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// "ZROX" in the address, 64 KiB aligned; the menu looks for the page here.
+    pub const ADDRESS: usize = 0x5A52_4F58_0000;
+    const MAGIC: u32 = 0x5A52_4F58;
+    const MENU_BUTTONS: u32 = UP | DOWN | LEFT | RIGHT | A | B | LEFT_SHOULDER | RIGHT_SHOULDER;
+
+    #[repr(C)]
+    struct Page {
+        magic: AtomicU32,
+        version: AtomicU32,
+        /// The host pads' buttons (GameInput bits), before any hold.
+        buttons: AtomicU32,
+        /// Written by the menu: 1 while it is open.
+        menu_open: AtomicU32,
+        /// Written by the menu: changes while it runs.
+        heartbeat: AtomicU32,
+    }
+
+    static PAGE: LazyLock<Option<&'static Page>> =
+        LazyLock::new(|| if super::super::trainer() { map() } else { None });
+    static BEAT: Mutex<(u32, Option<Instant>)> = Mutex::new((0, None));
+
+    #[cfg(windows)]
+    fn map() -> Option<&'static Page> {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc,
+        };
+        // SAFETY: a fresh committed page at a fixed address, or null if it is taken.
+        let at =
+            unsafe { VirtualAlloc(ADDRESS as *const _, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        if at as usize != ADDRESS {
+            tracing::info!("trainer menu page not mapped (address taken)");
+            return None;
+        }
+        // SAFETY: committed, zeroed, ours for the process' life; only atomics live there.
+        let page = unsafe { &*(at as *const Page) };
+        page.version.store(1, Ordering::Relaxed);
+        page.magic.store(MAGIC, Ordering::Release);
+        tracing::info!("trainer menu page mapped (REBAR_TRAINER=1)");
+        Some(page)
+    }
+
+    #[cfg(not(windows))]
+    fn map() -> Option<&'static Page> {
+        None
+    }
+
+    /// Publishes the host pads' `buttons`; returns the buttons to hold back from the title.
+    pub fn exchange(buttons: u32) -> u32 {
+        let Some(page) = *PAGE else {
+            return 0;
+        };
+        page.buttons.store(buttons, Ordering::Release);
+        if page.menu_open.load(Ordering::Acquire) != 1 {
+            return 0;
+        }
+        let beat = page.heartbeat.load(Ordering::Acquire);
+        let mut last = BEAT.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        if last.0 != beat || last.1.is_none() {
+            *last = (beat, Some(now));
+        }
+        if last.1.is_some_and(|t| now.duration_since(t) > Duration::from_secs(1)) {
+            return 0;
+        }
+        MENU_BUTTONS
     }
 }
