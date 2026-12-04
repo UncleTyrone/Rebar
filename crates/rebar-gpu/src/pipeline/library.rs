@@ -47,7 +47,7 @@
 //! 16,352 of 16,384 pages read zeros with the handle closed, none with it
 //! open (the test below). `REBAR_LIBRARY_HANDLE=0`: closed, as before.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, RwLock};
@@ -676,6 +676,9 @@ const NEXT_FILE: &str = "host-pipelines.next";
 /// Held locked by the run writing the library ([`writer`]).
 const LOCK_FILE: &str = "host-pipelines.lock";
 const EARLY_FILE: &str = "early-pipelines.txt";
+/// Early list with per-key run numbers ([`keep_runs`]). An older build's
+/// [`EARLY_FILE`] alone still loads; this file is what a current save writes.
+const EARLY_RUNS_FILE: &str = "early-pipelines-runs.txt";
 /// Title pipelines listed for an early start, at most.
 const EARLY_MAX: usize = 100_000;
 
@@ -1376,7 +1379,11 @@ pub(crate) fn save(now: bool) {
         return;
     }
     // Both lists describe title pipelines and stay shared across adapters.
-    let used: Vec<String> = used().iter().flatten().cloned().collect();
+    // Of the keys, those asked for lately (`keep_runs`).
+    let used: Vec<String> = used()
+        .as_ref()
+        .map(|u| kept_lines(u, keep_runs()))
+        .unwrap_or_default();
     let slow: Vec<String> = slow_ones()
         .iter()
         .flatten()
@@ -1384,7 +1391,14 @@ pub(crate) fn save(now: bool) {
         .collect();
     let written = std::fs::create_dir_all(dir)
         .and_then(|()| write_atomically(&dir.join(SLOW_FILE), slow.join("\n").as_bytes()))
-        .and_then(|()| write_atomically(&dir.join(EARLY_FILE), used.join("\n").as_bytes()));
+        .and_then(|()| write_atomically(&dir.join(EARLY_RUNS_FILE), used.join("\n").as_bytes()))
+        .and_then(|()| {
+            let keys: Vec<&str> = used
+                .iter()
+                .filter_map(|line| line.split(' ').next())
+                .collect();
+            write_atomically(&dir.join(EARLY_FILE), keys.join("\n").as_bytes())
+        });
     match written {
         Ok(()) => tracing::info!(
             bytes,
@@ -1981,9 +1995,65 @@ pub(crate) fn note_time(key: &str, ms: u64) {
     }
 }
 
-/// Title pipeline keys requested by draws or dispatches (this run and the last).
-static USED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// Title pipeline keys requested by draws or dispatches, each with the last
+/// run that asked for it ([`Used`]).
+static USED: Mutex<Option<Used>> = Mutex::new(None);
 static USED_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// The early list as this run keeps it: this run's number (one more than the
+/// highest in the file), and each key with the last run that asked for it.
+struct Used {
+    run: u32,
+    keys: HashMap<String, u32>,
+}
+
+/// Runs a key stays in the early list after the last one that asked for it
+/// (`REBAR_EARLY_KEEP_RUNS`; 0: for good, as before).
+///
+/// Why: the list only ever grew. Every place ever visited added its
+/// pipelines, and each start makes all of them while the title loads (#164).
+fn keep_runs() -> u32 {
+    static RUNS: OnceLock<u32> = OnceLock::new();
+    *RUNS.get_or_init(|| {
+        std::env::var("REBAR_EARLY_KEEP_RUNS")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(5)
+    })
+}
+
+/// The lines of an early list: `key run`, or `key` alone (a list of an
+/// earlier build: run 0). This run's number is one more than the highest.
+fn parse_used(listed: &str) -> Used {
+    let mut keys = HashMap::new();
+    let mut highest: u32 = 0;
+    for line in listed.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (key, run) = match line.split_once(' ') {
+            Some((key, run)) => (key, run.trim().parse().unwrap_or(0)),
+            None => (line, 0),
+        };
+        highest = highest.max(run);
+        let at = keys.entry(key.to_owned()).or_insert(run);
+        *at = (*at).max(run);
+    }
+    Used {
+        run: highest.saturating_add(1),
+        keys,
+    }
+}
+
+/// The lines to write: the keys asked for within the last [`keep_runs`] runs
+/// (this one counted), each with its run.
+fn kept_lines(used: &Used, keep: u32) -> Vec<String> {
+    let mut lines: Vec<String> = used
+        .keys
+        .iter()
+        .filter(|&(_, &run)| keep == 0 || used.run - run.min(used.run) < keep)
+        .map(|(key, run)| format!("{key} {run}"))
+        .collect();
+    lines.sort_unstable();
+    lines
+}
 
 /// Whether no title pipeline was listed to start early when the list was
 /// first read: a first start, or the first after the cache was emptied.
@@ -1998,21 +2068,35 @@ pub(crate) fn cold_start() -> bool {
     COLD.get().copied().unwrap_or(false)
 }
 
-fn used() -> std::sync::MutexGuard<'static, Option<HashSet<String>>> {
+fn used() -> std::sync::MutexGuard<'static, Option<Used>> {
     let mut used = USED.lock().unwrap_or_else(|e| e.into_inner());
     if used.is_none() {
-        let listed = DIR
+        // The list with runs; without it (first start of this version on the
+        // folder) the plain one an earlier version wrote.
+        let runs = DIR
             .get()
-            .and_then(|d| std::fs::read_to_string(d.join(EARLY_FILE)).ok())
+            .and_then(|d| std::fs::read_to_string(d.join(EARLY_RUNS_FILE)).ok());
+        let upgraded = runs.is_none();
+        let listed = runs
+            .or_else(|| DIR.get().and_then(|d| std::fs::read_to_string(d.join(EARLY_FILE)).ok()))
             .unwrap_or_default();
-        let set: HashSet<String> = listed
-            .lines()
-            .filter(|l| !l.is_empty())
-            .map(str::to_owned)
-            .collect();
-        tracing::info!(pipelines = set.len(), "title pipelines to start early");
-        let _ = COLD.set(set.is_empty());
-        *used = Some(set);
+        let list = parse_used(&listed);
+        let keep = keep_runs();
+        let kept = list
+            .keys
+            .values()
+            .filter(|&&run| keep == 0 || list.run - run.min(list.run) <= keep)
+            .count();
+        tracing::info!(
+            pipelines = list.keys.len(),
+            asked_for_lately = kept,
+            run = list.run,
+            keep_runs = keep,
+            first_of_this_version = upgraded && !list.keys.is_empty(),
+            "title pipelines to start early (REBAR_EARLY_KEEP_RUNS: runs a pipeline no run asks for stays listed)"
+        );
+        let _ = COLD.set(list.keys.is_empty() || upgraded);
+        *used = Some(list);
     }
     used
 }
@@ -2024,7 +2108,7 @@ fn used() -> std::sync::MutexGuard<'static, Option<HashSet<String>>> {
 /// later runs.
 /// Whether `key` is on the early list itself (`REBAR_EARLY_ALL` aside).
 pub(crate) fn listed(key: &str) -> bool {
-    used().as_ref().is_some_and(|s| s.contains(key))
+    used().as_ref().is_some_and(|s| s.keys.contains_key(key))
 }
 
 /// The early list's entry for the sample-mask variant of the title pipeline with `key`
@@ -2038,40 +2122,71 @@ pub(crate) fn wanted_early(key: &str) -> bool {
     if *ALL.get_or_init(|| std::env::var_os("REBAR_EARLY_ALL").is_some_and(|v| v == "1")) {
         return true;
     }
-    used().as_ref().is_some_and(|s| s.contains(key))
+    used().as_ref().is_some_and(|s| s.keys.contains_key(key))
 }
 
 /// The keys of the early list: the pipelines earlier runs drew with.
 pub(crate) fn early_keys() -> HashSet<String> {
-    used().clone().unwrap_or_default()
+    used()
+        .as_ref()
+        .map(|u| u.keys.keys().cloned().collect())
+        .unwrap_or_default()
 }
 
 /// A draw or dispatch requested the title pipeline with `key`: whether it
 /// was new to the early list (no earlier run, nor this one, drew with it).
 pub(crate) fn note_used(key: &str) -> bool {
     let mut used = used();
-    let set = used.get_or_insert_with(HashSet::new);
-    if set.contains(key) {
-        return false;
+    let list = used.get_or_insert_with(|| Used {
+        run: 1,
+        keys: HashMap::new(),
+    });
+    let run = list.run;
+    let full = list.keys.len() >= EARLY_MAX;
+    match list.keys.get_mut(key) {
+        Some(at) if *at < run => {
+            *at = run;
+            USED_CHANGED.store(true, Ordering::Relaxed);
+            false
+        }
+        Some(_) => false,
+        None if !full => {
+            list.keys.insert(key.to_owned(), run);
+            USED_CHANGED.store(true, Ordering::Relaxed);
+            true
+        }
+        None => false,
     }
-    if set.len() < EARLY_MAX && set.insert(key.to_owned()) {
-        USED_CHANGED.store(true, Ordering::Relaxed);
-    }
-    true
 }
 
 /// Test-only: drop `key` from the early list so an isolated adopt/note_used
 /// sequence is not polluted by a prior run in this process.
 #[cfg(test)]
 pub(crate) fn forget_used(key: &str) {
-    if let Some(set) = used().as_mut() {
-        set.remove(key);
+    if let Some(list) = used().as_mut() {
+        list.keys.remove(key);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An early list of an earlier build (keys alone) counts as run 0; a key
+    /// no run asked for within the runs kept is left out when written.
+    #[test]
+    fn the_early_list_forgets_pipelines_no_run_asks_for() {
+        let old = parse_used("a\nb\n\n");
+        assert_eq!(old.run, 1);
+        assert_eq!(old.keys.get("a"), Some(&0));
+        let mut list = parse_used("a 3\nb 9\nc 10\nc 7\n");
+        assert_eq!(list.run, 11);
+        assert_eq!(list.keys.get("c"), Some(&10));
+        list.keys.insert("a".into(), list.run);
+        assert_eq!(kept_lines(&list, 5), ["a 11", "b 9", "c 10"]);
+        assert_eq!(kept_lines(&list, 2), ["a 11", "c 10"]);
+        assert_eq!(kept_lines(&list, 0).len(), 3);
+    }
 
     /// A size the host cannot give is refused, not fatal; others are zeros.
     #[test]
