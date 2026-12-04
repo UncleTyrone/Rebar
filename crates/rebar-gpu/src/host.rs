@@ -2364,8 +2364,14 @@ mod planned_budget_tests {
     #[test]
     fn small_cards_plan_under_their_budget_others_as_before() {
         assert_eq!(planned_budget(5116 * MB, None, 512 * MB), 4604 * MB);
-        assert_eq!(planned_budget(5116 * MB, Some(4096 * MB), 512 * MB), 4096 * MB);
-        assert_eq!(planned_budget(5116 * MB, Some(8192 * MB), 512 * MB), 5116 * MB);
+        assert_eq!(
+            planned_budget(5116 * MB, Some(4096 * MB), 512 * MB),
+            4096 * MB
+        );
+        assert_eq!(
+            planned_budget(5116 * MB, Some(8192 * MB), 512 * MB),
+            5116 * MB
+        );
         assert_eq!(planned_budget(11_000 * MB, None, 512 * MB), 11_000 * MB);
         assert_eq!(planned_budget(0, None, 512 * MB), 0);
         assert_eq!(planned_budget(5116 * MB, None, 0), 5116 * MB);

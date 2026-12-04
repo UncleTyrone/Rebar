@@ -404,7 +404,7 @@ fn free_gb(path: &std::path::Path) -> Option<u64> {
             std::ptr::null_mut(),
         )
     } != 0)
-    .then_some(free >> 30)
+        .then_some(free >> 30)
 }
 
 /// Settings a start keeps from its surroundings; every other

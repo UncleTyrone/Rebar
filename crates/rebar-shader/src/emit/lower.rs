@@ -782,7 +782,6 @@ pub(super) use analysis::last_resort_wanted;
 pub(in crate::emit) use analysis::once_per_thread;
 #[cfg(test)]
 pub(super) use analysis::wave64_why_reasons;
-pub use analysis::{with_lds_unbounded, with_program};
 use analysis::{CLAMPED, CLAMPED_MESH, lds_mesh_free};
 pub(super) use analysis::{
     LdsOrder, all_lane_blocks, branches_around, exact64, lds_init_hoists, lds_order, loop_branches,
@@ -793,6 +792,7 @@ use analysis::{
     lds_analyze, lds_bounds, lds_init_hoist_on, log_wave64_why, meeting_mode, need, uav_order,
 };
 pub use analysis::{lds_clamped, lds_clamped_mesh};
+pub use analysis::{with_lds_unbounded, with_program};
 
 /// The widest wave the host GPU runs (0: not known – no host-specific forms); see
 /// [`set_host_max_wave`].

@@ -1281,7 +1281,10 @@ mod window_mapped_default_tests {
 
     #[test]
     fn shared_pressure_idle_eviction_thresholds() {
-        assert_eq!(super::shared_pressure_idle_ms(Some([1000, 500, 1000, 650])), None);
+        assert_eq!(
+            super::shared_pressure_idle_ms(Some([1000, 500, 1000, 650])),
+            None
+        );
         assert_eq!(
             super::shared_pressure_idle_ms(Some([1000, 500, 1000, 720])),
             Some(5_000)
@@ -6237,10 +6240,15 @@ fn send_changed() -> bool {
 /// `1`: copies under [`WORDS_KEPT_LARGEST`] alone; `2`: every such copy.
 fn card_words_kept(len: u64) -> bool {
     static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    match *ON.get_or_init(|| match std::env::var("REBAR_CARD_WORDS_KEPT").as_deref().map(str::trim) {
-        Ok("1") => 1,
-        Ok("2") => 2,
-        _ => 0,
+    match *ON.get_or_init(|| {
+        match std::env::var("REBAR_CARD_WORDS_KEPT")
+            .as_deref()
+            .map(str::trim)
+        {
+            Ok("1") => 1,
+            Ok("2") => 2,
+            _ => 0,
+        }
     }) {
         1 => len < WORDS_KEPT_LARGEST,
         2 => true,
@@ -10606,8 +10614,9 @@ impl Shadow {
     }
 
     /// Marked as [`Shadow::keep_card_words`] marks it, whatever the switch
-    /// says.
+    /// says. Foxhound unit tests call this; kept for the same harness.
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn mark_card_words_kept(&self) {
         if !self.words_kept.swap(true, Ordering::Relaxed) {
             self.kept_at

@@ -622,7 +622,7 @@ pub fn run(
     crate::title_profile::load(exe);
     // Always visible: groups/roles/bcpack for ops (foxhound PROFILE line).
     let bcpack_ok = std::env::var_os("REBAR_BCPACK_TABLES").is_some()
-        || rebar_profile::get().is_some_and(|p| p.table_names().iter().any(|t| *t == "bcpack"));
+        || rebar_profile::get().is_some_and(|p| p.table_names().contains(&"bcpack"));
     eprintln!("{}", crate::title_profile::run_line(bcpack_ok));
     let cfg = rebar_core::Config::load()?;
     if let Some(dir) = cfg.prepare_page_files()? {
@@ -1784,8 +1784,11 @@ fn settings_dump(base: usize, size: usize) {
     if file.is_none() && sets.is_empty() {
         return;
     }
-    let place =
-        |name: &str| rebar_profile::get().and_then(|p| p.place(name)).map(|v| v as usize);
+    let place = |name: &str| {
+        rebar_profile::get()
+            .and_then(|p| p.place(name))
+            .map(|v| v as usize)
+    };
     let (Some(root), Some(slot), Some(method), Some(offset)) = (
         place("settings.root"),
         place("settings.slot"),

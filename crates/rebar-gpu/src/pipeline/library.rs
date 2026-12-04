@@ -2078,7 +2078,10 @@ fn used() -> std::sync::MutexGuard<'static, Option<Used>> {
             .and_then(|d| std::fs::read_to_string(d.join(EARLY_RUNS_FILE)).ok());
         let upgraded = runs.is_none();
         let listed = runs
-            .or_else(|| DIR.get().and_then(|d| std::fs::read_to_string(d.join(EARLY_FILE)).ok()))
+            .or_else(|| {
+                DIR.get()
+                    .and_then(|d| std::fs::read_to_string(d.join(EARLY_FILE)).ok())
+            })
             .unwrap_or_default();
         let list = parse_used(&listed);
         let keep = keep_runs();

@@ -3318,8 +3318,8 @@ impl Staging {
         // texture's address, so the textures take turns.
         // `REBAR_TEXTURE_GUARD=0` hashes at every check, as before.
         static GUARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let allow_guard = *GUARD
-            .get_or_init(|| std::env::var_os("REBAR_TEXTURE_GUARD").is_none_or(|v| v != "0"));
+        let allow_guard =
+            *GUARD.get_or_init(|| std::env::var_os("REBAR_TEXTURE_GUARD").is_none_or(|v| v != "0"));
         // The guard saw no write: a change the hash finds came another way.
         let mut blind = false;
         // The guard saw a write since the last check.
@@ -3335,8 +3335,10 @@ impl Staging {
                     crate::watch::writes_since_allow(start, start + size, asked, allow_guard)
                 })
             } else if allow_guard {
-                waited(1, || crate::watch::writes_since(start, start + size, true, asked))
-                    .map(|(now, changed)| (now, changed, true))
+                waited(1, || {
+                    crate::watch::writes_since(start, start + size, true, asked)
+                })
+                .map(|(now, changed)| (now, changed, true))
             } else {
                 None
             }

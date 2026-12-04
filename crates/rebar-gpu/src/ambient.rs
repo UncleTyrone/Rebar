@@ -296,7 +296,10 @@ fn hold() -> f32 {
             0.0
         };
         if share > 0.0 {
-            tracing::info!(share, "the stand-in holds the room's light (REBAR_AMBIENT_HOLD)");
+            tracing::info!(
+                share,
+                "the stand-in holds the room's light (REBAR_AMBIENT_HOLD)"
+            );
         }
         share
     })
@@ -1551,10 +1554,12 @@ mod tests {
     #[test]
     fn kept_depth_covers_4k() {
         assert_eq!(DEPTH_BYTES, 3840u64 * 2160 * 4);
-        assert!(2560u64 * 1440 * 4 <= DEPTH_BYTES);
-        assert!(3440u64 * 1440 * 4 <= DEPTH_BYTES);
-        assert!(3840u64 * 2160 * 4 <= DEPTH_BYTES);
-        assert!(3840u64 * 2160 * 4 + 4 > DEPTH_BYTES);
+        const {
+            assert!(2560u64 * 1440 * 4 <= DEPTH_BYTES);
+            assert!(3440u64 * 1440 * 4 <= DEPTH_BYTES);
+            assert!(3840u64 * 2160 * 4 <= DEPTH_BYTES);
+            assert!(3840u64 * 2160 * 4 + 4 > DEPTH_BYTES);
+        }
     }
 
     #[test]

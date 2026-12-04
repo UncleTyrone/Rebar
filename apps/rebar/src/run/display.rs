@@ -155,7 +155,8 @@ mod tests {
         assert!(!retail_ultrawide(true, true));
         assert!(!retail_ultrawide(false, true));
         assert!(super::super::native_1440p::size_usable((
-            ULTRAWIDE_WIDTH, HEIGHT
+            ULTRAWIDE_WIDTH,
+            HEIGHT
         )));
         assert!(!super::super::native_1440p::size_usable((
             ULTRAWIDE_WIDTH + 1,

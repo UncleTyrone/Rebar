@@ -548,7 +548,10 @@ impl<W: Work> Lane<W> {
                     (present, true)
                 } else {
                     let state = self.lock();
-                    let present = state.items.iter().any(|e| e.number < limit && e.what.shows());
+                    let present = state
+                        .items
+                        .iter()
+                        .any(|e| e.number < limit && e.what.shows());
                     if !super::forces() || !(present || first < state.force_before) {
                         return Err(blocked());
                     }

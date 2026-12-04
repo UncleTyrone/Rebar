@@ -530,10 +530,18 @@ fn bindings_only() -> bool {
 /// LookRight, LookDown, LookUp; the mouse's look is merged in after). Driving,
 /// MoveUp and MoveDown also press the right and left triggers, as the table's W and S do.
 #[cfg(windows)]
-fn bound_only_pad(keys: &[KeyState], bound: &[(u8, u32)], axes: &[Vec<u8>; 10], driving: bool) -> PadState {
+fn bound_only_pad(
+    keys: &[KeyState],
+    bound: &[(u8, u32)],
+    axes: &[Vec<u8>; 10],
+    driving: bool,
+) -> PadState {
     // A bound letter counts by its place, as the table's do ([`pad_key`]); other keys by
     // their virtual key.
-    let held = |vk: u8| keys.iter().any(|k| pad_key(k) == vk || same_key(vk, k.virtual_key));
+    let held = |vk: u8| {
+        keys.iter()
+            .any(|k| pad_key(k) == vk || same_key(vk, k.virtual_key))
+    };
     let axis = |i: usize| -> f32 {
         if axes[i].iter().any(|&vk| held(vk)) {
             1.0
@@ -593,11 +601,7 @@ fn stand_in_pad(keys: &[KeyState], seat: VehicleSeat, bound: Option<&[(u8, u32)]
     let rebound = |vk: u8| bound.is_some_and(|b| b.iter().any(|&(key, _)| same_key(key, vk)));
     let on = |control| {
         let vk = fallback_key(control);
-        if rebound(vk) {
-            0.0
-        } else {
-            on_key(vk)
-        }
+        if rebound(vk) { 0.0 } else { on_key(vk) }
     };
     let driving = seat == VehicleSeat::Driver;
     // `REBAR_BINDINGS_ONLY=1`: the file's keys replace the table's, buttons, triggers and the
@@ -615,18 +619,21 @@ fn stand_in_pad(keys: &[KeyState], seat: VehicleSeat, bound: Option<&[(u8, u32)]
             !(driving && matches!(vk, 0xA0..=0xA3)) && !rebound(vk) && on_key(vk) != 0.0
         })
         .fold(0, |all, (_, bit)| all | bit);
-    let buttons = bound.into_iter().flatten().fold(buttons, |all, &(vk, bit)| {
-        // A bound letter counts by its place, as the table's do ([`pad_key`]); other keys
-        // by their virtual key.
-        if keys
-            .iter()
-            .any(|k| pad_key(k) == vk || same_key(vk, k.virtual_key))
-        {
-            all | bit
-        } else {
-            all
-        }
-    });
+    let buttons = bound
+        .into_iter()
+        .flatten()
+        .fold(buttons, |all, &(vk, bit)| {
+            // A bound letter counts by its place, as the table's do ([`pad_key`]); other keys
+            // by their virtual key.
+            if keys
+                .iter()
+                .any(|k| pad_key(k) == vk || same_key(vk, k.virtual_key))
+            {
+                all | bit
+            } else {
+                all
+            }
+        });
     let (left_trigger, right_trigger, left_y) = if driving {
         (
             on(PadControl::LeftTrigger).max(on(PadControl::LeftStickDown)),
@@ -1121,7 +1128,8 @@ impl Hub {
             let scripted = false;
             // `REBAR_TRAINER=1`: the pads' buttons are published to a menu inside the title,
             // and the ones driving it are held back while it is open ([`menu_share`]).
-            let held = menu_share::exchange(pads.iter().flatten().fold(0, |all, p| all | p.buttons));
+            let held =
+                menu_share::exchange(pads.iter().flatten().fold(0, |all, p| all | p.buttons));
             for pad in pads.iter_mut().flatten() {
                 pad.buttons &= !held;
             }
@@ -6303,8 +6311,14 @@ mod menu_share {
             MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc,
         };
         // SAFETY: a fresh committed page at a fixed address, or null if it is taken.
-        let at =
-            unsafe { VirtualAlloc(ADDRESS as *const _, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        let at = unsafe {
+            VirtualAlloc(
+                ADDRESS as *const _,
+                4096,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+        };
         if at as usize != ADDRESS {
             tracing::info!("trainer menu page not mapped (address taken)");
             return None;
@@ -6337,7 +6351,10 @@ mod menu_share {
         if last.0 != beat || last.1.is_none() {
             *last = (beat, Some(now));
         }
-        if last.1.is_some_and(|t| now.duration_since(t) > Duration::from_secs(1)) {
+        if last
+            .1
+            .is_some_and(|t| now.duration_since(t) > Duration::from_secs(1))
+        {
             return 0;
         }
         MENU_BUTTONS

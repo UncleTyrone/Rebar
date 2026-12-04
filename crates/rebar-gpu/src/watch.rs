@@ -2275,11 +2275,7 @@ pub(crate) fn ask_more(ranges: &[(usize, usize)]) -> bool {
             || not_write_watched(first, last);
         // Short-circuit order matters: `published` takes its own locks.
         if walk_once {
-            if in_held {
-                true
-            } else {
-                published(start, end)
-            }
+            if in_held { true } else { published(start, end) }
         } else if published(start, end) {
             true
         } else {
@@ -4070,7 +4066,10 @@ static PAGES_HOT: [std::sync::atomic::AtomicU32; 1 << 13] =
 /// Milliseconds since the first look ([`PAGES_HOT`]'s clock).
 fn pages_clock() -> u32 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u32
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u32
 }
 
 /// `block` was opened whole: hot for [`pages_hot_ms`].
@@ -4087,7 +4086,8 @@ fn pages_hot(block: usize) {
 /// Whether `block` is hot ([`pages_hot`]): its fault goes the whole way.
 fn is_hot(block: usize) -> bool {
     pages_hot_ms() != 0
-        && pages_clock() < PAGES_HOT[block % PAGES_HOT.len()].load(std::sync::atomic::Ordering::Relaxed)
+        && pages_clock()
+            < PAGES_HOT[block % PAGES_HOT.len()].load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The blocks with pages opened by write faults ([`open_page`]) that no

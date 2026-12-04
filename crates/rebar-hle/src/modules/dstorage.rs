@@ -2738,8 +2738,16 @@ mod same {
 
     fn key(r: &Request) -> Key {
         // SAFETY: a file object we created; the title keeps it open.
-        let identity = unsafe { &*r.source.cast::<Instance<File>>() }.state.identity;
-        (identity, r.offset, r.source_size, r.destination_size, r.options)
+        let identity = unsafe { &*r.source.cast::<Instance<File>>() }
+            .state
+            .identity;
+        (
+            identity,
+            r.offset,
+            r.source_size,
+            r.destination_size,
+            r.options,
+        )
     }
 
     pub(super) fn closed(identity: u64) {

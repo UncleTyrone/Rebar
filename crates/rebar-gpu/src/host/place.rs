@@ -1007,9 +1007,7 @@ fn placed_back_with(
     if done.is_empty() {
         return;
     }
-    let (free, held): (Vec<_>, Vec<_>) = done
-        .into_iter()
-        .partition(|(b, _)| references(b) == 1);
+    let (free, held): (Vec<_>, Vec<_>) = done.into_iter().partition(|(b, _)| references(b) == 1);
     PLACED_POOL[0].fetch_add(free.len() as u64, Ordering::Relaxed);
     PLACED_POOL[1].fetch_add(held.len() as u64, Ordering::Relaxed);
     if !reuse {

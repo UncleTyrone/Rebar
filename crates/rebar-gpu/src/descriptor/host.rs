@@ -4097,11 +4097,7 @@ impl HostHeap {
         // dynamic ones: the per-slot books cover both.
         let adaptive = !sampler && null != 0 && view_split_adaptive() && extra > 0;
         let room = if adaptive { count + extra } else { count };
-        let marks = std::sync::Arc::new(QueueMarks::new(if sampler {
-            0
-        } else {
-            room as usize
-        }));
+        let marks = std::sync::Arc::new(QueueMarks::new(if sampler { 0 } else { room as usize }));
         let h = HostHeap {
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             buffer_sweep: Mutex::default(),
@@ -4569,8 +4565,7 @@ impl HostHeap {
         let taken = split.hold_back(&mut slots, floor, new_floor);
         self.free.store(slots.free(), Relaxed);
         drop(slots);
-        self.mirrored
-            .store(self.count + new_floor as u32, Release);
+        self.mirrored.store(self.count + new_floor as u32, Release);
         SPLIT_STATS[0].fetch_add(1, Relaxed);
         SPLIT_STATS[1].fetch_add(u64::from(taken), Relaxed);
         static SAID: std::sync::Once = std::sync::Once::new();
@@ -6906,10 +6901,7 @@ impl HostHeap {
         if let Some(split) = &self.split
             && !for_title.is_empty()
         {
-            SPLIT_STATS[2].fetch_add(
-                for_title.len() as u64,
-                std::sync::atomic::Ordering::Relaxed,
-            );
+            SPLIT_STATS[2].fetch_add(for_title.len() as u64, std::sync::atomic::Ordering::Relaxed);
             for (index, handle) in split.take_handles(self.count, &for_title) {
                 SPLIT_STATS[4].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let _ = self.mirror(index, handle, false);
@@ -7012,10 +7004,7 @@ impl HostHeap {
         if let Some(split) = &self.split
             && !for_title.is_empty()
         {
-            SPLIT_STATS[2].fetch_add(
-                for_title.len() as u64,
-                std::sync::atomic::Ordering::Relaxed,
-            );
+            SPLIT_STATS[2].fetch_add(for_title.len() as u64, std::sync::atomic::Ordering::Relaxed);
             for (index, handle) in split.take_handles(self.count, &for_title) {
                 SPLIT_STATS[4].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let _ = self.mirror(index, handle, false);

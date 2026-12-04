@@ -301,7 +301,10 @@ extern "system" fn stub_build(
         });
     }
     if let Some(n) = skip(0) {
-        tracing::info!(n, "acceleration-structure builder: builds skipped (REBAR_BVH_STUB)");
+        tracing::info!(
+            n,
+            "acceleration-structure builder: builds skipped (REBAR_BVH_STUB)"
+        );
     }
 }
 
@@ -312,7 +315,10 @@ extern "system" fn stub_batched(
     _descs: *const c_void,
 ) {
     if let Some(n) = skip(0) {
-        tracing::info!(n, "acceleration-structure builder: builds skipped (REBAR_BVH_STUB)");
+        tracing::info!(
+            n,
+            "acceleration-structure builder: builds skipped (REBAR_BVH_STUB)"
+        );
     }
 }
 
@@ -333,7 +339,10 @@ extern "system" fn stub_copy(
         );
     });
     if let Some(n) = skip(1) {
-        tracing::info!(n, "acceleration-structure builder: copies skipped (REBAR_BVH_STUB)");
+        tracing::info!(
+            n,
+            "acceleration-structure builder: copies skipped (REBAR_BVH_STUB)"
+        );
     }
 }
 
@@ -382,7 +391,10 @@ mod stub_tests {
         assert!(stub_decided(true, false, false, false));
         assert!(!stub_decided(true, true, false, false), "builder");
         assert!(!stub_decided(true, false, true, false), "census");
-        assert!(!stub_decided(true, false, false, true), "hardware ray tracing");
+        assert!(
+            !stub_decided(true, false, false, true),
+            "hardware ray tracing"
+        );
     }
 
     #[test]

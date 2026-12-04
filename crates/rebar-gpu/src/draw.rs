@@ -4955,8 +4955,9 @@ impl State {
         // trees white. Most of those slots bring textures already on the card
         // up to date, which needs no room. Play keeps `REBAR_TEXTURE_CATCHUP=0`.
         static CATCHUP_FULL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let catchup_full = *CATCHUP_FULL
-            .get_or_init(|| std::env::var_os("REBAR_TEXTURE_CATCHUP_FULL").is_some_and(|v| v == "1"));
+        let catchup_full = *CATCHUP_FULL.get_or_init(|| {
+            std::env::var_os("REBAR_TEXTURE_CATCHUP_FULL").is_some_and(|v| v == "1")
+        });
         let pressured = crate::residency::pressured();
         let vram_budget = memory.map(|[budget, ..]| budget);
         // With `REBAR_DUE_INDEX=1` and `REBAR_TEXSPK_PASS_MS` set, skip the
@@ -4971,13 +4972,7 @@ impl State {
             && PASS_FRAME.load(Ordering::Relaxed) == frame
         {
             let catching = catchup && (room || catchup_full) && !pressured;
-            let max_cap = texspk_cap_ms(
-                cap,
-                vram_budget,
-                room || catching,
-                pressured,
-                catching,
-            );
+            let max_cap = texspk_cap_ms(cap, vram_budget, room || catching, pressured, catching);
             if PASS_FRAME_NANOS.load(Ordering::Relaxed) >= max_cap.saturating_mul(1_000_000) {
                 before(1, || {
                     host.texture_views_remade();

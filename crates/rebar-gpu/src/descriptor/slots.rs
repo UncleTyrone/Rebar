@@ -221,8 +221,8 @@ impl DynamicSlots {
         if self.is_taken(i as u32) == Some(true) {
             return false;
         }
-        if self.plain.is_some() {
-            self.plain.as_mut().unwrap()[i] = true;
+        if let Some(plain) = self.plain.as_mut() {
+            plain[i] = true;
         } else {
             self.set_one(i);
         }

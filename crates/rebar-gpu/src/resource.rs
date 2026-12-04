@@ -6770,8 +6770,11 @@ fn let_go_superseded(all: &std::collections::BTreeSet<usize>) -> (u64, u64) {
         let gone = {
             let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
             let free = made.as_ref().is_some_and(|(host, _)| {
-                crate::host::long_ago(r.host.used.load(Relaxed), SUPERSEDED_IDLE_GONE_MS, IDLE_FRAMES)
-                    && std::sync::Arc::strong_count(host) == 1
+                crate::host::long_ago(
+                    r.host.used.load(Relaxed),
+                    SUPERSEDED_IDLE_GONE_MS,
+                    IDLE_FRAMES,
+                ) && std::sync::Arc::strong_count(host) == 1
                     && crate::host::references(&host.texture) == 1
             });
             if free {

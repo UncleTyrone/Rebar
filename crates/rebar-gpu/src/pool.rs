@@ -2122,7 +2122,11 @@ unsafe extern "system" fn release(this: *mut c_void) -> u32 {
             let gone = Box::from_raw(this.cast::<Reclaim>());
             if std::ptr::eq(gone.to, &TEXTURES) || std::ptr::eq(gone.to, &SMALL) {
                 HELD.fetch_sub(gone.piece.len, Ordering::Relaxed);
-                crate::cardledger::unplace(crate::cardledger::Kind::TextureBlockSpare, crate::cardledger::Kind::TextureBlockUsed, gone.piece.len);
+                crate::cardledger::unplace(
+                    crate::cardledger::Kind::TextureBlockSpare,
+                    crate::cardledger::Kind::TextureBlockUsed,
+                    gone.piece.len,
+                );
                 counted(gone.piece, gone.small, false);
             }
             lock(gone.to).give(gone.piece, now());

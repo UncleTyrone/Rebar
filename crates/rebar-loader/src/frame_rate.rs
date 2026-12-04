@@ -194,8 +194,9 @@ pub unsafe fn settings_snapshot(
         };
         (ok != 0 && got == len).then_some(out)
     };
-    let u64_at =
-        |at: usize| read(at, 8).map(|b| u64::from_le_bytes(b.try_into().unwrap_or([0; 8])) as usize);
+    let u64_at = |at: usize| {
+        read(at, 8).map(|b| u64::from_le_bytes(b.try_into().unwrap_or([0; 8])) as usize)
+    };
     let root = u64_at(base + place.root).filter(|&p| p != 0)?;
     let object = u64_at(root + 8).filter(|&p| p != 0)?;
     let vtable = u64_at(object).filter(|&p| p != 0)?;

@@ -421,8 +421,7 @@ const M_RENDER_SUBMIT_END: usize = 3;
 /// last [`RING`] of them by frame: the title runs a frame or two ahead of our
 /// present on the line's thread, which looks its frame up here.
 const RING: usize = 8;
-static MARKED: [[AtomicU32; RING]; 4] =
-    [const { [const { AtomicU32::new(0) }; RING] }; 4];
+static MARKED: [[AtomicU32; RING]; 4] = [const { [const { AtomicU32::new(0) }; RING] }; 4];
 
 fn marked(slot: usize, frame: u32) -> bool {
     MARKED[slot][frame as usize % RING].load(Relaxed) == frame

@@ -572,10 +572,9 @@ const PLACED_SOURCE: &str =
 /// landing puts it into title memory as the card's.
 fn placed_source_written(written: &[(usize, usize)], runs: &[&HostList]) -> bool {
     runs.iter().any(|list| {
-        list.deferred()
-            .copies
-            .iter()
-            .any(|step| matches!(step, Step::Placed(p) if matches!(p.waits(written), place::Waits::Yes)))
+        list.deferred().copies.iter().any(
+            |step| matches!(step, Step::Placed(p) if matches!(p.waits(written), place::Waits::Yes)),
+        )
     })
 }
 

@@ -133,9 +133,11 @@ pub(crate) fn prepare_again_with(cache: &Path, everything: bool) -> Vec<(PathBuf
     if std::fs::symlink_metadata(&shaders).is_ok_and(|meta| meta.is_dir() && !reparse(&meta)) {
         items.push((shaders, "shaders".to_owned()));
     }
-    items.extend(picked(&cache.join("pipelines"), "pipelines", |name, dir| {
-        !dir && (is_made_pipeline(name) || (everything && RECORD.contains(&name)))
-    }));
+    items.extend(picked(
+        &cache.join("pipelines"),
+        "pipelines",
+        |name, dir| !dir && (is_made_pipeline(name) || (everything && RECORD.contains(&name))),
+    ));
     if everything {
         let images = cache.join("images");
         items.extend(picked(&images, "images", |name, dir| {
@@ -161,10 +163,7 @@ pub fn run(delete: bool, start_over: bool, everything: bool) -> Result<()> {
         cache.display(),
         data.display()
     );
-    ensure!(
-        !everything || start_over,
-        "--everything needs --start-over"
-    );
+    ensure!(!everything || start_over, "--everything needs --start-over");
     if start_over {
         let mut found: Vec<(PathBuf, String, u64)> = Vec::new();
         for (path, name) in prepare_again_with(&cfg.cache_dir, everything) {

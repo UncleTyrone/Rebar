@@ -1700,19 +1700,12 @@ pub(crate) fn count_let_go() {
 /// How often pages stopped being shown since [`count_let_go`], and a generation
 /// that stays 0 (the pair compares equal only when no unmap happened).
 pub(crate) fn pages_let_go(_pages: &[usize], _offset: usize, _len: usize) -> (u64, u32) {
-    (
-        LET_GO.load(std::sync::atomic::Ordering::Relaxed),
-        0,
-    )
+    (LET_GO.load(std::sync::atomic::Ordering::Relaxed), 0)
 }
 
 /// [`pages_let_go`] for an address destination.
 pub(crate) fn address_let_go(_at: usize, _len: usize) -> (u64, u32, ()) {
-    (
-        LET_GO.load(std::sync::atomic::Ordering::Relaxed),
-        0,
-        (),
-    )
+    (LET_GO.load(std::sync::atomic::Ordering::Relaxed), 0, ())
 }
 
 fn shown_mut() -> RwLockWriteGuard<'static, Shown> {

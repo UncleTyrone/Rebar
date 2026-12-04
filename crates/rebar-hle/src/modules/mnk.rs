@@ -80,8 +80,18 @@ const BUTTONS: &[(&str, u32)] = &[
 /// The triggers, the left stick's four ways and the right stick's (look). The look keys
 /// let `REBAR_BINDINGS_ONLY=1` push the right stick from keys, beside the mouse (car jack
 /// and fishing need it pushed and held).
-const AXES: [&str; 10] =
-    ["LT", "RT", "MoveLeft", "MoveRight", "MoveDown", "MoveUp", "LookLeft", "LookRight", "LookDown", "LookUp"];
+const AXES: [&str; 10] = [
+    "LT",
+    "RT",
+    "MoveLeft",
+    "MoveRight",
+    "MoveDown",
+    "MoveUp",
+    "LookLeft",
+    "LookRight",
+    "LookDown",
+    "LookUp",
+];
 
 /// The mouse wheel as two pseudo virtual keys. Real keyboards have no VK 0x0E or 0x0F (both
 /// unassigned, above the mouse buttons 0x01-0x06), so they cannot collide with a key.

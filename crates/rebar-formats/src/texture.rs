@@ -1236,7 +1236,8 @@ impl Layout {
             };
             for slice in 0..subresources {
                 // (`z` of [`Layout::offset`]: the array slice, or the depth slice.)
-                let at = |x: u32, y: u32, z: u32| self.offset(mip, x, y, if tex3d { z } else { slice });
+                let at =
+                    |x: u32, y: u32, z: u32| self.offset(mip, x, y, if tex3d { z } else { slice });
                 let whole = |z0: u32, z1: u32| Rect {
                     mip,
                     slice,
@@ -1354,7 +1355,11 @@ impl Layout {
             }
         }
         for zz in z[0]..z[1] {
-            let (s, inner) = if tex3d { self.split(zz) } else { (rect.slice, 0) };
+            let (s, inner) = if tex3d {
+                self.split(zz)
+            } else {
+                (rect.slice, 0)
+            };
             let base = u64::from(s) * self.slice_size + m.offset;
             let plane = if tex3d { zz as usize * depth_pitch } else { 0 };
             for yy in y[0]..y[1] {
