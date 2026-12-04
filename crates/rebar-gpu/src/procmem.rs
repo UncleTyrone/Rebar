@@ -682,6 +682,45 @@ mod tests {
     }
 
     #[test]
+    fn the_titles_own_memory_counts_only_live_sections() {
+        // Isolate the walk flag and the section registry from other tests.
+        const CHILD: &str = "REBAR_TEST_TITLE_OWN_LIVE_SECTIONS";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "procmem::tests::the_titles_own_memory_counts_only_live_sections",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        const SECTION: usize = 1;
+        assert_eq!(title_own(), None);
+        WALKED.store(true, Relaxed);
+        assert_eq!(title_own(), Some(0));
+        for bytes in [64 << 10, 128 << 10] {
+            crate::inplace::title_memory_section(SECTION, bytes, false);
+            section_made(bytes);
+            assert_eq!(title_own(), Some(bytes));
+            crate::inplace::title_memory_section_gone(SECTION);
+            assert_eq!(
+                title_own(),
+                Some(0),
+                "released sections no longer belong to the title"
+            );
+        }
+    }
+
+    #[test]
     fn a_walk_of_this_process_finds_what_it_holds() {
         let big = vec![1u8; 64 << 20];
         let c = tally(committed_regions(), |_| false);

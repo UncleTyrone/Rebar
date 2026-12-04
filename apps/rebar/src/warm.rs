@@ -842,6 +842,100 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Wait until the output reader finishes or the worker goes silent.
+fn watchdog_hung(heard: &Mutex<Instant>, over: &AtomicBool, tick: Duration, longest: Duration) -> bool {
+    loop {
+        std::thread::park_timeout(tick);
+        if over.load(Ordering::Acquire) {
+            return false;
+        }
+        if lock(heard).elapsed() > longest {
+            return true;
+        }
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn run_child(
+    mut command: Command,
+    count: usize,
+    capture_enabled: bool,
+    longest: Duration,
+    mut each: impl FnMut(usize, f64, bool),
+    diagnostic: impl FnOnce(u32, &str, stderr::Tail),
+) -> (usize, Option<String>, Option<usize>) {
+    let capture = capture_enabled.then(stderr::Capture::start).and_then(|result| match result {
+        Ok((capture, write)) => {
+            command.stderr(Stdio::from(write));
+            Some(capture)
+        }
+        Err(e) => {
+            let _ = writeln!(std::io::stderr().lock(), "warm child stderr capture unavailable: {e}");
+            None
+        }
+    });
+    if capture.is_none() {
+        command.stderr(Stdio::null());
+    }
+    let mut capture = capture;
+    let spawned = command.stdin(Stdio::null()).stdout(Stdio::piped()).spawn();
+    // Release the parent's copy of the writer before waiting for any output.
+    drop(command);
+    let mut process = match spawned {
+        Ok(process) => process,
+        Err(e) => return (0, Some(format!("not started: {e}")), None),
+    };
+    let pid = process.id();
+    let Some(out) = process.stdout.take() else {
+        let _ = process.kill();
+        return (0, Some("no output from the process".into()), None);
+    };
+    let process = Mutex::new(process);
+    let (heard, over) = (Mutex::new(Instant::now()), AtomicBool::new(false));
+    let hung = AtomicBool::new(false);
+    let mut made = 0;
+    let mut at = None;
+    std::thread::scope(|s| {
+        let watchdog = s.spawn(|| {
+            if watchdog_hung(&heard, &over, Duration::from_millis(500), longest) {
+                hung.store(true, Ordering::Relaxed);
+                let _ = lock(&process).kill();
+            }
+        });
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            *lock(&heard) = Instant::now();
+            let mut words = line.split(' ');
+            let word = words.next();
+            if word == Some("at") {
+                at = words.next().and_then(|n| n.parse::<usize>().ok());
+            } else if word == Some("made")
+                && let (Some(n), Some(ms), Some(there)) = (words.next(), words.next(), words.next())
+                && let (Ok(n), Ok(ms)) = (n.parse(), ms.parse())
+            {
+                made += 1;
+                at = None;
+                each(n, ms, there == "1");
+            }
+        }
+        over.store(true, Ordering::Release);
+        watchdog.thread().unpark();
+    });
+    let status = lock(&process).wait();
+    let tail = capture.as_mut().and_then(stderr::Capture::finish);
+    if status.as_ref().is_ok_and(|s| s.success()) {
+        return (count, None, None);
+    }
+    let why = if hung.load(Ordering::Relaxed) {
+        format!("hung for {} s", longest.as_secs())
+    } else {
+        status.map_or_else(|e| e.to_string(), |s| format!("{s}"))
+    };
+    if let Some(tail) = tail {
+        diagnostic(pid, &why, tail);
+    }
+    (made, Some(why), at)
+}
+
 /// Has a process make `these` on `threads` threads; those it made, those it
 /// had begun and not made, and how it ended if not well (when well, every one
 /// counts as made).
@@ -1114,6 +1208,161 @@ mod tests {
     }
 
     use std::path::Path;
+    use std::thread;
+
+    #[test]
+    fn warm_stderr_fixture() {
+        let Some(mode) = std::env::var_os("REBAR_TEST_WARM_STDERR_FIXTURE") else {
+            return;
+        };
+        let mode = mode.to_str().unwrap();
+        if matches!(mode, "flood" | "success") {
+            let mut out = std::io::stderr().lock();
+            out.write_all(&[b'x'; 96 * 1024]).unwrap();
+            out.write_all(b"diagnostic\xff\x1b\n").unwrap();
+            out.flush().unwrap();
+            println!("at 42");
+            println!("made 42 0.25 0");
+            std::io::stdout().flush().unwrap();
+        } else if mode == "active" {
+            println!("at 42");
+            std::io::stdout().flush().unwrap();
+        } else if mode == "watchdog" {
+            thread::sleep(Duration::from_secs(12));
+        }
+        std::process::exit(if mode == "success" { 0 } else { 7 });
+    }
+
+    fn fixture(mode: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "warm::tests::warm_stderr_fixture", "--nocapture"])
+            .env("REBAR_TEST_WARM_STDERR_FIXTURE", mode);
+        command
+    }
+
+    /// What a worker does after a process of its own ended with `rest` left,
+    /// `ended` badly or not, and `at` the pipeline it had begun and not made.
+    #[derive(Debug, PartialEq)]
+    enum After {
+        /// Nothing left, or it ended well.
+        Done,
+        /// The pipeline at this place in `rest` ended it: noted as bad, and
+        /// the rest goes on after it.
+        Blame(usize),
+        /// It ended before it began one: no pipeline is noted, and it is tried
+        /// again after a pause.
+        Again,
+    }
+
+    fn after(rest: &[usize], ended: bool, at: Option<usize>) -> After {
+        if !ended || rest.is_empty() {
+            return After::Done;
+        }
+        at.and_then(|n| rest.iter().position(|&m| m == n))
+            .map_or(After::Again, After::Blame)
+    }
+
+    #[test]
+    fn drains_large_stderr_without_changing_stdout_protocol() {
+        let mut diagnostic = None;
+        let mut completed = Vec::new();
+        let result = run_child(
+            fixture("flood"),
+            2,
+            true,
+            Duration::from_secs(8),
+            |n, _, there| completed.push((n, there)),
+            |_, _, tail| diagnostic = Some(tail),
+        );
+        assert_eq!(completed, [(42, false)]);
+        assert_eq!(result.0, 1);
+        assert!(result.1.is_some());
+        assert_eq!(result.2, None);
+        let mut tail = diagnostic.unwrap();
+        assert_eq!(tail.bytes.len(), 8192);
+        assert_eq!(
+            tail.total,
+            96 * 1024 + b"diagnostic\xff\x1b\n".len() as u64
+        );
+        assert!(tail
+            .bytes
+            .make_contiguous()
+            .ends_with(b"diagnostic\xff\x1b\n"));
+        let escaped = format!("{:?}", String::from_utf8_lossy(tail.bytes.make_contiguous()));
+        assert!(!escaped.contains(['\x1b', '\n']));
+    }
+
+    #[test]
+    fn stderr_capture_preserves_exit_classification() {
+        let longest = Duration::from_secs(8);
+        let disabled = run_child(
+            fixture("early"),
+            1,
+            false,
+            longest,
+            |_, _, _| {},
+            |_, _, _| panic!(),
+        );
+        let enabled = run_child(
+            fixture("early"),
+            1,
+            true,
+            longest,
+            |_, _, _| {},
+            |_, _, _| {},
+        );
+        assert_eq!(enabled, disabled);
+        assert_eq!(
+            after(&[42], enabled.1.is_some(), enabled.2),
+            After::Again
+        );
+
+        let active = run_child(
+            fixture("active"),
+            1,
+            true,
+            longest,
+            |_, _, _| {},
+            |_, _, _| {},
+        );
+        assert_eq!(
+            after(&[42], active.1.is_some(), active.2),
+            After::Blame(0)
+        );
+        let success = run_child(
+            fixture("success"),
+            1,
+            true,
+            longest,
+            |_, _, _| {},
+            |_, _, _| panic!(),
+        );
+        assert_eq!(success, (1, None, None));
+
+        let failed = run_child(
+            Command::new("rebar-test-missing-warm-child-b17b89.exe"),
+            1,
+            true,
+            longest,
+            |_, _, _| {},
+            |_, _, _| panic!(),
+        );
+        assert!(failed.1.unwrap().starts_with("not started: "));
+    }
+
+    #[test]
+    fn watchdog_still_cancels_silent_child_with_capture_enabled() {
+        let result = run_child(
+            fixture("watchdog"),
+            1,
+            true,
+            Duration::from_secs(2),
+            |_, _, _| {},
+            |_, _, _| {},
+        );
+        assert_eq!(result, (0, Some("hung for 2 s".into()), None));
+    }
 
     #[test]
     fn library_folder_follows_a_shared_folder_when_named() {
