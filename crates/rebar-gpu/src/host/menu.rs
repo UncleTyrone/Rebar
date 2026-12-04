@@ -2854,6 +2854,7 @@ impl Buffers {
                 .ok()?;
         }
         let card = card?;
+        crate::cardledger::made(&host.device, &card, crate::cardledger::Kind::OtherLocal);
         Some(Buffers {
             format,
             pct,

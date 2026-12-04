@@ -198,11 +198,44 @@ fn kept_after_growth(limit: usize, grew: u64, now: u64, window: u64) -> usize {
     }
 }
 
-/// PC-side pools for diagnostics when cardledger thickens (trim state only for now).
+/// PC-side pools for the card ledger report (trim state).
 pub(crate) fn ledger_line() -> String {
     let mut line = String::from("card ledger pools of the PC (cardpool glue):");
     line.push_str(&format!(" trim {}", if trim_on() { "on" } else { "off" }));
     line
+}
+
+/// The texture blocks (both pools) that hold nothing: how many, and their
+/// bytes. For the card ledger's report.
+pub(crate) fn empty_texture_blocks() -> [u64; 2] {
+    let mut empty = [0; 2];
+    for pool in [&TEXTURES, &SMALL] {
+        for block in lock(pool).blocks.iter().flatten().filter(|b| b.held == 0) {
+            empty[0] += 1;
+            empty[1] += block.size;
+        }
+    }
+    empty
+}
+
+/// For the card ledger (`crate::cardledger`): the blocks shared buffers are
+/// cut from ([`SHARED`]), non-blocking (`None` while another thread holds the pool).
+pub(crate) fn shared_census() -> Option<BlockCensus> {
+    Some(BlockCensus::of(&SHARED.try_lock().ok()?.census()))
+}
+
+/// The same for the blocks textures are cut from ([`TEXTURES`] and [`SMALL`]),
+/// non-blocking (`None` while another thread holds either pool).
+pub(crate) fn texture_census() -> Option<BlockCensus> {
+    let a = BlockCensus::of(&TEXTURES.try_lock().ok()?.census());
+    let b = BlockCensus::of(&SMALL.try_lock().ok()?.census());
+    Some(a.and(b))
+}
+
+/// Parked texture blocks in the PC's memory. Cardpool glue has no parked
+/// CUSTOM heaps yet — always empty.
+pub(crate) fn parked_texture_census() -> Option<BlockCensus> {
+    Some(BlockCensus::default())
 }
 
 /// Caps empty texture blocks by the DXGI budget only with REBAR_SPARE_SCALE=1.
@@ -889,12 +922,14 @@ impl<B: Clone> Pool<B> {
         self.blocks.iter().flatten().count()
     }
 
-    /// What the blocks hold now, for [`stats`].
+    /// What the blocks hold now, for [`stats`] and the card ledger.
     fn census(&self) -> Census {
         let mut c = Census::default();
         for block in self.blocks.iter().flatten() {
             c.blocks += 1;
-            c.empty += u64::from(block.free.whole(block.size));
+            c.bytes += block.size;
+            let empty = block.free.whole(block.size);
+            c.empty += u64::from(empty);
             let mut free = 0;
             for &len in block.free.0.values() {
                 free += len;
@@ -907,6 +942,9 @@ impl<B: Clone> Pool<B> {
             c.free += free;
             // (Pieces that rest count as taken: they are not free yet.)
             c.full[((block.size - free) * 4 / block.size).min(3) as usize] += 1;
+            let b = fill_bucket(block.size, free, empty);
+            c.fill[b] += 1;
+            c.fill_free[b] += free;
         }
         c.resting = self.resting.iter().map(|(_, piece)| piece.len).sum();
         c
@@ -943,6 +981,8 @@ fn fullest_first() -> bool {
 #[derive(Default)]
 struct Census {
     blocks: u64,
+    /// The blocks' own sizes, added.
+    bytes: u64,
     empty: u64,
     free: u64,
     ranges: u64,
@@ -950,6 +990,60 @@ struct Census {
     wide: u64,
     resting: u64,
     full: [u64; 4],
+    /// The blocks by fill in six ([`fill_bucket`]): empty, under a quarter,
+    /// to a half, to three quarters, to less than whole, whole; and the bytes
+    /// free in each.
+    fill: [u64; 6],
+    fill_free: [u64; 6],
+}
+
+/// Which of [`Census::fill`]'s six a block of `size` bytes with `free` bytes
+/// free (resting pieces counted as taken) falls in: 0 empty, 1 to 4 by the
+/// quarter its held bytes reach, 5 nothing free at all.
+fn fill_bucket(size: u64, free: u64, empty: bool) -> usize {
+    if empty {
+        0
+    } else if free == 0 {
+        5
+    } else {
+        1 + ((size - free) * 4 / size).min(3) as usize
+    }
+}
+
+/// A pool's blocks for the card ledger (`crate::cardledger`): count, bytes,
+/// free and resting bytes, and [`Census::fill`] with the bytes free in each.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct BlockCensus {
+    pub(crate) blocks: u64,
+    pub(crate) bytes: u64,
+    pub(crate) free: u64,
+    pub(crate) resting: u64,
+    pub(crate) fill: [u64; 6],
+    pub(crate) fill_free: [u64; 6],
+}
+
+impl BlockCensus {
+    fn of(c: &Census) -> Self {
+        BlockCensus {
+            blocks: c.blocks,
+            bytes: c.bytes,
+            free: c.free,
+            resting: c.resting,
+            fill: c.fill,
+            fill_free: c.fill_free,
+        }
+    }
+
+    fn and(self, o: BlockCensus) -> Self {
+        BlockCensus {
+            blocks: self.blocks + o.blocks,
+            bytes: self.bytes + o.bytes,
+            free: self.free + o.free,
+            resting: self.resting + o.resting,
+            fill: std::array::from_fn(|i| self.fill[i] + o.fill[i]),
+            fill_free: std::array::from_fn(|i| self.fill_free[i] + o.fill_free[i]),
+        }
+    }
 }
 
 /// A mapped upload buffer's memory.
@@ -1239,6 +1333,11 @@ pub(crate) unsafe fn texture_moved(
     match (result, made) {
         (Ok(()), Some(made)) => {
             HELD.fetch_add(piece.len, Ordering::Relaxed);
+            crate::cardledger::place(
+                crate::cardledger::Kind::TextureBlockSpare,
+                crate::cardledger::Kind::TextureBlockUsed,
+                piece.len,
+            );
             counted(piece, 0, true);
             give_back_to(&made, piece, 0, pool);
             made_now(&made);
@@ -1935,6 +2034,7 @@ pub(crate) fn staging(
                             *lock(&STAGING_GROWTH) = growth;
                         }
                         crate::host::name(&buffer, || "staging of textures (a block)".into());
+                        crate::cardledger::shared_use(&buffer, crate::cardledger::Use::TexStaging);
                         Some((Upload(buffer, data), size))
                     }
                     Err((size, error)) => {
@@ -2022,6 +2122,7 @@ unsafe extern "system" fn release(this: *mut c_void) -> u32 {
             let gone = Box::from_raw(this.cast::<Reclaim>());
             if std::ptr::eq(gone.to, &TEXTURES) || std::ptr::eq(gone.to, &SMALL) {
                 HELD.fetch_sub(gone.piece.len, Ordering::Relaxed);
+                crate::cardledger::unplace(crate::cardledger::Kind::TextureBlockSpare, crate::cardledger::Kind::TextureBlockUsed, gone.piece.len);
                 counted(gone.piece, gone.small, false);
             }
             lock(gone.to).give(gone.piece, now());
@@ -2353,6 +2454,10 @@ pub(crate) unsafe fn texture(
                 crate::residency::allocation_error(&e);
                 tracing::warn!(error = %e, "no block of texture memory");
             }
+            if let Some(h) = &heap {
+                // (Whole and spare until textures are placed in it.)
+                crate::cardledger::heap(h, crate::cardledger::Kind::TextureBlockSpare);
+            }
             if let Some(h) = &heap
                 && let Err(e) = crate::host::resident_soon(device, h, true)
             {
@@ -2370,6 +2475,11 @@ pub(crate) unsafe fn texture(
     match (result, made) {
         (Ok(()), Some(made)) => {
             HELD.fetch_add(piece.len, Ordering::Relaxed);
+            crate::cardledger::place(
+                crate::cardledger::Kind::TextureBlockSpare,
+                crate::cardledger::Kind::TextureBlockUsed,
+                piece.len,
+            );
             counted(piece, small, true);
             give_back_to(&made, piece, small, pool);
             made_now(&made);
@@ -2519,6 +2629,7 @@ pub(crate) fn cpu_buffer(
                 return None;
             }
             let heap = heap?;
+            crate::cardledger::heap(&heap, crate::cardledger::Kind::Shared);
             let waited = crate::host::buffer_resident(device, &heap).and_then(|()| match kind {
                 CpuBuffer::Upload => Ok(()),
                 CpuBuffer::Shared => crate::host::buffer_mapped(device),

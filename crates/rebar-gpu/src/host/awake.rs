@@ -238,6 +238,7 @@ fn run(
             &mut sum,
         )?;
         let sum = sum.ok_or_else(windows::core::Error::empty)?;
+        crate::cardledger::made(device, &sum, crate::cardledger::Kind::OtherLocal);
         let allocator: ID3D12CommandAllocator =
             device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE)?;
         let mut lists = Vec::new();
