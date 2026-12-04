@@ -6,10 +6,12 @@
 //! lay out.
 //!
 //! Ported from foxhound `apps/victory/src/run/display.rs` @ `5e44415`
-//! (H7.5). `REBAR_NATIVE_WIDE` is not an output by itself: a 3440-wide
-//! picture through the retail settings cave leaves the title window and
-//! upscaler at 2560 and the picture seams. 3440x1440 is applied only when
-//! `native_output` and `scene_scale` prepare succeeds (`REBAR_NATIVE_ULTRAWIDE`).
+//! (H7.5). `REBAR_NATIVE_WIDE` is the same request as `REBAR_NATIVE_ULTRAWIDE`,
+//! not a monitor-shaped output. 3440x1440 is applied when a title profile's
+//! `native_output` and `scene_scale` prepare, and otherwise on Series X
+//! retail 1.0.2.1 through the settings cave ([`super::native_1440p::prepare_at`])
+//! with the host window and swap chain set to that size. The scanout
+//! reservation is still not a verified retail site.
 
 use anyhow::Result;
 use rebar_formats::texture::{Dimension, Swizzle, Texture, TextureDesc};
@@ -65,6 +67,13 @@ pub(super) fn scene_for(width: u32, height: u32, render_1080p: bool) -> (u32, u3
 /// same request: it does not select a monitor-shaped output on its own.
 pub(super) fn ultrawide_requested(ultrawide: Option<&str>, wide: Option<&str>) -> bool {
     ultrawide == Some("1") || wide == Some("1")
+}
+
+/// Retail 1.0.2.1 patches draw 3440x1440 when Series X was asked and a title
+/// profile's `native_output` + `scene_scale` were not written. The profile
+/// path wins when `groups_applied`.
+pub(super) fn retail_ultrawide(series_x: bool, groups_applied: bool) -> bool {
+    series_x && !groups_applied
 }
 
 /// The scanout reservation for a `width` x `height` mode: two 64 KiB-aligned,
@@ -137,6 +146,21 @@ mod tests {
         assert!(ultrawide_requested(None, Some("1")));
         assert!(!ultrawide_requested(None, None));
         assert!(!ultrawide_requested(Some("0"), Some("0")));
+    }
+
+    #[test]
+    fn retail_ultrawide_is_series_x_without_a_written_profile() {
+        assert!(retail_ultrawide(true, false));
+        assert!(!retail_ultrawide(false, false));
+        assert!(!retail_ultrawide(true, true));
+        assert!(!retail_ultrawide(false, true));
+        assert!(super::super::native_1440p::size_usable((
+            ULTRAWIDE_WIDTH, HEIGHT
+        )));
+        assert!(!super::super::native_1440p::size_usable((
+            ULTRAWIDE_WIDTH + 1,
+            HEIGHT
+        )));
     }
 
     #[test]

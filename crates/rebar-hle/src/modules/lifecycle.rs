@@ -307,7 +307,7 @@ fn spawn_backdrop(hwnd: HWND, screen_w: i32, screen_h: i32) {
 
 /// The same predicate as the present path's monitor-sized buffer
 /// (`rebar_gpu::fullscreen_fit_wanted`): fullscreen `1`, bars not turned off,
-/// not ultrawide (`REBAR_NATIVE_ULTRAWIDE`, set only after the profile
+/// not ultrawide (`REBAR_NATIVE_ULTRAWIDE`, set only after the ultrawide
 /// patches apply; `REBAR_NATIVE_WIDE` is the same request), not FSR frame
 /// generation, and no forced `REBAR_FULLSCREEN_RES`.
 fn fit_bars_enabled() -> bool {
@@ -712,6 +712,7 @@ pub extern "system" fn CreateWindowExW(
     instance: HINSTANCE,
     param: *const c_void,
 ) -> HWND {
+    let (width, height) = sized_for_ultrawide(parent, width, height);
     let (orig_w, orig_h) = (width, height);
     let (x, y, width, height) = fit(parent, x, y, width, height);
     let (ex_style, x, y) = offscreen_at_creation(parent, ex_style, x, y);
@@ -740,6 +741,7 @@ pub extern "system" fn CreateWindowExA(
     instance: HINSTANCE,
     param: *const c_void,
 ) -> HWND {
+    let (width, height) = sized_for_ultrawide(parent, width, height);
     let (orig_w, orig_h) = (width, height);
     let (x, y, width, height) = fit(parent, x, y, width, height);
     let (ex_style, x, y) = offscreen_at_creation(parent, ex_style, x, y);
@@ -782,6 +784,18 @@ fn offscreen_at_creation(parent: HWND, ex_style: u32, x: i32, y: i32) -> (u32, i
         OFFSCREEN,
         OFFSCREEN,
     )
+}
+
+/// 3440x1440 when ultrawide was published (`REBAR_NATIVE_ULTRAWIDE=1` and
+/// `REBAR_OUTPUT_SIZE`), and the title asked for a 16:9 picture window.
+/// Otherwise the size it asked for. The content aspect fullscreen uses is
+/// this size, so a 2560 window is not fitted onto a wide monitor.
+fn sized_for_ultrawide(parent: HWND, width: i32, height: i32) -> (i32, i32) {
+    let output = rebar_gpu::ultrawide_output_from(
+        std::env::var("REBAR_NATIVE_ULTRAWIDE").ok().as_deref(),
+        std::env::var("REBAR_OUTPUT_SIZE").ok().as_deref(),
+    );
+    rebar_gpu::ultrawide_client(parent.is_null(), width, height, output)
 }
 
 /// A console title sizes its window to its render target (

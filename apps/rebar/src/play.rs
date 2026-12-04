@@ -570,7 +570,7 @@ fn default_bindings(file: &Path) -> std::io::Result<()> {
     }
 }
 
-const RESOLUTIONS: [&str; 3] = ["1440", "1080to1440", "4k"];
+const RESOLUTIONS: [&str; 4] = ["1440", "1080to1440", "3440", "4k"];
 const DLSS_MODES: [&str; 6] = [
     "off",
     "dlaa",
@@ -604,7 +604,8 @@ pub(crate) struct Play {
     #[arg(long)]
     series_s: bool,
     /// 1440: output and scene 2560x1440; 1080to1440: scene 1920x1080
-    /// upscaled by the title; 4k: the stock 3840x2160 output.
+    /// upscaled by the title; 3440: 3440x1440 ultrawide (not the default);
+    /// 4k: the stock 3840x2160 output.
     #[arg(long, default_value = "1440", value_parser = RESOLUTIONS)]
     res: String,
     /// DLSS in place of the title's upscaling (needs NVIDIA's files); dlaa is
@@ -1424,6 +1425,12 @@ fn settings(
         match res {
             "1440" => set("REBAR_NATIVE_1440P", "1"),
             "1080to1440" => set("REBAR_RENDER_1080P", "1"),
+            // Opt-in. If the wide patches are refused, the 2560x1440 picture
+            // still starts. Not the silent default (`1440` is).
+            "3440" => {
+                set("REBAR_NATIVE_ULTRAWIDE", "1");
+                set("REBAR_NATIVE_1440P", "1");
+            }
             _ => {}
         }
         // The memory model's sizes on the Series X profile, as its title asks
@@ -4148,6 +4155,19 @@ REBAR_MENU_S_RES=360
             (get("REBAR_AMBIENT"), get("REBAR_NEW")),
             (Some("0"), Some("2"))
         );
+    }
+
+    #[test]
+    fn ultrawide_resolution_asks_for_3440_and_keeps_a_1440p_fallback() {
+        let mut o = options();
+        o.res = "3440".to_owned();
+        let (s, series_s) = settings(&o, &[], Some(Path::new("x")));
+        assert!(!series_s);
+        let get = |k: &str| s.get(k).map(String::as_str);
+        assert_eq!(get("REBAR_NATIVE_ULTRAWIDE"), Some("1"));
+        assert_eq!(get("REBAR_NATIVE_1440P"), Some("1"));
+        assert_eq!(get("REBAR_RENDER_1080P"), None);
+        assert_eq!(get("REBAR_MENU_RES"), Some("3440"));
     }
 
     #[test]

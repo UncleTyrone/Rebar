@@ -41,7 +41,9 @@ mod clobber;
 #[cfg(windows)]
 mod compose;
 #[cfg(windows)]
-pub use compose::fullscreen_fit_wanted;
+pub use compose::{
+    fullscreen_fit_wanted, ultrawide_client, ultrawide_output_from, ultrawide_swapchain,
+};
 pub mod console;
 #[cfg(windows)]
 pub mod copycount;

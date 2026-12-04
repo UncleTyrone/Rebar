@@ -46,12 +46,13 @@ fn allow_modded() -> bool {
 ///
 /// `REBAR_NATIVE_WIDE=1` does not change this. Following the monitor to
 /// 3440x1440 wrote that width into the settings cave while the title's
-/// upscaler and window stayed 2560, and the picture seamed at 74.4% (issues
-/// 4015, 4044, 4058, 3735, 3707, 3246). 3440x1440 is `REBAR_NATIVE_ULTRAWIDE`
-/// (the same request under the old name) after `native_output` and
-/// `scene_scale` prepare succeeds. A size wider than 2560 asked here still
-/// gets the scene budget in [`prepare`] when no upscaler is drawing it; the
-/// window sites are not in these retail patches.
+/// window stayed 2560, and the picture seamed at 74.4% (issues 4015, 4044,
+/// 4058, 3735, 3707, 3246). Retail ultrawide does not go through this
+/// function: [`prepare_at`] is given 3440x1440, and the host window and swap
+/// chain follow `REBAR_OUTPUT_SIZE` once `REBAR_NATIVE_ULTRAWIDE=1` is set.
+/// A size wider than 2560 asked here still gets the scene budget in
+/// [`prepare`] when no upscaler is drawing it. The scanout reservation is
+/// not one of these retail sites.
 pub(super) fn size() -> (u32, u32) {
     static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
     *SIZE.get_or_init(|| {
@@ -60,7 +61,7 @@ pub(super) fn size() -> (u32, u32) {
             Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))
         });
         match asked {
-            Some(size) if usable(size) => size,
+            Some(size) if size_usable(size) => size,
             _ => DEFAULT,
         }
     })
@@ -69,7 +70,9 @@ pub(super) fn size() -> (u32, u32) {
 /// The output size before this was settable, and still the one for 16:9.
 const DEFAULT: (u32, u32) = (2560, 1440);
 
-fn usable((w, h): (u32, u32)) -> bool {
+/// 1280..=7680 by 720..=4320, both multiples of 8. 3440x1440 passes; a size
+/// outside this is not written into the settings cave.
+pub(super) fn size_usable((w, h): (u32, u32)) -> bool {
     (1280..=7680).contains(&w) && (720..=4320).contains(&h) && w % 8 == 0 && h % 8 == 0
 }
 
@@ -97,7 +100,7 @@ fn for_monitor((w, h): (u32, u32)) -> (u32, u32) {
     let height = h.min(DEFAULT.1) / 8 * 8;
     let width = (u64::from(height) * u64::from(w) / u64::from(h)) as u32 / 8 * 8;
     let size = (width.min(7680), height);
-    if usable(size) { size } else { DEFAULT }
+    if size_usable(size) { size } else { DEFAULT }
 }
 
 pub(super) fn width() -> u32 {
@@ -134,7 +137,7 @@ const SETTINGS_CAVE_LEN: usize = 59;
 /// Our code for the cave: the copy's store (as `vmovdqu`, the same store),
 /// then the three settings as Series S has them, with a 2560x1440 output, and
 /// the jump back after the patched site.
-fn settings_cave_bytes() -> Result<Vec<u8>> {
+fn settings_cave_bytes(output: (u32, u32)) -> Result<Vec<u8>> {
     let pair = |w: u32, h: u32| (u64::from(h) << 32 | u64::from(w)).to_le_bytes();
     let mut cave = Vec::with_capacity(SETTINGS_CAVE_LEN);
     cave.extend_from_slice(&[0xc5, 0xfe, 0x7f, 0x86, 0x38, 0x06, 0, 0]); // vmovdqu [rsi+0x638], ymm0
@@ -143,7 +146,7 @@ fn settings_cave_bytes() -> Result<Vec<u8>> {
     cave.extend_from_slice(&pair(LEGACY_UI_WIDTH, LEGACY_UI_HEIGHT));
     cave.extend_from_slice(&[0x48, 0x89, 0x86, 0x3c, 0x06, 0, 0]); // mov [rsi+0x63c], rax
     cave.extend_from_slice(&[0x48, 0xb8]); // mov rax, output size
-    cave.extend_from_slice(&pair(width(), height()));
+    cave.extend_from_slice(&pair(output.0, output.1));
     cave.extend_from_slice(&[0x48, 0x89, 0x86, 0x54, 0x06, 0, 0]); // mov [rsi+0x654], rax
     cave.extend_from_slice(&[0xc5, 0xf8, 0x77]); // vzeroupper
     let back = i64::from(SETTINGS_COPY) + SETTINGS_COPY_LEN as i64
@@ -182,9 +185,28 @@ fn ui_surface_bytes(width: u32, height: u32) -> Result<u64> {
     Ok(texture.size.next_multiple_of(64 * 1024))
 }
 
-/// Patches `image` for a 2560x1440 output; the scene is drawn at 2560x1440,
-/// or at 1920x1080 with `render_1080p`. Returns the scene's size.
+/// Patches `image` for [`size`]; the scene is drawn at that size, or at
+/// 1920x1080 with `render_1080p`. Returns the scene's size.
 pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool) -> Result<(u32, u32)> {
+    prepare_at(image, render_1080p, size())
+}
+
+/// [`prepare`] at an explicit output. Retail ultrawide passes 3440x1440 so
+/// the settings cave and the temporal scale do not depend on [`size`]'s
+/// once-read `REBAR_NATIVE_SIZE`. Wider than 2560 with no upscaler uses
+/// [`super::display::scene_for`] (0.7). The caller replaces that scale with
+/// [`prepare_upscaler`] when an upscaler is drawing the full width.
+pub(super) fn prepare_at(
+    image: &mut PreparedImage,
+    render_1080p: bool,
+    output: (u32, u32),
+) -> Result<(u32, u32)> {
+    ensure!(
+        size_usable(output),
+        "output {}x{} is outside the sizes the retail patches write",
+        output.0,
+        output.1
+    );
     ensure!(
         allow_modded() || image.original_hash.to_hex().as_str() == RETAIL_BUILD,
         "1440p output is only known for the retail build {RETAIL_BUILD} (set {ALLOW_MODDED_ENV}=1 to allow a modded copy)"
@@ -219,9 +241,9 @@ pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool) -> Result<(
     pool[1..].copy_from_slice(&pool_size.to_le_bytes());
 
     // The output settings as Series S's preset has them (legacy UI flag 1,
-    // legacy UI size 3840x2160), with a 2560x1440 output, written into the
-    // title's settings each time they are stored. The rest of the preset
-    // stays Series X.
+    // legacy UI size 3840x2160), with `output` (2560x1440, or 3440x1440 for
+    // retail ultrawide), written into the title's settings each time they
+    // are stored. The rest of the preset stays Series X.
     let site = field::<SETTINGS_COPY_LEN>(image, SETTINGS_COPY)?;
     ensure!(
         same(&site[..], STOCK_SETTINGS_COPY),
@@ -232,7 +254,7 @@ pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool) -> Result<(
         cave.iter().all(|b| *b == 0xcc),
         "settings cave is not free padding"
     );
-    let code = settings_cave_bytes()?;
+    let code = settings_cave_bytes(output)?;
     cave[..code.len()].copy_from_slice(&code);
     *field::<SETTINGS_COPY_LEN>(image, SETTINGS_COPY)? = settings_copy_bytes()?;
 
@@ -246,7 +268,7 @@ pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool) -> Result<(
     // upscaler, when it is patched in after this, replaces the scale with
     // its mode's scale of the full output width.
     let (render_width, render_height, render_scale) =
-        super::display::scene_for(width(), height(), render_1080p);
+        super::display::scene_for(output.0, output.1, render_1080p);
     *scale = render_scale.to_le_bytes();
     // The Settings preview panels' viewport (`0x58048D4`) loads the legacy
     // UI size, which is right with the legacy flag set: left stock.
@@ -437,6 +459,23 @@ mod tests {
     }
 
     #[test]
+    fn retail_ultrawide_passes_the_size_gate_and_the_cave_stores_it() {
+        assert!(size_usable((3440, 1440)));
+        assert!(!size_usable((3441, 1440)));
+        assert!(!size_usable((3440, 1441)));
+        assert!(!size_usable((1000, 1440)));
+        assert!(!size_usable((3440, 700)));
+        let pair = |w: u32, h: u32| (u64::from(h) << 32 | u64::from(w)).to_le_bytes();
+        let wide = settings_cave_bytes((3440, 1440)).unwrap();
+        let narrow = settings_cave_bytes((2560, 1440)).unwrap();
+        assert!(wide.windows(8).any(|w| w == pair(3440, 1440)));
+        assert!(narrow.windows(8).any(|w| w == pair(2560, 1440)));
+        assert!(!narrow.windows(8).any(|w| w == pair(3440, 1440)));
+        // The legacy UI size stays 3840x2160 beside either output.
+        assert!(wide.windows(8).any(|w| w == pair(3840, 2160)));
+    }
+
+    #[test]
     fn patches_the_retail_image_for_1440p() {
         let Some(path) = std::env::var_os("REBAR_DISPLAY_PROFILE_TEST_IMAGE") else {
             return;
@@ -462,7 +501,7 @@ mod tests {
                 *field::<SETTINGS_COPY_LEN>(&mut image, SETTINGS_COPY).unwrap(),
                 settings_copy_bytes().unwrap()
             );
-            let code = settings_cave_bytes().unwrap();
+            let code = settings_cave_bytes(size()).unwrap();
             let cave = *field::<SETTINGS_CAVE_LEN>(&mut image, SETTINGS_CAVE).unwrap();
             assert_eq!(cave[..code.len()], code[..]);
             let back = i32::from_le_bytes(code[code.len() - 4..].try_into().unwrap());

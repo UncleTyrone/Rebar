@@ -124,8 +124,8 @@ pub(crate) fn fit_decision(
 
 /// Whether fullscreen fit is on. `fullscreen` is `REBAR_FULLSCREEN` (`1`
 /// letterboxes; `stretch` fills). `fit_bars` / `fullscreen_bars` of `0` turn
-/// the bars off. Ultrawide (`REBAR_NATIVE_ULTRAWIDE=1` after the profile
-/// patches apply, or the same request as `REBAR_NATIVE_WIDE`) and FSR frame
+/// the bars off. Ultrawide (`REBAR_NATIVE_ULTRAWIDE=1` after the patches
+/// apply, or the same request as `REBAR_NATIVE_WIDE`) and FSR frame
 /// generation stretch, and a forced `REBAR_FULLSCREEN_RES` keeps the window
 /// path. The window module
 /// ([`crate::fullscreen_fit_wanted`]) uses this same predicate so the
@@ -148,6 +148,66 @@ pub fn fullscreen_fit_wanted(
         return false;
     }
     !matches!(fsr_framegen, Some("1") | Some("4"))
+}
+
+/// Picture sizes the title still asks for when it has not taken a wide
+/// output: the 1440p target, the Series X 4K mode, and 1080p. A window or a
+/// present at one of these is the 2560-wide seam under a 3440 settings size.
+const HOST_PICTURES: [(u32, u32); 3] = [(2560, 1440), (3840, 2160), (1920, 1080)];
+
+fn parse_output_pair(value: Option<&str>) -> Option<(u32, u32)> {
+    let (w, h) = value?.trim().split_once(['x', 'X'])?;
+    let (w, h) = (w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?);
+    (w >= 320 && h >= 200).then_some((w, h))
+}
+
+/// `REBAR_OUTPUT_SIZE` while `REBAR_NATIVE_ULTRAWIDE=1`. Missing or unreadable
+/// size is 3440x1440, the retail ultrawide output. `None` when ultrawide is
+/// not on, so a bare wide settings size does not resize the window.
+pub fn ultrawide_output_from(ultrawide: Option<&str>, output: Option<&str>) -> Option<(u32, u32)> {
+    if ultrawide.map(str::trim) != Some("1") {
+        return None;
+    }
+    Some(parse_output_pair(output).unwrap_or((3440, 1440)))
+}
+
+/// Swap-chain size when ultrawide is on and the presented picture is still a
+/// 16:9 [`HOST_PICTURES`] size. `None` when the picture is already `output`
+/// (copied as it is) or is not one of those sizes.
+pub fn ultrawide_swapchain(source: (u32, u32), output: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    let output = output?;
+    if source == output {
+        return None;
+    }
+    HOST_PICTURES.contains(&source).then_some(output)
+}
+
+/// Top-level window size. A 16:9 picture the title asked for becomes the
+/// ultrawide output, so the client is not left at 2560 while settings say
+/// 3440. Child windows and any other size stay as asked.
+pub fn ultrawide_client(
+    top_level: bool,
+    width: i32,
+    height: i32,
+    output: Option<(u32, u32)>,
+) -> (i32, i32) {
+    let Some((ow, oh)) = output.filter(|_| top_level) else {
+        return (width, height);
+    };
+    let (Some(ow), Some(oh)) = (i32::try_from(ow).ok(), i32::try_from(oh).ok()) else {
+        return (width, height);
+    };
+    if ow < 320 || oh < 200 {
+        return (width, height);
+    }
+    let asked = (u32::try_from(width).ok(), u32::try_from(height).ok());
+    if let (Some(w), Some(h)) = asked
+        && HOST_PICTURES.contains(&(w, h))
+    {
+        (ow, oh)
+    } else {
+        (width, height)
+    }
 }
 
 /// Root constants: each plane's source and place (8 each), whether there
@@ -953,7 +1013,7 @@ mod placement_tests {
 mod fit_tests {
     use super::{
         Placement, fit_decision, fit_rect, fit_span, fullscreen_fit_wanted, placement_for_span,
-        same_shape,
+        same_shape, ultrawide_client, ultrawide_output_from, ultrawide_swapchain,
     };
 
     fn close(got: [f32; 2], want: [f32; 2]) {
@@ -1044,5 +1104,27 @@ mod fit_tests {
             None,
             false
         ));
+    }
+
+    #[test]
+    fn ultrawide_replaces_a_16_by_9_window_and_swapchain() {
+        let out = ultrawide_output_from(Some("1"), Some("3440x1440"));
+        assert_eq!(out, Some((3440, 1440)));
+        assert_eq!(ultrawide_output_from(Some("1"), None), Some((3440, 1440)));
+        assert_eq!(ultrawide_output_from(None, Some("3440x1440")), None);
+        assert_eq!(ultrawide_output_from(Some("0"), Some("3440x1440")), None);
+        assert_eq!(ultrawide_client(true, 2560, 1440, out), (3440, 1440));
+        assert_eq!(ultrawide_client(true, 3840, 2160, out), (3440, 1440));
+        assert_eq!(ultrawide_client(true, 1920, 1080, out), (3440, 1440));
+        // Already wide, a child, or some other window: left alone.
+        assert_eq!(ultrawide_client(true, 3440, 1440, out), (3440, 1440));
+        assert_eq!(ultrawide_client(false, 2560, 1440, out), (2560, 1440));
+        assert_eq!(ultrawide_client(true, 800, 600, out), (800, 600));
+        assert_eq!(ultrawide_client(true, 2560, 1440, None), (2560, 1440));
+        assert_eq!(ultrawide_swapchain((2560, 1440), out), Some((3440, 1440)));
+        assert_eq!(ultrawide_swapchain((3840, 2160), out), Some((3440, 1440)));
+        assert_eq!(ultrawide_swapchain((3440, 1440), out), None);
+        assert_eq!(ultrawide_swapchain((1280, 720), out), None);
+        assert_eq!(ultrawide_swapchain((2560, 1440), None), None);
     }
 }

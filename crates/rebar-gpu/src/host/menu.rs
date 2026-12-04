@@ -630,7 +630,7 @@ const ITEMS: &[Item] = &[
     // Which rows are shown under it (`page_of`).
     Item { var: PAGE, label: "menu.setting.page", values: &[("picture", "menu.page.picture"), ("lighting", "menu.page.lighting"), ("memory", "menu.page.memory"), ("framegen", "menu.page.framegen"), ("display", "menu.page.display"), ("stats", "menu.page.stats"), ("controls", "menu.page.controls"), ("tools", "menu.page.tools"), ("advanced", "menu.page.advanced")], live: false },
     // The size the game draws at: the Series X sizes, or in their place the Series S ones.
-    Item { var: X_RES, label: "menu.setting.resolution", values: &[("1440", "2560X1440"), ("1080to1440", "menu.option.series_x_resolution.1080to1440"), ("4k", "3840X2160")], live: false },
+    Item { var: X_RES, label: "menu.setting.resolution", values: &[("1440", "2560X1440"), ("1080to1440", "menu.option.series_x_resolution.1080to1440"), ("3440", "3440X1440"), ("4k", "3840X2160")], live: false },
     Item { var: S_RES, label: "menu.setting.resolution", values: &[("720", "menu.option.series_s_resolution.720"), ("626", "1113X626"), ("540", "960X540"), ("360", "menu.option.series_s_resolution.360")], live: false },
     Item { var: "REBAR_MENU_CONSOLE", label: "menu.setting.console", values: &[("series-x", "menu.option.console.series_x"), ("series-s", "menu.option.console.series_s")], live: false },
     // Series S's picture above 1920x1080 (REBAR_NATIVE_1440P, REBAR_NATIVE_SIZE): needs DLSS.

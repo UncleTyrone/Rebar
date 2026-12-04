@@ -21706,6 +21706,21 @@ impl Host {
         } else {
             fullscreen_output_size(source_size)
         };
+        // A 16:9 present under a 3440x1440 ultrawide output is scaled into a
+        // chain of that size. A present that is already 3440x1440 is copied
+        // as it is (`ultrawide_swapchain` returns None).
+        let mut wide_chain = if placed {
+            None
+        } else {
+            crate::compose::ultrawide_swapchain(source_size, ultrawide_present_output())
+        };
+        if wide_chain.is_some() && base_view.is_none() {
+            tracing::warn!(
+                format = desc.Format.0,
+                "ultrawide swap chain left at the picture's size: this format cannot be scaled"
+            );
+            wide_chain = None;
+        }
         if fitted.is_some() && base_view.is_none() {
             tracing::warn!(
                 format = desc.Format.0,
@@ -21727,7 +21742,9 @@ impl Host {
         let planes = match (base_view, over) {
             (Some(base_fmt), Some(over)) => Some((base_fmt, Some(over))),
             (Some(base_fmt), None)
-                if letterbox || !placement[0].is_whole(desc.Width, desc.Height) =>
+                if letterbox
+                    || wide_chain.is_some()
+                    || !placement[0].is_whole(desc.Width, desc.Height) =>
             {
                 Some((base_fmt, None))
             }
@@ -21749,7 +21766,19 @@ impl Host {
             tracing::warn!(format = desc.Format.0, "cannot present this format");
             return None;
         };
-        let (width, height) = fitted.map(|(buffer, _)| buffer).unwrap_or(source_size);
+        let (width, height) = wide_chain
+            .or_else(|| fitted.map(|(buffer, _)| buffer))
+            .unwrap_or(source_size);
+        if wide_chain.is_some() {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                tracing::info!(
+                    ?source_size,
+                    chain = ?(width, height),
+                    "ultrawide: swap chain is the wide output; a 16:9 present is scaled into it (the title's scanout reservation is not patched)"
+                );
+            });
+        }
         let mut presentation = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
         let Presentation { presenter, retry } = &mut *presentation;
         if presenter.is_none() {
@@ -22621,6 +22650,18 @@ fn bars_failed<T>() -> Option<T> {
         );
     }
     None
+}
+
+/// `REBAR_OUTPUT_SIZE` once `REBAR_NATIVE_ULTRAWIDE=1` has been published.
+/// Read once: the runner sets both before the title presents.
+fn ultrawide_present_output() -> Option<(u32, u32)> {
+    static SIZE: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    *SIZE.get_or_init(|| {
+        crate::compose::ultrawide_output_from(
+            std::env::var("REBAR_NATIVE_ULTRAWIDE").ok().as_deref(),
+            std::env::var("REBAR_OUTPUT_SIZE").ok().as_deref(),
+        )
+    })
 }
 
 fn fullscreen_fit_on() -> bool {
