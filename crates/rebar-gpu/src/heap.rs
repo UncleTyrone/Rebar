@@ -20,7 +20,8 @@ fn system_asked() -> bool {
     for name in [c"REBAR_ALLOCATOR".as_ptr(), c"VICTORY_ALLOCATOR".as_ptr()] {
         let mut value = [0u8; 16];
         // SAFETY: a NUL-terminated name and a buffer of the length given.
-        let len = unsafe { GetEnvironmentVariableA(name.cast(), value.as_mut_ptr(), value.len() as u32) };
+        let len =
+            unsafe { GetEnvironmentVariableA(name.cast(), value.as_mut_ptr(), value.len() as u32) };
         let len = len as usize;
         if len > 0 && len < value.len() && value[..len].eq_ignore_ascii_case(b"system") {
             return true;
@@ -97,6 +98,8 @@ unsafe impl GlobalAlloc for Heap {
 }
 
 /// The allocator in use, for the log.
+/// Only referenced from the non-diagnostics host path (`say_separation_switches`).
+#[cfg(not(feature = "diagnostics"))]
 pub(crate) fn name() -> &'static str {
     if choice() == MIMALLOC {
         "mimalloc"
