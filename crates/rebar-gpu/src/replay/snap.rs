@@ -33,6 +33,18 @@ const CHUNK: usize = 1 << 20;
 /// Frames waited, at the most, for one whose lists are all recorded.
 const PATIENCE: u64 = 100;
 
+/// How long a card-memory capture may run before it is given up (`RECORD_LIMIT_S`,
+/// 20 when unset; 0: no limit).
+fn time_limit() -> Option<std::time::Duration> {
+    static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let s = *LIMIT.get_or_init(|| {
+        crate::switch::stem_var("RECORD_LIMIT_S")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(20)
+    });
+    (s > 0).then(|| std::time::Duration::from_secs(s))
+}
+
 #[derive(Default)]
 enum Stage {
     #[default]
@@ -645,6 +657,16 @@ impl Capture {
             // Moved in: the writers end when it goes.
             let todo = todo;
             for mut pieces in batches {
+                if let Some(most) = time_limit()
+                    && self.began.elapsed() > most
+                {
+                    return Err(format!(
+                        "the capture was given up after {:.1} s (RECORD_LIMIT_S={}; 0: no limit)",
+                        self.began.elapsed().as_secs_f64(),
+                        most.as_secs()
+                    )
+                    .into());
+                }
                 {
                     let held = lock(&r.held);
                     pieces.retain(|p| held.contains_key(&p.res.id));

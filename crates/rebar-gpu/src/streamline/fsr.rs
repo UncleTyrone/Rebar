@@ -398,12 +398,14 @@ fn live() -> std::sync::MutexGuard<'static, Option<Live>> {
 
 /// `REBAR_FSR_FRAMEGEN=1`.
 pub(crate) fn asked_from_env() -> bool {
-    std::env::var("REBAR_FSR_FRAMEGEN").is_ok_and(|v| matches!(v.trim(), "1" | "4"))
+    crate::env_stem::fsr_framegen_var().is_some_and(|v| matches!(v.trim(), "1" | "4"))
 }
 
 pub(crate) fn ml_requested() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("REBAR_FSR_FRAMEGEN").is_ok_and(|v| v.trim() == "4"))
+    *ENABLED.get_or_init(|| {
+        crate::env_stem::fsr_framegen_var().is_some_and(|v| v.trim() == "4")
+    })
 }
 
 pub(crate) fn loaded() -> bool {

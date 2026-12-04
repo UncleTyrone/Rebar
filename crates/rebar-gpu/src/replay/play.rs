@@ -589,6 +589,7 @@ struct Built {
 }
 
 impl Player {
+    const WHITE: u64 = u64::MAX - 1;
     pub fn load(folder: &Path, options: &Options) -> Result<Player> {
         let folder = find(folder)?;
         let began = Instant::now();
@@ -1579,6 +1580,23 @@ impl Player {
     }
 
     fn load_contents(&mut self) -> Result<()> {
+        if let Some(v) = crate::switch::stem_var("REPLAY_WHERE") {
+            let wanted: HashSet<u32> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+            for c in self.frame.contents.iter().filter(|c| wanted.contains(&c.res)) {
+                println!(
+                    "where {} contents first {} count {} len {} file {}",
+                    c.res, c.first, c.count, c.len, c.file
+                );
+            }
+            for (i, s) in self.frame.submits.iter().enumerate() {
+                for d in s.deltas.iter().filter(|d| wanted.contains(&d.res)) {
+                    println!(
+                        "where {} delta submission {i} at {} len {} file {}",
+                        d.res, d.at, d.len, d.file
+                    );
+                }
+            }
+        }
         // Idle aliases first: a change of their state may write memory the
         // one in use holds.
         let known: HashSet<u32> = self.frame.contents.iter().map(|c| c.res).collect();
@@ -1598,7 +1616,17 @@ impl Player {
         }
         // `REBAR_REPLAY_KEEP=<file>`: contents only of the resources whose numbers the
         // file lists (what a few commands read, from `--flow`): the others stay as made.
-        let keep: Option<HashSet<u32>> = std::env::var_os("REBAR_REPLAY_KEEP").and_then(|f| {
+        let keep: Option<HashSet<u32>> = crate::switch::stem_os("REPLAY_KEEP")
+            .or_else(|| std::env::var_os("REBAR_REPLAY_KEEP"))
+            .and_then(|f| {
+                let text = std::fs::read_to_string(f).ok()?;
+                Some(
+                    text.split(|c: char| !c.is_ascii_digit())
+                        .filter_map(|w| w.parse().ok())
+                        .collect(),
+                )
+            });
+        let white: Option<HashSet<u32>> = crate::switch::stem_os("REPLAY_WHITE").and_then(|f| {
             let text = std::fs::read_to_string(f).ok()?;
             Some(
                 text.split(|c: char| !c.is_ascii_digit())
@@ -1612,7 +1640,17 @@ impl Player {
             .iter()
             .filter(|c| self.objects.contains_key(&c.res))
             .filter(|c| keep.as_ref().is_none_or(|k| k.contains(&c.res)))
-            .map(|c| (c.clone(), c.len, c.file))
+            .map(|c| {
+                (
+                    c.clone(),
+                    c.len,
+                    if white.as_ref().is_some_and(|w| w.contains(&c.res)) {
+                        Self::WHITE
+                    } else {
+                        c.file
+                    },
+                )
+            })
             .collect();
         let missing = self.frame.contents.len() - textures.len();
         // `REBAR_REPLAY_STEPS=<n>`: the state changes in lists of n, each waited for and
@@ -2231,13 +2269,22 @@ impl Player {
         let (mut skipped, mut hashed, mut uavs, mut merged) = (0, 0, 0, 0);
         let mut place = 0;
         let mut out = Vec::new();
+        let skip: HashSet<u32> = crate::switch::stem_var("REPLAY_SKIP")
+            .map(|v| {
+                v.split(',')
+                    .filter_map(|n| n.trim().parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
         for s in &self.frame.submits {
             let mut lists = Vec::new();
             for &l in s.lists.iter().filter(|&&l| l != MISSING) {
                 let mut cmds = self.commands[l as usize].clone();
                 let here = place;
                 place += 1;
-                if o.only.is_some_and(|(from, to)| here < from || here > to) {
+                if skip.contains(&here)
+                    || o.only.is_some_and(|(from, to)| here < from || here > to)
+                {
                     lists.push(edit::barriers_only(cmds));
                     continue;
                 }

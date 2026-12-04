@@ -4492,8 +4492,7 @@ fn dlssg_generated_frames(
 pub(crate) fn framegen_times() -> u32 {
     static TIMES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *TIMES.get_or_init(|| {
-        std::env::var("REBAR_FRAMEGEN_X")
-            .ok()
+        crate::env_stem::framegen_x_var()
             .and_then(|v| v.trim().parse::<u32>().ok())
             .map_or(2, |n| if n == 0 { 0 } else { n.clamp(2, 6) })
     })

@@ -686,16 +686,42 @@ pub(crate) fn keep_list_worker(what: &str) {
 fn helper_priority() -> Option<i32> {
     static PRIORITY: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
     *PRIORITY.get_or_init(|| {
-        std::env::var("REBAR_HELPER_PRIORITY")
-            .ok()
+        crate::switch::stem_var("HELPER_PRIORITY")
+            .or_else(|| std::env::var("REBAR_HELPER_PRIORITY").ok())
             .and_then(|v| v.trim().parse::<i32>().ok())
             .map(|p| p.clamp(-2, 2))
     })
 }
 
+/// `PRIORITY_TIERS=<submit>,<helpers>,<many>` (each -2 to 2): overrides
+/// [`helper_priority`] where given.
+fn priority_tiers() -> Option<[i32; 3]> {
+    static TIERS: std::sync::OnceLock<Option<[i32; 3]>> = std::sync::OnceLock::new();
+    *TIERS.get_or_init(|| {
+        let v = crate::switch::stem_var("PRIORITY_TIERS")?;
+        let p: Vec<i32> = v
+            .split(',')
+            .filter_map(|s| s.trim().parse::<i32>().ok())
+            .map(|p| p.clamp(-2, 2))
+            .collect();
+        (p.len() == 3).then(|| [p[0], p[1], p[2]])
+    })
+}
+
 fn ask(what: &str, from: u32) {
     use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
-    if let Some(priority) = helper_priority() {
+    if let Some(tiers) = priority_tiers() {
+        let priority = if what == "rebar-submit" {
+            tiers[0]
+        } else if from <= 2 {
+            tiers[1]
+        } else {
+            tiers[2]
+        };
+        // SAFETY: this thread's own priority.
+        let set = unsafe { SetThreadPriority(GetCurrentThread(), priority) } != 0;
+        tracing::info!(what, priority, set, "the thread's priority (PRIORITY_TIERS)");
+    } else if let Some(priority) = helper_priority() {
         // SAFETY: this thread's own priority.
         let set = unsafe { SetThreadPriority(GetCurrentThread(), priority) } != 0;
         tracing::debug!(
