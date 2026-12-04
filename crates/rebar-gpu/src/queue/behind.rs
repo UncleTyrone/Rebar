@@ -148,6 +148,9 @@ struct State<W> {
     /// Since when a present has stood behind work whose parts are not known
     /// yet, with nothing going.
     stuck: Option<Instant>,
+    /// Entries numbered below this go the way those before a present go: a
+    /// blocking fence wait nothing met asked for it ([`Lane::force`]).
+    force_before: u64,
 }
 
 impl<W> State<W> {
@@ -215,6 +218,7 @@ impl<W: Work> Lane<W> {
                 runs: 0,
                 floors: Vec::new(),
                 stuck: None,
+                force_before: 0,
             }),
             work: Condvar::new(),
             moved: Condvar::new(),
@@ -279,6 +283,23 @@ impl<W: Work> Lane<W> {
         if state.items.is_empty() {
             return;
         }
+        state.asked += 1;
+        gaps::change(Change::Notify);
+        drop(state);
+        self.work.notify_one();
+    }
+
+    /// Has everything in the line now go as what is before a present goes,
+    /// met or not: for a blocking fence wait that nothing met
+    /// (`super::force_held`). Without it the line stood at a wait nobody
+    /// meets until a present came, and none comes when the thread that
+    /// presents is the one that waits.
+    pub(super) fn force(&self) {
+        let mut state = self.lock();
+        if state.items.is_empty() {
+            return;
+        }
+        state.force_before = state.next;
         state.asked += 1;
         gaps::change(Change::Notify);
         drop(state);
@@ -527,12 +548,8 @@ impl<W: Work> Lane<W> {
                     (present, true)
                 } else {
                     let state = self.lock();
-                    if !super::forces()
-                        || !state
-                            .items
-                            .iter()
-                            .any(|e| e.number < limit && e.what.shows())
-                    {
+                    let present = state.items.iter().any(|e| e.number < limit && e.what.shows());
+                    if !super::forces() || !(present || first < state.force_before) {
                         return Err(blocked());
                     }
                     (first, true)
@@ -1153,6 +1170,11 @@ pub(super) fn waiting_ranges(after: u64, most: usize) -> Vec<(u64, Vec<(usize, u
 /// Something a queue may stand at moved.
 pub(super) fn wake() {
     LANE.wake();
+}
+
+/// [`Lane::force`] of the line.
+pub(super) fn force() {
+    LANE.force();
 }
 
 /// This thread does work the line waits for.
