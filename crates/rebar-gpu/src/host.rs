@@ -9677,9 +9677,7 @@ pub(crate) fn walls_trace() -> bool {
 fn read_backs(list: &HostList) {
     // Textures shaders wrote that the title reads on the CPU
     // ([`crate::texback`]).
-    for back in &list.deferred().texture_backs {
-        crate::texback::land(back);
-    }
+    crate::texback::land_all(&list.deferred().texture_backs);
     for (buffer, at, shape) in &list.deferred().backs {
         let crate::resource::ReadbackRows {
             row,
