@@ -364,7 +364,7 @@ mod tests {
     use super::*;
 
     fn retail() -> Option<Vec<u8>> {
-        let path = super::profile_test::display_profile_test_image()?;
+        let path = super::super::profile_test::display_profile_test_image()?;
         Some(std::fs::read(path).unwrap())
     }
 

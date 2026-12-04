@@ -73,7 +73,9 @@ const DEFAULT: (u32, u32) = (2560, 1440);
 /// `REBAR_NATIVE_OUTPUT` or `VICTORY_NATIVE_OUTPUT` when it names a usable size.
 pub(super) fn native_output_env() -> Option<(u32, u32)> {
     for key in ["REBAR_NATIVE_OUTPUT", "VICTORY_NATIVE_OUTPUT"] {
-        let Ok(value) = std::env::var(key) else { continue };
+        let Ok(value) = std::env::var(key) else {
+            continue;
+        };
         let size = super::display::named_output(&value)?;
         if size_usable(size) {
             return Some(size);
@@ -489,7 +491,7 @@ mod tests {
 
     #[test]
     fn patches_the_retail_image_for_1440p() {
-        let Some(path) = super::profile_test::display_profile_test_image() else {
+        let Some(path) = super::super::profile_test::display_profile_test_image() else {
             return;
         };
         let bytes = std::fs::read(path).unwrap();
@@ -530,7 +532,7 @@ mod tests {
     /// second patch refused (the bytes are no longer the stock ones).
     #[test]
     fn patches_the_renderer_to_its_temporal_pass() {
-        let Some(path) = super::profile_test::display_profile_test_image() else {
+        let Some(path) = super::super::profile_test::display_profile_test_image() else {
             return;
         };
         let bytes = std::fs::read(path).unwrap();
@@ -549,7 +551,7 @@ mod tests {
     /// FidelityFX mode.
     #[test]
     fn patches_the_upscaler_path() {
-        let Some(path) = super::profile_test::display_profile_test_image() else {
+        let Some(path) = super::super::profile_test::display_profile_test_image() else {
             return;
         };
         let bytes = std::fs::read(path).unwrap();
@@ -600,7 +602,7 @@ mod tests {
     /// the temporal scene scale alone, and is refused once it is set.
     #[test]
     fn patches_the_native_scene() {
-        let Some(path) = super::profile_test::display_profile_test_image() else {
+        let Some(path) = super::super::profile_test::display_profile_test_image() else {
             return;
         };
         let bytes = std::fs::read(path).unwrap();
