@@ -288,7 +288,6 @@ impl Marks {
             .map(|(a, b, _)| b - a)
             .sum()
     }
-
 }
 
 /// The pieces of `[from, to)` outside `cut` (sorted, disjoint), onto `out`.
@@ -503,8 +502,17 @@ pub(crate) mod stale {
     pub(crate) const C_CACHED: usize = 7;
     pub(crate) const C_OTHER: usize = 8;
     #[cfg(feature = "diagnostics")]
-    const CLASSES: [&str; 9] =
-        ["card_front", "card_back", "pool1277", "arena_owned", "arena", "mapped", "wc_other", "cached", "other"];
+    const CLASSES: [&str; 9] = [
+        "card_front",
+        "card_back",
+        "pool1277",
+        "arena_owned",
+        "arena",
+        "mapped",
+        "wc_other",
+        "cached",
+        "other",
+    ];
     /// Per class: RT inputs refreshed (count, bytes, bytes a shader wrote
     /// lately), record-time reads (count, bytes, shader-written, sampled,
     /// differing).
@@ -517,7 +525,8 @@ pub(crate) mod stale {
     pub(crate) const REC_SAMPLED: usize = 6;
     pub(crate) const REC_DIFFER: usize = 7;
     const CLASS_FIELDS: usize = 8;
-    static BY_CLASS: [AtomicU64; 9 * CLASS_FIELDS] = [const { AtomicU64::new(0) }; 9 * CLASS_FIELDS];
+    static BY_CLASS: [AtomicU64; 9 * CLASS_FIELDS] =
+        [const { AtomicU64::new(0) }; 9 * CLASS_FIELDS];
 
     /// Adds `n` to `field` of `class`.
     pub(crate) fn class_add(class: usize, field: usize, n: u64) {
@@ -536,7 +545,12 @@ pub(crate) mod stale {
     /// The title allocated `[at, at + len)`: the pool, if it is the first of
     /// its size.
     pub(crate) fn allocated(at: usize, len: usize) {
-        if len == POOL_BYTES && at != 0 && POOL[0].compare_exchange(0, at as u64, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+        if len == POOL_BYTES
+            && at != 0
+            && POOL[0]
+                .compare_exchange(0, at as u64, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        {
             POOL[1].store((at + len) as u64, Ordering::Release);
         }
     }
@@ -547,7 +561,9 @@ pub(crate) mod stale {
         if protect & 0xf800 != 0
             && len >= 4 << 30
             && at != 0
-            && ARENA[0].compare_exchange(0, at as u64, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+            && ARENA[0]
+                .compare_exchange(0, at as u64, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
         {
             ARENA[1].store((at + len) as u64, Ordering::Release);
         }
@@ -575,12 +591,16 @@ pub(crate) mod stale {
 
     /// The copies RT read since the last top list: by start, (bytes, class,
     /// bytes read).
-    static TOP: std::sync::Mutex<Option<std::collections::HashMap<u64, (u64, usize, u64)>>> = std::sync::Mutex::new(None);
+    static TOP: std::sync::Mutex<Option<std::collections::HashMap<u64, (u64, usize, u64)>>> =
+        std::sync::Mutex::new(None);
 
     /// RT read `bytes` of the copy `[start, start + len)` of `class`.
     pub(crate) fn top_add(start: u64, len: u64, class: usize, bytes: u64) {
         let mut top = TOP.lock().unwrap_or_else(|e| e.into_inner());
-        let e = top.get_or_insert_with(Default::default).entry(start).or_insert((len, class, 0));
+        let e = top
+            .get_or_insert_with(Default::default)
+            .entry(start)
+            .or_insert((len, class, 0));
         e.2 += bytes;
     }
 
@@ -649,7 +669,11 @@ pub(crate) mod stale {
                 return;
             }
             let frames = now.saturating_sub(since);
-            if frames < EVERY || SINCE.compare_exchange(since, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+            if frames < EVERY
+                || SINCE
+                    .compare_exchange(since, now, Ordering::Relaxed, Ordering::Relaxed)
+                    .is_err()
+            {
                 return;
             }
             let c: [u64; ALL] = std::array::from_fn(|i| COUNTS[i].swap(0, Ordering::Relaxed));
@@ -703,15 +727,24 @@ pub(crate) mod stale {
             tracing::info!(
                 frames,
                 "hardware RT stale stats, meshlet cache (REBAR_HWRT_MESHLET_CHECK {}), a frame's average: found and                  still the same {}, trusted (looked at earlier in the frame) {}, changed in title memory {} ({}),                  stamped {} KB in {} us",
-                if crate::toggled!("REBAR_HWRT_MESHLET_CHECK") { "on" } else { "off" },
+                if crate::toggled!("REBAR_HWRT_MESHLET_CHECK") {
+                    "on"
+                } else {
+                    "off"
+                },
                 per(MIB_CHECKED),
                 per(MIB_TRUSTED),
                 per(MIB_CHANGED),
-                if crate::toggled!("REBAR_HWRT_MESHLET_CHECK") { "decoded again" } else { "used stale" },
+                if crate::toggled!("REBAR_HWRT_MESHLET_CHECK") {
+                    "decoded again"
+                } else {
+                    "used stale"
+                },
                 kb(MIB_CHECK_BYTES),
                 per(MIB_CHECK_US),
             );
-            let k: [u64; 9 * CLASS_FIELDS] = std::array::from_fn(|i| BY_CLASS[i].swap(0, Ordering::Relaxed));
+            let k: [u64; 9 * CLASS_FIELDS] =
+                std::array::from_fn(|i| BY_CLASS[i].swap(0, Ordering::Relaxed));
             let classes: Vec<String> = CLASSES
                 .iter()
                 .enumerate()
@@ -745,7 +778,11 @@ pub(crate) mod stale {
             } else if now.saturating_sub(top_since) >= 600 {
                 let top_frames = (now - top_since) as f64;
                 TOP_SINCE.store(now, Ordering::Relaxed);
-                let taken = TOP.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+                let taken = TOP
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                    .unwrap_or_default();
                 let mut all: Vec<(u64, (u64, usize, u64))> = taken.into_iter().collect();
                 all.sort_unstable_by_key(|a| std::cmp::Reverse(a.1.2));
                 let lines: Vec<String> = all

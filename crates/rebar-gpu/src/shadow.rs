@@ -8072,7 +8072,9 @@ impl Shadow {
     /// another list wrote lately is noted, and refreshes leave it as the
     /// card holds it ([`crate::rtcard`], [`Shadow::card_inputs`]).
     pub(crate) fn stale_probe(&self, address: u64, len: u64) -> (usize, usize, usize) {
-        use crate::rtcard::stale::{REC_BYTES, REC_DIFFER, REC_N, REC_SAMPLED, REC_WROTE, class_add};
+        use crate::rtcard::stale::{
+            REC_BYTES, REC_DIFFER, REC_N, REC_SAMPLED, REC_WROTE, class_add,
+        };
         if !self.parts.is_empty() {
             let mut sum = (0, 0, 0);
             for (part, at, n) in self.in_parts(address, len) {
@@ -8091,7 +8093,9 @@ impl Shadow {
         let (from, to) = (address as usize, to as usize);
         let wrote = self.rtcard.wrote_lately(from, to);
         let end = to.min(from + crate::rtcard::stale::SAMPLE);
-        let differ = self.with_title(from, end, |title, held| crate::rtcard::stale::differing(title, held));
+        let differ = self.with_title(from, end, |title, held| {
+            crate::rtcard::stale::differing(title, held)
+        });
         class_add(class, REC_WROTE, wrote as u64);
         class_add(class, REC_SAMPLED, (end - from) as u64);
         class_add(class, REC_DIFFER, differ as u64);
@@ -8145,7 +8149,7 @@ impl Shadow {
             }
         } else {
             use windows_sys::Win32::System::Memory::{
-                MEMORY_BASIC_INFORMATION, MEM_MAPPED, MEM_PRIVATE, VirtualQuery,
+                MEM_MAPPED, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, VirtualQuery,
             };
             let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
             let got = unsafe {
@@ -12968,18 +12972,17 @@ fn lookup_buffer(address: u64, len: u64) -> BufferHit {
             if let Some((reserved, card_start, front_end)) =
                 crate::cardpool::reserved_for(key.0, size)
                 && let Some(heap) = crate::cardpool::the_front_heap()
-                && let Some(back) = if key.0 + len > front_end
-                    && !crate::cardpool::back_is_in_place()
-                {
-                    crate::cardpool::back_buffer(
-                        (key.0 + len - front_end).next_multiple_of(1 << 16),
-                    )
-                    .and_then(|side| pool_copy(front_end, key.0 + len - front_end, side))
-                    .map(Some)
-                } else {
-                    // (Nothing behind the card part, or the back in place.)
-                    Some(None)
-                }
+                && let Some(back) =
+                    if key.0 + len > front_end && !crate::cardpool::back_is_in_place() {
+                        crate::cardpool::back_buffer(
+                            (key.0 + len - front_end).next_multiple_of(1 << 16),
+                        )
+                        .and_then(|side| pool_copy(front_end, key.0 + len - front_end, side))
+                        .map(Some)
+                    } else {
+                        // (Nothing behind the card part, or the back in place.)
+                        Some(None)
+                    }
                 && let Some(lead) = if key.0 < card_start {
                     crate::cardpool::lead_buffer(card_start - key.0)
                         .and_then(|side| pool_copy(key.0, card_start - key.0, side))

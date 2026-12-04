@@ -10282,7 +10282,10 @@ impl<'a> Lower<'a> {
             return None;
         };
         let li: &Inst = &self.x.p.blocks[load.0].insts[load.1];
-        let Fields::Smem { offset, soffset, .. } = &li.fields else {
+        let Fields::Smem {
+            offset, soffset, ..
+        } = &li.fields
+        else {
             return None;
         };
         matches!(soffset, Operand::Scalar { code: NULL, .. })
@@ -14892,7 +14895,9 @@ impl<'a> Lower<'a> {
         // the title's culling programs).
         let guard = match super::store_floor() {
             Some((table_byte, floor))
-                if (store || atomic.is_some()) && !typed && self.table_byte(src) == Some(table_byte) =>
+                if (store || atomic.is_some())
+                    && !typed
+                    && self.table_byte(src) == Some(table_byte) =>
             {
                 let byte = match index {
                     None => Some(off),

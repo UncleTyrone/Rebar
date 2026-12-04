@@ -755,7 +755,11 @@ fn read_scoped(dir: &Path) -> std::io::Result<Option<Blob>> {
     Blob::read(&path)
 }
 
-fn load_cache(root: &Path, scoped: Option<PathBuf>, keep_old: bool) -> (Blob, Option<PathBuf>, bool) {
+fn load_cache(
+    root: &Path,
+    scoped: Option<PathBuf>,
+    keep_old: bool,
+) -> (Blob, Option<PathBuf>, bool) {
     if let Some(dir) = &scoped {
         if made_by_another_build(dir, keep_old) {
             return (Blob::None, scoped, false);

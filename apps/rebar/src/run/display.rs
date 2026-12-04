@@ -130,7 +130,10 @@ mod tests {
     fn scene_and_scale_follow_the_width() {
         assert_eq!(scene_for(WIDTH, HEIGHT, false), (2560, 1440, 1.0));
         assert_eq!(scene_for(WIDTH, HEIGHT, true), (1920, 1080, 0.75));
-        assert_eq!(scene_for(WIDE_1610.0, WIDE_1610.1, false), (1920, 1200, 1.0));
+        assert_eq!(
+            scene_for(WIDE_1610.0, WIDE_1610.1, false),
+            (1920, 1200, 1.0)
+        );
         assert_eq!(
             scene_for(ULTRAWIDE_WIDTH, HEIGHT, false),
             (2408, 1008, WIDE_SCENE_SCALE)
@@ -232,7 +235,12 @@ mod tests {
         let changed = |runs: &[(u64, Vec<u8>)]| -> usize {
             let mut copy = rebar_loader::prepare(&bytes).unwrap();
             write_prepared(runs, &mut copy);
-            image.bytes.iter().zip(&copy.bytes).filter(|(a, b)| a != b).count()
+            image
+                .bytes
+                .iter()
+                .zip(&copy.bytes)
+                .filter(|(a, b)| a != b)
+                .count()
         };
         let scale = Values::default().f32("scene_scale", 1.0);
         let plain = Values::default()
@@ -242,8 +250,13 @@ mod tests {
         let mode = Values::default()
             .u32("output_width", CANVAS.0)
             .u32("output_height", CANVAS.1)
-            .u32("scanout_bytes", canvas_scanout_bytes(WIDTH, HEIGHT).unwrap());
-        let interface = Values::default().u32("output_width", WIDTH).u32("output_height", HEIGHT);
+            .u32(
+                "scanout_bytes",
+                canvas_scanout_bytes(WIDTH, HEIGHT).unwrap(),
+            );
+        let interface = Values::default()
+            .u32("output_width", WIDTH)
+            .u32("output_height", HEIGHT);
         let output_plain = plan_prepared(&profile, &[("native_output", &plain)], &image).unwrap();
         let output_canvas = plan_prepared(&profile, &[("native_output", &mode)], &image).unwrap();
         assert!(changed(&output_canvas) < changed(&output_plain));

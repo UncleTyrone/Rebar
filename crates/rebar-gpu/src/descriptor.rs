@@ -1202,7 +1202,12 @@ pub(crate) fn sync_line(frames: f64) {
 /// failed read of one page cannot hide the records of its neighbour.
 /// Ported from foxhound #504 (GPL-3.0).
 #[cfg(windows)]
-fn sync_record_parts(mut taken: Vec<(usize, usize)>, start: usize, step: u64, count: u32) -> Vec<(usize, usize)> {
+fn sync_record_parts(
+    mut taken: Vec<(usize, usize)>,
+    start: usize,
+    step: u64,
+    count: u32,
+) -> Vec<(usize, usize)> {
     if !taken.is_sorted_by_key(|part| part.0) {
         taken.sort_unstable();
     }
@@ -4078,7 +4083,11 @@ mod tests {
                     (2 * page - 1, 2 * page + 1),
                 ];
                 let expected: Vec<_> = (0..count)
-                    .filter(|i| dirty.iter().any(|&(a, b)| a < start + (i + 1) * step && start + i * step < b))
+                    .filter(|i| {
+                        dirty
+                            .iter()
+                            .any(|&(a, b)| a < start + (i + 1) * step && start + i * step < b)
+                    })
                     .collect();
                 let mut seen = Vec::new();
                 for (a, b) in sync_record_parts(dirty, start, step as u64, count as u32) {

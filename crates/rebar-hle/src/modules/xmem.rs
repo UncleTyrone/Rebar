@@ -565,19 +565,17 @@ fn virtual_alloc_traced(
         // (With REBAR_POOL_BACK_IN_PLACE=1 the back is a heap of the GPU
         // side's whose mapping lies at its address: nothing to reserve.)
         let behind = before
-            && (size == (lead + front) as usize
-                || rebar_gpu::cardpool::back_in_place()
-                || {
-                    rebar_gpu::cardpool::let_go_of_the_room_behind();
-                    XMemVirtualAlloc(
-                        back_at as *mut c_void,
-                        size - (lead + front) as usize,
-                        kind,
-                        flags,
-                        protect,
-                    ) as u64
-                        == back_at
-                });
+            && (size == (lead + front) as usize || rebar_gpu::cardpool::back_in_place() || {
+                rebar_gpu::cardpool::let_go_of_the_room_behind();
+                XMemVirtualAlloc(
+                    back_at as *mut c_void,
+                    size - (lead + front) as usize,
+                    kind,
+                    flags,
+                    protect,
+                ) as u64
+                    == back_at
+            });
         if behind {
             rebar_gpu::cardpool::behind_reserved();
             return at as *mut c_void;
@@ -3358,11 +3356,7 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(p, a as usize);
         }
-        let kept: Vec<_> = all
-            .iter()
-            .copied()
-            .filter(|&(a, _)| !left_out(a))
-            .collect();
+        let kept: Vec<_> = all.iter().copied().filter(|&(a, _)| !left_out(a)).collect();
         if !pages.is_null() {
             let kept_pages: Vec<usize> = kept.iter().map(|&(_, p)| p).collect();
             front_pages_touched(
