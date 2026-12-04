@@ -34,6 +34,7 @@ use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use rebar_core::i18n;
 
 /// The title's executable, looked for beside this program.
 const GAME: &str = "game_scarlett_master.exe";
@@ -597,52 +598,29 @@ const S_SIZES: [(&str, &str); 4] = [
 
 #[derive(clap::Args, Clone, Debug)]
 pub(crate) struct Play {
-    /// The title's executable. Without it: beside this program, the launcher's
-    /// saved path (`%LOCALAPPDATA%\rebar\game_path.txt`), else the cwd.
+    #[arg(help = i18n::text("cli.play.exe"))]
     exe: Option<PathBuf>,
-    /// The Series S profile (1280x720 inside: faster, softer).
-    #[arg(long)]
+    #[arg(help = i18n::text("cli.play.series_s"), long)]
     series_s: bool,
-    /// 1440: output and scene 2560x1440; 1080to1440: scene 1920x1080
-    /// upscaled by the title; 3440: 3440x1440 ultrawide (not the default);
-    /// 4k: the stock 3840x2160 output.
-    #[arg(long, default_value = "1440", value_parser = RESOLUTIONS)]
+    #[arg(help = i18n::text("cli.play.res"), long, default_value = "1440", value_parser = RESOLUTIONS)]
     res: String,
-    /// DLSS in place of the title's upscaling (needs NVIDIA's files); dlaa is
-    /// quality on Series S, whose game stops at DLAA's scene size.
-    #[arg(long, default_value = "quality", value_parser = DLSS_MODES)]
+    #[arg(help = i18n::text("cli.play.dlss"), long, default_value = "quality", value_parser = DLSS_MODES)]
     dlss: String,
-    /// DLSS frame generation on from the start: frames shown for each one
-    /// rendered, 2 to 6. Without it, it is off (see `--framegen-ready`).
-    #[arg(long, value_parser = clap::value_parser!(u32).range(2..=6))]
+    #[arg(help = i18n::text("cli.play.framegen"), long, value_parser = clap::value_parser!(u32).range(2..=6))]
     framegen: Option<u32>,
-    /// Frame generation made ready but off at the start, so that the F1 menu
-    /// switches it while playing. Not by default: ready but off, frames go
-    /// through Streamline's swap chain, which held an RTX 5070 Ti's first
-    /// playable part at 14 a second (20 without).
-    #[arg(long)]
+    #[arg(help = i18n::text("cli.play.framegen_ready"), long)]
     framegen_ready: bool,
-    /// (The default now; still taken.)
-    #[arg(long)]
+    #[arg(help = i18n::text("cli.play.no_framegen_ready"), long)]
     no_framegen_ready: bool,
-    /// Which frame generation: auto (DLSS frame generation where the card has
-    /// it, RTX 40 and later, else AMD FSR 3), dlss, fsr, or experimental fsr4 (2X at most).
-    /// FSR 4 can use the SDK's PC FidelityFX upscaler. FSR 3
-    /// needs AMD's FidelityFX DLLs (`REBAR_FIDELITYFX_DIR`, else a
-    /// `fidelityfx` folder beside this program) and DLSS on, on either console.
-    #[arg(long, default_value = "auto", value_parser = FG_TYPES)]
+    #[arg(help = i18n::text("cli.play.fg_type"), long, default_value = "auto", value_parser = FG_TYPES)]
     fg_type: String,
-    /// Frames a second at most (30: the title's own rate; 1000: no cap).
     /// Default 60 matches Darner's paced world runs; uncapped (1000) made early
     /// presents and FG pacing feel broken before the hitch even started.
-    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=1000))]
+    #[arg(help = i18n::text("cli.play.fps"), long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=1000))]
     fps: u32,
-    /// Add or override a switch, as often as needed: `--set REBAR_X=1`.
-    #[arg(long = "set", value_name = "NAME=VALUE")]
+    #[arg(help = i18n::text("cli.play.set"), long = "set", value_name = "NAME=VALUE")]
     more: Vec<String>,
-    /// Make every shader before the title starts (`rebar preload`, as the
-    /// F1 menu's "PRELOAD SHADERS" does): a while, maybe long.
-    #[arg(long)]
+    #[arg(help = i18n::text("cli.play.preload"), long)]
     pub(crate) preload: bool,
 }
 
