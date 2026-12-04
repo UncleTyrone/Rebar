@@ -1,6 +1,6 @@
 // Ported from foxhound @ 5e44415 (H2.1).
-// Edits: install dir stays %LOCALAPPDATA%\rebar\profiles. Status lines keep
-// the launcher's `loaded` / `other-version` / `refused` / `not-loaded` words.
+// Edits: install dir stays %LOCALAPPDATA%\rebar\profiles. Status uses the
+// foxhound `PROFILE ` line (groups/tables/roles/bcpack) for tooling.
 //! Finding and installing the title profile (`docs/title-profile-format.md`),
 //! the same way for every process that needs it: the run, and the shader
 //! commands whose translations it decides (`rebar shaders`, `rebar warm`).
@@ -163,6 +163,120 @@ pub(crate) fn load_configured(paths: &[PathBuf]) {
     }
 }
 
+/// Text for one field of a `PROFILE` line: one line, no field separator.
+fn field(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(" | ", " / ")
+        .replace('|', "/")
+}
+
+/// How many of the engine's roles ([`rebar_profile::ROLES`], a family
+/// counting once) the profile names shaders for, of how many.
+fn roles_of(report: &rebar_profile::Report) -> (usize, usize) {
+    (report.roles, rebar_profile::ROLES.len())
+}
+
+/// The one-line answer for tooling (starts with `PROFILE `):
+/// - `PROFILE loaded <folder> | groups=<a,b> | tables=ok|missing:<name,..> | roles=<n>/<N> | bcpack=ok|missing | file=<profile file>`
+///   then ` | exe=differs` and ` | others=<files>` when relevant;
+/// - `PROFILE not-loaded | searched=<folder>;… | bcpack=ok|missing`;
+/// - `PROFILE refused <why> | <file>`.
+pub(crate) fn status_line(exe: &Path, hash: &[u8; 32]) -> String {
+    let dir = exe.parent();
+    let bcpack_found = |profile_has: bool| {
+        if profile_has || std::env::var_os("REBAR_BCPACK_TABLES").is_some() {
+            "ok"
+        } else {
+            "missing"
+        }
+    };
+    match rebar_profile::status(dir, hash) {
+        rebar_profile::Status::Loaded(r) => {
+            let folder = r
+                .file
+                .parent()
+                .map_or_else(String::new, |d| d.display().to_string());
+            let tables = if r.missing_tables.is_empty() {
+                "ok".to_string()
+            } else {
+                format!(
+                    "missing:{}",
+                    r.missing_tables
+                        .iter()
+                        .map(|(name, _)| name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            };
+            let profile_bcpack = r.tables.iter().any(|t| t == "bcpack")
+                && !r.missing_tables.iter().any(|(t, _)| t == "bcpack");
+            let (n, of) = roles_of(&r);
+            let mut line = format!(
+                "PROFILE loaded {} | groups={} | tables={tables} | roles={n}/{of} | bcpack={} | file={}",
+                field(&folder),
+                r.groups.join(","),
+                bcpack_found(profile_bcpack),
+                field(&r.file.display().to_string())
+            );
+            if r.exe_differs {
+                line.push_str(" | exe=differs");
+            }
+            if !r.others.is_empty() {
+                let others: Vec<String> = r
+                    .others
+                    .iter()
+                    .map(|o| field(&o.display().to_string()))
+                    .collect();
+                line.push_str(&format!(" | others={}", others.join(";")));
+            }
+            line
+        }
+        rebar_profile::Status::Refused(path, why) => format!(
+            "PROFILE refused {} | {}",
+            field(&why),
+            field(&path.display().to_string())
+        ),
+        rebar_profile::Status::NotLoaded(searched) => {
+            let mut searched: Vec<String> = searched
+                .iter()
+                .map(|d| field(&d.display().to_string()))
+                .collect();
+            if rebar_profile::turned_off() {
+                searched.push("nowhere (REBAR_TITLE_PROFILE=off)".into());
+            }
+            format!(
+                "PROFILE not-loaded | searched={} | bcpack={}",
+                searched.join(";"),
+                bcpack_found(false)
+            )
+        }
+    }
+}
+
+/// The run's profile state in one line, for the log whatever its filter:
+/// `PROFILE loaded <file> | groups=<a,b> | roles=<n> | profile_blake3=<16 hex> | bcpack=ok|missing`
+/// (and ` | exe=differs`), or `PROFILE not-loaded | bcpack=ok|missing`. After [`load`].
+pub(crate) fn run_line(bcpack: bool) -> String {
+    let bcpack = if bcpack { "ok" } else { "missing" };
+    match rebar_profile::get() {
+        Some(p) => format!(
+            "PROFILE loaded {} | groups={} | roles={} | profile_blake3={} | bcpack={bcpack}{}",
+            field(&p.file().display().to_string()),
+            p.group_names().join(","),
+            p.role_counts().len(),
+            &rebar_profile::hex_of(p.digest())[..16],
+            if p.exe_differs() {
+                " | exe=differs"
+            } else {
+                ""
+            }
+        ),
+        None => format!("PROFILE not-loaded | bcpack={bcpack}"),
+    }
+}
+
 /// `rebar title-profile status|install|pipelines`, for the launcher: one line each
 /// (`pipelines` writes the record and prints a `[[table]]` stanza).
 pub(crate) fn command(action: crate::ProfileAction) -> anyhow::Result<()> {
@@ -174,40 +288,31 @@ pub(crate) fn command(action: crate::ProfileAction) -> anyhow::Result<()> {
     match action {
         crate::ProfileAction::Status { exe } => {
             let (exe, hash) = hashed(&exe)?;
-            match rebar_profile::status(exe.parent(), &hash) {
-                rebar_profile::Status::Loaded(report) => {
-                    let folder = report
-                        .file
-                        .parent()
-                        .map(|d| d.display().to_string())
-                        .unwrap_or_default();
-                    if report.exe_differs {
-                        println!("loaded {folder} exe=differs");
-                    } else {
-                        println!("loaded {folder}");
-                    }
-                }
-                rebar_profile::Status::Refused(path, why) => {
-                    // `REBAR_PROFILE_ANY_EXE=0` refuses a mismatched executable whole.
-                    if why.contains("not for this one") {
-                        println!("other-version {}", path.display());
-                    } else {
-                        println!("refused {}: {why}", path.display());
-                    }
-                }
-                rebar_profile::Status::NotLoaded(_) => println!("not-loaded"),
-            }
+            println!("{}", status_line(&exe, &hash));
         }
         crate::ProfileAction::Install { profile, exe } => {
             let (_, hash) = hashed(&exe)?;
             let into = rebar_profile::installed_place(&hash)
                 .ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA is not set"))?;
             match rebar_profile::install_file(&profile, &hash, &into) {
-                Ok(dir) => println!("loaded {}", dir.display()),
+                Ok(dir) => println!(
+                    "PROFILE loaded {} | groups= | tables=ok | roles=0/{} | bcpack=missing | file={}",
+                    field(&dir.display().to_string()),
+                    rebar_profile::ROLES.len(),
+                    field(&dir.join(rebar_profile::FILE).display().to_string())
+                ),
                 Err(rebar_profile::Refused::Image { .. }) => {
-                    println!("other-version {}", profile.display())
+                    println!(
+                        "PROFILE refused {} | {}",
+                        field("not for this executable"),
+                        field(&profile.display().to_string())
+                    )
                 }
-                Err(e) => println!("refused {}: {e}", profile.display()),
+                Err(e) => println!(
+                    "PROFILE refused {} | {}",
+                    field(&format!("{e}")),
+                    field(&profile.display().to_string())
+                ),
             }
         }
         #[cfg(windows)]

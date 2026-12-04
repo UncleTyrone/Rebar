@@ -620,6 +620,10 @@ pub fn run(
     // The title profile for this executable (or the one in the folder given),
     // if one is there (docs/title-profile-format.md): read before anything asks it.
     crate::title_profile::load(exe);
+    // Always visible: groups/roles/bcpack for ops (foxhound PROFILE line).
+    let bcpack_ok = std::env::var_os("REBAR_BCPACK_TABLES").is_some()
+        || rebar_profile::get().is_some_and(|p| p.table_names().iter().any(|t| *t == "bcpack"));
+    eprintln!("{}", crate::title_profile::run_line(bcpack_ok));
     let cfg = rebar_core::Config::load()?;
     if let Some(dir) = cfg.prepare_page_files()? {
         rebar_hle::modules::xmem::use_page_files(dir);
@@ -1347,6 +1351,8 @@ pub fn run(
     rebar_hle::runtime::use_console_timers();
     // SAFETY: the title image is mapped and bound, and no title thread runs yet.
     unsafe { rebar_hle::mousehook::install(image.base()) };
+    #[cfg(windows)]
+    settings_dump(image.base(), image.info().size_of_image as usize);
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);
     // In every build, so a release run can be timed on the game clock.
@@ -1743,6 +1749,115 @@ fn quiet_title_watchdog(base: usize, size: usize) {
 
 #[cfg(not(windows))]
 fn quiet_title_watchdog(_: usize, _: usize) {}
+
+/// Debugging aid (every build): `REBAR_SETTINGS_DUMP=<file>` appends the title's
+/// graphics settings object (`rebar_loader::frame_rate::settings_snapshot`,
+/// at the title profile's `settings.*` places; off without them)
+/// to the file each time it changes, checked every 2 s, with the console
+/// profile in the header. Runs on the Series S and the Series X profile
+/// side by side show which of its fields are the quality the title picks
+/// per console.
+///
+/// `REBAR_SETTINGS_SET=<offset>:<value>[,<offset>:<value>..]` (hex; a
+/// 32-bit value at that offset of the object, below 0x400) writes those
+/// fields whenever they hold something else (checked every 2 ms in the first
+/// minute, then every 2 s): for trying a field the dumps show. The title
+/// reads some fields only when it applies its settings; nothing here makes
+/// it do so. With either variable alone the other part is left out.
+#[cfg(windows)]
+fn settings_dump(base: usize, size: usize) {
+    use rebar_loader::frame_rate::{
+        SETTINGS_BYTES, SettingsPlace, settings_snapshot, settings_text,
+    };
+    let file = std::env::var("REBAR_SETTINGS_DUMP").ok();
+    let hex = |s: &str| u64::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok();
+    let sets: Vec<(usize, u32)> = std::env::var("REBAR_SETTINGS_SET")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|p| p.split_once(':'))
+        .filter_map(|(at, value)| Some((hex(at)? as usize, u32::try_from(hex(value)?).ok()?)))
+        .filter(|&(at, _)| at + 4 <= SETTINGS_BYTES)
+        .collect();
+    if file.is_none() && sets.is_empty() {
+        return;
+    }
+    let place =
+        |name: &str| rebar_profile::get().and_then(|p| p.place(name)).map(|v| v as usize);
+    let (Some(root), Some(slot), Some(method), Some(offset)) = (
+        place("settings.root"),
+        place("settings.slot"),
+        place("settings.method"),
+        place("settings.offset"),
+    ) else {
+        eprintln!(
+            "Rebar: REBAR_SETTINGS_DUMP and REBAR_SETTINGS_SET need a title profile with the settings' places: off"
+        );
+        return;
+    };
+    let settings = SettingsPlace {
+        root,
+        slot,
+        method,
+        offset,
+    };
+    let console = rebar_hle::console::current().name();
+    std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        let mut last: Option<Vec<u8>> = None;
+        loop {
+            let soon = !sets.is_empty() && start.elapsed().as_secs() < 60;
+            std::thread::sleep(std::time::Duration::from_millis(if soon {
+                2
+            } else {
+                2000
+            }));
+            // SAFETY: the title's image, mapped for the life of the process.
+            let Some((at, mut bytes)) = (unsafe { settings_snapshot(base, size, settings) }) else {
+                continue;
+            };
+            for &(field, value) in &sets {
+                let now = u32::from_le_bytes([
+                    bytes[field],
+                    bytes[field + 1],
+                    bytes[field + 2],
+                    bytes[field + 3],
+                ]);
+                if now != value {
+                    // SAFETY: inside the settings object just read (title data, writable).
+                    unsafe { ((at + field) as *mut u32).write_unaligned(value) };
+                    bytes[field..field + 4].copy_from_slice(&value.to_le_bytes());
+                    eprintln!(
+                        "Rebar: REBAR_SETTINGS_SET: +{field:#x} was {now:#x}, now {value:#x}"
+                    );
+                }
+            }
+            let Some(file) = &file else {
+                continue;
+            };
+            if last.as_ref() == Some(&bytes) {
+                continue;
+            }
+            let label = format!(
+                "{console} settings, {} s in, frame {}",
+                start.elapsed().as_secs(),
+                rebar_hle::frames_begun()
+            );
+            let text = settings_text(&label, at, &bytes);
+            use std::io::Write;
+            match std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(file)
+            {
+                Ok(mut f) => {
+                    let _ = f.write_all(text.as_bytes());
+                }
+                Err(e) => eprintln!("Rebar: REBAR_SETTINGS_DUMP={file}: {e}"),
+            }
+            last = Some(bytes);
+        }
+    });
+}
 
 /// Debugging aid: `REBAR_POKE=<rva>:<byte>,...` (hex) writes the byte at
 /// each title+rva twice a second. A title that ends itself when its main
