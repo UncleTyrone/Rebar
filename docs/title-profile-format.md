@@ -100,30 +100,42 @@ A group writes every one of its sites each time it is applied, whatever the valu
 
 ## Roles
 
-A role names what the engine does with a shader, never what the title calls it:
+A role names what the engine does with a shader, never what the title calls it. Each role's shaders are told in one way only: by the engine's **hash** of the program (the 16 hex digits the frame listings print), by its container's **digest**, or by its **name** (`name_len` and `name_fnv`). A shader told in another way could never be matched; it is left out with a line.
 
-| Role | The engine… |
-|---|---|
-| `bake` | uploads the textures it picks by index before it draws |
-| `bake_geometry` | treats it as the geometry stage of a bake |
-| `interface_composite` | takes the picture before it as the scene without the interface (frame generation) |
-| `scene_kernel_64` | runs it 64 lanes wide |
-| `leave_out` | does not run it by default (`REBAR_LEAVE_OUT` adds hashes; `REBAR_LEAVE_OUT_PROFILE=0` runs the role's shaders) |
-| `early_pipeline` | makes its pipeline early |
-| `face_shapes` | gives it the blend-shape map made at creation |
-| `ambient.*` | uses it for the stand-in for indirect light (each sub-role one input) |
-| `water.*` | applies the water fixes to it; `water.leave_out`: does not run it with `REBAR_WATER_LEAVE_OUT=1` (the launcher's water setting "nopatches") |
-| `pass.*` | counts it in the culling census under that number (`pass.0` to `pass.8`) |
+| Role | Told by | The engine… |
+|---|---|---|
+| `bake` | hash | uploads the textures a bake's pixel shader picks by index before it draws, and makes its pipelines at creation |
+| `bake_geometry` | hash | treats it as the geometry stage of a bake (catching pixel shaders the profile does not list) |
+| `interface_composite` | hash | takes the picture before the pipeline that holds every shader of the role as the scene without the interface (frame generation) |
+| `scene_input` | hash | makes its pipeline at creation, before the first frame needs it |
+| `face_shapes` | hash | gives it the blend-shape map made at creation, and makes its pipeline once at its first use |
+| `leave_out` | hash | does not run it (`REBAR_LEAVE_OUT` adds hashes; `REBAR_LEAVE_OUT_PROFILE=0` runs the role's shaders) |
+| `lds_unbounded` | hash | translates it without the shared-memory bounds checks (`REBAR_LDS_UNBOUNDED=0`: bounded like every other) |
+| `rt_resolve` | name | leaves it out of cold pipeline making while ray tracing is skipped |
+| `probe_ray_activation` | name | leaves it out of cold pipeline making while probe rays are skipped |
+| `ambient.*` | name | uses it for the stand-in for indirect light: `ambient.resolve`, `ambient.radiance`, `ambient.air`, `ambient.miss`, one input each |
+| `water.*` | hash | `water.leave_out`: does not run it with `REBAR_WATER_LEAVE_OUT=1` (the launcher's water setting "nopatches"); other `water.` roles are accepted and read by nothing in this version |
+| `pass.*` | hash | counts it in the culling census under that number (`pass.0` to `pass.8`) |
+| `scene_kernel_64` | digest | gives programs of groups of 64 the wave-wide form on a 32-lane host |
+| `wave_wide` | digest | gives programs of groups of 128 the wave-wide form on a 32-lane host |
+| `wave_wide_refused` | digest | gives the wave-wide form to programs otherwise refused (`REBAR_WAVE_WIDE_REFUSED`) |
+| `meet_lowering` | digest | lets the halves of a two-wave group meet per console wave where not every thread arrives (`REBAR_MEET_LOWERING`) |
+| `tile_list_append` | digest | replaces a tile-list program's wave-wide slot allocation with one slot per lane (`REBAR_WATER_TILE_APPEND`) |
+| `tile_list_local_plain` | digest | sends that program's tiles with local lights to the plain list (`REBAR_WATER_LOCAL_PLAIN`) |
+| `tiled_light_writers` | digest | lets every lane of a tiled light program write where one lane did (`REBAR_WATER_ALL_WRITE`) |
+| `shadow_rays` | name | treats the program's rays as shadow rays (`REBAR_SHADOW_RAYS_LIT`) |
+| `early_pipeline` | hash | accepted, and read by nothing in this version |
+| `cull_census` | hash | accepted, and read by nothing in this version |
 
-The translator's roles (`scene_kernel_64`, `wave_wide`, `wave_wide_refused`, `tile_list_append`, `tiled_light_writers`, `tile_list_local_plain`, `shadow_rays`) and code patches decide how shaders are translated: the profile's translation key (a digest of those alone, with the format number) is part of the shader cache's key, so a profile that changes a translation translates anew, and one that changes only other roles does not. The run and the shader commands (`rebar shaders`, `rebar warm`) read the same profile in the same way.
+Translator roles: `scene_kernel_64`, `wave_wide`, `wave_wide_refused`, `meet_lowering`, `tile_list_append`, `tiled_light_writers`, `tile_list_local_plain`, `shadow_rays`, `lds_unbounded`.
 
-Other roles: `scene_input` (pipelines made at creation), `rt_resolve` and `probe_ray_activation` (left out of cold pipeline making), `cull_census` (a diagnostic count).
+The translator roles and the code patches decide how shaders are translated. The profile's translation key (a digest of those alone, with the format number) is part of the shader cache's key, so a profile that changes a translation translates anew, and one that changes only other roles does not. The run and the shader commands (`rebar shaders`, `rebar warm`) read the same profile in the same way. The run logs the shaders per role it read (`title profile: shaders per role`).
 
-A role the engine does not know is left out with a line, not an error.
+A role the engine does not know is left out with a line, not an error. A `[[code_patch]]` given by hash is read, said, and never applied, because code patches are matched by digest.
 
 ## Refusals
 
-- **Another executable:** the whole profile is refused.
+- **Another executable:** used for its roles and tables only (see above), or refused whole with `REBAR_PROFILE_ANY_EXE=0`.
 - **Another format number:** the whole profile is refused (read before the rest, so a newer format with new keys is said as such).
 - **Patch sites that overlap**, in one group or in two: the whole profile is refused.
 - **A table file that is not a plain name** beside the profile (a folder, a drive, a stream): the whole profile is refused.

@@ -782,7 +782,7 @@ pub(super) use analysis::last_resort_wanted;
 pub(in crate::emit) use analysis::once_per_thread;
 #[cfg(test)]
 pub(super) use analysis::wave64_why_reasons;
-pub use analysis::with_program;
+pub use analysis::{with_lds_unbounded, with_program};
 use analysis::{CLAMPED, CLAMPED_MESH, lds_mesh_free};
 pub(super) use analysis::{
     LdsOrder, all_lane_blocks, branches_around, exact64, lds_init_hoists, lds_order, loop_branches,

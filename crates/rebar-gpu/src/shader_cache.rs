@@ -73,7 +73,7 @@ pub(crate) fn counts() -> (u64, u64) {
 /// `REBAR_HDR_CLAMP=0`, `REBAR_SAMPLED_MARKS=1` or `REBAR_DEFRAG=0` still
 /// were. The other switches the translator reads are in the key another way or
 /// change no translation: the tests check each of them.
-const KEYED: [&str; 69] = [
+const KEYED: [&str; 71] = [
     "REBAR_EXACT64",
     "REBAR_WAVE_WIDE",
     "REBAR_WATER_VOLUME_PORTALS",
@@ -112,6 +112,8 @@ const KEYED: [&str; 69] = [
     "REBAR_LDS_BOUNDS",
     "REBAR_LDS_BOUNDS_EXEMPT",
     "REBAR_LDS_MESH_FREE",
+    "REBAR_LDS_UNBOUNDED",
+    "REBAR_MEET_LOWERING",
     "REBAR_RAW_HIGH",
     "REBAR_LOOPS_WAVE",
     "REBAR_LDS_FIRST_INIT",
@@ -401,6 +403,13 @@ fn variant_key(base: [u8; 32], link: Option<&MeshLink<'_>>, masked: bool) -> [u8
     key
 }
 
+/// Whether the title profile's `lds_unbounded` programs translate without the shared-memory
+/// bound (on; `REBAR_LDS_UNBOUNDED=0`: bounded as every other). Part of the translation.
+fn lds_unbounded() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_LDS_UNBOUNDED").is_none_or(|v| v != "0"))
+}
+
 fn shader_variant_as(
     container: &[u8],
     link: Option<MeshLink<'_>>,
@@ -408,6 +417,17 @@ fn shader_variant_as(
 ) -> Result<HostShader, String> {
     let masked = variant_masked(link.as_ref(), masked);
     use rebar_shader::emit;
+    // Programs the run's title profile names as addressing shared memory past their own size
+    // (role `lds_unbounded`, `REBAR_LDS_UNBOUNDED=0`: bounded as every other).
+    static ANY_LDS: OnceLock<bool> = OnceLock::new();
+    let any_lds = *ANY_LDS.get_or_init(|| !crate::title::hashes("lds_unbounded").is_empty());
+    let unbounded = |c: &[u8]| {
+        lds_unbounded() && any_lds && {
+            let hash = blake3::hash(c);
+            let id = u64::from_be_bytes(hash.as_bytes()[..8].try_into().expect("eight bytes"));
+            crate::title::plays(&format!("{id:016x}"), "lds_unbounded")
+        }
+    };
     // (The container's name as run logs give it, for the settings that name programs.)
     let translate = |c: &[u8]| {
         let _turn = worker_turn();
@@ -417,11 +437,19 @@ fn shader_variant_as(
             Some(MeshLink::Pixel { .. }) => emit::link_pixel(c),
             Some(MeshLink::Mesh(pixel)) => emit::link_mesh(c, *pixel),
         };
+        let lds_free = unbounded(c);
         emit::with_program(&hash[..16], || {
-            let out = if masked {
-                emit::with_pixel_mask(run)
+            let go = || {
+                if masked {
+                    emit::with_pixel_mask(run)
+                } else {
+                    run()
+                }
+            };
+            let out = if lds_free {
+                emit::with_lds_unbounded(go)
             } else {
-                run()
+                go()
             };
             // (The programs still held to their header's LDS size, to find the face ones
             // missing from the exempt list.)

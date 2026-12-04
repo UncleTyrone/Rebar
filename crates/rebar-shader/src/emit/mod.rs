@@ -145,7 +145,7 @@ use crate::{ShaderError, io, ir, resource, structure};
 pub use bitcode::census;
 pub use lower::{
     host_settings, lds_clamped, lds_clamped_mesh, sampled_marks_on, set_host_max_wave,
-    set_host_nvidia, set_host_rdna, with_pixel_mask, with_program,
+    set_host_nvidia, set_host_rdna, with_lds_unbounded, with_pixel_mask, with_program,
 };
 pub use rect::rect_list_gs;
 pub use sampler::StaticSampler;
@@ -1248,6 +1248,11 @@ fn emit_strict(
                     0x50, 0xcf, 0x28, 0x32, 0x8b, 0x58, 0x05, 0x3d, 0xa8, 0x9a, 0x8d, 0xa0, 0x1a,
                     0xa1, 0x23, 0xc6,
                 ];
+        // A program of groups of two console waves the profile names for per-wave meets
+        // (`meet_lowering`, with `REBAR_MEET_LOWERING=1`; off by default).
+        let half_meets = meet_lowering()
+            && threads == 128
+            && profile_roles::plays(&c.digest, profile_roles::MEET_LOWERING);
         // A single guest wave can iterate an active-lane loop until both host
         // halves have finished. The precise latch and convergence conditions
         // for the driver compute route are checked by widen().
@@ -1378,7 +1383,7 @@ fn emit_strict(
                 // Still stopped where not every lane runs: the per-lane branches around
                 // those places taken as the console takes them, by the whole wave at once
                 // ([`widen`]), at two group barriers per such branch.
-                if wide_on || driver_loop || defrag || safe_single_wave {
+                if wide_on || driver_loop || defrag || half_meets || safe_single_wave {
                     let bases = [
                         deep.as_ref().map(|f| &f.0),
                         forms[1].1.as_ref().map(|f| &f.0),
@@ -1386,14 +1391,14 @@ fn emit_strict(
                         Some(p),
                     ];
                     if let Some(base) = bases.into_iter().flatten().next() {
-                        let mode = if wide_on || defrag {
+                        let mode = if wide_on || defrag || half_meets {
                             WidenMode::All
                         } else if driver_loop {
                             WidenMode::DriverLoop
                         } else {
                             WidenMode::SafeSingleWave
                         };
-                        let again = if defrag {
+                        let again = if defrag || half_meets {
                             lower::with_half_meets(|| widen(c, native, base, why, mode, wide_on))
                         } else {
                             widen(c, native, base, why, mode, wide_on)
@@ -1733,6 +1738,14 @@ fn safe_single_wave_widen(
         }
     }
     true
+}
+
+/// Whether a program the profile names for per-wave meets (`meet_lowering`) is translated with
+/// them (`REBAR_MEET_LOWERING=1`; off by default). Part of the translation: the shader cache
+/// keys on it.
+fn meet_lowering() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_MEET_LOWERING").is_some_and(|v| v == "1"))
 }
 
 /// Whether a console wave64 compute program with container digest `digest` and `threads`

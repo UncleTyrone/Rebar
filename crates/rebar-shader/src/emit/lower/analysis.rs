@@ -274,8 +274,30 @@ pub(in crate::emit) fn loop_branches(p: &Program, st: &Structured) -> HashSet<us
 
 /// Whether accesses outside a program's own shared memory are done as the console does them
 /// (reads give 0, writes are dropped; `REBAR_LDS_BOUNDS=0`: taken as inside, as before).
+/// [`with_lds_unbounded`] clears the bound for one translation on this thread.
 pub(super) fn lds_bounds() -> bool {
-    !std::env::var("REBAR_LDS_BOUNDS").is_ok_and(|v| v.trim() == "0") && !lds_bounds_exempt()
+    !LDS_UNBOUNDED.get()
+        && !std::env::var("REBAR_LDS_BOUNDS").is_ok_and(|v| v.trim() == "0")
+        && !lds_bounds_exempt()
+}
+
+thread_local! {
+    /// Set for one translation ([`with_lds_unbounded`]).
+    static LDS_UNBOUNDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Translates with `f` taking shared-memory accesses past the program's own size as inside it
+/// (as `REBAR_LDS_BOUNDS=0` does for every program), for this translation and its retries on
+/// this thread only: for programs a title profile names as `lds_unbounded`.
+pub fn with_lds_unbounded<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LDS_UNBOUNDED.set(self.0);
+        }
+    }
+    let _restore = Restore(LDS_UNBOUNDED.replace(true));
+    f()
 }
 
 /// Mesh programs take every LDS dword as inside with `REBAR_LDS_MESH_FREE=1`. The console gives
