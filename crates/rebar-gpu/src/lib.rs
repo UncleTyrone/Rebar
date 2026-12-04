@@ -23,6 +23,8 @@ mod alias_rt;
 mod ambient;
 #[cfg(windows)]
 mod arena;
+#[cfg(all(windows, feature = "diagnostics"))]
+mod backing;
 #[cfg(windows)]
 mod barstat;
 mod bench;
@@ -231,6 +233,10 @@ pub fn port_constants_on() -> bool {
     port::on()
 }
 mod compilemem;
+#[cfg(windows)]
+mod env_stem;
+#[cfg(windows)]
+pub use env_stem::{fullscreen_os, fullscreen_var, fsr_framegen_var};
 mod fetchmem;
 mod hot;
 #[cfg(windows)]
@@ -412,6 +418,15 @@ pub fn off_the_frames_cores() -> usize {
 /// Frames the title has begun (its frame waits that ended), for logs.
 pub fn frames_begun() -> u64 {
     frame::current()
+}
+
+/// How many descriptor slots hold a texture view over title memory `[at, at + len)`.
+#[cfg(windows)]
+pub fn texture_slots_holding(at: usize, len: usize) -> usize {
+    descriptor::with_view_heap(|heap| {
+        heap.slots_holding_memory(at as u64, at.saturating_add(len) as u64)
+    })
+    .unwrap_or(0)
 }
 
 /// When the first frame of 500 draws or more was presented: the world, past

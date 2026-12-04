@@ -15,6 +15,30 @@ pub(crate) fn on(name: &str) -> bool {
     value_is_on(std::env::var_os(name).as_deref())
 }
 
+/// `REBAR_{stem}`, else `VICTORY_{stem}` when Foxhound used that name.
+pub(crate) fn stem_var(stem: &str) -> Option<String> {
+    let rebar = format!("REBAR_{stem}");
+    std::env::var(&rebar)
+        .ok()
+        .or_else(|| std::env::var(format!("VICTORY_{stem}")).ok())
+}
+
+/// [`stem_var`]'s OS-string form.
+pub(crate) fn stem_os(stem: &str) -> Option<std::ffi::OsString> {
+    let rebar = format!("REBAR_{stem}");
+    std::env::var_os(&rebar).or_else(|| std::env::var_os(format!("VICTORY_{stem}")))
+}
+
+/// Whether a switch is on only when its stem is `1`.
+pub(crate) fn on_if_one(stem: &str) -> bool {
+    stem_os(stem).is_some_and(|v| v == "1")
+}
+
+/// Whether a switch is on unless its stem is `0`.
+pub(crate) fn on_unless_zero(stem: &str) -> bool {
+    stem_os(stem).is_none_or(|v| v != "0")
+}
+
 /// A switch that is on unless its variable is `0`, read once; with
 /// `REBAR_AB` naming it (diagnostics builds, `crate::ab`), on and off while
 /// the title runs.

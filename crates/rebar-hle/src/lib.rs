@@ -32,6 +32,7 @@ macro_rules! assert_layout {
 
 mod host;
 mod image_watch;
+mod switch;
 #[cfg(windows)]
 pub use rebar_gpu::cpu_mirror_files;
 #[cfg(windows)]
