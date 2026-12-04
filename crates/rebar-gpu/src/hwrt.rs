@@ -320,7 +320,7 @@ const CPU_TX: u8 = 4;
 fn no_cpu_inputs() -> u8 {
     static BITS: OnceLock<u8> = OnceLock::new();
     *BITS.get_or_init(|| {
-        let bits = cpu_kinds(crate::switch::stem_var("HWRT_NO_CPU_INPUTS").ok().as_deref());
+        let bits = cpu_kinds(crate::switch::stem_var("HWRT_NO_CPU_INPUTS").as_deref());
         if bits != 0 {
             tracing::warn!(
                 q24 = bits & CPU_Q24 != 0,
@@ -365,6 +365,13 @@ fn leave_out_cpu(kind: u8) -> bool {
 /// Since the start: geometries left out by [`no_cpu_inputs`] for quant24
 /// vertices, meshlet indices, transforms read by the CPU.
 static CPU_INPUTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// `REBAR_HWRT_NO_DEFER=1` (diagnostic, off by default): every BLAS
+/// request is built in the frame it comes in, past the per-frame budget
+/// (#3706), so no instance is masked while its build waits.
+fn no_defer() -> bool {
+    crate::asked_for!("REBAR_HWRT_NO_DEFER")
+}
 
 /// `REBAR_HWRT_EVENTS=1` (diagnostic): per-frame log of what changed RT state.
 fn events_on() -> bool {
@@ -5051,7 +5058,14 @@ impl HwRtManager {
                 self.evict_over_budget(frame, &held);
             }
             let mut taken: HashMap<u64, usize> = HashMap::new();
-            for (key, b, job) in waiting.take(budget) {
+            // With `REBAR_HWRT_NO_DEFER` all of it, past the budget.
+            let mut open = Budget::new(Caps {
+                builds: u32::MAX,
+                bytes: u64::MAX,
+                refits: u32::MAX,
+            });
+            let taking = if no_defer() { &mut open } else { &mut *budget };
+            for (key, b, job) in waiting.take(taking) {
                 moved = true;
                 taken.insert(key, go.len());
                 let bytes = input_bytes(&b);
@@ -5083,7 +5097,7 @@ impl HwRtManager {
                     waiting.remove(key);
                     moved = true;
                 }
-                if !b.postbuild.is_empty() {
+                if !b.postbuild.is_empty() || no_defer() {
                     budget.force(job, bytes);
                     BUDGET[5].fetch_add(1, Ordering::Relaxed);
                     go.push((b, job, bytes));
