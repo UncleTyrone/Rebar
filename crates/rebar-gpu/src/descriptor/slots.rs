@@ -138,7 +138,6 @@ impl DynamicSlots {
     }
 
     /// Whether relative slot `index` is currently taken (`None` if out of range).
-    #[cfg_attr(not(any(feature = "diagnostics", test)), allow(dead_code))]
     #[inline]
     pub(crate) fn is_taken(&self, index: u32) -> Option<bool> {
         if let Some(taken) = &self.plain {
@@ -211,6 +210,24 @@ impl DynamicSlots {
             self.too_long = u32::MAX;
         }
         given
+    }
+
+    /// Marks relative slot `i` taken if it was free (for an adaptive title
+    /// split holding the slot back). Returns whether it was free and taken.
+    pub(crate) fn force_take(&mut self, i: usize) -> bool {
+        if i >= self.len as usize {
+            return false;
+        }
+        if self.is_taken(i as u32) == Some(true) {
+            return false;
+        }
+        if self.plain.is_some() {
+            self.plain.as_mut().unwrap()[i] = true;
+        } else {
+            self.set_one(i);
+        }
+        self.free = self.free.saturating_sub(1);
+        true
     }
 
     /// Releases a batch of `(at, n)` relative slot ranges in one pass.

@@ -285,6 +285,13 @@ pub(crate) struct HostHeap {
     /// Two-level 64-bit bitmap allocator for dynamic slots (taken by lists
     /// not yet reset), with its next-fit cursor and `too_long` watermark.
     next: Mutex<DynamicSlots>,
+    /// With [`view_split_adaptive`]: the title's high mark and the dynamic
+    /// slots held back for it ([`HostHeap::title_reaches`]).
+    split: Option<Split>,
+    /// The title slots with a host counterpart: `count`, and with
+    /// [`view_split_adaptive`] the dynamic slots given to the title since.
+    /// What [`HostHeap::count`] answers.
+    mirrored: std::sync::atomic::AtomicU32,
     /// Per-thread runs of dynamic slots taken from `next` in one go
     /// ([`dynamic_chunk`]): (next, end) of each, a thread's by [`chunk_index`].
     chunks: [Mutex<(u32, u32)>; CHUNKS],
@@ -888,6 +895,17 @@ fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Res
 /// kind ([`Neutral`]: 2D, 1D, 3D, cube). With `REBAR_NEUTRAL_ALL_KINDS=0`
 /// the last three stay 0 (those slots get a null view, as before).
 pub(crate) static NEUTRAL_KINDS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// Whether a late flip whose memory was briefly unmapped is put back into the
+/// texture pass's queue (on; `REBAR_FLIP_REQUEUE=0`: it is in no queue, as before).
+fn flip_requeue() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_FLIP_REQUEUE").is_none_or(|v| v != "0"))
+}
+
+/// Late flips skipped because their placed memory was away; counted when
+/// [`flip_requeue`] puts the slot back on the texture queue.
+pub(crate) static FLIP_AWAY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 static FLIPS: Mutex<Vec<Flip>> = Mutex::new(Vec::new());
 
@@ -3709,6 +3727,125 @@ pub(crate) fn probe_view_limit() {
 /// table past them is made afresh in these slots like any other.
 pub(crate) const DYNAMIC: u32 = 1 << 18;
 
+/// `REBAR_VIEW_SPLIT_ADAPTIVE=1` (off): on a host view heap capped below
+/// the title's heap, the line between the title's slots and the per-draw
+/// tables' follows the title. Off: the line stays where the heap was made
+/// (`REBAR_DYNAMIC_SLOTS`), as before. Read once.
+fn view_split_adaptive() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_VIEW_SPLIT_ADAPTIVE").is_some_and(|v| v == "1"))
+}
+
+/// Slots held back past the title's high mark ([`view_split_adaptive`]):
+/// `REBAR_VIEW_SPLIT_MARGIN`, 16,384 by default (8 pages of records).
+fn view_split_margin() -> u32 {
+    static MARGIN: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MARGIN.get_or_init(|| {
+        std::env::var("REBAR_VIEW_SPLIT_MARGIN")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(1 << 14)
+    })
+}
+
+/// Since the start: rises of the line, dynamic slots given to the title (at
+/// once, and when a table gave them back), title views not mirrored while a
+/// table held their slot, and those mirrored when it came free
+/// ([`view_split_adaptive`]).
+pub(crate) static SPLIT_STATS: [std::sync::atomic::AtomicU64; 5] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+
+/// The title's side of an adaptive split ([`view_split_adaptive`]).
+struct Split {
+    /// The highest title slot seen past the share.
+    high: std::sync::atomic::AtomicU32,
+    /// Per dynamic slot: held back for the title while a table still holds it.
+    deferred: Vec<std::sync::atomic::AtomicBool>,
+    /// How many of those there are.
+    outstanding: std::sync::atomic::AtomicU32,
+    /// Title views not mirrored for that, by title slot: their records.
+    handles: Mutex<std::collections::HashMap<u32, u64>>,
+}
+
+impl Split {
+    fn new(dynamic: u32) -> Split {
+        Split {
+            high: std::sync::atomic::AtomicU32::new(0),
+            deferred: (0..dynamic)
+                .map(|_| std::sync::atomic::AtomicBool::new(false))
+                .collect(),
+            outstanding: std::sync::atomic::AtomicU32::new(0),
+            handles: Mutex::default(),
+        }
+    }
+
+    /// Raises the line to `new_floor` dynamic slots (from `floor`), with the
+    /// allocator's bitmap `slots` held: free ones are taken for the title
+    /// (their number is returned), held ones are marked to be kept when given
+    /// back.
+    fn hold_back(&self, slots: &mut DynamicSlots, floor: usize, new_floor: usize) -> u32 {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut taken = 0;
+        for i in floor..new_floor.min(self.deferred.len()) {
+            if slots.is_taken(i as u32) == Some(true) {
+                if !self.deferred[i].swap(true, std::sync::atomic::Ordering::AcqRel) {
+                    self.outstanding.fetch_add(1, Relaxed);
+                }
+            } else if slots.force_take(i) {
+                taken += 1;
+            }
+        }
+        taken
+    }
+
+    fn defer(&self, i: usize, index: u32, handle: u64) -> bool {
+        let mut held = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        if self
+            .deferred
+            .get(i)
+            .is_some_and(|d| d.load(std::sync::atomic::Ordering::Acquire))
+        {
+            held.insert(index, handle);
+            return true;
+        }
+        false
+    }
+
+    fn take_handles(&self, base: u32, released: &[usize]) -> Vec<(u32, u64)> {
+        let mut held = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        released
+            .iter()
+            .filter_map(|&i| {
+                held.remove(&(base + i as u32))
+                    .map(|h| (base + i as u32, h))
+            })
+            .collect()
+    }
+
+    fn keep_released(
+        &self,
+        slots: &mut DynamicSlots,
+        start: usize,
+        end: usize,
+        out: &mut Vec<usize>,
+    ) -> u32 {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.outstanding.load(Relaxed) == 0 {
+            return 0;
+        }
+        let mut kept = 0;
+        for i in start..end.min(self.deferred.len()) {
+            if self.deferred[i].swap(false, std::sync::atomic::Ordering::AcqRel) {
+                self.outstanding.fetch_sub(1, Relaxed);
+                let _ = slots.force_take(i);
+                out.push(i);
+                kept += 1;
+            }
+        }
+        kept
+    }
+}
+
 /// How many per-thread runs of dynamic slots a heap keeps ([`HostHeap::dynamic`]).
 const CHUNKS: usize = 16;
 
@@ -3850,15 +3987,17 @@ impl HostHeap {
         };
         let make = |count: u32| -> windows::core::Result<ID3D12DescriptorHeap> {
             // SAFETY: plain heap creation.
-            unsafe {
+            let heap: ID3D12DescriptorHeap = unsafe {
                 host.device
                     .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                         Type: kind,
                         NumDescriptors: count,
                         Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                         NodeMask: 0,
-                    })
-            }
+                    })?
+            };
+            crate::cardledger::descriptors(&heap);
+            Ok(heap)
         };
         // A view heap ends at the null slot shaders clamp view indices to
         // (`probe_view_limit`), whatever the title's own count: the title's
@@ -3954,7 +4093,15 @@ impl HostHeap {
             })
             .flatten()
             .map_or((None, false), |(s, wb)| (Some(s), wb));
-        let marks = std::sync::Arc::new(QueueMarks::new(if sampler { 0 } else { count as usize }));
+        // With an adaptive split the title's slots may reach into the
+        // dynamic ones: the per-slot books cover both.
+        let adaptive = !sampler && null != 0 && view_split_adaptive() && extra > 0;
+        let room = if adaptive { count + extra } else { count };
+        let marks = std::sync::Arc::new(QueueMarks::new(if sampler {
+            0
+        } else {
+            room as usize
+        }));
         let h = HostHeap {
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             buffer_sweep: Mutex::default(),
@@ -3979,14 +4126,14 @@ impl HostHeap {
             })
                 .map(|_| std::sync::atomic::AtomicU32::new(0))
                 .collect(),
-            made: Made::new(count as usize),
-            quick: (0..count)
+            made: Made::new(room as usize),
+            quick: (0..room)
                 .map(|_| std::sync::atomic::AtomicU64::new(0))
                 .collect(),
-            stand: (0..if sampler { 0 } else { count })
+            stand: (0..if sampler { 0 } else { room })
                 .map(|_| std::sync::atomic::AtomicU64::new(0))
                 .collect(),
-            stand_word: (0..if sampler { 0 } else { count })
+            stand_word: (0..if sampler { 0 } else { room })
                 .map(|_| std::sync::atomic::AtomicU64::new(0))
                 .collect(),
             copied: Mutex::new(Vec::new()),
@@ -3995,30 +4142,32 @@ impl HostHeap {
             gone_slots: Mutex::default(),
             kept: (0..count + extra).map(|_| Mutex::new(None)).collect(),
             next: Mutex::new(DynamicSlots::new(extra)),
+            split: adaptive.then(|| Split::new(extra)),
+            mirrored: std::sync::atomic::AtomicU32::new(count),
             chunks: [const { Mutex::new((0, 0)) }; CHUNKS],
             free: std::sync::atomic::AtomicU32::new(extra),
             strides,
             strides_wb,
-            addressed: Slots::new(if sampler { 0 } else { count as usize }),
-            buffers: Slots::new(count as usize),
-            changed: Slots::new(count as usize),
+            addressed: Slots::new(if sampler { 0 } else { room as usize }),
+            buffers: Slots::new(room as usize),
+            changed: Slots::new(room as usize),
             textures: Mutex::new(TextureQueue::with_marks_and_index(
                 marks.clone(),
                 due_index(),
             )),
             checking: Mutex::new(std::collections::HashSet::new()),
             marks,
-            slot_state: (0..if sampler { 0 } else { count as usize })
+            slot_state: (0..if sampler { 0 } else { room as usize })
                 .map(|_| std::sync::atomic::AtomicU32::new(0))
                 .collect(),
             due_hints: [const { std::sync::atomic::AtomicUsize::new(0) }; 3],
-            tabled: (0..if sampler { 0 } else { count })
+            tabled: (0..if sampler { 0 } else { room })
                 .map(|_| std::sync::atomic::AtomicU32::new(0))
                 .collect(),
             table_read: (0..if sampler || !crate::resource::tex_residency_two() {
                 0
             } else {
-                count
+                room
             })
                 .map(|_| std::sync::atomic::AtomicU32::new(0))
                 .collect(),
@@ -4302,7 +4451,13 @@ impl HostHeap {
         let started = std::time::Instant::now();
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::DynamicAsked, 1);
-        let chunk = dynamic_chunk();
+        // Adaptive split holds slots back in the allocator bitmap; per-thread
+        // chunks would race that bookkeeping, so take one table at a time.
+        let chunk = if self.split.is_some() {
+            0
+        } else {
+            dynamic_chunk()
+        };
         if chunk > 0 && n < chunk {
             let mut own = self.chunks[chunk_index()]
                 .lock()
@@ -4367,7 +4522,78 @@ impl HostHeap {
     /// The title slots this heap has host slots for; fewer than the title's
     /// when the host caps its size.
     pub(crate) fn count(&self) -> u32 {
-        self.count
+        self.mirrored()
+    }
+
+    /// The title slots with a host counterpart now ([`HostHeap::mirrored`]).
+    fn mirrored(&self) -> u32 {
+        self.mirrored.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// [`view_split_adaptive`]: the title wrote title slot `slot`. Past its
+    /// high mark and its share, the line rises to `slot` and
+    /// [`view_split_margin`] past it (at most every dynamic slot); free
+    /// dynamic slots under it are taken for the title at once, held ones
+    /// when they are given back.
+    pub(crate) fn title_reaches(&self, slot: u32) {
+        use std::sync::atomic::Ordering::{Relaxed, Release};
+        let Some(split) = &self.split else {
+            return;
+        };
+        if slot < self.mirrored() {
+            return;
+        }
+        let mut slots = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        if slot < self.mirrored() {
+            return;
+        }
+        split.high.fetch_max(slot, Relaxed);
+        let floor = (self.mirrored() - self.count) as usize;
+        // The tables keep [`DYNAMIC`] slots (half of them at most).
+        let most = (self.dynamic - DYNAMIC.min(self.dynamic / 2)) as usize;
+        let wanted = (slot - self.count) as usize + 1 + view_split_margin() as usize;
+        if wanted > most {
+            static CAPPED: std::sync::Once = std::sync::Once::new();
+            CAPPED.call_once(|| {
+                tracing::info!(
+                    slot,
+                    line = self.count + most as u32,
+                    "the title wrote a view slot past what the per-draw tables can give up: the line stops there (REBAR_VIEW_SPLIT_ADAPTIVE)"
+                )
+            });
+        }
+        let new_floor = wanted.min(most);
+        if new_floor <= floor {
+            return;
+        }
+        let taken = split.hold_back(&mut slots, floor, new_floor);
+        self.free.store(slots.free(), Relaxed);
+        drop(slots);
+        self.mirrored
+            .store(self.count + new_floor as u32, Release);
+        SPLIT_STATS[0].fetch_add(1, Relaxed);
+        SPLIT_STATS[1].fetch_add(u64::from(taken), Relaxed);
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::info!(
+                slot,
+                share = self.count,
+                line = self.count + new_floor as u32,
+                "the title wrote a view slot past its share: the line to the per-draw tables follows it (REBAR_VIEW_SPLIT_ADAPTIVE)"
+            )
+        });
+    }
+
+    /// Whether title slot `index` is held back for the title while a table
+    /// still holds its host slot ([`view_split_adaptive`]).
+    fn deferred(&self, index: u32) -> bool {
+        self.split.as_ref().is_some_and(|split| {
+            index >= self.count
+                && split
+                    .deferred
+                    .get((index - self.count) as usize)
+                    .is_some_and(|d| d.load(std::sync::atomic::Ordering::Acquire))
+        })
     }
 
     /// The GPU address of the table of element strides by title slot (view
@@ -5445,7 +5671,8 @@ impl HostHeap {
     pub(crate) fn mirror_after(&self, list: &crate::host::HostList, index: u32, handle: u64) {
         if show_after()
             && !crate::texture::BAKING.get()
-            && index < self.count
+            && index < self.mirrored()
+            && !self.deferred(index)
             && !self.texture_slot_made_from(index, handle)
             && let Some((view, key)) = self.prepare_texture_slot(index, handle)
             && let Some(View::Shader(resource, _)) = placed_texture(&view).or(Some(view))
@@ -5567,7 +5794,7 @@ impl HostHeap {
     /// Reads one record for both preparing an upload and publishing its view.
     /// The key identifies that upload even if the title later rewrites `handle`.
     pub(crate) fn prepare_texture_slot(&self, index: u32, handle: u64) -> Option<(View, u64)> {
-        if index >= self.count {
+        if index >= self.mirrored() || self.deferred(index) {
             return None;
         }
         let key = record_key(handle);
@@ -5581,7 +5808,7 @@ impl HostHeap {
     /// bake upload has completed on the GPU, updating `Spans`/stride tracking
     /// without re-queuing the slot in `TextureQueue`.
     pub(crate) fn publish_uploaded_slot(&self, index: u32, handle: u64, key: u64) -> bool {
-        if index >= self.count || key == 0 {
+        if index >= self.mirrored() || self.deferred(index) || key == 0 {
             return false;
         }
         let (published, stale) = {
@@ -5659,7 +5886,12 @@ impl HostHeap {
                 LATE[4].fetch_add(u64::from(f.late.is_some()), Relaxed);
                 continue;
             };
-            // Its memory went meanwhile: the texture pass finds that.
+            // Its memory went meanwhile: the texture pass finds that. (The
+            // pass took the slot from its queue when it uploaded it: put
+            // back, or a slot whose memory was away only for that moment,
+            // and came back before the pass looked, would wait for nothing.
+            // After upstream Victory fe71b8ef; `REBAR_FLIP_REQUEUE=0`: not
+            // put back, as before.)
             if f.late.is_some()
                 && let View::Placed(_, resource, desc) = &view
             {
@@ -5667,6 +5899,18 @@ impl HostHeap {
                 let len = crate::resource::placed_bytes(resource).unwrap_or(1);
                 if crate::texture::mapped_bytes(address as *const u8, len as usize) == 0 {
                     LATE[4].fetch_add(1, Relaxed);
+                    if flip_requeue() {
+                        FLIP_AWAY.fetch_add(1, Relaxed);
+                        // (The queue takes the slot's lock for some of its paths.)
+                        drop(_made);
+                        self.queue_texture_inner(
+                            f.index,
+                            true,
+                            true,
+                            crate::frame::current(),
+                            None,
+                        );
+                    }
                     continue;
                 }
             }
@@ -6638,12 +6882,19 @@ impl HostHeap {
             return;
         };
         let mut retired = Vec::new();
+        let mut for_title: Vec<usize> = Vec::new();
         {
             let mut slots = self.next.lock().unwrap_or_else(|e| e.into_inner());
             if retire_resources {
                 self.take_kept(&slots, at, n, &mut retired);
             }
+            let end = at.saturating_add(n).min(self.dynamic);
             slots.release(at, n);
+            // (With an adaptive split: those held back for the title stay taken.)
+            let kept = self.split.as_ref().map_or(0, |split| {
+                split.keep_released(&mut slots, at as usize, end as usize, &mut for_title)
+            });
+            let _ = kept;
             self.free
                 .store(slots.free(), std::sync::atomic::Ordering::Relaxed);
         }
@@ -6651,6 +6902,18 @@ impl HostHeap {
         // and allocator lock released.
         for resource in retired {
             crate::host::retire_resource(resource);
+        }
+        if let Some(split) = &self.split
+            && !for_title.is_empty()
+        {
+            SPLIT_STATS[2].fetch_add(
+                for_title.len() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            for (index, handle) in split.take_handles(self.count, &for_title) {
+                SPLIT_STATS[4].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let _ = self.mirror(index, handle, false);
+            }
         }
     }
 
@@ -6696,6 +6959,7 @@ impl HostHeap {
             .into_iter()
             .filter_map(|(first, n)| Some((first.checked_sub(base)?, n)));
         let mut retired = Vec::new();
+        let mut for_title: Vec<usize> = Vec::new();
         if retire_resources && kept_apart() {
             let ranges: Vec<(u32, u32)> = ranges.collect();
             let mut taken: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
@@ -6718,22 +6982,44 @@ impl HostHeap {
                 }
             }
             let mut slots = self.next.lock().unwrap_or_else(|e| e.into_inner());
-            slots.release_batch(ranges);
+            slots.release_batch(ranges.iter().copied());
+            if let Some(split) = &self.split {
+                for &(at, n) in &ranges {
+                    let end = at.saturating_add(n).min(self.dynamic) as usize;
+                    split.keep_released(&mut slots, at as usize, end, &mut for_title);
+                }
+            }
             self.free
                 .store(slots.free(), std::sync::atomic::Ordering::Relaxed);
         } else {
             let mut slots = self.next.lock().unwrap_or_else(|e| e.into_inner());
+            let ranges: Vec<(u32, u32)> = ranges.collect();
             if retire_resources {
-                let ranges: Vec<(u32, u32)> = ranges.collect();
                 for &(at, n) in &ranges {
                     self.take_kept(&slots, at, n, &mut retired);
                 }
-                slots.release_batch(ranges);
-            } else {
-                slots.release_batch(ranges);
+            }
+            slots.release_batch(ranges.iter().copied());
+            if let Some(split) = &self.split {
+                for &(at, n) in &ranges {
+                    let end = at.saturating_add(n).min(self.dynamic) as usize;
+                    split.keep_released(&mut slots, at as usize, end, &mut for_title);
+                }
             }
             self.free
                 .store(slots.free(), std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(split) = &self.split
+            && !for_title.is_empty()
+        {
+            SPLIT_STATS[2].fetch_add(
+                for_title.len() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            for (index, handle) in split.take_handles(self.count, &for_title) {
+                SPLIT_STATS[4].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let _ = self.mirror(index, handle, false);
+            }
         }
         for resource in retired {
             crate::host::retire_resource(resource);
@@ -7621,7 +7907,18 @@ impl HostHeap {
         tabled_read: bool,
         batch: Option<&mut QueueBatch>,
     ) -> Option<(View, bool)> {
-        if index >= self.count {
+        // (Adaptive split: a view past the share raises the line; one whose
+        // host slot a table still holds is mirrored when it comes free.)
+        if self.split.is_some() && index >= self.count {
+            self.title_reaches(index);
+            if let Some(split) = &self.split
+                && split.defer((index - self.count) as usize, index, handle)
+            {
+                SPLIT_STATS[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return None;
+            }
+        }
+        if index >= self.mirrored() || self.deferred(index) {
             // Diagnostic (NVIDIA heap cap): the highest title slot past the
             // host heap seen so far.
             static HIGHEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
