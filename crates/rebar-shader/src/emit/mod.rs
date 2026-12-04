@@ -119,6 +119,8 @@ mod probe_tests;
 #[cfg(all(test, windows))]
 mod rayquery_tests;
 mod rect;
+pub mod glass_dither;
+pub mod glass_dirt;
 #[cfg(all(test, windows))]
 mod sample_offsets_tests;
 mod sampler;
@@ -155,7 +157,8 @@ pub use shader::{
     SLOT_MEET, SLOT_MEMORY, SLOT_PAIR_MISSES, SLOT_SAMPLED, SLOT_STRIDES, SLOT_STRIDES_COUNT,
     SLOT_TABLE_STRIDES, SLOT_TLAS_BASE, SLOT_TLAS_MAX, SLOT_VIEW_ADDRESSES, USER_DATA_SPACE,
     USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_PIXEL_MASK, USER_ROOT_ADDRESS,
-    USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, constants_raw,
+    USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_INTEGER, VIEW_SIGNED, VIEW_START_MASK, VIEW_START_OUTSIDE,
+    VIEW_START_SHIFT, VIEW_STRIDE_BITS, constants_raw, view_start_remainder,
     kind_site, program_key, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
 };
 
@@ -192,6 +195,25 @@ pub fn atomic_sub_asked(asked: Option<bool>, nvidia: bool) -> bool {
 
 /// The loop limit without an override: 2^20.
 pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
+
+/// Whether a pixel lane the console kills keeps running (`REBAR_KILL_CONTINUE=1`; off unless
+/// set). A lane branch whose one side ends the program with no export becomes a discard of the
+/// lanes that take it and a branch of every lane to the other side, keeping killed lanes alive
+/// as helpers for subsequent quad reads (fixes frosted glass stipple when RT is off).
+pub fn kill_continue() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_KILL_CONTINUE.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_KILL_CONTINUE").is_some_and(|v| v == "1"))
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// A test's choice for [`kill_continue`], for its thread only.
+    pub(crate) static TEST_KILL_CONTINUE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
 
 /// The iteration count after which a translated loop is left, per lane and
 /// per entry into the loop: [`DEFAULT_LOOP_LIMIT`].
@@ -354,6 +376,16 @@ pub fn group_sync() -> u8 {
 fn widened_from_refused() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("REBAR_WAVE_WIDE_REFUSED").is_none_or(|v| v != "0"))
+}
+
+/// Whether, without a title profile, every wave64 compute program stuck on a host of 32-lane
+/// waves is tried in the wave-wide form ([`widen`]) before it is refused
+/// (`REBAR_WAVE_WIDE_GENERIC=1`; off: that form puts group barriers inside branches, and
+/// it has been tested for lost devices only on the programs a profile names). Part of the
+/// translation: the shader cache keys on it.
+pub fn wave_wide_generic() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_WAVE_WIDE_GENERIC").is_some_and(|v| v == "1"))
 }
 
 /// Whether a host wave notes each page without a copy once (`REBAR_FAULT_NOTES_WAVE`, on;
@@ -904,6 +936,8 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
     lower::pair::keep_out(container);
     // (whether its rays are shadow rays: occluded while the structures are not built)
     lower::intersect::note_program(container);
+    glass_dither::set(glass_dither::applies_to(container));
+    glass_dirt::set(glass_dirt::applies_to(container));
     with_program_loop_limit(container, || match translate_plain(container) {
         Err(ShaderError::Unsupported { what, .. }) if what == lower::FIRST_HALF => {
             lower::with_first_half_pairs(|| translate_plain(container))
@@ -1300,7 +1334,8 @@ fn emit_strict(
             || threads == 64 && profile_roles::plays(&c.digest, profile_roles::SCENE_KERNEL_64)
             || threads == 128 && profile_roles::plays(&c.digest, profile_roles::WAVE_WIDE)
             || widened_from_refused()
-                && profile_roles::plays(&c.digest, profile_roles::WAVE_WIDE_REFUSED);
+                && profile_roles::plays(&c.digest, profile_roles::WAVE_WIDE_REFUSED)
+            || wave_wide_generic() && rebar_profile::get().is_none();
         // The preferred build validates this one additional 64-thread water
         // lighting program with its wave-wide route. Keep it isolated for a
         // matched trial on this renderer, where the lowering has diverged.

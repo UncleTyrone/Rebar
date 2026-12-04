@@ -938,6 +938,15 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
     // in such a region does a reachable cycle without a proven exit keep the guard. (Keeping
     // it around every loop left the 32-lane forms of programs with ordinary loops out: the
     // player could not swim and boats sank near the player, #1914.)
+    fn stem_os(stem: &str) -> Option<std::ffi::OsString> {
+        std::env::var_os(format!("REBAR_{stem}"))
+            .or_else(|| std::env::var_os(format!("VICTORY_{stem}")))
+    }
+    fn stall_lanes() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| stem_os("STALL_LANES").is_none_or(|v| v != "0"))
+    }
+
     let stalls = |b: usize, target: usize, first: usize, inside: &[bool]| -> bool {
         use std::collections::{BTreeMap, BTreeSet};
         // (dwords known to hold no lane, SCC values known)
@@ -1132,7 +1141,8 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
             })
         });
         let start: State = (first, b, facts);
-        decided_cycle(start.clone()) || reads_lanes && any_cycle(start)
+        decided_cycle(start.clone())
+            || stall_lanes() && reads_lanes && any_cycle(start)
     };
     // The region a skip of `b` to `target` leaves out, if it is a pure skip.
     let skipped = |b: usize, target: usize, first: usize| -> Option<Vec<bool>> {

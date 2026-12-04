@@ -60,6 +60,12 @@ pub fn translator_id() -> String {
     format!("{} {FORMAT}", env!("REBAR_TRANSLATOR"))
 }
 
+/// Whether translations are kept on disk: what is let go in memory can be
+/// read again ([`crate::pipeline::Shader::let_dxil_go`]).
+pub(crate) fn open() -> bool {
+    CACHE.get().is_some()
+}
+
 /// Shaders found in the cache and translated since the start.
 pub(crate) fn counts() -> (u64, u64) {
     (HITS.load(Ordering::Relaxed), MISSES.load(Ordering::Relaxed))
@@ -73,8 +79,9 @@ pub(crate) fn counts() -> (u64, u64) {
 /// `REBAR_HDR_CLAMP=0`, `REBAR_SAMPLED_MARKS=1` or `REBAR_DEFRAG=0` still
 /// were. The other switches the translator reads are in the key another way or
 /// change no translation: the tests check each of them.
-const KEYED: [&str; 76] = [
+const KEYED: [&str; 82] = [
     "REBAR_EXACT64",
+    "REBAR_VIEW_START_REMAINDER",
     "REBAR_WAVE_WIDE",
     "REBAR_WATER_VOLUME_PORTALS",
     "REBAR_WATER_ALL_WRITE",
@@ -89,6 +96,7 @@ const KEYED: [&str; 76] = [
     "REBAR_WAVE_WIDE_FALLBACK",
     "REBAR_WAVE_WIDE_FALLBACK_SKIP",
     "REBAR_WAVE_WIDE_REFUSED",
+    "REBAR_WAVE_WIDE_GENERIC",
     "REBAR_FAULT_NOTES_WAVE",
     "REBAR_CUT_LANE_COUNT",
     "REBAR_HWRT_MIN_T",
@@ -106,6 +114,7 @@ const KEYED: [&str; 76] = [
     "REBAR_HW_RT_CENSUS",
     "REBAR_SHADOW_RAYS_LIT",
     "REBAR_NAN_SCRUB",
+    "REBAR_NAN_GUARD",
     "REBAR_MEMORY_NEAR",
     "REBAR_MESH_LINK",
     "REBAR_QUAD_DIVERGENT",
@@ -150,6 +159,9 @@ const KEYED: [&str; 76] = [
     "REBAR_AMD_DIMS_APART",
     "REBAR_AMD_FOLD_BITS",
     "REBAR_USER_NODE",
+    "REBAR_GLASS_DITHER_OFF",
+    "REBAR_GLASS_DIRT_OPACITY",
+    "REBAR_KILL_CONTINUE",
 ];
 
 /// What identifies a translation beside its container: the translator
@@ -178,6 +190,14 @@ fn build() -> [u8; 32] {
         for name in KEYED {
             bytes.extend_from_slice(name.as_bytes());
             append_setting_value(&mut bytes, std::env::var_os(name).as_deref());
+        }
+        for stem in ["LOOP_TRIPS", "STALL_LANES"] {
+            if let Some(v) = crate::switch::stem_os(stem) {
+                bytes.extend_from_slice(stem.as_bytes());
+                bytes.push(b'=');
+                bytes.extend_from_slice(v.as_encoded_bytes());
+                bytes.push(0);
+            }
         }
         // `REBAR_BVH_MISS` is in that list by its value, but whether rays
         // miss every node is that and the title's builder being off
@@ -1122,6 +1142,20 @@ mod tests {
         assert_eq!(decode(&bytes[..bytes.len() - 1]), None);
         assert_eq!(decode(&[bytes.as_slice(), &[0]].concat()), None);
         assert_eq!(decode(b"VSH0"), None);
+    }
+
+    #[test]
+    fn view_start_remainder_changes_the_shader_cache_key() {
+        const ME: &str = "view_start_remainder_changes_the_shader_cache_key";
+        const SWITCH: &str = "REBAR_VIEW_START_REMAINDER";
+        const KEY_CHILD: &str = "REBAR_CACHE_KEY_CHILD";
+        if std::env::var_os(KEY_CHILD).is_some() {
+            println!("\ncache-key-of-child={}", blake3::Hash::from_bytes(build()));
+            return;
+        }
+        let default = key_with(ME, &[SWITCH], &[]);
+        let disabled = key_with(ME, &[SWITCH], &[(SWITCH, "0")]);
+        assert_ne!(default, disabled);
     }
 
     /// Toggling `REBAR_BVH_NO_HIT` or `REBAR_BVH_BUILDER` separates the
