@@ -1528,10 +1528,10 @@ mod tests {
     #[test]
     fn kept_depth_covers_4k() {
         assert_eq!(DEPTH_BYTES, 3840 * 2160 * 4);
-        assert!(u64::from(2560) * 1440 * 4 <= DEPTH_BYTES);
-        assert!(u64::from(3440) * 1440 * 4 <= DEPTH_BYTES);
-        assert!(u64::from(3840) * 2160 * 4 <= DEPTH_BYTES);
-        assert!(u64::from(3840) * 2160 * 4 + 4 > DEPTH_BYTES);
+        assert!(u64::from(2560u32) * 1440 * 4 <= DEPTH_BYTES);
+        assert!(u64::from(3440u32) * 1440 * 4 <= DEPTH_BYTES);
+        assert!(u64::from(3840u32) * 2160 * 4 <= DEPTH_BYTES);
+        assert!(u64::from(3840u32) * 2160 * 4 + 4 > DEPTH_BYTES);
     }
 
     #[test]
