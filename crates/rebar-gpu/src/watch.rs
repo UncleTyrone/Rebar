@@ -2261,20 +2261,36 @@ pub(crate) fn ask_more(ranges: &[(usize, usize)]) -> bool {
         ask_once(ranges);
         return true;
     };
-    // (Outside the journal's lock: `published` has locks of its own.)
+    // (Outside the journal's lock: `published` has locks of its own, so the held ranges, in
+    // order and joined, are looked through first. `REBAR_COPY_WALK_ONCE=0`: the published bits
+    // first, then each held range, as before.)
+    let walk_once = copy_walk_once();
     let all_held = ranges.iter().all(|&(start, end)| {
+        if start >= end {
+            return true;
+        }
         let (first, last) = (start / PAGE, end.div_ceil(PAGE));
-        start >= end
-            || published(start, end)
+        let in_held = ahead_contains(&held, first, last)
             || owned(first, last)
-            || not_write_watched(first, last)
-            || ahead_contains(&held, first, last)
+            || not_write_watched(first, last);
+        if walk_once {
+            in_held || published(start, end)
+        } else {
+            published(start, end) || in_held
+        }
     });
     if all_held {
         return false;
     }
     ask_rest(ranges);
     true
+}
+
+/// Whether a submission looks through the held ranges in order before the published bits
+/// (on by default; `REBAR_COPY_WALK_ONCE=0`: published bits first, as before).
+fn copy_walk_once() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_COPY_WALK_ONCE").is_none_or(|v| v != "0"))
 }
 
 /// [`ask_once`] after its [`ask_ahead`]: what that left to `writes`, and the
@@ -6532,7 +6548,9 @@ fn written_by(_channel: &'static str, at: usize, len: usize, pages: bool) {
             return;
         }
     }
-    {
+    // No block of the range read-only by our hand: nothing to count or open,
+    // and the guards' lock is not taken ([`lock_trim`]).
+    if !(lock_trim() && !PROTECTED.any(at / BLOCK, end.div_ceil(BLOCK))) {
         let mut g = guards();
         let guarded = g.protected.range(at / BLOCK..end.div_ceil(BLOCK)).count() as u64;
         if pages {
@@ -6544,6 +6562,16 @@ fn written_by(_channel: &'static str, at: usize, len: usize, pages: bool) {
     }
     // A placed texture there changed with no descriptor written.
     crate::descriptor::host::page_written(at, len);
+}
+
+/// Whether [`written_by`] leaves the guards' lock alone for a range with no
+/// block set in [`PROTECTED`] (`REBAR_LOCK_TRIM`, on; `=0` takes it every
+/// time, as before). DirectStorage's workers call it for every request they
+/// write, and each took the lock the faults and the refreshes wait on, mostly
+/// to find nothing guarded there.
+fn lock_trim() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_LOCK_TRIM").is_none_or(|v| v != "0"))
 }
 
 /// The runtime mapped a view of the physical bytes `[offset, offset + len)`
