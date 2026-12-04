@@ -6130,6 +6130,11 @@ struct Deferred {
     /// Current per-recording GPU buffer `(buffer, capacity, used)` for
     /// inline placed constant snapshots ([`place`]).
     placed_cbv: Option<(ID3D12Resource, u64, u64)>,
+    /// Device-local buffers of [`HostList::place_constant`] left in
+    /// `GENERIC_READ` until [`HostList::placed_common`] at the close.
+    placed_uavs: Vec<(ID3D12Resource, u64)>,
+    /// Those buffers once the list has run, for [`place::placed_back`].
+    placed_done: Vec<(ID3D12Resource, u64)>,
     /// Device-local buffers of `HostList::between` left in `COPY_SOURCE` until
     /// `HostList::close` returns them to `COMMON`.
     between_uavs: Vec<(ID3D12Resource, u64)>,
@@ -6254,6 +6259,11 @@ impl Deferred {
         self.placed_written.trim();
         self.placed_cbv = None;
         self.held.clear();
+        // Its placed constants' buffers: back to the card's scratch pool
+        // unless a slot still shows them; any the close did not move back to
+        // common go as before.
+        self.placed_uavs.clear();
+        place::placed_back(std::mem::take(&mut self.placed_done));
     }
 }
 
@@ -6317,6 +6327,9 @@ impl Drop for Deferred {
         let mut uavs = std::mem::take(&mut self.retired_uavs);
         uavs.append(&mut self.between_uavs);
         uav_pool::retire_uavs(uavs);
+        self.placed_cbv = None;
+        self.placed_uavs.clear();
+        place::placed_back(std::mem::take(&mut self.placed_done));
         ALIVE[6].fetch_sub(self.uploads.len() as u64, Ordering::Relaxed);
         ALIVE[7].fetch_sub(self.upload_bytes, Ordering::Relaxed);
     }
@@ -14488,6 +14501,7 @@ impl HostList {
         }
         self.batches_common();
         self.between_common();
+        self.placed_common();
         self.card_budget_out();
         if !coming_at_submit() {
             self.take_coming();
@@ -16484,6 +16498,8 @@ impl HostList {
         self.list.cast::<ID3D12GraphicsCommandList2>().ok()?;
         let buffer = uav_pool::take_uav(host()?, uav_pool::CARD_BUDGET_BYTES)?;
         name(&buffer, || "indirect budget".to_owned());
+        crate::cardledger::asked(&buffer, 20);
+        crate::cardledger::retag(&buffer, crate::cardledger::Kind::Indirect);
         Some(buffer)
     }
 
@@ -16584,6 +16600,8 @@ impl HostList {
         let alloc = uav_pool::uav_bucket_size(prev.saturating_mul(2).max(needed));
         let buffer = uav_pool::take_uav(host()?, alloc)?;
         name(&buffer, || format!("indirect arguments {alloc:#x}"));
+        crate::cardledger::retag(&buffer, crate::cardledger::Kind::Indirect);
+        crate::cardledger::asked(&buffer, alloc);
         let old = slot.replace((buffer.clone(), alloc));
         drop(slot);
         if let Some((old_buf, old_cap)) = old {
@@ -16612,6 +16630,7 @@ impl HostList {
                     let size = uav_pool::BATCH_ARGS_BYTES;
                     let made = uav_pool::take_uav(host()?, size)?;
                     name(&made, || format!("indirect batches {size:#x}"));
+                    crate::cardledger::retag(&made, crate::cardledger::Kind::Indirect);
                     made
                 }
             };
@@ -19589,6 +19608,7 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         crate::book::made(&buffer, || "an upload buffer".into());
         crate::residency::placed(&buffer, size);
+        crate::cardledger::made(&self.device, &buffer, crate::cardledger::Kind::Shared);
         Ok((buffer, data.cast()))
     }
 
@@ -20691,6 +20711,53 @@ fn frame_times_line(intervals: &mut Vec<f32>) {
         over(100.0)
     );
     intervals.clear();
+    exit_after_world();
+}
+
+/// `REBAR_EXIT_AFTER_WORLD_S=<n>` (a bench aid, off by default): the process
+/// ends `n` seconds after the world was first drawn (`crate::world_since`),
+/// so that an unattended run's capture can stop without anyone at the
+/// controls. Looked at with each frame-times line.
+fn exit_after_world() {
+    static AFTER_S: OnceLock<Option<u64>> = OnceLock::new();
+    let Some(after_s) = *AFTER_S.get_or_init(|| {
+        std::env::var("REBAR_EXIT_AFTER_WORLD_S")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+    }) else {
+        return;
+    };
+    let Some(since) = crate::world_since() else {
+        return;
+    };
+    if since.elapsed().as_secs() >= after_s {
+        tracing::info!(
+            after_s,
+            "ending the process {after_s} s after the world was first drawn (REBAR_EXIT_AFTER_WORLD_S)"
+        );
+        // The instrumented build of profile-guided optimisation (`scripts\pgo.ps1 instrument`:
+        // `-Cprofile-generate --cfg rebar_pgo_gen`) writes its profile here: the profile
+        // runtime writes it from an atexit handler, and `std::process::exit` is ExitProcess
+        // on Windows, which runs none. A cfg and not a cargo feature, as a feature changes
+        // the crates' symbol names and the profile is matched by them. Without
+        // `-Cprofile-generate` a build with the cfg does not link (the writer is not there).
+        #[cfg(rebar_pgo_gen)]
+        {
+            unsafe extern "C" {
+                fn __llvm_profile_write_file() -> i32;
+            }
+            // SAFETY: the profile runtime's own writer, which takes no arguments and may be
+            // called at any time.
+            let failed = unsafe { __llvm_profile_write_file() };
+            tracing::info!(
+                failed,
+                "instrumented build: the profile was written (0) or not (anything else)"
+            );
+        }
+        // (The log writer drains and flushes in this time.)
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        std::process::exit(0);
+    }
 }
 
 struct Meter {
@@ -20895,6 +20962,12 @@ impl Meter {
         crate::ramtrim::frame(crate::frame::current());
         if crate::alias_rt::on() {
             crate::alias_rt::report(crate::frame::current());
+        }
+        if crate::cardledger::on() && crate::cardledger::due(crate::frame::current()) {
+            crate::cardledger::report(
+                crate::frame::current(),
+                host().and_then(|h| h.video_memory()),
+            );
         }
         self.table_slot_frames += 1;
         #[cfg(feature = "diagnostics")]
@@ -21162,6 +21235,7 @@ impl Meter {
             #[cfg(feature = "diagnostics")]
             self.each.line();
             crate::procmem::line();
+            crate::cardledger::summary_line();
             crate::hwrt::report_line(frames);
             let table_slot_drops = crate::draw::take_table_slot_drops();
             let table_slot_frames = std::mem::take(&mut self.table_slot_frames);
@@ -21440,6 +21514,11 @@ impl Meter {
                         crate::descriptor::host::HOST_TEXTURES_LEFT_OUT.load(Ordering::Relaxed),
                     );
                 }
+            }
+            // What went as superseded (`REBAR_TEXTURE_SUPERSEDED`).
+            #[cfg(windows)]
+            if let Some(line) = crate::resource::superseded_line() {
+                tracing::info!("{line}");
             }
             if crate::resource::held_only() {
                 let [copies, bytes, grown, whole] =
@@ -21911,6 +21990,7 @@ impl Host {
                     }
                     (p.width, p.height, p.format, p.buffers) = (width, height, format, buffers);
                     SWAP_BUFFERS_NOW.store(buffers, Ordering::Relaxed);
+                    crate::cardledger::swap_chain(&self.device, width, height, format, buffers);
                     tracing::info!(
                         width,
                         height,
@@ -22613,6 +22693,7 @@ impl Host {
                 }
             };
             no_alt_enter(&swap_chain, hwnd);
+            crate::cardledger::swap_chain(&self.device, width, height, format, BUFFERS);
             let copy = self.new_list()?;
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");
@@ -23620,6 +23701,7 @@ impl Host {
             Ok(()) => {
                 let buffer = buffer?;
                 crate::residency::placed(&buffer, size);
+                crate::cardledger::made(&self.device, &buffer, crate::cardledger::Kind::Shared);
                 Some((buffer, data.cast()))
             }
             Err(e) => {
@@ -23753,6 +23835,11 @@ impl Host {
             Ok(()) => {
                 let buffer = buffer?;
                 crate::residency::placed(&buffer, size);
+                crate::cardledger::made(
+                    &self.device,
+                    &buffer,
+                    crate::cardledger::Kind::OtherMapped,
+                );
                 Some((buffer, data.cast()))
             }
             Err(e) => {
@@ -23839,6 +23926,11 @@ impl Host {
             Ok(()) => {
                 if let Some(buffer) = &buffer {
                     crate::residency::placed(buffer, size);
+                    crate::cardledger::made(
+                        &self.device,
+                        buffer,
+                        crate::cardledger::Kind::OtherLocal,
+                    );
                 }
                 buffer
             }
