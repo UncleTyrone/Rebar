@@ -798,6 +798,7 @@ pub(crate) fn sync_heaps() {
         let began = std::time::Instant::now();
         let copied = host.copied_begin(step as usize);
         let samplers = heap.samplers();
+        let heap_count = heap.desc.count;
         // (A hooked round is read through the kernel, as the donor's: a run of
         // marked slots is no page, and the heap's memory is read-only at the
         // title's addresses by design.)
@@ -813,6 +814,28 @@ pub(crate) fn sync_heaps() {
             let mut bits: Vec<u64> = Vec::new();
             for &(from, to) in parts.chunks(pages_a_job).nth(n).unwrap_or_default() {
                 let slots = changed_slots(from, to, start as usize, step, mirrored_count);
+                let first_slot = (from.saturating_sub(start as usize)) as u64 / step;
+                let end_slot = ((to.saturating_sub(start as usize)) as u64).div_ceil(step);
+                let past_from = first_slot.max(u64::from(mirrored_count));
+                if end_slot > past_from {
+                    host::title_slots_past_share(end_slot - past_from, end_slot - 1, mirrored_count);
+                    if past_share_count() {
+                        past_share_page(
+                            from,
+                            to,
+                            start,
+                            step,
+                            mirrored_count,
+                            heap_count,
+                            samplers,
+                        );
+                    }
+                }
+                if first_slot >= u64::from(mirrored_count) {
+                    host::title_page_past_share(first_slot, mirrored_count);
+                    let past = end_slot.saturating_sub(first_slot);
+                    host::texture_slots_past_share(past, end_slot.saturating_sub(1));
+                }
                 // A record that straddles the range's ends is left
                 // to the range that holds its first byte.
                 let first = ((from - start as usize) as u64)
@@ -1104,6 +1127,7 @@ static SYNC_SPLIT: [std::sync::atomic::AtomicU64; 5] =
 #[cfg(windows)]
 pub(crate) fn sync_line(frames: f64) {
     crate::heap_hooks::line(frames);
+    host::viewstart::line(frames);
     let [twins, moved, lost] =
         [0, 1, 2].map(|i| host::TWINS[i].swap(0, std::sync::atomic::Ordering::Relaxed));
     if twins > 0 {
@@ -1284,6 +1308,26 @@ pub(crate) fn release_dynamic_batch(ranges: &[(usize, u64, u32, u32)], retire_re
             );
         }
     }
+}
+
+/// `REBAR_RELEASE_STALE_SLOTS`: a window of 65,536 host slots of the
+/// title's largest view heap, in turn, swept for slots made from released
+/// views (`host::HostHeap::release_stale`). Once a second, from the sweep.
+#[cfg(windows)]
+pub(crate) fn release_stale_slots() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    if !host::release_stale_slots_on() {
+        return;
+    }
+    static WINDOW: AtomicU64 = AtomicU64::new(0);
+    const N: usize = 1 << 16;
+    let _ = with_view_heap(|heap| {
+        let slots = heap.slots().max(1);
+        let from = (WINDOW.fetch_add(N as u64, Relaxed) as usize) % slots;
+        let (nulled, bytes) = heap.release_stale(from, N);
+        host::STALE_RELEASED[0].fetch_add(nulled, Relaxed);
+        host::STALE_RELEASED[1].fetch_add(bytes, Relaxed);
+    });
 }
 
 /// Runs `f` with the host heap of the title's largest view heap, if there is
@@ -1638,11 +1682,100 @@ struct ViewShapes {
 /// and a released resource take it alone.
 static VIEWS: std::sync::OnceLock<std::sync::RwLock<Views>> = std::sync::OnceLock::new();
 
+/// Whether placed-view shapes sit under [`VIEW_SHAPES`] (on unless
+/// `REBAR_VIEWS_SPLIT=0`). Rebar always splits shapes onto their own lock;
+/// `=0` is kept for Foxhound parity and has no effect here yet.
+fn past_share_count() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_os("PAST_SHARE_COUNT").is_some_and(|v| v == "1"))
+}
+
+/// Log only (`REBAR_PAST_SHARE_COUNT`): the records of the written page part `[from, to)` of a
+/// title heap at `start` (records of `step` bytes) that lie at or past the
+/// host heap's share `share`, of the heap's `count`, are read and compared
+/// with the marks last seen there ([`host::record_mark`]): counted by part
+/// of the slots past the share ([`host::PAST_BUCKETS`]), with the lowest and
+/// highest changed slot. A page in a part counts once. Marks are kept for
+/// view heaps' slots past the share alone (8 bytes a slot: about 5 MB for a
+/// title heap of 1,245,184 slots over a share of 606,783, taken at the first
+/// page written past the share). The first look at a record, at the first
+/// page and again after the share moves (`REBAR_VIEW_SPLIT_ADAPTIVE`, the
+/// marks start again), counts every record not of zeros as changed: a spike
+/// once, not the title's doing.
+///
+/// Only with [`past_share_count`]: it reads every written page part past the
+/// share once more and compares it under one lock, which the heap sync's jobs
+/// then wait on (the sync's reading and comparing went from about 2 ms to
+/// about 20 ms a frame with it always on).
+fn past_share_page(from: usize, to: usize, start: u64, step: u64, share: u32, count: u32, samplers: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if samplers || step == 0 || count <= share {
+        return;
+    }
+    static MARKS: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+    let (share, count) = (u64::from(share), u64::from(count));
+    let first = ((from as u64).saturating_sub(start)).div_ceil(step).max(share);
+    let end = (((to as u64).saturating_sub(start)) / step).min(count);
+    if first >= end {
+        return;
+    }
+    let mut bytes = vec![0u8; ((end - first) * step) as usize];
+    if !crate::host::read_into((start + first * step) as *const u8, &mut bytes) {
+        return;
+    }
+    let mut marks = MARKS.lock().unwrap_or_else(|e| e.into_inner());
+    let span = (count - share) as usize;
+    if marks.len() != span {
+        // A new share (or the first page): marks start again.
+        marks.clear();
+        marks.resize(span, 0);
+    }
+    let mut parts = [[0u64; 3]; host::PAST_PARTS];
+    let mut touched = [false; host::PAST_PARTS];
+    let (mut low, mut high) = (u64::MAX, 0u64);
+    for (k, record) in bytes.chunks_exact(step as usize).enumerate() {
+        let slot = first + k as u64;
+        let part = host::past_part(slot, share, count);
+        touched[part] = true;
+        let mark = host::record_mark(record);
+        let Some(last) = marks.get_mut((slot - share) as usize) else {
+            continue;
+        };
+        if *last == mark {
+            continue;
+        }
+        *last = mark;
+        parts[part][0] = 1;
+        parts[part][1] += 1;
+        if record.get(..4).is_some_and(|w| w == VIEW_TAG.to_le_bytes()) {
+            parts[part][2] += 1;
+        }
+        low = low.min(slot);
+        high = high.max(slot);
+    }
+    drop(marks);
+    for (part, counts) in parts.iter().enumerate() {
+        let bucket = &host::PAST_BUCKETS[part];
+        bucket[0].fetch_add(u64::from(touched[part]), Relaxed);
+        bucket[1].fetch_add(counts[0], Relaxed);
+        bucket[2].fetch_add(counts[1], Relaxed);
+        bucket[3].fetch_add(counts[2], Relaxed);
+    }
+    if high > 0 {
+        host::PAST_CHANGED[0].fetch_min(low, Relaxed);
+        host::PAST_CHANGED[1].fetch_max(high, Relaxed);
+    }
+}
+
+fn views_split() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_os("VIEWS_SPLIT").is_none_or(|v| v != "0"))
+}
+
 /// Shapes of placed views stay on this lock, not on [`VIEWS`]: every placed
 /// view a draw reads, and every one the title writes, looks its shape up,
 /// and those lookups need not wait behind a new table entry or a released
-/// resource. Foxhound gates the split with `VIEWS_SPLIT` (on unless `0`).
-/// Rebar's shapes never share the table lock, so the split is always on;
+/// resource ([`views_split`], on unless `0`).
 /// [`forget`] still looks under the read lock first whether the resource
 /// has entries at all.
 static VIEW_SHAPES: std::sync::OnceLock<std::sync::RwLock<ViewShapes>> = std::sync::OnceLock::new();
@@ -3004,6 +3137,11 @@ pub(crate) fn forget(resource: usize) {
 /// whole, or the view of entry `i` if `generation` is still its own.
 fn view_at(i: u32, generation: u32) -> Option<View> {
     with_view_at(i, generation, View::clone)
+}
+
+/// Whether record key `key` (generation << 32 | entry) still names a live view.
+pub(crate) fn record_alive(key: u64) -> bool {
+    view_at(key as u32, (key >> 32) as u32).is_some()
 }
 
 #[cfg(windows)]

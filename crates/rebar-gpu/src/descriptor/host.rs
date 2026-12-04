@@ -64,6 +64,32 @@ mod strides_wb_tests {
 /// to use the requested range without querying the host width. From
 /// fxceless/rebar-fork pull request 1266 by lichenlang89 (dd5e8c9e), as
 /// carried in CuteBooty/rebar-8gb.
+
+/// `REBAR_RELEASE_STALE_SLOTS=1` (off): host view slots made from a record
+/// whose view is gone (the title released its resource) are made null in a
+/// slow sweep, a window of slots a second, and the host resource each kept is
+/// retired after the lists in flight. Without it such a slot keeps that card
+/// memory until the title writes the slot again, which a slot it never uses
+/// again never is: memory out of every counter of ours (#414). Read once.
+pub(crate) fn release_stale_slots_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_os("RELEASE_STALE_SLOTS").is_some_and(|v| v == "1"))
+}
+
+/// Since the start: slots made null by [`release_stale_slots_on`]'s sweep,
+/// and the bytes their kept resources had.
+pub(crate) static STALE_RELEASED: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Whether a slot seen made from record key `seen` (a view record: its
+/// generation part not 0) is to be made null, now that, under its lock, it
+/// holds key `now`, whose view is `now_alive`: only if the slot was not
+/// written again in between (the title's new write wins) and the view is
+/// gone.
+fn stale_release(seen: u64, now: u64, now_alive: bool) -> bool {
+    seen != 0 && seen >> 32 != 0 && now == seen && !now_alive
+}
+
 fn raw_view_clamp() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("REBAR_RAW_VIEW_CLAMP").is_none_or(|v| v != "0"))
@@ -304,6 +330,8 @@ pub(crate) struct HostHeap {
     /// `SLOT_STRIDES_COUNT` dwords followed by the guest view addresses,
     /// its GPU address and its mapping.
     strides: Option<(ID3D12Resource, u64, usize)>,
+    /// Persistent slots already published, for the remainder rewrite census.
+    published_strides: Slots,
     strides_wb: bool,
     /// Title slots with a nonzero guest address, including views whose
     /// physical host descriptor is deferred. Used to clear overwritten slots.
@@ -621,7 +649,13 @@ fn make_neutral(kind: Neutral) -> Option<ID3D12Resource> {
     // SAFETY: the buffer's mapping; plain creation and recording,
     // waited for before what it names goes.
     unsafe {
-        std::ptr::write_bytes(data, 0x80, 256);
+        // Colour 0x80; alpha a half by default (`REBAR_NEUTRAL_ALPHA`, 0-255; unset: 128).
+        let alpha = crate::switch::stem_var("NEUTRAL_ALPHA")
+            .and_then(|v| v.trim().parse::<u8>().ok())
+            .unwrap_or(0x80);
+        for pixel in std::slice::from_raw_parts_mut(data, 256).chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[0x80, 0x80, 0x80, alpha]);
+        }
         let mut made: Option<ID3D12Resource> = None;
         device
             .CreateCommittedResource(
@@ -765,6 +799,53 @@ fn replaces_kept(before: noneutral::Before) -> bool {
 /// of `view` at `at`, if the view is a 2D texture's or an array's (with
 /// [`neutral_all_kinds`] also a 1D, 3D or cube texture's, of a stand-in of
 /// that kind); else a null one of its kind.
+
+/// Gives a pending block-compressed SRV the same neutral sample as a deferred
+/// upload (`REBAR_NEUTRAL_PENDING=0`: typed null, as before).
+fn streaming_fallback(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE, path: usize) -> Option<ID3D12Resource> {
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
+    let format = match view {
+        View::Shader(_, Some(desc)) => DXGI_FORMAT(desc[0] as i32),
+        View::Placed(false, resource, desc) if resource[0] != 1 => DXGI_FORMAT(desc[0] as i32),
+        _ => DXGI_FORMAT_UNKNOWN,
+    };
+    match format {
+        DXGI_FORMAT_BC1_UNORM
+        | DXGI_FORMAT_BC1_UNORM_SRGB
+        | DXGI_FORMAT_BC2_UNORM
+        | DXGI_FORMAT_BC2_UNORM_SRGB
+        | DXGI_FORMAT_BC3_UNORM
+        | DXGI_FORMAT_BC3_UNORM_SRGB
+        | DXGI_FORMAT_BC4_UNORM
+        | DXGI_FORMAT_BC5_UNORM
+        | DXGI_FORMAT_BC7_UNORM
+        | DXGI_FORMAT_BC7_UNORM_SRGB => {
+            NEUTRAL_PENDING[path].fetch_add(1, Ordering::Relaxed);
+            if neutral_pending() {
+                neutral_for(view, at)
+            } else {
+                null_for(view, at);
+                None
+            }
+        }
+        _ => {
+            null_for(view, at);
+            None
+        }
+    }
+}
+
+/// Whether a compressed texture not there yet shows neutral on [`streaming_fallback`] paths.
+fn neutral_pending() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_os("NEUTRAL_PENDING").is_none_or(|v| v != "0"))
+}
+
+const TAKEN_BACK: usize = 0;
+const NO_OBJECT: usize = 1;
+const UPLOAD_WAITS: usize = 2;
+static NEUTRAL_PENDING: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
 fn neutral_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<ID3D12Resource> {
     const TEXTURE1D: u32 = 2;
     const TEXTURE1D_ARRAY: u32 = 3;
@@ -1060,11 +1141,14 @@ pub(crate) struct Spans {
     /// out once for each (a title writes the views of a few thousand
     /// descriptions, thousands of times a frame).
     sizes: std::collections::HashMap<[u32; 14], Option<u64>>,
+    /// The longest span kept: how far back [`Spans::covering`] looks.
+    longest: u64,
     /// `REBAR_VIEW_REPOINT`: the slots left out, by span ([`repoint`]).
     orphans: repoint::Orphans,
 }
 
 mod repoint;
+pub(super) mod viewstart;
 
 /// When a view the title writes makes an older view of other memory stale.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1209,6 +1293,7 @@ impl Spans {
             .1
             .insert(index);
         self.by_slot.insert(index, start);
+        self.longest = self.longest.max(end.saturating_sub(start));
         stale
     }
 
@@ -1273,9 +1358,31 @@ impl Spans {
         }
     }
 
+    /// The starts of every span that reaches into `[start, end)` at full size.
+    fn covering(&self, start: u64, end: u64) -> Vec<u64> {
+        self.by_start
+            .range(start.saturating_sub(self.longest)..start)
+            .filter(|(_, span)| span.0 > start)
+            .chain(self.by_start.range(start..end))
+            .map(|(at, _)| *at)
+            .collect()
+    }
+
+    /// `REBAR_SPANS_COVER=1`: every texture that covers the range at full size
+    /// ([`Spans::covering`]); else the nearest one before ([`Spans::overlapping`]).
+    fn spans_cover_on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| crate::switch::stem_os("SPANS_COVER").is_some_and(|v| v == "1"))
+    }
+
     /// The slots whose texture's memory overlaps `[start, end)`.
     fn slots_in(&self, start: u64, end: u64) -> Vec<u32> {
-        self.overlapping(start, end)
+        let spans = if Self::spans_cover_on() {
+            self.covering(start, end)
+        } else {
+            self.overlapping(start, end)
+        };
+        spans
             .iter()
             .filter_map(|at| self.by_start.get(at))
             .flat_map(|span| span.1.iter().copied())
@@ -1342,12 +1449,28 @@ const PAGE_WRITE_AFTER: u64 = 2;
 /// written and nothing mapped. Kept for the next texture pass
 /// ([`HostHeap::texture_slots_page_written`]), as [`remapped`] keeps its
 /// ranges; locks one mutex and calls nothing.
+/// Room for one more range in a list kept for the texture pass (`most` from
+/// [`kept_ranges`]): joined ([`join`]) when `keep`; if still full, all dropped.
+fn make_room(ranges: &mut Vec<(u64, u64)>, keep: bool, most: usize) -> Option<u64> {
+    if ranges.len() < most {
+        return None;
+    }
+    if keep {
+        join(ranges);
+    }
+    if ranges.len() < most - most / 8 {
+        return None;
+    }
+    let dropped = ranges.len() as u64;
+    ranges.clear();
+    Some(dropped)
+}
+
 pub(crate) fn page_written(at: usize, len: usize) {
     // The hooked view heap's slots there changed with no hooked write.
     crate::heap_hooks::changed(at, len);
     use std::sync::atomic::Ordering::Relaxed;
-    /// Ranges kept until a pass takes them.
-    const MOST: usize = 1 << 15;
+    let (keep, most) = kept_ranges();
     let (start, end) = (at as u64, at.saturating_add(len) as u64);
     if end <= SPANNED[0].load(Relaxed) || start >= SPANNED[1].load(Relaxed) {
         return;
@@ -1360,16 +1483,26 @@ pub(crate) fn page_written(at: usize, len: usize) {
         last.1 = end;
         return;
     }
-    if ranges.len() >= MOST {
-        PAGE_WRITES[1].fetch_add(ranges.len() as u64, Relaxed);
-        ranges.clear();
+    if let Some(dropped) = make_room(&mut ranges, keep, most) {
+        PAGE_WRITES[1].fetch_add(dropped, Relaxed);
     }
     ranges.push((start, end));
 }
 
+/// How many remap/page-written ranges are kept (`REBAR_REMAP_KEEP=0`: 32,768, all
+/// thrown away when full, as before).
+fn kept_ranges() -> (bool, usize) {
+    static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let keep = *KEEP.get_or_init(|| crate::switch::stem_os("REMAP_KEEP").is_none_or(|v| v != "0"));
+    (keep, if keep { 1 << 17 } else { 1 << 15 })
+}
+
+fn remap_limit() -> usize {
+    kept_ranges().1
+}
+
 /// Recent title memory mappings, unmaps and writes, shared by all view heaps.
 static REMAPPED: Mutex<RemapQueue> = Mutex::new(RemapQueue::new());
-const REMAP_LIMIT: usize = 1 << 15;
 
 struct RemapQueue {
     ranges: VecDeque<(u64, (u64, u64))>,
@@ -1402,7 +1535,7 @@ impl RemapQueue {
     /// before evicting published history so multi-threaded bursts over the
     /// same texture regions do not force spurious full-heap rescans, while
     /// backing off compaction after non-shrinking passes so disjoint write
-    /// storms stay amortized O(log N) instead of sorting `REMAP_LIMIT` entries
+    /// storms stay amortized O(log N) instead of sorting `TEST_REMAP_LIMIT` entries
     /// on every record under `REMAPPED`.
     fn record(&mut self, start: u64, end: u64, limit: usize) -> bool {
         self.latest += 1;
@@ -1624,7 +1757,7 @@ fn record_ranges(spans: impl IntoIterator<Item = (usize, usize)>) {
         let ranges =
             ranges.get_or_insert_with(|| REMAPPED.lock().unwrap_or_else(|e| e.into_inner()));
         STALE[1].fetch_add(1, Relaxed);
-        if ranges.record(start, end, REMAP_LIMIT) {
+        if ranges.record(start, end, remap_limit()) {
             STALE[2].fetch_add(1, Relaxed);
         }
     }
@@ -1867,6 +2000,87 @@ impl Drop for QueueMarks {
     fn drop(&mut self) {
         if *self.has_held.get_mut() {
             HELD_HEAPS.fetch_sub(1, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+
+/// Whether the pass scans a copy of the queue's entries without its lock
+/// (`REBAR_QUEUE_SNAPSHOT=1`; off).
+fn queue_snapshot() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_os("QUEUE_SNAPSHOT").is_some_and(|v| v == "1"))
+}
+
+/// Whether never-uploaded and looked-at-before slots are served in turns
+/// (`REBAR_QUEUE_TURNS=1`; off: looked-at-before first).
+fn queue_turns() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_os("QUEUE_TURNS").is_some_and(|v| v == "1"))
+}
+
+/// `REBAR_DYNAMIC_WAIT_COUNT=1` (off): time dynamic-slot lock waits in release builds.
+fn dynamic_wait_count() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_os("DYNAMIC_WAIT_COUNT").is_some_and(|v| v == "1"))
+}
+
+/// Since the last frame-rate line ([`dynamic_wait_count`]).
+pub(crate) static DYNAMIC_WAITS: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+fn scan_due(
+    entries: &[Entry],
+    frame: u64,
+    due: &mut Due,
+    mut checked: impl FnMut(u32) -> Option<Checked>,
+    mut defer: Option<&mut Vec<(u32, u32)>>,
+) -> [u64; 6] {
+    let mut c = [entries.len() as u64, 0, 0, 0, 0, 0];
+    for e in entries {
+        let mapped = e.flags & FLAG_MAPPED != 0;
+        let again = e.flags & FLAG_CHECKED != 0;
+        if mapped {
+            c[3] += 1;
+        } else if again {
+            c[5] += 1;
+        } else if e.looks > 0 {
+            c[2] += 1;
+        }
+        if e.due <= frame {
+            c[1] += 1;
+            if !again {
+                c[4] = c[4].max(frame.saturating_sub(e.written));
+            }
+            if e.looks > 0 || mapped || e.flags & FLAG_SOON != 0 {
+                let checked_pos = if again && let Some(defer) = defer.as_deref_mut() {
+                    defer.push((due.again.len() as u32, e.index));
+                    NO_CHECKED
+                } else if again {
+                    if let Some(record) = checked(e.index) {
+                        let pos = due.checked.len() as u32;
+                        due.checked.push(record);
+                        pos
+                    } else {
+                        NO_CHECKED
+                    }
+                } else {
+                    NO_CHECKED
+                };
+                due.again.push((e.index, e.write, checked_pos));
+            } else {
+                due.fresh.push((e.index, e.write));
+            }
+        }
+    }
+    c
+}
+
+fn fill_checked(due: &mut Due, wanted: &[(u32, u32)], mut checked: impl FnMut(u32) -> Option<Checked>) {
+    for &(pos, index) in wanted {
+        if let Some(record) = checked(index) {
+            due.again[pos as usize].2 = due.checked.len() as u32;
+            due.checked.push(record);
         }
     }
 }
@@ -2426,6 +2640,16 @@ impl TextureQueue {
     /// slots in the first gameplay area kept it 1-5 ms a pass, and the
     /// title's recording threads, whose every descriptor copy notes its slot
     /// here, waited that long behind it (run timeline, 2026-11-26).
+
+    fn copy_entries(&self, into: &mut Vec<Entry>) {
+        into.clear();
+        into.extend_from_slice(&self.entries);
+    }
+
+    fn checked_record(&self, index: u32) -> Option<Checked> {
+        self.checked.get(&index).copied()
+    }
+
     fn collect_due_and_census(&self, frame: u64, due: &mut Due) -> [u64; 6] {
         self.collect_due_and_census_with(frame, due, |index| {
             crate::sampled::sampled_lately(index, 30) == Some(true)
@@ -2447,43 +2671,14 @@ impl TextureQueue {
                 sampled_wake,
             );
         }
-        let mut c = [self.entries.len() as u64, 0, 0, 0, 0, 0];
+        let mut c = scan_due(&self.entries, frame, due, |index| self.checked.get(&index).copied(), None);
         for e in &self.entries {
-            let mapped = e.flags & FLAG_MAPPED != 0;
-            let again = e.flags & FLAG_CHECKED != 0;
-            if mapped {
-                c[3] += 1;
-            } else if again {
-                c[5] += 1;
-            } else if e.looks > 0 {
-                c[2] += 1;
-            }
             let wake =
                 e.due > frame && self.held.get(&e.index) == Some(&e.write) && sampled_wake(e.index);
-            if e.due <= frame || wake {
+            if wake {
                 c[1] += 1;
-                if !again {
-                    c[4] = c[4].max(frame.saturating_sub(e.written));
-                }
-                if e.looks > 0 || mapped || e.flags & FLAG_SOON != 0 {
-                    // (Only these can wait for a look again: `recheck`
-                    // leaves a look, `partly` some bytes mapped; and slots
-                    // given up as streamed out go first when they come back.)
-                    let checked_pos = if again {
-                        if let Some(&checked) = self.checked.get(&e.index) {
-                            let pos = due.checked.len() as u32;
-                            due.checked.push(checked);
-                            pos
-                        } else {
-                            NO_CHECKED
-                        }
-                    } else {
-                        NO_CHECKED
-                    };
-                    due.again.push((e.index, e.write, checked_pos));
-                } else {
-                    due.fresh.push((e.index, e.write));
-                }
+                c[4] = c[4].max(frame.saturating_sub(e.written));
+                due.fresh.push((e.index, e.write));
             }
         }
         c
@@ -2685,12 +2880,18 @@ impl Due {
             known.resize(order.len(), None);
         }
 
-        let need = max - order.len();
-        if need > 0 && !again.is_empty() {
+        let turns = queue_turns();
+        let room = max - order.len();
+        let again_most = if turns {
+            room.saturating_sub(fresh.len().min(room / 2))
+        } else {
+            room
+        };
+        if again_most > 0 && !again.is_empty() {
             // By the number of the write, counted over the run.
-            if again.len() > need {
-                again.select_nth_unstable_by_key(need, |e| std::cmp::Reverse(e.1));
-                again.truncate(need);
+            if again.len() > again_most {
+                again.select_nth_unstable_by_key(again_most, |e| std::cmp::Reverse(e.1));
+                again.truncate(again_most);
             }
             again.sort_unstable_by_key(|e| std::cmp::Reverse(e.1));
             for &(index, write, checked_pos) in &again {
@@ -2698,6 +2899,7 @@ impl Due {
                 known.push((checked_pos != NO_CHECKED).then(|| checked[checked_pos as usize]));
             }
         }
+        let again_count = order.len();
 
         let need = max - order.len();
         if need > 0 && !fresh.is_empty() {
@@ -2735,6 +2937,26 @@ impl Due {
             }
         }
         known.resize(order.len(), None);
+        if turns && again_count > 0 && again_count < order.len() {
+            let n = again_count;
+            let (seen, new) = order.split_at(n);
+            let (seen_known, new_known) = known.split_at(n);
+            let (mut o, mut k) = (
+                Vec::with_capacity(order.len()),
+                Vec::with_capacity(order.len()),
+            );
+            for i in 0..n.max(new.len()) {
+                if i < n {
+                    o.push(seen[i]);
+                    k.push(seen_known[i]);
+                }
+                if i < new.len() {
+                    o.push(new[i]);
+                    k.push(new_known[i]);
+                }
+            }
+            return (o, k);
+        }
         (order, known)
     }
 }
@@ -3371,7 +3593,13 @@ fn view_stride_and_kind(view: &View) -> (Option<u32>, u32) {
 /// Packed [`rebar_shader::emit::SLOT_STRIDES`] word for `view`.
 fn view_stride_word(view: &View) -> u32 {
     let (stride, kind) = view_stride_and_kind(view);
-    stride.unwrap_or(0) | kind
+    let stride = stride.unwrap_or(0);
+    let stride = if rebar_shader::emit::view_start_remainder() {
+        stride & rebar_shader::emit::VIEW_STRIDE_BITS
+    } else {
+        stride
+    };
+    stride | kind
 }
 
 #[cfg(test)]
@@ -3458,10 +3686,19 @@ fn view_home(
     start: u64,
     len: u64,
     (stride, raw, format): (u32, bool, u32),
+    carries_bias: bool,
 ) -> std::sync::Arc<crate::shadow::Shadow> {
     let Some(offset) = shadow.offset_in(start).map(|_| shadow.offset(start)) else {
         return shadow;
     };
+    if carries_bias
+        && format == 0
+        && stride > 0
+        && rebar_shader::emit::view_start_remainder()
+        && viewstart::fits(offset, len, stride, shadow.width())
+    {
+        return shadow;
+    }
     if !view_bytes() {
         return shadow;
     }
@@ -4143,6 +4380,11 @@ impl HostHeap {
             chunks: [const { Mutex::new((0, 0)) }; CHUNKS],
             free: std::sync::atomic::AtomicU32::new(extra),
             strides,
+            published_strides: Slots::new(if sampler || !rebar_shader::emit::view_start_remainder() {
+                0
+            } else {
+                room as usize
+            }),
             strides_wb,
             addressed: Slots::new(if sampler { 0 } else { room as usize }),
             buffers: Slots::new(room as usize),
@@ -4439,6 +4681,84 @@ impl HostHeap {
 
     /// `n` consecutive free dynamic slots (view heaps only), taken until
     /// [`HostHeap::release`]: the first's index.
+    fn next_counted(&self) -> std::sync::MutexGuard<'_, DynamicSlots> {
+        use std::sync::atomic::Ordering::Relaxed;
+        DYNAMIC_WAITS[0].fetch_add(1, Relaxed);
+        if let Ok(guard) = self.next.try_lock() {
+            return guard;
+        }
+        let began = std::time::Instant::now();
+        let guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        DYNAMIC_WAITS[1].fetch_add(1, Relaxed);
+        DYNAMIC_WAITS[2].fetch_add(began.elapsed().as_nanos() as u64, Relaxed);
+        guard
+    }
+
+    /// Log only (#414, long sessions): of the host slots `[from, from + n)`,
+    /// those that keep a host resource alive ([`HostHeap::replace_kept`]),
+    /// and of them those made from a record whose view is gone (its title
+    /// resource released): such a slot keeps the host resource, and its card
+    /// memory, until the slot is written again, after our counters have let
+    /// it go. Each slot's own lock, briefly; for a window a call.
+    pub(crate) fn kept_census(&self, from: usize, n: usize) -> (u64, u64) {
+        let (mut kept, mut stale) = (0, 0);
+        let end = from.saturating_add(n).min(self.kept.len());
+        for index in from..end {
+            let holds = self.kept[index]
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some();
+            if !holds {
+                continue;
+            }
+            kept += 1;
+            let key = self.made.get(index as u32).unwrap_or(0);
+            if key != 0 && key >> 32 != 0 && !super::record_alive(key) {
+                stale += 1;
+            }
+        }
+        (kept, stale)
+    }
+
+    pub(crate) fn release_stale(&self, from: usize, n: usize) -> (u64, u64) {
+        let (mut nulled, mut bytes) = (0, 0);
+        let end = from.saturating_add(n).min(self.kept.len()).min(self.made.keys.len());
+        for index in from..end {
+            let seen = self.made.get(index as u32).unwrap_or(0);
+            if seen == 0
+                || seen >> 32 == 0
+                || self.kept[index].lock().unwrap_or_else(|e| e.into_inner()).is_none()
+            {
+                continue;
+            }
+            if super::record_alive(seen) {
+                continue;
+            }
+            let _made = self.made.lock(index as u32);
+            let now = self.made.get(index as u32).unwrap_or(0);
+            if !stale_release(seen, now, super::record_alive(now)) {
+                continue;
+            }
+            let held = self.kept[index]
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|t| crate::resource::host_bytes(&t));
+            self.make_null(index as u32);
+            self.made.set(index as u32, 0);
+            if let Some(q) = self.quick.get(index) {
+                q.store(0, std::sync::atomic::Ordering::Release);
+            }
+            nulled += 1;
+            bytes += held.unwrap_or(0);
+        }
+        (nulled, bytes)
+    }
+
+    pub(crate) fn slots(&self) -> usize {
+        self.kept.len()
+    }
+
     pub(crate) fn dynamic(&self, n: u32) -> Option<u32> {
         if self.sampler || n == 0 || n > self.dynamic {
             return None;
@@ -4467,7 +4787,11 @@ impl HostHeap {
                 return Some(self.count + first);
             }
             // A new run for this thread; what is left of the old one back.
-            let mut slots = self.next.lock().unwrap_or_else(|e| e.into_inner());
+            let mut slots = if dynamic_wait_count() {
+            self.next_counted()
+        } else {
+            self.next.lock().unwrap_or_else(|e| e.into_inner())
+        };
             let (at, end) = *own;
             if end > at {
                 slots.release(at, end - at);
@@ -4629,7 +4953,26 @@ impl HostHeap {
         }
         let hints = self.due_hints.each_ref().map(|h| h.load(Ordering::Relaxed));
         let mut due = Due::with_capacity(hints[0], hints[1], hints[2]);
-        let census = {
+        let census = if queue_snapshot() {
+            thread_local! {
+                static ENTRIES: std::cell::RefCell<Vec<Entry>> = const { std::cell::RefCell::new(Vec::new()) };
+            }
+            ENTRIES.with_borrow_mut(|entries| {
+                let textures = self.queue(super::queue_site::DUE);
+                if textures.due_buckets.is_some() {
+                    textures.collect_due_and_census(frame, &mut due)
+                } else {
+                    textures.copy_entries(entries);
+                    let mut wanted: Vec<(u32, u32)> = Vec::new();
+                    let census = scan_due(entries, frame, &mut due, |_| None, Some(&mut wanted));
+                    if !wanted.is_empty() {
+                        let textures = self.queue(super::queue_site::DUE);
+                        fill_checked(&mut due, &wanted, |index| textures.checked_record(index));
+                    }
+                    census
+                }
+            })
+        } else {
             let textures = self.queue(super::queue_site::DUE);
             textures.collect_due_and_census(frame, &mut due)
         };
@@ -5577,7 +5920,7 @@ impl HostHeap {
         }
         let kept = if read && matches!(class, Class::Texture | Class::Target) {
             let began = std::time::Instant::now();
-            let kept = make_twinned(view, self.at(index), self.twin(index));
+            let kept = make_twinned(view, self.at(index), self.twin(index), None);
             noneutral::COUNTS
                 .upload_ns
                 .fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -5822,6 +6165,9 @@ impl HostHeap {
                 self.put(index);
                 self.quick_is(index, 0);
                 self.clear_twin(index);
+                if rebar_shader::emit::view_start_remainder() {
+                    self.write_stride(index, view_stride_word(&view));
+                }
                 self.made.set(index, key);
                 self.keep(index, kept);
                 (true, stale)
@@ -5831,6 +6177,15 @@ impl HostHeap {
         };
         self.unmake_stale(index, stale);
         published
+    }
+
+    /// Slots holding a placed texture over `[start, end)` (streaming diagnostics).
+    pub(crate) fn slots_holding_memory(&self, start: u64, end: u64) -> usize {
+        self.placed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .slots_holding(start, end)
+            .len()
     }
 
     /// Makes the slots whose new view's upload has run
@@ -5921,6 +6276,9 @@ impl HostHeap {
                     },
                 );
                 self.put(f.index);
+                if rebar_shader::emit::view_start_remainder() {
+                    self.write_stride(f.index, view_stride_word(&view));
+                }
                 #[cfg(feature = "diagnostics")]
                 let was = shown;
                 self.quick_is(f.index, 0);
@@ -6203,7 +6561,7 @@ impl HostHeap {
             return;
         }
         let kept = match view_at(key as u32, (key >> 32) as u32) {
-            Some(view) => neutral_for(&view, self.at(index)),
+            Some(view) => streaming_fallback(&view, self.at(index), TAKEN_BACK),
             None => {
                 null_view(self.at(index));
                 None
@@ -6699,7 +7057,9 @@ impl HostHeap {
             }
         }
         let (stride, kind) = view.map_or((None, 0), view_stride_and_kind);
-        self.write_stride(index, stride.unwrap_or(0) | kind);
+        if !rebar_shader::emit::view_start_remainder() {
+            self.write_stride(index, stride.unwrap_or(0) | kind);
+        }
         let was = if stride.is_some() {
             self.buffers.put(index);
             true
@@ -6722,7 +7082,20 @@ impl HostHeap {
             // SAFETY: inside the mapping; shaders read it while we write (a
             // single aligned dword: either value is one the slot had, and
             // dynamic slots are exclusively owned until submission finishes).
-            unsafe { (*data as *mut u32).add(index as usize).write_volatile(word) };
+            unsafe {
+                let entry = (*data as *mut u32).add(index as usize);
+                if index < self.count && rebar_shader::emit::view_start_remainder() {
+                    if self.published_strides.contains(index) {
+                        let old = entry.read_volatile();
+                        if (old ^ word) & rebar_shader::emit::VIEW_START_MASK != 0 {
+                            viewstart::REWRITTEN.fetch_add(1, Ordering::Relaxed);
+                        }
+                    } else {
+                        self.published_strides.put(index);
+                    }
+                }
+                entry.write_volatile(word);
+            }
         }
     }
 
@@ -7041,21 +7414,23 @@ impl HostHeap {
             desc.Anonymous.Buffer.FirstElement = 0;
             ring.GetDesc().Width
         };
-        let Some(kept) = buffer_srv_on(ring, at, width, desc, self.at(index), self.twin(index))
+        let Some(kept) =
+            buffer_srv_on(ring, at, width, desc, self.at(index), self.twin(index), None)
         else {
             return false;
         };
         self.put(index);
         self.twin_made(index, twinned(view));
         self.write_stride(index, view_stride_word(view));
-        self.keep(index, Some(kept));
+        self.keep(index, kept);
         true
     }
 
     /// Whether it was made (a view of a texture that was not shows the
     /// neutral texture: [`HostHeap::table_slot_unmade`]).
     pub(crate) fn make_at(&self, index: u32, view: &View) -> bool {
-        let kept = make_twinned(view, self.at(index), self.twin(index));
+        let mut bias = 0;
+        let kept = make_twinned(view, self.at(index), self.twin(index), Some(&mut bias));
         let made = kept.is_some();
         let stand_in = if kept.is_none() {
             neutral_for(view, self.at(index))
@@ -7076,7 +7451,7 @@ impl HostHeap {
         self.write_stride(
             index,
             if kept.is_some() {
-                view_stride_word(view)
+                view_stride_word(view) | (bias << rebar_shader::emit::VIEW_START_SHIFT)
             } else {
                 0
             },
@@ -7270,12 +7645,15 @@ impl HostHeap {
                             let slot_twin = D3D12_CPU_DESCRIPTOR_HANDLE {
                                 ptr: views_start + (at + 1) as usize * views_step,
                             };
-                            let Some(kept) = make_twinned(&made.view, slot_main, Some(slot_twin))
+                            let mut bias = 0;
+                            let Some(kept) =
+                                make_twinned(&made.view, slot_main, Some(slot_twin), Some(&mut bias))
                             else {
                                 views.made.remove(&words);
                                 return None;
                             };
-                            made.stride_word = view_stride_word(&made.view);
+                            made.stride_word = view_stride_word(&made.view)
+                                | (bias << rebar_shader::emit::VIEW_START_SHIFT);
                             made.kept = kept;
                             made.buf_copy = new_buf;
                             made.shadow_gen = shadow_gen;
@@ -7299,8 +7677,10 @@ impl HostHeap {
                 return None;
             }
             let twin = twinned(&view);
-            let kept = make_twinned(&view, views.slot(at), Some(views.slot(at + 1)))?;
-            let stride_word = view_stride_word(&view);
+            let mut bias = 0;
+            let kept = make_twinned(&view, views.slot(at), Some(views.slot(at + 1)), Some(&mut bias))?;
+            let stride_word =
+                view_stride_word(&view) | (bias << rebar_shader::emit::VIEW_START_SHIFT);
             let texture = is_texture_view(&view);
             let buf_copy = if fast
                 && !texture
@@ -8145,10 +8525,11 @@ impl HostHeap {
             }
             self.quick_is(index, 0);
             self.made.set(index, if later { 0 } else { key });
+            let mut bias = 0;
             let kept = if later {
                 None
             } else {
-                make_twinned(&view, self.at(index), self.twin(index))
+                make_twinned(&view, self.at(index), self.twin(index), Some(&mut bias))
             };
             // A texture's view not made (yet): what it shows meanwhile
             // ([`noneutral`]; off: the neutral texture, as below).
@@ -8205,6 +8586,14 @@ impl HostHeap {
                 self.put(index);
             }
             self.twin_made(index, kept.is_some() && twinned(&view));
+            if rebar_shader::emit::view_start_remainder() {
+                let word = if kept.is_some() || view.is_buffer() {
+                    view_stride_word(&view)
+                } else {
+                    0
+                };
+                self.write_stride(index, word | (bias << rebar_shader::emit::VIEW_START_SHIFT));
+            }
             self.keep(index, kept.flatten().or(stand_in));
             self.note_tlas_slot(index, if later { None } else { tlas_view_va(&view) });
             self.quick_is(index, if later { 0 } else { key });
@@ -8681,18 +9070,34 @@ pub(crate) fn buffer_copy(
         && address - base < width.max(1)
         && let Some(shadow) = crate::shadow::find(base, width)
     {
+        let carries = widens(view, &shadow);
         return Some((
-            view_home(shadow, address, len, view_elements(view)?),
+            view_home(shadow, address, len, view_elements(view)?, carries),
             address,
             len,
         ));
     }
     let shadow = crate::shadow::find(address, len)?;
+    let carries = widens(view, &shadow);
     Some((
-        view_home(shadow, address, len, view_elements(view)?),
+        view_home(shadow, address, len, view_elements(view)?, carries),
         address,
         len,
     ))
+}
+
+/// Whether the slot of buffer view `view` is made on `shadow` itself when its
+/// start is unaligned, as [`buffer_srv`] and [`buffer_uav`] decide
+/// ([`viewstart::window`]): an unordered access view needs a buffer that
+/// allows it, else its slot is made on an exact copy and the refresh must
+/// go to that one.
+fn widens(view: &View, shadow: &crate::shadow::Shadow) -> bool {
+    let unordered = matches!(view, View::Unordered(..) | View::Placed(true, ..));
+    // SAFETY: a live buffer.
+    !unordered
+        || unsafe { shadow.buffer.GetDesc() }.Flags.0
+            & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0
+            != 0
 }
 
 /// Whether buffer view `view` begins outside the buffer it is of: [`make`]
@@ -8943,18 +9348,34 @@ fn buffer_srv_on(
     mut desc: D3D12_SHADER_RESOURCE_VIEW_DESC,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
     twin: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
-) -> Option<ID3D12Resource> {
+    bias: Option<&mut u32>,
+) -> Option<Kept> {
+    // SAFETY: a buffer view's union member.
     let structured = unsafe { desc.Anonymous.Buffer };
-    let window = (desc.Format == DXGI_FORMAT_UNKNOWN)
-        .then(|| {
-            raw_window(
-                offset,
-                structured.FirstElement,
-                structured.NumElements,
-                structured.StructureByteStride,
-            )
-        })
-        .flatten();
+    let shifted = (structured.StructureByteStride > 0 && desc.Format == DXGI_FORMAT_UNKNOWN).then(|| {
+        let view = viewstart::Geometry {
+            offset,
+            first: structured.FirstElement,
+            count: structured.NumElements,
+            stride: structured.StructureByteStride,
+            width,
+        };
+        viewstart::window(view, false, bias.is_some(), true)
+    }).flatten();
+    let window = shifted
+        .map(|(first, count, _)| (first, count))
+        .or_else(|| {
+            (desc.Format == DXGI_FORMAT_UNKNOWN)
+                .then(|| {
+                    raw_window(
+                        offset,
+                        structured.FirstElement,
+                        structured.NumElements,
+                        structured.StructureByteStride,
+                    )
+                })
+                .flatten()
+        });
     if let Some((first, count)) = window {
         desc.Format = DXGI_FORMAT_R32_TYPELESS;
         desc.Anonymous.Buffer = D3D12_BUFFER_SRV {
@@ -8979,12 +9400,23 @@ fn buffer_srv_on(
     );
     let raw = buffer.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0;
     if !buffer_view_ok(desc.Format, first, count, stride, raw, width, false) {
+        REFUSED_VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        once!(
+            format = desc.Format.0,
+            first,
+            count,
+            stride,
+            raw,
+            width,
+            "buffer view the host would refuse left null"
+        );
         return None;
     }
     if desc.Shader4ComponentMapping != D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING {
         desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
     }
     let host = host()?;
+    // SAFETY: a live buffer and a slot of our heap.
     unsafe {
         host.device
             .CreateShaderResourceView(resource, Some(&desc), at);
@@ -9005,13 +9437,17 @@ fn buffer_srv_on(
                 resource.GetGPUVirtualAddress() + first * 4
             };
             if by > 0 && !(beside(twin) && move_raw(twin, start, count.saturating_mul(4), by)) {
+                TWINS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 null_buffer_view(twin);
             }
         } else {
             null_buffer_view(twin);
         }
     }
-    Some(resource.clone())
+    if let (Some(out), Some((_, _, remainder))) = (bias, shifted) {
+        *out = remainder;
+    }
+    Some(Some(resource.clone()))
 }
 
 fn buffer_srv(
@@ -9020,120 +9456,41 @@ fn buffer_srv(
     mut desc: D3D12_SHADER_RESOURCE_VIEW_DESC,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
     twin: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
+    bias: Option<&mut u32>,
 ) -> Option<Kept> {
     let mut shadow = crate::shadow::find(address, len)?;
     let mut offset = shadow.offset(address);
     let unit = element_size(&desc);
     // SAFETY: a buffer view's union member.
     let own = unsafe { &mut desc.Anonymous.Buffer };
-    let start = address + own.FirstElement * unit;
+    let start = address.checked_add(own.FirstElement.checked_mul(unit)?)?;
     let kind = (
         own.StructureByteStride,
         own.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0,
         desc.Format.0 as u32,
     );
+    let shifted = (kind.0 > 0 && kind.2 == 0).then(|| {
+        let view = viewstart::Geometry {
+            offset,
+            first: own.FirstElement,
+            count: own.NumElements,
+            stride: kind.0,
+            width: shadow.width(),
+        };
+        viewstart::window(view, false, bias.is_some(), true)
+    }).flatten();
     let home = view_home(
         shadow.clone(),
         start,
         u64::from(own.NumElements) * unit,
         kind,
+        shifted.is_some(),
     );
     if !std::sync::Arc::ptr_eq(&home, &shadow) {
-        // Its own bytes: it begins where they do.
         (shadow, offset) = (home, 0);
         own.FirstElement = 0;
     }
-    // A structured view as a raw view of the same bytes (see `raw_window`).
-    // SAFETY: a buffer view's union member.
-    let structured = unsafe { desc.Anonymous.Buffer };
-    let window = (desc.Format == DXGI_FORMAT_UNKNOWN)
-        .then(|| {
-            raw_window(
-                offset,
-                structured.FirstElement,
-                structured.NumElements,
-                structured.StructureByteStride,
-            )
-        })
-        .flatten();
-    if let Some((first, count)) = window {
-        desc.Format = DXGI_FORMAT_R32_TYPELESS;
-        desc.Anonymous.Buffer = D3D12_BUFFER_SRV {
-            FirstElement: first,
-            NumElements: count,
-            StructureByteStride: 0,
-            Flags: D3D12_BUFFER_SRV_FLAG_RAW,
-        };
-    }
-    let element = element_size(&desc);
-    // SAFETY: a buffer view's union member.
-    let buffer = unsafe { &mut desc.Anonymous.Buffer };
-    if window.is_none() {
-        if element == 0 || offset % element != 0 {
-            once!(
-                offset,
-                element,
-                "buffer view not on an element of its host copy"
-            );
-            return None;
-        }
-        buffer.FirstElement += offset / element;
-    }
-    let (first, count, stride) = (
-        buffer.FirstElement,
-        buffer.NumElements,
-        buffer.StructureByteStride,
-    );
-    let raw = buffer.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0;
-    let width = shadow.width();
-    if !buffer_view_ok(desc.Format, first, count, stride, raw, width, false) {
-        REFUSED_VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        once!(
-            format = desc.Format.0,
-            first,
-            count,
-            stride,
-            raw,
-            width,
-            "buffer view the host would refuse left null"
-        );
-        return None;
-    }
-    // The console has no component mapping; one the host does not know is the default's.
-    if desc.Shader4ComponentMapping != D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING {
-        desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    }
-    let host = host()?;
-    // SAFETY: a live buffer and a slot of our heap.
-    unsafe {
-        host.device
-            .CreateShaderResourceView(&shadow.buffer, Some(&desc), at)
-    };
-    if let Some(twin) = twin {
-        let window = twin_window(desc.Format, first, count, stride, raw, width);
-        if let Some((first, count, by)) = window {
-            desc.Format = DXGI_FORMAT_R32_TYPELESS;
-            desc.Anonymous.Buffer = D3D12_BUFFER_SRV {
-                FirstElement: first,
-                NumElements: count,
-                StructureByteStride: 0,
-                Flags: D3D12_BUFFER_SRV_FLAG_RAW,
-            };
-            // SAFETY: a live buffer and a slot of our heap.
-            let start = unsafe {
-                host.device
-                    .CreateShaderResourceView(&shadow.buffer, Some(&desc), twin);
-                shadow.buffer.GetGPUVirtualAddress() + first * 4
-            };
-            if by > 0 && !(beside(twin) && move_raw(twin, start, count.saturating_mul(4), by)) {
-                TWINS[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                null_buffer_view(twin);
-            }
-        } else {
-            null_buffer_view(twin);
-        }
-    }
-    Some(Some(shadow.buffer.clone()))
+    buffer_srv_on(&shadow.buffer, offset, shadow.width(), desc, at, twin, bias)
 }
 
 /// An unordered access view of title buffer memory at `address` (`len`
@@ -9147,6 +9504,7 @@ fn buffer_uav(
     mut desc: D3D12_UNORDERED_ACCESS_VIEW_DESC,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
     twin: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
+    bias: Option<&mut u32>,
 ) -> Option<Kept> {
     let mut shadow = crate::shadow::find(address, len)?;
     let unit = {
@@ -9162,21 +9520,34 @@ fn buffer_uav(
     };
     // SAFETY: a buffer view's union member.
     let own = unsafe { &mut desc.Anonymous.Buffer };
-    let start = address + own.FirstElement * unit;
+    let start = address.checked_add(own.FirstElement.checked_mul(unit)?)?;
     let kind = (
         own.StructureByteStride,
         own.Flags.0 & D3D12_BUFFER_UAV_FLAG_RAW.0 != 0,
         desc.Format.0 as u32,
     );
+    // SAFETY: a live buffer.
+    let resource = unsafe { shadow.buffer.GetDesc() };
+    let writable = resource.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 != 0;
+    let shifted = (kind.0 > 0 && kind.2 == 0).then(|| {
+        let view = viewstart::Geometry {
+            offset: shadow.offset(address),
+            first: own.FirstElement,
+            count: own.NumElements,
+            stride: kind.0,
+            width: resource.Width,
+        };
+        viewstart::window(view, true, bias.is_some(), writable)
+    }).flatten();
     let home = view_home(
         shadow.clone(),
         start,
         u64::from(own.NumElements) * unit,
         kind,
+        shifted.is_some(),
     );
     let mut address = address;
     if !std::sync::Arc::ptr_eq(&home, &shadow) {
-        // Its own bytes: it begins where they do.
         (shadow, address) = (home, start);
         own.FirstElement = 0;
     }
@@ -9196,17 +9567,20 @@ fn buffer_uav(
         crate::resource::element(desc.Format.0 as u32).map_or(0, |(bytes, _)| bytes)
     };
     let offset = shadow.offset(address);
-    // A structured view as a raw view of the same bytes (see `raw_window`).
-    let window = (desc.Format == DXGI_FORMAT_UNKNOWN)
-        .then(|| {
-            raw_window(
-                offset,
-                buffer.FirstElement,
-                buffer.NumElements,
-                buffer.StructureByteStride,
-            )
-        })
-        .flatten();
+    let window = shifted
+        .map(|(first, count, _)| (first, count))
+        .or_else(|| {
+            (desc.Format == DXGI_FORMAT_UNKNOWN)
+                .then(|| {
+                    raw_window(
+                        offset,
+                        buffer.FirstElement,
+                        buffer.NumElements,
+                        buffer.StructureByteStride,
+                    )
+                })
+                .flatten()
+        });
     if let Some((first, count)) = window {
         buffer.FirstElement = first;
         buffer.NumElements = count;
@@ -9288,6 +9662,9 @@ fn buffer_uav(
         } else {
             null_buffer_view(twin);
         }
+    }
+    if let (Some(out), Some((_, _, remainder))) = (bias, shifted) {
+        *out = remainder;
     }
     Some(Some(shadow.buffer.clone()))
 }
@@ -9527,7 +9904,7 @@ fn constant_twinned(
 /// Makes the host descriptor for `view` at `at`: the host resource it
 /// views, or `None` if it cannot.
 fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
-    make_twinned(view, at, None)
+    make_twinned(view, at, None, None)
 }
 
 /// [`make`]; `twin`: where the raw twin of a buffer view goes
@@ -9537,6 +9914,7 @@ fn make_twinned(
     view: &View,
     at: D3D12_CPU_DESCRIPTOR_HANDLE,
     twin: Option<D3D12_CPU_DESCRIPTOR_HANDLE>,
+    bias: Option<&mut u32>,
 ) -> Option<Kept> {
     // (A host copy asked for here is a slot made, not a use of it:
     // texture residency mode 2, `crate::descriptor::describing`.)
@@ -9678,7 +10056,7 @@ fn make_twinned(
             } else if let (Some((data, len)), Some(desc)) =
                 (crate::resource::buffer_bytes(resource), desc)
             {
-                buffer_srv(data as u64, len, srv_desc(desc), at, twin)
+                buffer_srv(data as u64, len, srv_desc(desc), at, twin, bias)
             } else {
                 None
             }
@@ -9688,7 +10066,7 @@ fn make_twinned(
             let Some(texture) = crate::resource::host_resource(resource) else {
                 return match (crate::resource::buffer_bytes(resource), desc) {
                     (Some((data, len)), Some(desc)) => {
-                        buffer_uav(data as u64, len, uav_desc(desc), at, twin)
+                        buffer_uav(data as u64, len, uav_desc(desc), at, twin, bias)
                     }
                     _ => None,
                 };
@@ -9800,9 +10178,9 @@ fn make_twinned(
                 return None;
             }
             if *unordered {
-                buffer_uav(address, len, uav_desc(words), at, twin)
+                buffer_uav(address, len, uav_desc(words), at, twin, bias)
             } else {
-                buffer_srv(address, len, srv_desc(words), at, twin)
+                buffer_srv(address, len, srv_desc(words), at, twin, bias)
             }
         }
     }
@@ -9860,8 +10238,333 @@ fn keep_views() -> bool {
     *ON.get_or_init(|| std::env::var_os("REBAR_KEEP_VIEWS").is_none_or(|v| v != "0"))
 }
 
-/// What the texture view a slot is written with has to do with the one it
-/// shows.
+/// Diagnostics (`REBAR_TEXTURE_AGES=1`): texture-age histograms for the memory line.
+mod ages {
+    use super::{Kin, View, kin};
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    pub(super) fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| crate::switch::stem_os("TEXTURE_AGES").is_some_and(|v| v == "1"))
+    }
+
+    /// Frames waited, by bucket: 0, 1, 2, 3-4, 5-8, 9-16, 17-32, 33-64,
+    /// 65-128, more.
+    const BUCKETS: [&str; 10] = ["0", "1", "2", "3-4", "5-8", "9-16", "17-32", "33-64", "65-128", ">128"];
+    static WAITED: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+    /// Neutral events by what the slot showed before: nothing, the same
+    /// texture or one moved, another size, another texture of the same
+    /// dimension, another dimension.
+    const BEFORE: [&str; 5] = ["nothing", "same or moved", "another size", "another texture", "another dimension"];
+    static NEUTRAL_BY: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+    /// Host copies made: of a title texture for the first time, of one that
+    /// had a copy before (ours let go or replaced by one with more levels),
+    /// and of a new title texture at memory another had (the title made it
+    /// again).
+    const MADE: [&str; 3] = ["first", "again (ours)", "new object, same memory (the title's)"];
+    static MADE_BY: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+    /// The counts a thread keeps (waited, before, made) until it adds them to
+    /// the shared ones, at most once a second: the list translators would
+    /// otherwise all write the same counters at every event.
+    #[derive(Default)]
+    struct Local {
+        waited: [u64; 10],
+        before: [u64; 5],
+        made: [u64; 3],
+        flushed: u64,
+    }
+
+    thread_local! {
+        static LOCAL: std::cell::RefCell<Local> = std::cell::RefCell::new(Local::default());
+    }
+
+    /// Counts into the thread's own, added to the shared ones once a second.
+    fn count(add: impl FnOnce(&mut Local)) {
+        LOCAL.with_borrow_mut(|l| {
+            add(l);
+            let now = crate::host::now_ms();
+            if now >= l.flushed + 1000 {
+                l.flushed = now;
+                for (n, a) in WAITED.iter().zip(&mut l.waited) {
+                    if *a != 0 {
+                        n.fetch_add(std::mem::take(a), Relaxed);
+                    }
+                }
+                for (n, a) in NEUTRAL_BY.iter().zip(&mut l.before) {
+                    if *a != 0 {
+                        n.fetch_add(std::mem::take(a), Relaxed);
+                    }
+                }
+                for (n, a) in MADE_BY.iter().zip(&mut l.made) {
+                    if *a != 0 {
+                        n.fetch_add(std::mem::take(a), Relaxed);
+                    }
+                }
+            }
+        });
+    }
+
+    /// The title textures seen made, and the last one made at each address,
+    /// in 64 parts by address (a lock each, not one for all).
+    type Seen = (std::collections::HashSet<usize>, std::collections::HashMap<u64, usize>);
+    static SEEN: [std::sync::Mutex<Option<Seen>>; 64] = [const { std::sync::Mutex::new(None) }; 64];
+
+    pub(super) fn made(this: usize, address: u64) {
+        if !on() {
+            return;
+        }
+        // (By address: a texture made again is made at its own address, and
+        // a new object at an old address lands in the part that knew it.)
+        let part = ((address >> 16) as usize).wrapping_mul(0x9e37_79b9) >> 26 & 63;
+        let class = {
+            let mut seen = SEEN[part].lock().unwrap_or_else(|e| e.into_inner());
+            let (objects, at) = seen.get_or_insert_with(Default::default);
+            if objects.len() > 1 << 16 {
+                objects.clear();
+                at.clear();
+            }
+            let class = if !objects.insert(this) {
+                1
+            } else if at.get(&address).is_some_and(|&other| other != this) {
+                2
+            } else {
+                0
+            };
+            at.insert(address, this);
+            class
+        };
+        count(|l| l.made[class] += 1);
+    }
+
+    /// The highest title view slot written or read through a table since the
+    /// start, and the title's share of the host heap (slots at or past it
+    /// read the null slot): the headroom, on cards whose heap is capped.
+    static HIGHEST: AtomicU64 = AtomicU64::new(0);
+    static SHARE: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn slot(index: u32, share: u32, sampler: bool) {
+        // Loads first: written only when the highest rises or the share
+        // changes, not at every mirrored slot by every list translator.
+        if !sampler && on() {
+            if u64::from(index) > HIGHEST.load(Relaxed) {
+                HIGHEST.fetch_max(u64::from(index), Relaxed);
+            }
+            if SHARE.load(Relaxed) != u64::from(share) {
+                SHARE.store(u64::from(share), Relaxed);
+            }
+        }
+    }
+
+    /// Title view slots in written pages that lie wholly past the host heap's
+    /// share (the heap sync cuts them off: their slots are our per-draw tables),
+    /// since the last line, and the highest such slot since the start. A page
+    /// that straddles the share is not counted (its writes may all be below).
+    static PAST: AtomicU64 = AtomicU64::new(0);
+    static PAST_HIGHEST: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn past(n: u64, highest: u64) {
+        if on() {
+            PAST.fetch_add(n, Relaxed);
+            if highest > PAST_HIGHEST.load(Relaxed) {
+                PAST_HIGHEST.fetch_max(highest, Relaxed);
+            }
+        }
+    }
+
+    /// Of "another dimension": (old, new) dimension pairs.
+    static PAIRS: std::sync::Mutex<Vec<((u32, u32), u64)>> = std::sync::Mutex::new(Vec::new());
+
+    fn bucket(frames: u64) -> usize {
+        match frames {
+            0..=2 => frames as usize,
+            3..=4 => 3,
+            5..=8 => 4,
+            9..=16 => 5,
+            17..=32 => 6,
+            33..=64 => 7,
+            65..=128 => 8,
+            _ => 9,
+        }
+    }
+
+    /// The dimension a shader reading `view` sees (0: a buffer, or not known).
+    fn dimension(view: &View) -> u32 {
+        match view {
+            View::Placed(false, resource, desc) if resource[0] != 1 => desc[1],
+            View::Shader(r, Some(desc)) if crate::resource::buffer_bytes(*r as crate::object::This).is_none() => desc[1],
+            _ => 0,
+        }
+    }
+
+    /// A slot written with `new` shows the neutral texture until it is made;
+    /// it showed `old`.
+    pub(super) fn neutral(old: Option<&View>, new: &View) {
+        if !on() {
+            return;
+        }
+        let class = match old.map(|old| kin(old, new)) {
+            None => 0,
+            Some(Kin::Same | Kin::Moved) => 1,
+            Some(Kin::Sized) => 2,
+            Some(Kin::Other) => 3,
+            Some(Kin::None) => 4,
+        };
+        count(|l| l.before[class] += 1);
+        if class == 4
+            && let Some(old) = old
+        {
+            let pair = (dimension(old), dimension(new));
+            let mut pairs = PAIRS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, n)) = pairs.iter_mut().find(|(p, _)| *p == pair) {
+                *n += 1;
+            } else if pairs.len() < 64 {
+                pairs.push((pair, 1));
+            }
+        }
+    }
+
+    /// A slot that showed the neutral texture shows its new one, `frames`
+    /// after its write.
+    pub(super) fn shown(frames: u64) {
+        if on() {
+            count(|l| l.waited[bucket(frames)] += 1);
+        }
+    }
+
+    /// Every 5 s: the counts since the last line.
+    pub(super) fn line() {
+        if !on() {
+            return;
+        }
+        static AT: AtomicU64 = AtomicU64::new(0);
+        let now = crate::host::now_ms();
+        let at = AT.load(Relaxed);
+        if now < at + 5000 || AT.compare_exchange(at, now, Relaxed, Relaxed).is_err() {
+            return;
+        }
+        let waited: Vec<String> =
+            WAITED.iter().zip(BUCKETS).map(|(n, b)| format!("{b}: {}", n.swap(0, Relaxed))).collect();
+        let before: Vec<String> =
+            NEUTRAL_BY.iter().zip(BEFORE).map(|(n, b)| format!("{b} {}", n.swap(0, Relaxed))).collect();
+        let made: Vec<String> = MADE_BY.iter().zip(MADE).map(|(n, b)| format!("{b} {}", n.swap(0, Relaxed))).collect();
+        let mut pairs = std::mem::take(&mut *PAIRS.lock().unwrap_or_else(|e| e.into_inner()));
+        pairs.sort_unstable_by_key(|&(_, n)| std::cmp::Reverse(n));
+        let pairs: Vec<String> = pairs.iter().take(8).map(|((a, b), n)| format!("{a}->{b} x{n}")).collect();
+        tracing::info!(
+            "texture ages (REBAR_TEXTURE_AGES), the last 5 s: slots shown after the neutral texture, by frames from their write: {}; neutral texture given, by what the slot showed before: {}; of another dimension, old->new dimension: {}; host copies made: {}; highest title view slot since the start {} of a share of {} (the heap sync cuts written ranges at the share, so that one counts the cut); title view slots in written pages wholly past the share, the last 5 s: {}, the highest since the start {}",
+            waited.join(", "),
+            before.join(", "),
+            if pairs.is_empty() { "none".to_string() } else { pairs.join(", ") },
+            made.join(", "),
+            HIGHEST.load(Relaxed),
+            SHARE.load(Relaxed),
+            PAST.swap(0, Relaxed),
+            PAST_HIGHEST.load(Relaxed)
+        );
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn buckets_cover_the_frames() {
+            let b = super::bucket;
+            assert_eq!([b(0), b(1), b(2), b(3), b(4), b(5), b(8), b(9), b(16), b(17), b(32), b(33), b(64), b(65), b(128), b(129)], [
+                0, 1, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9
+            ]);
+        }
+    }
+}
+
+/// Since the last frame-rate line: title view slots in written pages past
+/// the host heap's share; since the start: the highest of them, and the
+/// share. Always counted ([`title_slots_past_share`]).
+pub(crate) static PAST_SHARE: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+/// The heap sync found `n` written title view slots (records in written
+/// pages, so at most this many changed) at or past the host heap's share
+/// `share`, the highest `highest`. A shader that reads one reads what the
+/// host heap holds there: our per-draw tables (`dynamic_slots`) up to the
+/// heap's end, the null slot past it, not the title's view: wrong or empty
+/// textures. Counted for the memory line. Log only. (Pages are counted
+/// whole: one that only straddles the share counts its slots past it, which
+/// need not hold anything; [`title_page_past_share`] says the first page
+/// wholly past it.)
+pub(crate) fn title_slots_past_share(n: u64, highest: u64, share: u32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    PAST_SHARE[0].fetch_add(n, Relaxed);
+    PAST_SHARE[1].fetch_max(highest, Relaxed);
+    PAST_SHARE[2].store(u64::from(share), Relaxed);
+}
+
+/// The title wrote a page of view records wholly past the host heap's share (from slot `first`):
+/// said once a run. 0.8.3 said it for any page that reached past the share, which every start on
+/// a card with that share does at its edge, and advised a change of `VICTORY_DYNAMIC_SLOTS`, which
+/// takes the slots from our per-draw tables.
+pub(crate) fn title_page_past_share(first: u64, share: u32) {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::warn!(
+            first,
+            share,
+            "the title wrote a page of view slots wholly past the host heap's share: shaders that read those slots get our per-draw tables or the null slot, not the title's view"
+        )
+    });
+}
+
+/// Buckets of [`PAST_BUCKETS`]: the title slots from the host heap's share
+/// to the title heap's end, in 16 equal parts.
+pub(crate) const PAST_PARTS: usize = 16;
+
+/// Since the last frame-rate line, by part of the title slots past the
+/// share ([`past_part`]): `[pages written, pages with a changed record,
+/// records changed, of them views]`. Log only, always counted: where past
+/// the share the title really writes (a region low and one at the top, or
+/// all of it), before any remedy is chosen.
+pub(crate) static PAST_BUCKETS: [[std::sync::atomic::AtomicU64; 4]; PAST_PARTS] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 4] }; PAST_PARTS];
+
+/// Since the last frame-rate line: the lowest and the highest title slot past
+/// the share whose record changed (`u64::MAX`, 0: none).
+pub(crate) static PAST_CHANGED: [std::sync::atomic::AtomicU64; 2] =
+    [std::sync::atomic::AtomicU64::new(u64::MAX), std::sync::atomic::AtomicU64::new(0)];
+
+/// Since the last frame-rate line: draws' and dispatches' descriptor tables
+/// of title slots that reach past the line (the share, or where the adaptive
+/// line has moved it: what the host heap holds for the title), and their slots (the table is
+/// made in our per-draw slots from title memory all the same; what a shader
+/// picks by index there it does not get).
+pub(crate) static PAST_TABLES: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// The part of [`PAST_BUCKETS`] title slot `slot` lies in, of the slots
+/// `[share, end)`.
+pub(crate) fn past_part(slot: u64, share: u64, end: u64) -> usize {
+    let span = end.saturating_sub(share).max(1);
+    ((slot.saturating_sub(share) * PAST_PARTS as u64 / span) as usize).min(PAST_PARTS - 1)
+}
+
+/// A record's mark for [`PAST_BUCKETS`]: 0 for a record of zeros, so a
+/// record never seen and one of zeros are alike.
+pub(crate) fn record_mark(record: &[u8]) -> u64 {
+    record.chunks(8).enumerate().fold(0u64, |mark, (k, word)| {
+        let mut w = [0u8; 8];
+        w[..word.len()].copy_from_slice(word);
+        mark ^ u64::from_le_bytes(w).rotate_left(17 * k as u32).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    })
+}
+
+/// `n` title view slots written wholly past the host heap's share, the
+/// highest `highest` ([`ages`]).
+pub(crate) fn texture_slots_past_share(n: u64, highest: u64) {
+    ages::past(n, highest);
+}
+
+/// A host copy of title texture `this` (at title memory `address`) was
+/// made ([`ages`]).
+pub(crate) fn texture_made(this: usize, address: u64) {
+    ages::made(this, address);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kin {
     /// A view of the same placed texture ([`same_placed_texture`]).
@@ -12462,25 +13165,27 @@ void main() {
         );
     }
 
+    const TEST_REMAP_LIMIT: usize = 1 << 15;
+
     #[test]
     fn remap_history_does_not_thrash_compaction_on_disjoint_overflow_storm() {
         let mut history = RemapQueue::new();
-        // Fill the queue to REMAP_LIMIT with disjoint spans, then publish them.
-        for i in 0..REMAP_LIMIT as u64 {
+        // Fill the queue to TEST_REMAP_LIMIT with disjoint spans, then publish them.
+        for i in 0..TEST_REMAP_LIMIT as u64 {
             let start = i * 0x2000;
-            assert!(!history.record(start, start + 0x1000, REMAP_LIMIT));
+            assert!(!history.record(start, start + 0x1000, TEST_REMAP_LIMIT));
         }
         assert!(history.snapshot(0).is_some());
         assert_eq!(history.compactions, 0);
 
         // Now push 100,000 disjoint spans without another snapshot (simulating
         // sustained write-watch/landing storms when the queue stays full).
-        let base = (REMAP_LIMIT as u64 + 1) * 0x2000;
+        let base = (TEST_REMAP_LIMIT as u64 + 1) * 0x2000;
         let mut evicted_prev = history.evicted;
         let started = std::time::Instant::now();
         for i in 0..100_000u64 {
             let start = base + i * 0x2000;
-            assert!(history.record(start, start + 0x1000, REMAP_LIMIT));
+            assert!(history.record(start, start + 0x1000, TEST_REMAP_LIMIT));
             assert!(
                 history.evicted >= evicted_prev,
                 "evicted sequence must be monotonic"
@@ -12488,7 +13193,7 @@ void main() {
             evicted_prev = history.evicted;
         }
         let elapsed = started.elapsed();
-        assert_eq!(history.ranges.len(), REMAP_LIMIT);
+        assert_eq!(history.ranges.len(), TEST_REMAP_LIMIT);
         // Without cooldown backoff this ran ~100,000 O(N log N) compactions;
         // geometric backoff bounds it to O(log N + M / (N/2)).
         assert!(
@@ -12506,7 +13211,7 @@ void main() {
             "snapshot must clear compaction cooldown"
         );
         eprintln!(
-            "remap_history disjoint storm: 100_000 records at REMAP_LIMIT={REMAP_LIMIT}, compactions={}, elapsed_ms={:.2}",
+            "remap_history disjoint storm: 100_000 records at TEST_REMAP_LIMIT={TEST_REMAP_LIMIT}, compactions={}, elapsed_ms={:.2}",
             history.compactions,
             elapsed.as_secs_f64() * 1000.0
         );
@@ -12592,9 +13297,9 @@ void main() {
         let queue = Arc::new(Mutex::new(RemapQueue::new()));
         {
             let mut q = queue.lock().unwrap();
-            for i in 0..REMAP_LIMIT as u64 {
+            for i in 0..TEST_REMAP_LIMIT as u64 {
                 let start = i * 0x2000;
-                assert!(!q.record(start, start + 0x1000, REMAP_LIMIT));
+                assert!(!q.record(start, start + 0x1000, TEST_REMAP_LIMIT));
             }
             assert!(q.snapshot(0).is_some());
         }
@@ -12632,7 +13337,7 @@ void main() {
                     {
                         let mut q = q_arc.lock().unwrap();
                         let prev = q.evicted;
-                        let _ = q.record(start, start + 0x1000, REMAP_LIMIT);
+                        let _ = q.record(start, start + 0x1000, TEST_REMAP_LIMIT);
                         assert!(
                             q.evicted >= prev,
                             "evicted sequence must stay monotonic under concurrency"
@@ -12651,11 +13356,11 @@ void main() {
         let snapshots = reader.join().expect("reader thread must not panic");
         let total_ms = total_started.elapsed().as_secs_f64() * 1000.0;
         let q = queue.lock().unwrap();
-        assert_eq!(q.ranges.len(), REMAP_LIMIT);
+        assert_eq!(q.ranges.len(), TEST_REMAP_LIMIT);
         assert!(q.evicted > 0);
         // 4 threads * 25,000 disjoint records = 100,000 records with periodic snapshots.
         // Each snapshot resets cooldown so a fresh burst can compact; geometric doubling
-        // bounds compactions to O(log2(REMAP_LIMIT)) per snapshot (at most ~16 per snapshot)
+        // bounds compactions to O(log2(TEST_REMAP_LIMIT)) per snapshot (at most ~16 per snapshot)
         // instead of 100,000 O(N log N) sorts under the global mutex.
         let max_expected = (snapshots + 2) * 16;
         assert!(
