@@ -968,6 +968,7 @@ pub(crate) fn is_skipped(this: This) -> bool {
 /// for want of a host pipeline, or dropped with one (its binding or its
 /// buffers failed).
 #[cfg(windows)]
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) fn note_drop(this: This) {
     // Release builds: a thread counts the drops of each pipeline by itself
     // and adds them to [`DROPS`] once 256 have come or a frame has passed,
@@ -1020,6 +1021,7 @@ pub(crate) fn note_drop(this: This) {
 /// [`note_drop`]'s counts on this thread: pipeline, its reason, drops.
 #[cfg(all(windows, not(feature = "diagnostics")))]
 #[derive(Default)]
+#[allow(dead_code)] // batched drop counts when DROPS_EACH is off
 struct LocalDrops {
     frame: u64,
     calls: u32,
@@ -1033,6 +1035,7 @@ thread_local! {
 
 /// This thread's counts into [`DROPS`], under one taking of its lock.
 #[cfg(all(windows, not(feature = "diagnostics")))]
+#[allow(dead_code)]
 fn flush_local_drops() {
     let counts = LOCAL_DROPS.with(|local| {
         let mut local = local.borrow_mut();
@@ -1052,6 +1055,7 @@ fn flush_local_drops() {
 /// `DROPS_EACH=1`: every dropped draw is counted under the lock at once, as
 /// before.
 #[cfg(all(windows, not(feature = "diagnostics")))]
+#[allow(dead_code)]
 fn drops_each() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| crate::switch::on_if_one("DROPS_EACH"))
@@ -1059,6 +1063,7 @@ fn drops_each() -> bool {
 
 /// Why a draw or dispatch of `this` is dropped (see [`note_drop`]).
 #[cfg(windows)]
+#[allow(dead_code)]
 fn drop_reason(this: This) -> String {
     if this.is_null() {
         "no pipeline set".to_owned()
@@ -1079,6 +1084,7 @@ fn drop_reason(this: This) -> String {
 
 /// Counts a draw or dispatch dropped for `why`.
 #[cfg(windows)]
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) fn note_why(why: String) {
     #[cfg(feature = "diagnostics")]
     crate::capture::op(0, || format!("DROPPED {why}"));
