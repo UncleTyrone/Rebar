@@ -18,9 +18,11 @@
 //! remain; `0` turns that check off). Free physical memory is not: Windows
 //! trims working sets and pages to the pagefile, and the title itself commits
 //! some 17 GB, so on a 31 GB PC what is free sits near 3 GB in every run. It
-//! is a soft throttle (`REBAR_MEMORY_FLOOR_MB`, default 1024; `0` off):
+//! is a soft throttle (`REBAR_MEMORY_FLOOR_MB`, default 512; `0` off):
 //! under it nothing is refused for that alone, compiles are let start one at
-//! a time. A floor of 3072 refused 4,182 compiles in one run.
+//! a time. 1024 serialised first-seen pipelines into 7 s freezes on a 32 GB
+//! PC (#70); 512 leaves the commit floor (4096, the hard limit) to protect
+//! the process. A floor of 3072 refused 4,182 compiles in one run.
 //!
 //! The commit left is counted as `crate::residency` counts it: the limit of
 //! the moment plus what the pagefiles may still grow by
@@ -38,7 +40,16 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const PHYSICAL_FLOOR_MB: u64 = 1024;
+/// The default soft floor for free physical memory (MB). Lower than it:
+/// compiles go one at a time, never refused for that alone. 512 MB keeps a
+/// 32 GB PC (the title commits ~17 GB, the driver's compiler takes several
+/// more) from serialising every first-seen pipeline into a multi-second
+/// freeze (#70), while the commit floor below is the hard limit.
+const PHYSICAL_FLOOR_MB: u64 = 512;
+/// The hard floor for commit (MB): under it a compile is refused, not just
+/// held back. The title's 17 GB plus the driver's compiler can eat the rest
+/// of a 32 GB PC in a world load; 4096 MB keeps the process from ending in
+/// `ptxas fatal: Memory allocation failure`.
 const COMMIT_FLOOR_MB: u64 = 4096;
 
 /// What the system says is free.
@@ -213,18 +224,18 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_are_one_gb_of_memory_and_four_of_commit() {
+    fn the_defaults_are_half_a_gb_of_memory_and_four_of_commit() {
         assert_eq!(
             floors(),
             Floors {
-                physical: GB,
+                physical: 512 * MB,
                 commit: 4 * GB
             }
         );
         assert_eq!(
-            floors_of(Some(" 1024 "), Some("0")),
+            floors_of(Some(" 512 "), Some("0")),
             Floors {
-                physical: GB,
+                physical: 512 * MB,
                 commit: 0
             }
         );
@@ -250,16 +261,17 @@ mod tests {
 
     #[test]
     fn free_memory_under_its_floor_throttles_and_refuses_nothing() {
+        let half = 512 * MB;
         assert_eq!(
-            decide(0, figures(GB - 1, 40 * GB), floors()),
+            decide(0, figures(half - 1, 40 * GB), floors()),
             Verdict::Throttle
         );
         assert_eq!(
-            decide(64 * MB, figures(GB + 63 * MB, 40 * GB), floors()),
+            decide(64 * MB, figures(half + 63 * MB, 40 * GB), floors()),
             Verdict::Throttle
         );
         assert_eq!(
-            decide(64 * MB, figures(GB + 64 * MB, 40 * GB), floors()),
+            decide(64 * MB, figures(half + 64 * MB, 40 * GB), floors()),
             Verdict::Allow
         );
         // More than is free: throttled, not wrapped around, and not refused.
