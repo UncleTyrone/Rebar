@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Darner · Foxhound · Sandbar → Rebar</title>
+<style>
+  :root {
+    --bg: #1e1e1e; --elev: #252526; --text: #e0e0e0; --muted: #9d9d9d;
+    --accent: #3794ff; --green: #3fa266; --blue: #3794ff; --red: #f14c4c;
+    --stroke: #3c3c3c; --warn: #cca700;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 28px 32px 36px;
+    width: 1080px;
+  }
+  h1 { font-size: 24px; font-weight: 600; margin: 0 0 6px; letter-spacing: -0.02em; }
+  h2 { font-size: 15px; font-weight: 600; margin: 0 0 8px; }
+  .lede { color: var(--muted); margin: 0 0 20px; max-width: 920px; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 22px; }
+  .stat {
+    background: var(--elev); border: 1px solid var(--stroke);
+    border-radius: 8px; padding: 12px 14px;
+  }
+  .stat .v { font: 600 15px/1.2 ui-monospace, Consolas, monospace; }
+  .stat .v.ok { color: var(--green); }
+  .stat .l { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .section { margin-bottom: 22px; }
+  .section p { margin: 0 0 10px; color: var(--text); }
+  .section p.note { color: var(--muted); font-size: 13px; }
+  .card {
+    background: var(--elev); border: 1px solid var(--stroke);
+    border-radius: 8px; padding: 16px 18px; margin-top: 10px;
+  }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .bars {
+    display: flex; align-items: flex-end; gap: 18px;
+    height: 170px; padding: 4px 4px 0; margin-bottom: 4px;
+  }
+  .bar-col {
+    flex: 1; display: flex; flex-direction: column;
+    align-items: center; justify-content: flex-end; height: 100%;
+  }
+  .bar { width: 52px; border-radius: 4px 4px 0 0; flex: none; }
+  .bar.darner { background: #1F8A65; }
+  .bar.foxhound { background: #2E79B5; }
+  .bar.sandbar { background: #F0A040; }
+  .bar.rebar { background: #7B64B8; }
+  .bar-lab { margin-top: 6px; font-size: 12px; color: var(--muted); }
+  .bar-n { font-size: 11px; margin-bottom: 4px; font-variant-numeric: tabular-nums; }
+  .cov { margin-bottom: 14px; }
+  .cov:last-child { margin-bottom: 0; }
+  .cov-h { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 4px; font-size: 13px; }
+  .cov-h .t { color: var(--muted); white-space: nowrap; }
+  .cov p { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+  .track { height: 9px; background: #333; border-radius: 4px; display: flex; overflow: hidden; }
+  .seg { height: 100%; }
+  .g { background: var(--green); }
+  .b { background: var(--blue); }
+  .r { background: var(--red); }
+  .legend { display: flex; gap: 14px; margin-top: 12px; font-size: 12px; color: var(--muted); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+  ul.items { list-style: none; margin: 0; padding: 0; }
+  ul.items li {
+    padding: 10px 0;
+    border-bottom: 1px solid var(--stroke);
+    display: grid;
+    grid-template-columns: 110px 1fr;
+    gap: 12px;
+    align-items: start;
+  }
+  ul.items li:last-child { border-bottom: none; padding-bottom: 0; }
+  ul.items li:first-child { padding-top: 0; }
+  .tag {
+    font-size: 11px; font-weight: 600; letter-spacing: 0.02em;
+    text-transform: uppercase; color: var(--green); padding-top: 2px;
+  }
+  .tag.skip { color: var(--red); }
+  .tag.left { color: var(--warn); }
+  .item-title { font-weight: 600; margin: 0 0 2px; font-size: 13px; }
+  .item-body { margin: 0; font-size: 13px; color: var(--muted); }
+  .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+</style>
+</head>
+<body>
+  <h1>Darner · Foxhound · Sandbar → Rebar</h1>
+  <p class="lede">
+    A read of three donor trees against Rebar as of 2026-12-04. The goal was
+    to pull every useful, cardpool-safe optional into Rebar without touching the
+    resizable-BAR memory model — the title stays in card memory through
+    <span class="mono">REBAR_CARD_POOLS</span>, not through twin / pagebuf /
+    gpu_owned paths the donors still experiment with.
+  </p>
+
+  <div class="stats">
+    <div class="stat"><div class="v">f3840d7</div><div class="l">Darner tip we pulled</div></div>
+    <div class="stat"><div class="v">5e44415</div><div class="l">Foxhound tip (unchanged)</div></div>
+    <div class="stat"><div class="v">62e33e0e</div><div class="l">Sandbar tip we pulled</div></div>
+    <div class="stat"><div class="v ok">1dfc2c45</div><div class="l">Rebar after the merge</div></div>
+  </div>
+
+  <div class="section">
+    <h2>How big each tree is</h2>
+    <p>
+      Raw Rust size (everything under <span class="mono">*.rs</span>, skipping
+      <span class="mono">target/</span>). Rebar is the largest because it already
+      carries cardpool, the F1/F3 surface, and dual-prefix env stems on top of the
+      shared play path. Foxhound is the leanest of the four; Darner and Sandbar
+      sit in between.
+    </p>
+    <div class="card">
+      <div class="bars">
+        <div class="bar-col"><div class="bar-n">458,510</div><div class="bar darner" style="height:122px"></div><div class="bar-lab">Darner</div></div>
+        <div class="bar-col"><div class="bar-n">239,634</div><div class="bar foxhound" style="height:64px"></div><div class="bar-lab">Foxhound</div></div>
+        <div class="bar-col"><div class="bar-n">404,940</div><div class="bar sandbar" style="height:108px"></div><div class="bar-lab">Sandbar</div></div>
+        <div class="bar-col"><div class="bar-n">527,460</div><div class="bar rebar" style="height:140px"></div><div class="bar-lab">Rebar</div></div>
+      </div>
+      <p class="note" style="margin:8px 0 0">
+        Darner 410 files · Foxhound 258 · Sandbar 360 · Rebar 443.
+        Env stem counts follow the same shape: Rebar 1,514, Darner 1,263,
+        Sandbar 1,074, Foxhound 701.
+      </p>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>How much of each donor already lives in Rebar</h2>
+    <p>
+      Rough stem overlap. Green is already shared or ported. Blue is still
+      portable if we want it. Red is intentionally skipped because it fights
+      card pools or resizable BAR.
+    </p>
+    <div class="card">
+      <div class="cov">
+        <div class="cov-h"><b>Darner</b><span class="t">6 changes this pull</span></div>
+        <div class="track"><div class="seg g" style="width:98%"></div><div class="seg b" style="width:1%"></div><div class="seg r" style="width:1%"></div></div>
+        <p>Almost everything useful is in. What’s left is mostly pagebuf / twin / hot-page work we will not take.</p>
+      </div>
+      <div class="cov">
+        <div class="cov-h"><b>Foxhound</b><span class="t">already at tip</span></div>
+        <div class="track"><div class="seg g" style="width:99.6%"></div><div class="seg r" style="width:0.4%"></div></div>
+        <p>No new commits to merge. Rebar is a superset for menu, view-start, and cardpool; a few allocator / HDR / native-output knobs came across as optionals.</p>
+      </div>
+      <div class="cov">
+        <div class="cov-h"><b>Sandbar</b><span class="t">14 changes this pull</span></div>
+        <div class="track"><div class="seg g" style="width:97%"></div><div class="seg b" style="width:2%"></div><div class="seg r" style="width:1%"></div></div>
+        <p>Bulk of the week: cull floor, ambient cell, sampler guard, F3 hitch panel, HWRT decode / freeze toggles, pool-back-in-place as opt-in.</p>
+      </div>
+      <div class="legend">
+        <span><i class="dot" style="background:var(--green)"></i>already in Rebar</span>
+        <span><i class="dot" style="background:var(--blue)"></i>still portable</span>
+        <span><i class="dot" style="background:var(--red)"></i>skipped on purpose</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="section row">
+    <div>
+      <h2>What we brought over</h2>
+      <div class="card">
+        <ul class="items">
+          <li>
+            <div class="tag">Darner</div>
+            <div>
+              <p class="item-title">Descriptor mirror + library keep</p>
+              <p class="item-body">Watch-page descriptor records (#504) and skipping stale host pipeline libraries when LIBRARY_KEEP_OLD is set. Also the HW RT BLAS budget / heap / meshlet arena knobs and LEAVE_OUT for Ultra.</p>
+            </div>
+          </li>
+          <li>
+            <div class="tag">Foxhound</div>
+            <div>
+              <p class="item-title">Allocator, HDR, native output</p>
+              <p class="item-body">ALLOCATOR=system switch, HDR_ENABLED / HDR_INFO, NATIVE_OUTPUT WxH, D3D12_CHECK, hex CONTROLS import, and the FAULT_UNLOCKED / STORE_BESIDE / GUARD_HOT play presets.</p>
+            </div>
+          </li>
+          <li>
+            <div class="tag">Sandbar</div>
+            <div>
+              <p class="item-title">Cull, panel, HWRT optionals</p>
+              <p class="item-body">CULL_FLOOR_MB, ambient cell follow, sampler-in-view-heap guard, F3 1% low / hitch graph, KEEP_RAM=auto as opt-in, POOL_BACK_IN_PLACE, and HWRT_CARD_DECODE / STALE_STATS / FREEZE / NO_CPU / NO_DEFER / NO_EVICT.</p>
+            </div>
+          </li>
+        </ul>
+      </div>
+    </div>
+    <div>
+      <h2>What we leave alone</h2>
+      <div class="card">
+        <ul class="items">
+          <li>
+            <div class="tag skip">Skip</div>
+            <div>
+              <p class="item-title">Twin, pagebuf, gpu_owned, hot pages</p>
+              <p class="item-body">Those paths fight CARD_POOLS and HEAP_HOOKS. Rebar’s memory model stays the card pools over resizable BAR.</p>
+            </div>
+          </li>
+          <li>
+            <div class="tag skip">Skip</div>
+            <div>
+              <p class="item-title">Donor play defaults</p>
+              <p class="item-body">No PAGE_BUFFERS / HEAP_TWIN as play default, no NO_MIRROR forced on, no Sandbar HEAP_SYNC=1 under card pools (that path costs ~250&nbsp;ms/frame).</p>
+            </div>
+          </li>
+          <li>
+            <div class="tag left">Left</div>
+            <div>
+              <p class="item-title">TILES_* and PLACE_OURS</p>
+              <p class="item-body">Test-harness / experimental cores only — not on the product play path.</p>
+            </div>
+          </li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

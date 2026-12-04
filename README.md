@@ -1899,6 +1899,22 @@ need it.
 801 pull requests from 261 contributors merged so far (as of 2026-11-30):
 [the full list](https://git.gtahub.st/TrustNo1/Rebar/pulls?q=is%3Apr+is%3Amerged).
 
+### Against Darner, Foxhound and Sandbar today
+
+That comparison did not stop at picking a base. We still pull the tips of
+[Darner](https://git.gtahub.st/trustno1/Darner),
+[foxhound](https://github.com/readmet3xt-lab/foxhound) and
+[Sandbar](https://github.com/SandBar-developer/VIctory-SandBar), take every
+optional that is safe with Rebar’s card pools over resizable BAR, and leave
+alone the twin / page-buffer / gpu-owned paths that fight that model. The
+snapshot below is the state of that work on 2026-12-04: how large each tree
+is, how much of each donor already lives here, what came over in the last
+pull, and what stays out on purpose.
+
+<p align="center">
+  <img src="docs/images/porting-canvas-overview.png" alt="How Rebar sits against the Darner, Foxhound and Sandbar tips: scale, coverage, what was ported and what was left alone" width="900">
+</p>
+
 ## Where it stands
 
 One PC: **RTX 3080 10 GB with ReBar**, Ryzen 9 7900X3D.
@@ -1958,7 +1974,7 @@ A tree of other people's work with a little on top.
 - Save-sharing testers: [DueTonight](https://github.com/DueTonight), [mikan123pro](https://github.com/mikan123pro).
 - Detail of what carried over: [docs/findings.md](docs/findings.md#what-rebar-carries-from-earlier-rebar-forks).
 - NVIDIA Streamline / DLSS / Reflex are NVIDIA's, loaded at run time.
-- Much of this fork was written with [Claude Code](https://claude.com/claude-code).
+- Much of this fork was written with [Claude Code](https://claude.com/claude-code) and [Cursor](https://cursor.com).
 
 ## License
 
