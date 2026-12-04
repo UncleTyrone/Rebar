@@ -302,6 +302,70 @@ fn freeze_on() -> bool {
 /// BLAS requests [`freeze_on`] left out.
 static FROZEN: AtomicU64 = AtomicU64::new(0);
 
+/// Inputs of a BLAS build the CPU reads out of title memory as the build is
+/// recorded ([`no_cpu_inputs`]): quant24 vertices decoded, meshlet indices
+/// decoded (or found decoded), a transform copied (not 16-byte aligned on the
+/// card, or a deferred build's copy taken when the title recorded it).
+const CPU_Q24: u8 = 1;
+const CPU_MIB: u8 = 2;
+const CPU_TX: u8 = 4;
+
+/// `REBAR_HWRT_NO_CPU_INPUTS` (diagnostic, off by default): geometries
+/// whose inputs come from a CPU read of title memory at the record are given
+/// inactive in their place (`GeometryIndex` kept), so that a run shows by eye
+/// whether RT's flicker comes from those reads. `1` or `all`: every kind; else a
+/// comma list of `q24` (quant24 vertices), `mib` (meshlet indices), `tx`
+/// (transforms). Objects of those kinds are then missing from RT (shadows,
+/// reflections); the rest stays.
+fn no_cpu_inputs() -> u8 {
+    static BITS: OnceLock<u8> = OnceLock::new();
+    *BITS.get_or_init(|| {
+        let bits = cpu_kinds(crate::switch::stem_var("HWRT_NO_CPU_INPUTS").ok().as_deref());
+        if bits != 0 {
+            tracing::warn!(
+                q24 = bits & CPU_Q24 != 0,
+                mib = bits & CPU_MIB != 0,
+                tx = bits & CPU_TX != 0,
+                "REBAR_HWRT_NO_CPU_INPUTS (diagnostic): BLAS geometries whose inputs the CPU reads out of title memory \
+                 are given inactive; those objects are missing from ray tracing"
+            );
+        }
+        bits
+    })
+}
+
+/// The kinds [`no_cpu_inputs`] names in `value`.
+fn cpu_kinds(value: Option<&str>) -> u8 {
+    let Some(value) = value.map(str::trim) else {
+        return 0;
+    };
+    if value == "1" || value.eq_ignore_ascii_case("all") {
+        return CPU_Q24 | CPU_MIB | CPU_TX;
+    }
+    value.split(',').fold(0, |bits, kind| {
+        bits | match kind.trim().to_ascii_lowercase().as_str() {
+            "q24" | "quant24" => CPU_Q24,
+            "mib" | "meshlet" => CPU_MIB,
+            "tx" | "transform" => CPU_TX,
+            _ => 0,
+        }
+    })
+}
+
+/// Whether a geometry with an input of `kind` read by the CPU is left out
+/// ([`no_cpu_inputs`]); counted if so.
+fn leave_out_cpu(kind: u8) -> bool {
+    let out = no_cpu_inputs() & kind != 0;
+    if out {
+        CPU_INPUTS[kind.trailing_zeros() as usize].fetch_add(1, Ordering::Relaxed);
+    }
+    out
+}
+
+/// Since the start: geometries left out by [`no_cpu_inputs`] for quant24
+/// vertices, meshlet indices, transforms read by the CPU.
+static CPU_INPUTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
 /// `REBAR_HWRT_EVENTS=1` (diagnostic): per-frame log of what changed RT state.
 fn events_on() -> bool {
     crate::asked_for!("REBAR_HWRT_EVENTS")
@@ -2906,6 +2970,16 @@ pub(crate) fn report_line(frames: f64) {
         z(5) >> 20,
         spare >> 20,
     );
+    if no_cpu_inputs() != 0 {
+        let c = |i: usize| CPU_INPUTS[i].load(Ordering::Relaxed);
+        tracing::info!(
+            "hardware RT inputs read by the CPU, geometries left out (REBAR_HWRT_NO_CPU_INPUTS): quant24 {}, \
+             meshlet {}, transform {}",
+            c(0),
+            c(1),
+            c(2),
+        );
+    }
     let (meshlets, meshlet_bytes) = {
         let cache = mgr.decoded_ibs.read().unwrap_or_else(|e| e.into_inner());
         (cache.entries.len(), cache.bytes)
@@ -5304,6 +5378,9 @@ impl HwRtManager {
             *bound = true;
             (DXGI_FORMAT_R32G32B32_FLOAT, dst, 12u64, true)
         } else if vertex_format == TITLE_QUANT24_VFMT {
+            if leave_out_cpu(CPU_Q24) {
+                return None;
+            }
             let Some((vb_off, bias, scale, swizzle, first_pos)) =
                 decode_title_quant24_vb(vertex_buffer, vertex_count, actual_stride, stage)
             else {
@@ -5397,7 +5474,7 @@ impl HwRtManager {
             *bound = true;
             (dst, n, DXGI_FORMAT_R32_UINT, vertex_count)
         } else if index_format == TITLE_MESHLET_IFMT {
-            if index_buffer == 0 || index_count < 3 {
+            if index_buffer == 0 || index_count < 3 || leave_out_cpu(CPU_MIB) {
                 return None;
             }
             // Decoded on the CPU: triangles out of range are `0,0,0`
@@ -5640,6 +5717,9 @@ impl HwRtManager {
             .then_some(tx_copy)
             .flatten();
         let host_tx = if let Some(words) = deferred_tx {
+            if leave_out_cpu(CPU_TX) {
+                return None;
+            }
             let tx_off = align_stage(stage);
             for w in words {
                 stage.extend_from_slice(&w.to_le_bytes());
@@ -5665,6 +5745,8 @@ impl HwRtManager {
                     *bound = true;
                     CARD_DECODED[2].fetch_add(1, Ordering::Relaxed);
                     dst
+                } else if leave_out_cpu(CPU_TX) {
+                    return None;
                 } else if let Some(words) = transform_words(transform3x4) {
                     stale_read(crate::rtcard::stale::TX, transform3x4, 48);
                     let tx_off = align_stage(stage);
