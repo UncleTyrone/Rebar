@@ -236,7 +236,7 @@ mod compilemem;
 #[cfg(windows)]
 mod env_stem;
 #[cfg(windows)]
-pub use env_stem::{fullscreen_os, fullscreen_var, fsr_framegen_var};
+pub use env_stem::{fsr_framegen_var, fullscreen_os, fullscreen_var};
 mod fetchmem;
 mod hot;
 #[cfg(windows)]

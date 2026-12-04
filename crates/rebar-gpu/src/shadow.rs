@@ -900,7 +900,6 @@ pub(crate) fn copy_changed() -> bool {
 /// With [`copy_changed`]: bytes looked at and bytes in 64-byte lines that differ.
 pub(crate) static COPY_CHANGED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
-
 fn card_copy_size_allowed(size: u64, least: u64) -> bool {
     size >= least && size < 1 << 30
 }
@@ -3536,8 +3535,7 @@ fn snapshots_kept() -> usize {
 fn snapshot_pool_cap_bytes() -> usize {
     static ASKED: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     let asked_mb = *ASKED.get_or_init(|| {
-        crate::switch::stem_var("SNAPSHOT_POOL_MB")
-            .and_then(|v| v.trim().parse().ok())
+        crate::switch::stem_var("SNAPSHOT_POOL_MB").and_then(|v| v.trim().parse().ok())
     });
     let limited = crate::residency::limited_host_ram();
     let pressured = crate::residency::commit_close();
@@ -3550,7 +3548,11 @@ fn snapshot_pool_cap_bytes() -> usize {
         None if limited => 128 << 20,
         None => 512 << 20,
     };
-  if pressured { usual.min(16 << 20) } else { usual }
+    if pressured {
+        usual.min(16 << 20)
+    } else {
+        usual
+    }
 }
 
 /// Returns a snapshot buffer to the pool: at most [`snapshots_kept`] kept,
@@ -10101,8 +10103,7 @@ impl Shadow {
                     n = n.min(TILE - (at - start) % TILE);
                 }
                 if crate::host::read_into(at as *const u8, &mut title[..n]) {
-                    let copy =
-                        unsafe { std::slice::from_raw_parts(self.held_at(at - start), n) };
+                    let copy = unsafe { std::slice::from_raw_parts(self.held_at(at - start), n) };
                     looked += n as u64;
                     changed += title[..n]
                         .chunks(LINE)
@@ -13645,9 +13646,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
             return Some(shadow.clone());
         }
     }
-    if loose_read()
-        && ((unsized_ask && tails()) || (any && fine() && !unsized_ask))
-    {
+    if loose_read() && ((unsized_ask && tails()) || (any && fine() && !unsized_ask)) {
         let map = LOOSE.read().unwrap_or_else(|e| e.into_inner());
         let key = pick(&map, false);
         if let Some(shadow) = map.get(&key) {
@@ -13926,7 +13925,9 @@ fn buffer_end() -> bool {
 /// does not hold the ask.
 fn grown(address: u64, end: u64, unsized_ask: bool, note: &dyn Fn(&Shadow)) -> Option<Arc<Shadow>> {
     let (cell, _) = window_of(address, end, WINDOW);
-    let buffer = (unsized_ask && buffer_end()).then(|| in_buffer(address, 1)).flatten();
+    let buffer = (unsized_ask && buffer_end())
+        .then(|| in_buffer(address, 1))
+        .flatten();
     let reach = grow_reach_in(cell, end, unsized_ask, reach(), buffer);
     // The window that begins in the cell, if it holds the ask. Not one of
     // the cell below that reaches this far: `find` would give that one until
@@ -14510,10 +14511,22 @@ pub(crate) fn watched_lengths() -> Vec<String> {
     if lengths.is_empty() {
         return Vec::new();
     }
-    static SEEN: Mutex<Option<std::collections::HashMap<u64, (Vec<u8>, Vec<u8>)>>> = Mutex::new(None);
-    let mut all: Vec<Arc<Shadow>> = buffers_read().values().filter_map(|e| e.shadow.clone()).collect();
-    all.extend(LOOSE.read().unwrap_or_else(|e| e.into_inner()).values().cloned());
-    all.retain(|s| lengths.contains(&s.len) && s.place.is_none() && (!s.data.is_null() || s.tiled.is_some()));
+    static SEEN: Mutex<Option<std::collections::HashMap<u64, (Vec<u8>, Vec<u8>)>>> =
+        Mutex::new(None);
+    let mut all: Vec<Arc<Shadow>> = buffers_read()
+        .values()
+        .filter_map(|e| e.shadow.clone())
+        .collect();
+    all.extend(
+        LOOSE
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned(),
+    );
+    all.retain(|s| {
+        lengths.contains(&s.len) && s.place.is_none() && (!s.data.is_null() || s.tiled.is_some())
+    });
     all.sort_by_key(|s| s.start);
     all.dedup_by_key(|s| s.start);
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -14526,7 +14539,10 @@ pub(crate) fn watched_lengths() -> Vec<String> {
             continue;
         }
         let copy = unsafe { std::slice::from_raw_parts(s.held_at(0), n) }.to_vec();
-        if seen.get(&s.start).is_some_and(|(t, c)| *t == title && *c == copy) {
+        if seen
+            .get(&s.start)
+            .is_some_and(|(t, c)| *t == title && *c == copy)
+        {
             continue;
         }
         let show = |b: &[u8]| {
@@ -14847,9 +14863,8 @@ mod gpu_readonly_tests {
 mod window_tests {
     use super::{
         GROW_STEP, WINDOW, chained, cover, default_card_limits_mb, grid, grow_reach, grow_reach_in,
-        grown_extent,
-        holder, holding_in, longest_tail, named_window, overlap, reach_of, resolve_card_limits,
-        tail_of, trim, unsized_window, window_of,
+        grown_extent, holder, holding_in, longest_tail, named_window, overlap, reach_of,
+        resolve_card_limits, tail_of, trim, unsized_window, window_of,
     };
     use std::collections::BTreeMap;
     use std::sync::{Arc, Weak};
@@ -14982,7 +14997,10 @@ mod window_tests {
             grow_reach_in(cell, ask + 0x2_0000, true, reach, Some((ask, 0x1000))),
             ask + 0x2_0000
         );
-        assert_eq!(grow_reach_in(cell, ask + 1, true, reach, None), cell + WINDOW + reach);
+        assert_eq!(
+            grow_reach_in(cell, ask + 1, true, reach, None),
+            cell + WINDOW + reach
+        );
     }
 
     #[test]

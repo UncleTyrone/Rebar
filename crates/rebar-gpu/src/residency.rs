@@ -317,7 +317,10 @@ pub(crate) fn limited_host_ram() -> bool {
             _ => memory_status().is_some_and(|s| s.ullTotalPhys <= 32 * GIB),
         };
         if forced.is_some() {
-            tracing::info!(limited, "host-memory budgets of a smaller PC (REBAR_RESIDENCY_LIMITED)");
+            tracing::info!(
+                limited,
+                "host-memory budgets of a smaller PC (REBAR_RESIDENCY_LIMITED)"
+            );
         }
         limited
     })

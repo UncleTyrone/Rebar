@@ -345,14 +345,16 @@ fn bound_controls(b: &Bindings) -> Vec<(PadControl, Vec<u8>)> {
 fn config() -> Option<Arc<Bindings>> {
     static CONFIG: Mutex<(u32, Option<Option<Arc<Bindings>>>)> = Mutex::new((0, None));
     static FILE_READ: std::sync::LazyLock<
-        Mutex<(Option<std::ffi::OsString>, Option<std::time::SystemTime>, Bindings)>,
+        Mutex<(
+            Option<std::ffi::OsString>,
+            Option<std::time::SystemTime>,
+            Bindings,
+        )>,
     > = std::sync::LazyLock::new(|| Mutex::new((None, None, Bindings::empty())));
     let changed = rebar_gpu::MNK_BINDINGS_CHANGED.load(Relaxed);
     let mut c = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(path) = bindings_path() {
-        let stamp = std::fs::metadata(&path)
-            .and_then(|m| m.modified())
-            .ok();
+        let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         let mut file = FILE_READ.lock().unwrap_or_else(|e| e.into_inner());
         let first = file.0.is_none();
         if first || file.0.as_ref() != Some(&path) || stamp != file.1 {

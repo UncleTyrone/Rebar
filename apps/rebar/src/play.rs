@@ -1636,7 +1636,9 @@ fn settings(
         }
         s.insert(k.trim().to_owned(), v.trim().to_owned());
     }
-    if s.get("REBAR_REFLEX").is_some_and(|v| matches!(v.as_str(), "" | "off")) {
+    if s.get("REBAR_REFLEX")
+        .is_some_and(|v| matches!(v.as_str(), "" | "off"))
+    {
         s.remove("REBAR_REFLEX");
     }
     // F1 RAY TRACING wins over the launcher checkbox / `--set REBAR_BVH_BUILDER`
@@ -2934,15 +2936,11 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     }
     let (planned, _) = settings(&effective, &menu, Some(Path::new(".")));
     let uses_pc_fsr = planned.get("REBAR_PC_FSR").is_some_and(|v| v == "1");
-    if ((!uses_pc_fsr && planned.contains_key("REBAR_DLSS")) || planned.contains_key("REBAR_REFLEX"))
+    if ((!uses_pc_fsr && planned.contains_key("REBAR_DLSS"))
+        || planned.contains_key("REBAR_REFLEX"))
         && streamline_dir(&here).is_none()
     {
-        offer_dlss(
-            picked
-                .as_deref()
-                .is_some_and(|d| DLSS_MODES.contains(&d))
-                || picked_reflex,
-        );
+        offer_dlss(picked.as_deref().is_some_and(|d| DLSS_MODES.contains(&d)) || picked_reflex);
     }
     let streamline = streamline_dir(&here);
     let (mut s, series_s) = settings(&effective, &menu, streamline.as_deref());

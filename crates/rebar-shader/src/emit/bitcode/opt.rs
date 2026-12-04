@@ -93,7 +93,12 @@ pub const DEFAULT: u32 = ALL;
 /// Keyed by the shader cache.
 fn licm_cbuf() -> u32 {
     static LEVEL: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *LEVEL.get_or_init(|| std::env::var("REBAR_LICM_CBUF").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(1))
+    *LEVEL.get_or_init(|| {
+        std::env::var("REBAR_LICM_CBUF")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(1)
+    })
 }
 
 /// What the instructions a module writes use, of the features a shader
@@ -781,8 +786,12 @@ impl Module {
             Op::Cast(Cast::Bitcast, x) => of(*x),
             Op::Extract(agg, _) => {
                 let V::Inst(j) = *agg else { return false };
-                let Op::Call(_, args) = &self.insts[j as usize].op else { return false };
-                let Some((_, code)) = args.first().and_then(|a| self.int_k(*a)) else { return false };
+                let Op::Call(_, args) = &self.insts[j as usize].op else {
+                    return false;
+                };
+                let Some((_, code)) = args.first().and_then(|a| self.int_k(*a)) else {
+                    return false;
+                };
                 match code {
                     59 => bits & 1 != 0,
                     60..=66 | 73 => bits & 2 != 0,
@@ -794,8 +803,10 @@ impl Module {
             Op::Select(_, a, b) if bits & 8 != 0 => of(*a) && of(*b),
             // Another lane's copy of a finite value (a lane read moves a value, it makes none).
             Op::Call(_, args)
-                if matches!(args.first().and_then(|a| self.int_k(*a)), Some((_, 117 | 118 | 122 | 123)))
-                    && args.len() >= 2 =>
+                if matches!(
+                    args.first().and_then(|a| self.int_k(*a)),
+                    Some((_, 117 | 118 | 122 | 123))
+                ) && args.len() >= 2 =>
             {
                 of(args[1])
             }
@@ -2466,7 +2477,10 @@ impl Module {
                     && matches!(&self.insts[i as usize].op, Op::Call(_, args)
                         if args.get(2).is_some_and(|&ix| self.int_k(ix).is_some())))
                     || (licm_cbuf() >= 2
-                        && matches!(name, "createHandleFromHeap" | "createHandleFromBinding" | "annotateHandle"))
+                        && matches!(
+                            name,
+                            "createHandleFromHeap" | "createHandleFromBinding" | "annotateHandle"
+                        ))
             }
             // A volatile load reads memory other lanes or groups write: never moved.
             Op::Store(..)

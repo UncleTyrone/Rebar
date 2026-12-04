@@ -1187,27 +1187,27 @@ extern "system" fn window_proc(
                 return 0;
             }
             match wparam as u32 {
-            0x77 if super::gameinput::native_mouse_enabled() => {
-                // VK_F8 toggles vehicle camera auto-center bypass
-                crate::mousehook::toggle_vehicle_auto_center();
-                return 0;
-            }
-            0x78 => {
-                // VK_F9 toggles manual capture override
-                super::gameinput::toggle_user_mouse_capture(hwnd);
-                return 0;
-            }
-            0xDB if super::gameinput::native_mouse_enabled() => {
-                // '[' decreases sensitivity
-                super::gameinput::adjust_mouse_sensitivity(1.0 / 1.15);
-                return 0;
-            }
-            0xDD if super::gameinput::native_mouse_enabled() => {
-                // ']' increases sensitivity
-                super::gameinput::adjust_mouse_sensitivity(1.15);
-                return 0;
-            }
-            _ => {}
+                0x77 if super::gameinput::native_mouse_enabled() => {
+                    // VK_F8 toggles vehicle camera auto-center bypass
+                    crate::mousehook::toggle_vehicle_auto_center();
+                    return 0;
+                }
+                0x78 => {
+                    // VK_F9 toggles manual capture override
+                    super::gameinput::toggle_user_mouse_capture(hwnd);
+                    return 0;
+                }
+                0xDB if super::gameinput::native_mouse_enabled() => {
+                    // '[' decreases sensitivity
+                    super::gameinput::adjust_mouse_sensitivity(1.0 / 1.15);
+                    return 0;
+                }
+                0xDD if super::gameinput::native_mouse_enabled() => {
+                    // ']' increases sensitivity
+                    super::gameinput::adjust_mouse_sensitivity(1.15);
+                    return 0;
+                }
+                _ => {}
             }
         }
         wm::WM_ACTIVATE => {

@@ -69,7 +69,14 @@ impl Lower<'_> {
             limit => limit.min(SLOT_STRIDES_COUNT - 1),
         };
         let last = self.s.m.i32(limit);
-        let v = self.s.op(self.cur, "binary.i32", Attr::ReadNone, self.s.t.i32, 40, &[slot, last]);
+        let v = self.s.op(
+            self.cur,
+            "binary.i32",
+            Attr::ReadNone,
+            self.s.t.i32,
+            40,
+            &[slot, last],
+        );
         self.s.m.tag(v, Tag::Clamp);
         v
     }
@@ -79,7 +86,11 @@ impl Lower<'_> {
         let two = self.s.m.i32(2);
         let byte = self.s.m.bin(c, Bin::Shl, slot, two);
         let h = self.s.root_srv_handle(srv);
-        let (u, mask, align) = (self.s.m.undef(self.s.t.i32), self.s.m.i8(1), self.s.m.i32(4));
+        let (u, mask, align) = (
+            self.s.m.undef(self.s.t.i32),
+            self.s.m.i8(1),
+            self.s.m.i32(4),
+        );
         let r = self.s.op(
             c,
             "rawBufferLoad.f32",
@@ -105,7 +116,10 @@ impl Lower<'_> {
         };
         let word = cached.unwrap_or_else(|| self.load_slot_word(srv, index));
         let c = self.cur;
-        let (mask, shift) = (self.s.m.i32(VIEW_START_MASK), self.s.m.i32(VIEW_START_SHIFT));
+        let (mask, shift) = (
+            self.s.m.i32(VIEW_START_MASK),
+            self.s.m.i32(VIEW_START_SHIFT),
+        );
         let part = self.s.m.bin(c, Bin::And, word, mask);
         Some(self.s.m.bin(c, Bin::LShr, part, shift))
     }
@@ -144,7 +158,14 @@ impl Lower<'_> {
         let i32t = self.s.t.i32;
         let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
         let mip = self.s.m.undef(i32t);
-        let dims = self.s.op(self.cur, "getDimensions", Attr::ReadOnly, dims, 72, &[query, mip]);
+        let dims = self.s.op(
+            self.cur,
+            "getDimensions",
+            Attr::ReadOnly,
+            dims,
+            72,
+            &[query, mip],
+        );
         self.s.m.tag(dims, Tag::ViewMetadata);
         let bytes = self.s.m.extract(self.cur, dims, 0);
         let logical = self.logical_bytes(bytes, bias);

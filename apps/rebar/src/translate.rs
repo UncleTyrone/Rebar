@@ -783,7 +783,9 @@ fn translate(
         .as_ref()
         .map(|_| t.failed.iter().map(|(k, v)| (k.clone(), v.0)).collect());
     // (with the loop limit `REBAR_SHADER_LOOP_LIMIT_OF` names for the program, as a run has it)
-    emit::with_program_loop_limit(&bytes, || translate_programs(&container, &bytes, programs, &example, t, checks));
+    emit::with_program_loop_limit(&bytes, || {
+        translate_programs(&container, &bytes, programs, &example, t, checks)
+    });
     if let (Some(dir), Some(before)) = (dump, before) {
         for (reason, (n, _)) in &t.failed {
             let was = before.get(reason).copied().unwrap_or(0);

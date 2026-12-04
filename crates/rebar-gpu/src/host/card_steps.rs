@@ -370,10 +370,7 @@ fn side3(at: usize, len: usize) -> (Side, Option<Arc<Shadow>>) {
 /// after, what shaders of earlier lists wrote to them seen first.
 type Record3Op = (ID3D12Resource, u64, ID3D12Resource, u64, u64);
 
-fn record3_ops(
-    list: &ID3D12GraphicsCommandList,
-    copies: &[Record3Op],
-) {
+fn record3_ops(list: &ID3D12GraphicsCommandList, copies: &[Record3Op]) {
     let refs: Vec<(&ID3D12Resource, u64, &ID3D12Resource, u64, u64)> = copies
         .iter()
         .map(|(a, o, b, p, l)| (a, *o, b, *p, *l))
@@ -602,9 +599,7 @@ fn parse_placed_wait(v: Option<&str>) -> PlacedWait {
 
 pub(super) fn placed_wait() -> PlacedWait {
     static SET: OnceLock<PlacedWait> = OnceLock::new();
-    *SET.get_or_init(|| {
-        parse_placed_wait(crate::switch::stem_var("PLACED_WAIT").as_deref())
-    })
+    *SET.get_or_init(|| parse_placed_wait(crate::switch::stem_var("PLACED_WAIT").as_deref()))
 }
 
 static PLACED_WAITS: std::sync::Mutex<Vec<(&'static str, u32)>> = std::sync::Mutex::new(Vec::new());
@@ -1651,7 +1646,10 @@ pub(super) fn aside() -> bool {
     *ON.get_or_init(|| crate::switch::on_if_one("CARD_STEPS_ASIDE"))
 }
 
-type Level = (Vec<(ID3D12Resource, u64, u64, u64)>, Vec<(ID3D12Resource, u64, u64, u64)>);
+type Level = (
+    Vec<(ID3D12Resource, u64, u64, u64)>,
+    Vec<(ID3D12Resource, u64, u64, u64)>,
+);
 
 struct Record {
     list: ID3D12GraphicsCommandList,
@@ -2513,10 +2511,7 @@ impl Host {
             }
         }
         let guard = stage2 && placed_source_guard();
-        if guard
-            && placed_source_written(written, runs)
-            && mode == PlacedWait::Refuse
-        {
+        if guard && placed_source_written(written, runs) && mode == PlacedWait::Refuse {
             return Err(PLACED_SOURCE);
         }
         let serve = placed_fills();

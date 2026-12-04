@@ -3594,9 +3594,7 @@ pub(crate) fn object_texture_bytes(this: This) -> Option<u64> {
 #[cfg(windows)]
 pub(crate) fn textures_in_pc() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        crate::switch::stem_var("TEXTURES_IN_PC").map_or(true, |v| v.trim() != "0")
-    })
+    *ON.get_or_init(|| crate::switch::stem_var("TEXTURES_IN_PC").map_or(true, |v| v.trim() != "0"))
 }
 
 /// Whether a texture may be made in the PC's memory now ([`textures_in_pc`]).
@@ -3609,7 +3607,8 @@ pub(crate) fn pc_room(memory: Option<[u64; 4]>) -> bool {
 /// The card's memory at the last look ([`note_video_memory`]), for
 /// [`first_use_room`] and [`over_budget`].
 #[cfg(windows)]
-static LAST_LOOK: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+static LAST_LOOK: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// Bytes of card memory blocks made since the start: [`room`] adds what was
 /// made since the last look.
@@ -5241,9 +5240,9 @@ fn compact_sparse(
 #[cfg(windows)]
 fn textures_back(memory: Option<[u64; 4]>) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| {
-        crate::switch::stem_var("TEXTURES_BACK").map_or(true, |v| v.trim() != "0")
-    }) {
+    if !*ON
+        .get_or_init(|| crate::switch::stem_var("TEXTURES_BACK").map_or(true, |v| v.trim() != "0"))
+    {
         return;
     }
     let _ = memory;
@@ -5601,7 +5600,11 @@ pub(crate) fn let_go_idle() {
                     !crate::texture::committed(r.data().cast_const(), 1)
                 }
         });
-        let idle_here = if stale { gone_ms.unwrap_or(idle_ms) } else { idle_ms };
+        let idle_here = if stale {
+            gone_ms.unwrap_or(idle_ms)
+        } else {
+            idle_ms
+        };
         if !crate::host::long_ago(used, idle_here, IDLE_FRAMES) {
             continue;
         }

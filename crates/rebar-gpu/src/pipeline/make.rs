@@ -538,9 +538,8 @@ impl Pending {
         }
         let long = long_compute(&shaders);
         let key = key.finalize().to_hex()[..32].to_owned();
-        let left_out = left_out(&shaders, dead_rt).or_else(|| {
-            warm_bad(&key).then_some("named in warm-bad.txt, left out")
-        });
+        let left_out = left_out(&shaders, dead_rt)
+            .or_else(|| warm_bad(&key).then_some("named in warm-bad.txt, left out"));
         Pending {
             screen,
             character,

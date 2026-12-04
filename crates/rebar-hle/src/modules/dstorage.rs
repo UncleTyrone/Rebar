@@ -2801,12 +2801,26 @@ mod again {
             match list_of(request) {
                 Some(pages) => {
                     let let_go = xmem::pages_let_go(&pages, offset, len);
-                    Went { pages, at: 0, offset, len, let_go, behind: 0 }
+                    Went {
+                        pages,
+                        at: 0,
+                        offset,
+                        len,
+                        let_go,
+                        behind: 0,
+                    }
                 }
                 None => {
                     let at = request.destination as usize;
                     let (let_go, emptied, behind) = xmem::address_let_go(at, len);
-                    Went { pages: Vec::new(), at, offset: 0, len, let_go: (let_go, emptied), behind }
+                    Went {
+                        pages: Vec::new(),
+                        at,
+                        offset: 0,
+                        len,
+                        let_go: (let_go, emptied),
+                        behind,
+                    }
                 }
             }
         }
@@ -2818,7 +2832,12 @@ mod again {
                 return (true, rebar_gpu::texture_slots_holding(self.at, self.len));
             }
             let at = xmem::shown_at(&self.pages, self.offset, self.len);
-            (!at.is_empty(), at.iter().map(|&(at, bytes)| rebar_gpu::texture_slots_holding(at, bytes)).sum())
+            (
+                !at.is_empty(),
+                at.iter()
+                    .map(|&(at, bytes)| rebar_gpu::texture_slots_holding(at, bytes))
+                    .sum(),
+            )
         }
 
         fn fate(&self) -> Fate {
@@ -2830,10 +2849,19 @@ mod again {
                 (let_go, emptied, behind > 0)
             } else {
                 let (let_go, emptied) = xmem::pages_let_go(&self.pages, self.offset, self.len);
-                (let_go, emptied, xmem::pages_known(&self.pages, self.offset, self.len))
+                (
+                    let_go,
+                    emptied,
+                    xmem::pages_known(&self.pages, self.offset, self.len),
+                )
             };
             let (shown, slots) = self.shown();
-            fate(emptied == self.let_go.1 && let_go > self.let_go.0, known, shown, slots)
+            fate(
+                emptied == self.let_go.1 && let_go > self.let_go.0,
+                known,
+                shown,
+                slots,
+            )
         }
 
         /// The same pages, or the same address.
@@ -2878,7 +2906,11 @@ mod again {
 
     fn with<T>(f: impl FnOnce(&mut State) -> T) -> T {
         let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        f(state.get_or_insert_with(|| State { pieces: HashMap::new(), sums: Sums::default(), said: Instant::now() }))
+        f(state.get_or_insert_with(|| State {
+            pieces: HashMap::new(),
+            sums: Sums::default(),
+            said: Instant::now(),
+        }))
     }
 
     /// Pieces kept; past it those read once are forgotten.
@@ -2895,7 +2927,12 @@ mod again {
         let (viewed, plain) = (went.shown().1 > 0, went.pages.is_empty());
         // (The books and the heaps' spans are asked with our lock let go.)
         let before = with(|state| state.pieces.get(&key).map(|piece| piece.went.clone()));
-        let became = before.map(|before| (usize::from(!before.same_place(&went)), before.fate() as usize));
+        let became = before.map(|before| {
+            (
+                usize::from(!before.same_place(&went)),
+                before.fate() as usize,
+            )
+        });
         let now = Instant::now();
         with(|state| {
             let sums = &mut state.sums;
@@ -2945,7 +2982,8 @@ mod again {
             .into_iter()
             .take(most)
             .map(|(key, piece)| {
-                let every = piece.last.duration_since(piece.first).as_millis() as u64 / u64::from(piece.reads - 1);
+                let every = piece.last.duration_since(piece.first).as_millis() as u64
+                    / u64::from(piece.reads - 1);
                 (*key, piece.reads, every, piece.fates)
             })
             .collect()
@@ -3008,7 +3046,15 @@ mod again {
             assert_eq!(fate(false, true, true, 2), Fate::Viewed);
             // The order the lines give them in.
             assert_eq!(
-                [Fate::LetGo, Fate::Viewed, Fate::Mapped, Fate::Nowhere, Fate::Gone, Fate::NotAsked].map(|f| f as usize),
+                [
+                    Fate::LetGo,
+                    Fate::Viewed,
+                    Fate::Mapped,
+                    Fate::Nowhere,
+                    Fate::Gone,
+                    Fate::NotAsked
+                ]
+                .map(|f| f as usize),
                 [0, 1, 2, 3, 4, 5]
             );
             assert_eq!(Fate::NotAsked as usize + 1, FATES);
@@ -3023,7 +3069,14 @@ mod again {
                 reads,
                 first: start,
                 last: start + std::time::Duration::from_millis(ms),
-                went: Went { pages: vec![1], at: 0, offset: 0, len: 1, let_go: (0, 0), behind: 0 },
+                went: Went {
+                    pages: vec![1],
+                    at: 0,
+                    offset: 0,
+                    len: 1,
+                    let_go: (0, 0),
+                    behind: 0,
+                },
                 fates: [[0; FATES]; 2],
             };
             let mut pieces = HashMap::new();
@@ -3374,7 +3427,11 @@ mod neutral {
         static START: OnceLock<std::time::Instant> = OnceLock::new();
         let n = FILLS.fetch_add(1, Relaxed) + 1;
         let total = BYTES.fetch_add(bytes as u64, Relaxed) + bytes as u64;
-        let now = START.get_or_init(std::time::Instant::now).elapsed().as_secs() + 1;
+        let now = START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_secs()
+            + 1;
         let said = SAID.load(Relaxed);
         if (said == 0 || now >= said + 60)
             && SAID.compare_exchange(said, now, Relaxed, Relaxed).is_ok()
@@ -3406,7 +3463,10 @@ fn sample_bcpack(bc: u8, size: usize, source: &[u8]) {
             tracing::warn!("dstorage: REBAR_BCPACK_SAMPLES: {}: {e}", dir.display());
             return None;
         }
-        tracing::info!("dstorage: BCPack streams saved to {} (up to 256 MiB)", dir.display());
+        tracing::info!(
+            "dstorage: BCPack streams saved to {} (up to 256 MiB)",
+            dir.display()
+        );
         Some(dir)
     });
     let Some(dir) = dir else { return };

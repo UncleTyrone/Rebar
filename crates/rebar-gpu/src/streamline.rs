@@ -156,7 +156,8 @@ impl Asked {
         let var = |name: &str| std::env::var(name).ok();
         let on = |name: &str| var(name).is_some_and(|v| v.trim() == "1");
         let framegen = on("REBAR_FRAMEGEN");
-        let reflex = var("REBAR_REFLEX").map_or(ReflexMode::Off, |v| ReflexMode::from_env_value(&v));
+        let reflex =
+            var("REBAR_REFLEX").map_or(ReflexMode::Off, |v| ReflexMode::from_env_value(&v));
         let fsr_framegen = fsr::asked_from_env();
         let fsr_upscale = fsr_upscale::Asked::from_env();
         let mode = match var("REBAR_DLSS_MODE") {
@@ -1152,28 +1153,28 @@ fn load_and_init(
         if !framegen_asked {
             no_dlss_fg = Some(NoDlssFg::NeedsSubmissionLine);
         } else if mfg_loaded {
-        // MFG Unlocker is in: it answers for DLSS Frame Generation itself, so the card's own answer
-        // for it is not the one to go by (an RTX 20 or 30 says no, and the mod makes it run anyway).
-        // Reflex is still asked of the driver: frame generation needs its markers either way.
-        let card = supported(abi::FEATURE_DLSS_G);
-        tracing::info!(
-            card_says = card
-                .err()
-                .map_or("supported".to_owned(), |code| format!("{code:?}")),
-            "MFG Unlocker is loaded: DLSS Frame Generation is asked for whatever the card answers"
-        );
-        match report(
-            "Reflex",
-            abi::FEATURE_REFLEX,
-            supported(abi::FEATURE_REFLEX),
-            sl,
-        ) {
-            Ok(()) => {
-                framegen = true;
-                reflex = true;
+            // MFG Unlocker is in: it answers for DLSS Frame Generation itself, so the card's own answer
+            // for it is not the one to go by (an RTX 20 or 30 says no, and the mod makes it run anyway).
+            // Reflex is still asked of the driver: frame generation needs its markers either way.
+            let card = supported(abi::FEATURE_DLSS_G);
+            tracing::info!(
+                card_says = card
+                    .err()
+                    .map_or("supported".to_owned(), |code| format!("{code:?}")),
+                "MFG Unlocker is loaded: DLSS Frame Generation is asked for whatever the card answers"
+            );
+            match report(
+                "Reflex",
+                abi::FEATURE_REFLEX,
+                supported(abi::FEATURE_REFLEX),
+                sl,
+            ) {
+                Ok(()) => {
+                    framegen = true;
+                    reflex = true;
+                }
+                Err(code) => no_dlss_fg = Some(NoDlssFg::from_code(code)),
             }
-            Err(code) => no_dlss_fg = Some(NoDlssFg::from_code(code)),
-        }
         } else {
             match report(
                 "DLSS Frame Generation",
@@ -2039,7 +2040,8 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
             && functions.reflex_sleep.is_some()
             && functions.pcl_set_marker.is_some();
         REFLEX_READY.store(reflex_ok, Release);
-        let initial = effective_reflex_mode(plan.framegen && framegen_times() != 0, plan.asked.reflex);
+        let initial =
+            effective_reflex_mode(plan.framegen && framegen_times() != 0, plan.asked.reflex);
         let mut calls = calls();
         sync_reflex(&functions, &mut calls, initial);
     }
@@ -2221,7 +2223,8 @@ pub(crate) fn render_submit_begin() {
     if !advance_frame(&RENDER_SUBMIT_FRAME, frame) {
         return;
     }
-    let (Some(sl), Some(marker)) = (SL.get(), FUNCTIONS.get().and_then(|f| f.pcl_set_marker)) else {
+    let (Some(sl), Some(marker)) = (SL.get(), FUNCTIONS.get().and_then(|f| f.pcl_set_marker))
+    else {
         return;
     };
     if let Some(token) = frame_token(sl, frame) {
@@ -4592,7 +4595,12 @@ fn reflex_latency_report(_calls: &Calls, mode: ReflexMode) -> Option<(u64, u32)>
         .iter()
         .rev()
         .find(|r| r.sim_start_time > 0 && r.gpu_render_end_time > r.sim_start_time)
-        .map(|r| (r.gpu_render_end_time - r.sim_start_time, r.gpu_active_render_time_us))
+        .map(|r| {
+            (
+                r.gpu_render_end_time - r.sim_start_time,
+                r.gpu_active_render_time_us,
+            )
+        })
 }
 
 /// Current NVIDIA Reflex state for the F3 stats panel.

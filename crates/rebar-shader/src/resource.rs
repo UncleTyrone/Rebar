@@ -420,7 +420,9 @@ pub fn track(
                 let Term::Value(x) = t.origin(m0) else {
                     continue;
                 };
-                if t.first_lane_source(x).is_none() || t.defs[x.0 as usize].is_none_or(|at| at.0 != b) {
+                if t.first_lane_source(x).is_none()
+                    || t.defs[x.0 as usize].is_none_or(|at| at.0 != b)
+                {
                     continue;
                 }
                 let (accesses, reads) = movrel_at.entry(b).or_default();

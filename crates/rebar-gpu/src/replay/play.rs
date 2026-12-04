@@ -1582,7 +1582,12 @@ impl Player {
     fn load_contents(&mut self) -> Result<()> {
         if let Some(v) = crate::switch::stem_var("REPLAY_WHERE") {
             let wanted: HashSet<u32> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
-            for c in self.frame.contents.iter().filter(|c| wanted.contains(&c.res)) {
+            for c in self
+                .frame
+                .contents
+                .iter()
+                .filter(|c| wanted.contains(&c.res))
+            {
                 println!(
                     "where {} contents first {} count {} len {} file {}",
                     c.res, c.first, c.count, c.len, c.file
@@ -2270,11 +2275,7 @@ impl Player {
         let mut place = 0;
         let mut out = Vec::new();
         let skip: HashSet<u32> = crate::switch::stem_var("REPLAY_SKIP")
-            .map(|v| {
-                v.split(',')
-                    .filter_map(|n| n.trim().parse().ok())
-                    .collect()
-            })
+            .map(|v| v.split(',').filter_map(|n| n.trim().parse().ok()).collect())
             .unwrap_or_default();
         for s in &self.frame.submits {
             let mut lists = Vec::new();
@@ -2282,8 +2283,7 @@ impl Player {
                 let mut cmds = self.commands[l as usize].clone();
                 let here = place;
                 place += 1;
-                if skip.contains(&here)
-                    || o.only.is_some_and(|(from, to)| here < from || here > to)
+                if skip.contains(&here) || o.only.is_some_and(|(from, to)| here < from || here > to)
                 {
                     lists.push(edit::barriers_only(cmds));
                     continue;

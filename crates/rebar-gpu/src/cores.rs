@@ -720,7 +720,12 @@ fn ask(what: &str, from: u32) {
         };
         // SAFETY: this thread's own priority.
         let set = unsafe { SetThreadPriority(GetCurrentThread(), priority) } != 0;
-        tracing::info!(what, priority, set, "the thread's priority (PRIORITY_TIERS)");
+        tracing::info!(
+            what,
+            priority,
+            set,
+            "the thread's priority (PRIORITY_TIERS)"
+        );
     } else if let Some(priority) = helper_priority() {
         // SAFETY: this thread's own priority.
         let set = unsafe { SetThreadPriority(GetCurrentThread(), priority) } != 0;

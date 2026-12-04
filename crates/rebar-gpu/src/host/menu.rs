@@ -3499,7 +3499,9 @@ impl Menu {
             && !streamline_configured
         {
             (ABOUT_NO_DLSS, theme::AMBER)
-        } else if ITEMS.get(self.at).is_some_and(|i| i.var == REFLEX && !live(i))
+        } else if ITEMS
+            .get(self.at)
+            .is_some_and(|i| i.var == REFLEX && !live(i))
             && !matches!(self.values[self.at].as_str(), "" | "off")
         {
             (ABOUT_REFLEX_RESTART, theme::AMBER)
@@ -4775,7 +4777,8 @@ impl Menu {
                             )],
                         );
                     }
-                    list.list.CopyResource(&buffers.card, &buffers.uploads[buffers.turn].0);
+                    list.list
+                        .CopyResource(&buffers.card, &buffers.uploads[buffers.turn].0);
                     crate::barstat::rb(
                         &list.list,
                         &[transition(

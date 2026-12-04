@@ -693,9 +693,8 @@ pub fn run(
     // On Series X, Streamline loads only with the profile upscaler route
     // (`upscaler_path` and `scene_scale`). `REBAR_STREAMLINE_NO_ROUTE=1`:
     // load anyway (foxhound parity).
-    let route = rebar_profile::get().is_some_and(|p| {
-        p.has_group("upscaler_path") && p.has_group("scene_scale")
-    });
+    let route = rebar_profile::get()
+        .is_some_and(|p| p.has_group("upscaler_path") && p.has_group("scene_scale"));
     let no_route_override = std::env::var_os("REBAR_STREAMLINE_NO_ROUTE")
         .or_else(|| std::env::var_os("VICTORY_STREAMLINE_NO_ROUTE"))
         .is_some_and(|v| v == "1");

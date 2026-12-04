@@ -1810,14 +1810,7 @@ fn show_planes(
         placement: what.placement,
         ..Default::default()
     };
-    let shown = host.present_placed(
-        texture,
-        state,
-        overlay,
-        composition,
-        what.frame,
-        what.video,
-    );
+    let shown = host.present_placed(texture, state, overlay, composition, what.frame, what.video);
     #[cfg(feature = "diagnostics")]
     blinks(what.frame, what.resource as This, state, shown);
     #[cfg(not(feature = "diagnostics"))]

@@ -220,9 +220,7 @@ fn none_found() {
     {
         return;
     }
-    if (set() != Set::Off || specular().is_some())
-        && !SAID.swap(true, AtomicOrdering::Relaxed)
-    {
+    if (set() != Set::Off || specular().is_some()) && !SAID.swap(true, AtomicOrdering::Relaxed) {
         tracing::warn!(
             profile = rebar_profile::get().is_some(),
             by_shape = shape_on(),
@@ -293,7 +291,8 @@ fn weak(role: Role) -> bool {
     matches!(role, Role::Radiance | Role::Air)
 }
 
-static BY_SHAPE: Mutex<[Vec<[u8; 32]>; 4]> = Mutex::new([Vec::new(), Vec::new(), Vec::new(), Vec::new()]);
+static BY_SHAPE: Mutex<[Vec<[u8; 32]>; 4]> =
+    Mutex::new([Vec::new(), Vec::new(), Vec::new(), Vec::new()]);
 
 fn shape_index(role: Role) -> Option<usize> {
     match role {
@@ -333,7 +332,10 @@ fn shape_of(p: &rebar_shader::NativeProgram) -> Option<Role> {
         })
     };
     let (light, depth) = (has(ResourceType::Uav, LIGHT), has(ResourceType::Srv, DEPTH));
-    let (radiance, air) = (has(ResourceType::Uav, RADIANCE), has(ResourceType::Uav, AIR));
+    let (radiance, air) = (
+        has(ResourceType::Uav, RADIANCE),
+        has(ResourceType::Uav, AIR),
+    );
     if light && depth {
         Some(Role::Resolve)
     } else if radiance && !air && !light {
@@ -1283,9 +1285,7 @@ pub(crate) enum MissNote {
 pub(crate) fn follows_layer(layer: u32) -> bool {
     static LAYERS: OnceLock<Vec<u32>> = OnceLock::new();
     LAYERS
-        .get_or_init(|| {
-            parse_layers(crate::switch::stem_var("AMBIENT_SPECULAR_LAYERS").as_deref())
-        })
+        .get_or_init(|| parse_layers(crate::switch::stem_var("AMBIENT_SPECULAR_LAYERS").as_deref()))
         .contains(&layer)
 }
 
@@ -1527,12 +1527,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[7] = views.depth_size[1];
     words[8] = 0.04f32.to_bits();
     words[MOST] = most.to_bits();
-    words[10] = if role == Role::Alpha {
-        alpha()
-    } else {
-        air()
-    }
-    .to_bits();
+    words[10] = if role == Role::Alpha { alpha() } else { air() }.to_bits();
     words[11] = if once() { 1.0f32 } else { 0.0 }.to_bits();
     words[GARBAGE_WORD] = garbage_filter();
     words[CHROMA_WORD] = u32::from(chroma_scrub());

@@ -1191,8 +1191,9 @@ fn hags_enabled(caps: u32) -> bool {
 #[cfg(windows)]
 fn kernel_hags() -> Option<bool> {
     use windows_sys::Wdk::Graphics::Direct3D::{
-        D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO, D3DKMT_WDDM_2_7_CAPS,
-        D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, KMTQAITYPE_WDDM_2_7_CAPS,
+        D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO,
+        D3DKMT_WDDM_2_7_CAPS, D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid,
+        D3DKMTQueryAdapterInfo, KMTQAITYPE_WDDM_2_7_CAPS,
     };
     use windows_sys::Win32::Foundation::LUID;
     if crate::resource::on_wine() {
@@ -1218,7 +1219,11 @@ fn kernel_hags() -> Option<bool> {
         PrivateDriverDataSize: size_of::<D3DKMT_WDDM_2_7_CAPS>() as u32,
     };
     let status = unsafe { D3DKMTQueryAdapterInfo(&mut query) };
-    unsafe { D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: open.hAdapter }) };
+    unsafe {
+        D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER {
+            hAdapter: open.hAdapter,
+        })
+    };
     (status == 0).then(|| hags_enabled(unsafe { caps.Anonymous.Value }))
 }
 

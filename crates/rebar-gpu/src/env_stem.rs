@@ -89,10 +89,7 @@ mod tests {
         set("VICTORY_CARD_WINDOW_IDLE_MS", "9000");
         set("REBAR_CARD_WINDOW_IDLE_MS", "8000");
         set("REBAR_CARD_WINDOWS_IDLE_MS", "7000");
-        assert_eq!(
-            super::card_windows_idle_ms_var().as_deref(),
-            Some("7000")
-        );
+        assert_eq!(super::card_windows_idle_ms_var().as_deref(), Some("7000"));
         clear(&names);
     }
 

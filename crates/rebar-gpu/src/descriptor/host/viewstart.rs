@@ -73,10 +73,16 @@ pub(in crate::descriptor) fn line(frames: f64) {
     if rewritten == 0 && counts.iter().flatten().all(|&n| n == 0) {
         return;
     }
-    let rates = |kind: [u64; 5]| (kind.iter().sum::<u64>() as f64 / frames, kind.map(|n| n as f64 / frames));
-    let [(seen_read, [read, read_off, read_meta, read_range, read_backing]),
-        (seen_write, [write, write_off, write_meta, write_range, write_backing])] =
-        counts.map(rates);
+    let rates = |kind: [u64; 5]| {
+        (
+            kind.iter().sum::<u64>() as f64 / frames,
+            kind.map(|n| n as f64 / frames),
+        )
+    };
+    let [
+        (seen_read, [read, read_off, read_meta, read_range, read_backing]),
+        (seen_write, [write, write_off, write_meta, write_range, write_backing]),
+    ] = counts.map(rates);
     tracing::info!(
         "unaligned structured views per frame: SRV {seen_read:.1} seen, {read:.1} with remainder, {read_off:.1} disabled, {read_meta:.1} without metadata, {read_range:.1} invalid range, {read_backing:.1} read-only backing; UAV {seen_write:.1} seen, {write:.1} with remainder, {write_off:.1} disabled, {write_meta:.1} without metadata, {write_range:.1} invalid range, {write_backing:.1} read-only backing; {:.1} persistent slot remainder changes",
         rewritten as f64 / frames
@@ -88,9 +94,9 @@ mod tests {
     use super::*;
     use crate::host::{compile, transition};
     use crate::indirect::tests::WarpHarness;
-    use windows::core::s;
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_TYPELESS;
+    use windows::core::s;
 
     #[test]
     fn unaligned_view_reads_each_copy_in_submission_order() {
@@ -136,17 +142,17 @@ void main() {
             data.cast::<u32>().write(88);
             data.cast::<u32>().add(1).write(99);
             let root: ID3D12RootSignature = harness.device.CreateRootSignature(0, &code).unwrap();
-            let pso: ID3D12PipelineState = harness.device.CreateComputePipelineState(
-                &D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            let pso: ID3D12PipelineState = harness
+                .device
+                .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
                     pRootSignature: std::mem::transmute_copy(&root),
                     CS: D3D12_SHADER_BYTECODE {
                         pShaderBytecode: code.as_ptr().cast(),
                         BytecodeLength: code.len(),
                     },
                     ..Default::default()
-                },
-            )
-            .unwrap();
+                })
+                .unwrap();
             let heap: ID3D12DescriptorHeap = harness
                 .device
                 .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
@@ -199,18 +205,10 @@ void main() {
             )]);
             let mut state = D3D12_RESOURCE_STATE_COMMON;
             for (action, source, offset) in [(1, &src, 0), (2, &upload, 0), (3, &upload, 4)] {
-                list.ResourceBarrier(&[transition(
-                    &target,
-                    state,
-                    D3D12_RESOURCE_STATE_COPY_DEST,
-                )]);
+                list.ResourceBarrier(&[transition(&target, state, D3D12_RESOURCE_STATE_COPY_DEST)]);
                 list.CopyBufferRegion(&target, 24, source, offset, 4);
                 state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-                list.ResourceBarrier(&[transition(
-                    &target,
-                    D3D12_RESOURCE_STATE_COPY_DEST,
-                    state,
-                )]);
+                list.ResourceBarrier(&[transition(&target, D3D12_RESOURCE_STATE_COPY_DEST, state)]);
                 dispatch(action);
             }
             harness.submit_and_wait();

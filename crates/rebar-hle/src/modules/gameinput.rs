@@ -4065,9 +4065,7 @@ mod host {
                 focused.is_some(),
                 in_menu,
             );
-            if super::CAPTURED.load(Ordering::Relaxed)
-                != (want && super::native_mouse_enabled())
-            {
+            if super::CAPTURED.load(Ordering::Relaxed) != (want && super::native_mouse_enabled()) {
                 // Why the capture changes (#189: released at random until a click, no reason logged).
                 tracing::info!(
                     want,

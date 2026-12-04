@@ -958,8 +958,15 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Command::GetMfg => play::get_mfg(),
         #[cfg(windows)]
-        Command::NvProfile { mb, remove, status, exes } => {
-            let own = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+        Command::NvProfile {
+            mb,
+            remove,
+            status,
+            exes,
+        } => {
+            let own = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
             let exes = nvprofile::exe_names(own.as_deref(), &exes);
             if remove {
                 nvprofile::remove()

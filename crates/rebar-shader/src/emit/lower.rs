@@ -833,7 +833,13 @@ pub use analysis::{lds_clamped, lds_clamped_mesh};
 /// guarded (`host_rdna`: AMD RDNA cards, or `REBAR_HOST_RDNA=1`).
 fn legacy_finite() -> u32 {
     static BITS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *BITS.get_or_init(|| std::env::var("REBAR_LEGACY_FINITE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0) & 31)
+    *BITS.get_or_init(|| {
+        std::env::var("REBAR_LEGACY_FINITE")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0)
+            & 31
+    })
 }
 pub use analysis::{with_lds_unbounded, with_program};
 
@@ -3163,7 +3169,11 @@ impl<'a> Lower<'a> {
         };
         self.s.pixel
             && matches!(self.x.st.exits[to], LaneExit::End)
-            && block.insts.iter().enumerate().all(|(i, inst)| quiet(i, inst))
+            && block
+                .insts
+                .iter()
+                .enumerate()
+                .all(|(i, inst)| quiet(i, inst))
             && !self.exported_out(b)
     }
 
@@ -3914,9 +3924,25 @@ impl<'a> Lower<'a> {
             self.s.flags |= flags::WAVE_OPS;
             let c = self.cur;
             let i32t = self.s.t.i32;
-            let lane = self.s.op(c, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
-            let first_lane = self.s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[lane]);
-            let first_page = self.s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[page]);
+            let lane = self
+                .s
+                .op(c, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
+            let first_lane = self.s.op(
+                c,
+                "waveReadLaneFirst.i32",
+                Attr::NoUnwind,
+                i32t,
+                118,
+                &[lane],
+            );
+            let first_page = self.s.op(
+                c,
+                "waveReadLaneFirst.i32",
+                Attr::NoUnwind,
+                i32t,
+                118,
+                &[page],
+            );
             let is_first = self.s.m.cmp(c, pred::EQ, lane, first_lane);
             let other = self.s.m.cmp(c, pred::NE, page, first_page);
             let note = self.s.m.bin(c, Bin::Or, is_first, other);
@@ -8856,7 +8882,11 @@ impl<'a> Lower<'a> {
             };
             let bounds = self.view_bounds(h, src);
             if count > 1 && Self::wide_loads() {
-                for (k, x) in self.view_dwords(h, addr, count, bounds).into_iter().enumerate() {
+                for (k, x) in self
+                    .view_dwords(h, addr, count, bounds)
+                    .into_iter()
+                    .enumerate()
+                {
                     self.write(inst, Reg::S(code + k as u8), x, None);
                 }
                 return Ok(());
@@ -8887,7 +8917,11 @@ impl<'a> Lower<'a> {
         }
         if let Some(h) = self.constants_raw(site, src)? {
             let bounds = self.view_bounds(h, src);
-            for (k, x) in self.view_dwords(h, addr, count, bounds).into_iter().enumerate() {
+            for (k, x) in self
+                .view_dwords(h, addr, count, bounds)
+                .into_iter()
+                .enumerate()
+            {
                 self.write(inst, Reg::S(code + k as u8), x, None);
             }
             return Ok(());
@@ -10117,7 +10151,14 @@ impl<'a> Lower<'a> {
             self.clamp_view_slot(slot)
         } else {
             let last = self.s.m.i32(super::shader::SLOT_STRIDES_COUNT - 1);
-            let v = self.s.op(c, "binary.i32", Attr::ReadNone, self.s.t.i32, 40, &[slot, last]);
+            let v = self.s.op(
+                c,
+                "binary.i32",
+                Attr::ReadNone,
+                self.s.t.i32,
+                40,
+                &[slot, last],
+            );
             self.s.m.tag(v, Tag::Clamp);
             v
         };
@@ -15113,7 +15154,12 @@ impl<'a> Lower<'a> {
             let Some(Operand::Vector { reg, .. }) = *data else {
                 return Err("a buffer result");
             };
-            let size = buffer_format(f).ok_or("a buffer format")?.0.iter().sum::<u32>() / 8;
+            let size = buffer_format(f)
+                .ok_or("a buffer format")?
+                .0
+                .iter()
+                .sum::<u32>()
+                / 8;
             let off = self.buffer_byte(h, src, off, size);
             let mut xs = self.format_load(h, off, f, count)?;
             if d16 {
@@ -15722,7 +15768,8 @@ impl<'a> Lower<'a> {
                     let kills = (self.kill_end(b, taken) && live_ok(self, not_taken))
                         || (self.kill_end(b, not_taken) && live_ok(self, taken));
                     let cond = if kills && self.x.st.wide.contains(&b) {
-                        self.boolean(when, self.cur).map_err(|w| unsupported(offset, w))?
+                        self.boolean(when, self.cur)
+                            .map_err(|w| unsupported(offset, w))?
                     } else {
                         cond
                     };
@@ -15735,9 +15782,16 @@ impl<'a> Lower<'a> {
                         None
                     };
                     if let Some((kill, live)) = side {
-                        self.killed.insert((b, if live == taken { not_taken } else { taken }));
-                        self.s
-                            .op(self.cur, "discard", Attr::NoUnwind, self.s.t.void, 82, &[kill]);
+                        self.killed
+                            .insert((b, if live == taken { not_taken } else { taken }));
+                        self.s.op(
+                            self.cur,
+                            "discard",
+                            Attr::NoUnwind,
+                            self.s.t.void,
+                            82,
+                            &[kill],
+                        );
                         self.enter_loop(b, live, self.cur);
                         let term = Term::Br(self.block[live].expect("reachable"));
                         self.s.m.terminate(self.cur, term);
@@ -15775,12 +15829,20 @@ impl<'a> Lower<'a> {
                 let counted = back(self, taken) != back(self, not_taken);
                 if counted && self.walks_title_memory() {
                     let (next, limit) = self.last_count.expect("a back edge was counted");
-                    let (e, cut, j) = (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
+                    let (e, cut, j) = (
+                        self.s.m.new_block(),
+                        self.s.m.new_block(),
+                        self.s.m.new_block(),
+                    );
                     let stopped = self.s.m.cmp(e, pred::IUGE, next, limit);
                     self.s.m.tag(stopped, Tag::Counter);
                     self.s.m.terminate(e, Term::CondBr(stopped, cut, j));
                     self.s.m.terminate(cut, Term::Br(j));
-                    let (to, via) = if back(self, taken) { (not_taken, f) } else { (taken, t) };
+                    let (to, via) = if back(self, taken) {
+                        (not_taken, f)
+                    } else {
+                        (taken, t)
+                    };
                     self.s.m.terminate(j, Term::Br(via));
                     // The exit's phis take what comes from `j` (an edge block of the exit's own
                     // stays its last block before it, now after `j`).
@@ -16035,7 +16097,11 @@ impl<'a> Lower<'a> {
     /// Whether the program walks title memory with the node test (a structure read by address):
     /// its loops' exits at [`LOOP_LIMIT`] are counted ([`Lower::count_cut_lanes`]).
     fn walks_title_memory(&self) -> bool {
-        self.x.res.bvh.iter().any(|n| matches!(n.1, BvhNodes::Memory { .. }))
+        self.x
+            .res
+            .bvh
+            .iter()
+            .any(|n| matches!(n.1, BvhNodes::Memory { .. }))
     }
 
     /// A program with the faults buffer (one that reads title memory by address: the structure
@@ -16053,8 +16119,13 @@ impl<'a> Lower<'a> {
         if !*ON.get_or_init(|| std::env::var_os("REBAR_CUT_LANE_COUNT").is_none_or(|v| v != "0")) {
             return false;
         }
-        let blocks: Vec<usize> = self.abort.into_iter().chain(self.cut_exits.iter().copied()).collect();
-        if blocks.is_empty() || self.s.pixel || !self.s.root_uavs.iter().any(|r| r.0 == SLOT_FAULTS) {
+        let blocks: Vec<usize> = self
+            .abort
+            .into_iter()
+            .chain(self.cut_exits.iter().copied())
+            .collect();
+        if blocks.is_empty() || self.s.pixel || !self.s.root_uavs.iter().any(|r| r.0 == SLOT_FAULTS)
+        {
             return false;
         }
         let faults = self.s.root_uav_handle(SLOT_FAULTS);
@@ -16063,7 +16134,14 @@ impl<'a> Lower<'a> {
         let byte = self.s.m.i32(FAULTS_CUT_LANES * 4);
         // (Each block holds nothing but its branch or return: this goes before it.)
         for a in blocks {
-            self.s.op(a, "atomicBinOp.i32", Attr::NoUnwind, i32t, 78, &[faults, add, byte, iu, iu, one]);
+            self.s.op(
+                a,
+                "atomicBinOp.i32",
+                Attr::NoUnwind,
+                i32t,
+                78,
+                &[faults, add, byte, iu, iu, one],
+            );
         }
         true
     }

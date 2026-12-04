@@ -796,17 +796,16 @@ pub(super) enum Mode {
 /// anything else only while XInput lists none.
 #[cfg(windows)]
 pub(super) fn mode() -> Mode {
-    static MODE: std::sync::LazyLock<Mode> =
-        std::sync::LazyLock::new(|| {
-            if crate::switch::on_if_one("HID_BESIDE_XINPUT") {
-                return Mode::Both;
-            }
-            match std::env::var("REBAR_DUALSENSE").as_deref() {
-                Ok("0") => Mode::Off,
-                Ok("1") => Mode::Both,
-                _ => Mode::Auto,
-            }
-        });
+    static MODE: std::sync::LazyLock<Mode> = std::sync::LazyLock::new(|| {
+        if crate::switch::on_if_one("HID_BESIDE_XINPUT") {
+            return Mode::Both;
+        }
+        match std::env::var("REBAR_DUALSENSE").as_deref() {
+            Ok("0") => Mode::Off,
+            Ok("1") => Mode::Both,
+            _ => Mode::Auto,
+        }
+    });
     *MODE
 }
 

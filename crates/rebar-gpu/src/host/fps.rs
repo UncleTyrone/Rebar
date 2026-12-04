@@ -250,7 +250,9 @@ impl Buffers {
 
     fn write(&mut self, lines: &[String]) {
         let picture = if self.blend {
-            let text = colours(DXGI_FORMAT_R8G8B8A8_UNORM).map(|c| c[1]).unwrap_or(&[0xFF; 4]);
+            let text = colours(DXGI_FORMAT_R8G8B8A8_UNORM)
+                .map(|c| c[1])
+                .unwrap_or(&[0xFF; 4]);
             painted_see(lines, self.scale, text, self.pitch as usize)
         } else {
             let Some(colours) = colours(self.format) else {
@@ -414,10 +416,7 @@ impl Overlay {
             0
         };
         let at = (x, 0);
-        let drawn = (
-            overlay_width.min(width),
-            overlay_height.min(height),
-        );
+        let drawn = (overlay_width.min(width), overlay_height.min(height));
 
         if let Some(solid) = super::overlay::solid().filter(|_| super::overlay::takes(format)) {
             let Some(card) = &buffers.card else {

@@ -843,7 +843,12 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Wait until the output reader finishes or the worker goes silent.
-fn watchdog_hung(heard: &Mutex<Instant>, over: &AtomicBool, tick: Duration, longest: Duration) -> bool {
+fn watchdog_hung(
+    heard: &Mutex<Instant>,
+    over: &AtomicBool,
+    tick: Duration,
+    longest: Duration,
+) -> bool {
     loop {
         std::thread::park_timeout(tick);
         if over.load(Ordering::Acquire) {
@@ -864,16 +869,21 @@ fn run_child(
     mut each: impl FnMut(usize, f64, bool),
     diagnostic: impl FnOnce(u32, &str, stderr::Tail),
 ) -> (usize, Option<String>, Option<usize>) {
-    let capture = capture_enabled.then(stderr::Capture::start).and_then(|result| match result {
-        Ok((capture, write)) => {
-            command.stderr(Stdio::from(write));
-            Some(capture)
-        }
-        Err(e) => {
-            let _ = writeln!(std::io::stderr().lock(), "warm child stderr capture unavailable: {e}");
-            None
-        }
-    });
+    let capture = capture_enabled
+        .then(stderr::Capture::start)
+        .and_then(|result| match result {
+            Ok((capture, write)) => {
+                command.stderr(Stdio::from(write));
+                Some(capture)
+            }
+            Err(e) => {
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "warm child stderr capture unavailable: {e}"
+                );
+                None
+            }
+        });
     if capture.is_none() {
         command.stderr(Stdio::null());
     }
@@ -948,8 +958,7 @@ fn child(
     let list: Vec<String> = these.iter().map(usize::to_string).collect();
     let threads_arg = threads.max(1).to_string();
     let listed = list.join(",");
-    let capture_stderr =
-        std::env::var_os("REBAR_WARM_CAPTURE_STDERR").is_some_and(|v| v == "1");
+    let capture_stderr = std::env::var_os("REBAR_WARM_CAPTURE_STDERR").is_some_and(|v| v == "1");
     let spawned = std::env::current_exe().and_then(|exe| {
         use std::os::windows::process::CommandExt;
         const IDLE_PRIORITY_CLASS: u32 = 0x40;
@@ -1281,15 +1290,16 @@ mod tests {
         assert_eq!(result.2, None);
         let mut tail = diagnostic.unwrap();
         assert_eq!(tail.bytes.len(), 8192);
-        assert_eq!(
-            tail.total,
-            96 * 1024 + b"diagnostic\xff\x1b\n".len() as u64
+        assert_eq!(tail.total, 96 * 1024 + b"diagnostic\xff\x1b\n".len() as u64);
+        assert!(
+            tail.bytes
+                .make_contiguous()
+                .ends_with(b"diagnostic\xff\x1b\n")
         );
-        assert!(tail
-            .bytes
-            .make_contiguous()
-            .ends_with(b"diagnostic\xff\x1b\n"));
-        let escaped = format!("{:?}", String::from_utf8_lossy(tail.bytes.make_contiguous()));
+        let escaped = format!(
+            "{:?}",
+            String::from_utf8_lossy(tail.bytes.make_contiguous())
+        );
         assert!(!escaped.contains(['\x1b', '\n']));
     }
 
@@ -1313,10 +1323,7 @@ mod tests {
             |_, _, _| {},
         );
         assert_eq!(enabled, disabled);
-        assert_eq!(
-            after(&[42], enabled.1.is_some(), enabled.2),
-            After::Again
-        );
+        assert_eq!(after(&[42], enabled.1.is_some(), enabled.2), After::Again);
 
         let active = run_child(
             fixture("active"),
@@ -1326,10 +1333,7 @@ mod tests {
             |_, _, _| {},
             |_, _, _| {},
         );
-        assert_eq!(
-            after(&[42], active.1.is_some(), active.2),
-            After::Blame(0)
-        );
+        assert_eq!(after(&[42], active.1.is_some(), active.2), After::Blame(0));
         let success = run_child(
             fixture("success"),
             1,

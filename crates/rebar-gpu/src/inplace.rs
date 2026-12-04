@@ -1677,12 +1677,7 @@ pub(crate) fn view_shares(at: usize, len: usize) -> Vec<(usize, usize, Option<(u
             (
                 from,
                 to,
-                section.map(|s| {
-                    (
-                        s,
-                        v.sections.iter().find(|x| x.0 == s).map_or(0, |x| x.1),
-                    )
-                }),
+                section.map(|s| (s, v.sections.iter().find(|x| x.0 == s).map_or(0, |x| x.1))),
             )
         })
         .collect()

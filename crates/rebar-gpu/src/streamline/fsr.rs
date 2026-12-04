@@ -403,9 +403,7 @@ pub(crate) fn asked_from_env() -> bool {
 
 pub(crate) fn ml_requested() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        crate::env_stem::fsr_framegen_var().is_some_and(|v| v.trim() == "4")
-    })
+    *ENABLED.get_or_init(|| crate::env_stem::fsr_framegen_var().is_some_and(|v| v.trim() == "4"))
 }
 
 pub(crate) fn loaded() -> bool {
@@ -638,10 +636,11 @@ pub(crate) fn swap_chain(
                 );
                 None
             }
-            Some(_) if !matches!(
-                desc.Format,
-                DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R10G10B10A2_UNORM
-            ) =>
+            Some(_)
+                if !matches!(
+                    desc.Format,
+                    DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R10G10B10A2_UNORM
+                ) =>
             {
                 tracing::warn!(
                     format = desc.Format.0,

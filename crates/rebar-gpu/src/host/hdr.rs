@@ -153,9 +153,13 @@ fn output_desc() -> Option<DXGI_OUTPUT_DESC1> {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
         let mut all = Vec::new();
         for a in 0.. {
-            let Ok(adapter) = factory.EnumAdapters1(a) else { break };
+            let Ok(adapter) = factory.EnumAdapters1(a) else {
+                break;
+            };
             for o in 0.. {
-                let Ok(output) = adapter.EnumOutputs(o) else { break };
+                let Ok(output) = adapter.EnumOutputs(o) else {
+                    break;
+                };
                 all.extend(desc1(&output));
             }
         }

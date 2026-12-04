@@ -921,9 +921,7 @@ impl HostPipeline {
             if let Some(vs) = stages[0].0.dxil() {
                 match rebar_shader::emit::rect_list_gs(
                     vs.as_slice(),
-                    ps.and_then(|s| s.dxil())
-                        .as_deref()
-                        .map(|c| c.as_slice()),
+                    ps.and_then(|s| s.dxil()).as_deref().map(|c| c.as_slice()),
                 ) {
                     Ok(gs) => rect_gs = Some(gs),
                     Err(e) => tracing::warn!(error = %e, ?shaders, "no rectangle geometry stage"),

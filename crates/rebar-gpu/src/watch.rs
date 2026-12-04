@@ -2219,9 +2219,7 @@ pub(crate) fn ask_once_delta_reask_direct(uncovered: &[(usize, usize)], reask: &
 /// asked there.
 pub(crate) fn first() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        once() && crate::switch::stem_os("ASK_FIRST").is_some_and(|v| v == "1")
-    })
+    *ON.get_or_init(|| once() && crate::switch::stem_os("ASK_FIRST").is_some_and(|v| v == "1"))
 }
 
 /// The priority of the thread kept for [`ask_first`] (`REBAR_ASK_PRIORITY=<n>`, -2 to 2; `ab`: 2 and
@@ -2261,7 +2259,10 @@ fn ask_thread_priority() {
                 .map_or(0, |d| d.as_millis() as u64);
             let on = (unix_ms / 20_000).is_multiple_of(2);
             if SET.get().is_some_and(|p| (p == 2) != on) || SET.get().is_none() {
-                tracing::info!("ask-priority switch {unix_ms} {}", if on { "on" } else { "off" });
+                tracing::info!(
+                    "ask-priority switch {unix_ms} {}",
+                    if on { "on" } else { "off" }
+                );
             }
             if on {
                 2
@@ -2306,7 +2307,10 @@ pub(crate) fn guard_first() -> bool {
         .map_or(0, |d| d.as_millis() as u64);
     let on = (unix_ms / 20_000).is_multiple_of(2);
     if STATE.swap(u8::from(on), std::sync::atomic::Ordering::Relaxed) != u8::from(on) {
-        tracing::info!("guard-first switch {unix_ms} {}", if on { "on" } else { "off" });
+        tracing::info!(
+            "guard-first switch {unix_ms} {}",
+            if on { "on" } else { "off" }
+        );
     }
     on
 }
@@ -2328,10 +2332,7 @@ impl AskedFirst {
 /// [`ask_once`] of `ranges`, begun on the thread kept for it ([`first`]);
 /// here and now if there is no such thread. Then [`guard_ahead`] of `guarded`
 /// there ([`guard_first`]; empty: none).
-pub(crate) fn ask_first(
-    ranges: Vec<(usize, usize)>,
-    guarded: Vec<(usize, usize)>,
-) -> AskedFirst {
+pub(crate) fn ask_first(ranges: Vec<(usize, usize)>, guarded: Vec<(usize, usize)>) -> AskedFirst {
     type Job = Box<dyn FnOnce() + Send>;
     static THREAD: std::sync::OnceLock<Option<Mutex<std::sync::mpsc::Sender<Job>>>> =
         std::sync::OnceLock::new();
@@ -5158,7 +5159,11 @@ fn rest() -> std::time::Duration {
             let v = crate::switch::stem_var("GUARD_REST_AB")?;
             let mut it = v.trim().split(':').map(|x| x.trim().parse::<u64>().ok());
             let (a, b) = (it.next()??, it.next()??);
-            tracing::info!(a, b, "the rest of blocks just written by turns (REBAR_GUARD_REST_AB)");
+            tracing::info!(
+                a,
+                b,
+                "the rest of blocks just written by turns (REBAR_GUARD_REST_AB)"
+            );
             Some((a, b))
         }) {
             static STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
@@ -5167,7 +5172,10 @@ fn rest() -> std::time::Duration {
                 .map_or(0, |d| d.as_millis() as u64);
             let on = (unix_ms / 20_000).is_multiple_of(2);
             if STATE.swap(u8::from(on), std::sync::atomic::Ordering::Relaxed) != u8::from(on) {
-                tracing::info!("guard-rest switch {unix_ms} {}", if on { "on" } else { "off" });
+                tracing::info!(
+                    "guard-rest switch {unix_ms} {}",
+                    if on { "on" } else { "off" }
+                );
             }
             return std::time::Duration::from_micros(if on { b } else { a });
         }
@@ -5791,7 +5799,9 @@ pub(crate) fn guard_ahead(ranges: &[(usize, usize)]) {
     {
         let g = guards_timed();
         pieces.retain(|&(first, _)| {
-            PROTECTED.any(first, first + 1) || g.protected.contains(first) || g.absent.contains(first)
+            PROTECTED.any(first, first + 1)
+                || g.protected.contains(first)
+                || g.absent.contains(first)
         });
     }
     if pieces.len() < 2 {
@@ -5843,7 +5853,8 @@ fn publish_pages(pages: &[usize]) {
             && !PARTLY.any(page, page + 1)
         {
             PUBLISHED.set(page);
-            if BESIDE.any(page, page + 1) || unsettled(page, page + 1) || PARTLY.any(page, page + 1) {
+            if BESIDE.any(page, page + 1) || unsettled(page, page + 1) || PARTLY.any(page, page + 1)
+            {
                 PUBLISHED.clear(page);
             }
         }

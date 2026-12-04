@@ -1883,8 +1883,16 @@ impl Exact64OrderedLdsCase {
 
 fn exact64_ordered_lds_cases() -> [Exact64OrderedLdsCase; 2] {
     [
-        Exact64OrderedLdsCase { label: "lower-0-upper-33", lower: 0, upper: 33 },
-        Exact64OrderedLdsCase { label: "lower-32-upper-64", lower: 32, upper: 64 },
+        Exact64OrderedLdsCase {
+            label: "lower-0-upper-33",
+            lower: 0,
+            upper: 33,
+        },
+        Exact64OrderedLdsCase {
+            label: "lower-32-upper-64",
+            lower: 32,
+            upper: 64,
+        },
     ]
 }
 
@@ -1924,24 +1932,24 @@ fn exact64_ordered_lds_native() -> NativeProgram {
     add.extend(ds_enc_w(0x00, 0, 0, 2, 3, 0, 0)); // ds_add_u32 lds[0], 1
 
     let mut upper = vec![
-        0x7D88_0000,                         // v_cmp_gt_u32 vcc, s0, v0: lane < upper
-        0xBE8E_246A,                         // s_and_saveexec_b64 s[14:15], vcc
+        0x7D88_0000,                      // v_cmp_gt_u32 vcc, s0, v0: lane < upper
+        0xBE8E_246A,                      // s_and_saveexec_b64 s[14:15], vcc
         0xBF88_0000 | (add.len() as u32), // s_cbranch_execz past the add
     ];
     upper.extend(add);
     upper.push(0xBEFE_040E); // s_mov_b64 exec, s[14:15]
 
     let mut words = vec![
-        0x7D84_0080,                           // v_cmp_eq_u32 vcc, 0, v0: lane 0
-        0xBE8C_246A,                           // s_and_saveexec_b64 s[12:13], vcc
+        0x7D84_0080,                        // v_cmp_eq_u32 vcc, 0, v0: lane 0
+        0xBE8C_246A,                        // s_and_saveexec_b64 s[12:13], vcc
         0xBF88_0000 | (clear.len() as u32), // s_cbranch_execz past the clear
     ];
     words.extend(clear);
     words.extend([
-        0xBEFE_040C, // s_mov_b64 exec, s[12:13]
-        0xBE86_0380, // s_mov_b32 s6, 0: no masked lane has entered yet
-        0x7D86_0001, // v_cmp_le_u32 vcc, s1, v0: lower <= lane
-        0xBE8C_246A,                            // s_and_saveexec_b64 s[12:13], vcc
+        0xBEFE_040C,                        // s_mov_b64 exec, s[12:13]
+        0xBE86_0380,                        // s_mov_b32 s6, 0: no masked lane has entered yet
+        0x7D86_0001,                        // v_cmp_le_u32 vcc, s1, v0: lower <= lane
+        0xBE8C_246A,                        // s_and_saveexec_b64 s[12:13], vcc
         0xBF88_0000 | (upper.len() as u32), // s_cbranch_execz past upper/add
     ]);
     words.extend(upper);
@@ -1969,19 +1977,27 @@ fn exact64_ordered_lds_shader() -> HostShader {
     let native = exact64_ordered_lds_native();
     let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
     let st = structure::structure(&p).expect("structure");
-    let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource::track");
+    let res =
+        resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource::track");
     let io = io::raise(&p, &native).expect("io::raise");
     let bytes = crate::dxbc::build(&[]);
     let c = crate::Container::parse(&bytes).expect("container");
 
     let host_wave = lower::TEST_HOST_WAVE.replace(Some(32));
     let selected = super::with_program(EXACT64_ORDERED_LDS_HASH, || {
-        assert!(lower::wide_fallback_skipped(), "fixture hash must take the strict skip-list path");
-        assert!(lower::exact64(), "fixture hash must opt in to the EXACT64 path");
+        assert!(
+            lower::wide_fallback_skipped(),
+            "fixture hash must take the strict skip-list path"
+        );
+        assert!(
+            lower::exact64(),
+            "fixture hash must opt in to the EXACT64 path"
+        );
         super::emit(&c, &native, &p, &st, &io, &res)
     });
-    let plain =
-        super::with_program(EXACT64_ORDERED_LDS_HASH, || super::folded(&c, &native, false));
+    let plain = super::with_program(EXACT64_ORDERED_LDS_HASH, || {
+        super::folded(&c, &native, false)
+    });
     let exact = super::with_program(EXACT64_ORDERED_LDS_HASH, || {
         lower::with_exact_lds(|| super::folded(&c, &native, false))
     });
@@ -2022,7 +2038,9 @@ fn exact64_ordered_lds_readback_on_native_wave32() {
         "set REBAR_EXACT64 to the synthetic fixture hash"
     );
     assert_eq!(
-        std::env::var("REBAR_WAVE_WIDE_FALLBACK_SKIP").ok().as_deref(),
+        std::env::var("REBAR_WAVE_WIDE_FALLBACK_SKIP")
+            .ok()
+            .as_deref(),
         Some(EXACT64_ORDERED_LDS_HASH),
         "set REBAR_WAVE_WIDE_FALLBACK_SKIP to the synthetic fixture hash"
     );
@@ -2031,9 +2049,14 @@ fn exact64_ordered_lds_readback_on_native_wave32() {
         Some("1"),
         "set REBAR_REQUIRE_HW_GPU=1"
     );
-    assert!(std::env::var_os("REBAR_WARP").is_none(), "REBAR_WARP must be absent");
+    assert!(
+        std::env::var_os("REBAR_WARP").is_none(),
+        "REBAR_WARP must be absent"
+    );
 
-    let _one = super::valu_tests::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = super::valu_tests::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let shader = exact64_ordered_lds_shader();
     let path = validator::Validator::default_path().expect("Windows SDK dxil.dll is required");
     let mut validator = validator::Validator::load(Some(&path))
@@ -2055,7 +2078,10 @@ fn exact64_ordered_lds_readback_on_native_wave32() {
             )
             .expect("D3D12_OPTIONS1");
     }
-    assert!(waves.WaveOps.as_bool(), "adapter has no native wave operations");
+    assert!(
+        waves.WaveOps.as_bool(),
+        "adapter has no native wave operations"
+    );
     assert_eq!(
         (waves.WaveLaneCountMin, waves.WaveLaneCountMax),
         (32, 32),

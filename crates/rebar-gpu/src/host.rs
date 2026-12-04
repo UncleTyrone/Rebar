@@ -2110,7 +2110,10 @@ const MEMORY_ROWS: usize = 16;
 fn video_look() -> u8 {
     static ON: OnceLock<u8> = OnceLock::new();
     *ON.get_or_init(|| {
-        match crate::switch::stem_var("VIDEO_LOOK").as_deref().map(str::trim) {
+        match crate::switch::stem_var("VIDEO_LOOK")
+            .as_deref()
+            .map(str::trim)
+        {
             Some("0") => 0,
             Some("2") => 2,
             _ => 1,
@@ -2147,11 +2150,7 @@ fn memory_row_text(row: &[u64; 6]) -> String {
         "at {} ms: the card's own in use at most {} MB, its budget at least {} MB, the PC's shared in use at most {} MB, the PC's commit {} MB ({} looks)",
         row[0],
         row[1] >> 20,
-        if row[2] == u64::MAX {
-            0
-        } else {
-            row[2] >> 20
-        },
+        if row[2] == u64::MAX { 0 } else { row[2] >> 20 },
         row[3] >> 20,
         row[4] >> 20,
         row[5]
@@ -4066,7 +4065,10 @@ fn prelude_away() -> bool {
         .map_or(0, |d| d.as_millis() as u64);
     let on = (unix_ms / 20_000).is_multiple_of(2);
     if STATE.swap(u8::from(on), Ordering::Relaxed) != u8::from(on) {
-        tracing::info!("prelude-away switch {unix_ms} {}", if on { "on" } else { "off" });
+        tracing::info!(
+            "prelude-away switch {unix_ms} {}",
+            if on { "on" } else { "off" }
+        );
     }
     on
 }
@@ -5108,7 +5110,11 @@ fn scratch_keep() -> Option<u64> {
         if let Some(rest) = v.trim().strip_prefix("ab:") {
             let mut it = rest.split(':');
             let (a, b) = (it.next().and_then(mb)?, it.next().and_then(mb)?);
-            tracing::info!(a, b, "bytes of scratch chunks kept by turns (REBAR_SCRATCH_KEEP_MB)");
+            tracing::info!(
+                a,
+                b,
+                "bytes of scratch chunks kept by turns (REBAR_SCRATCH_KEEP_MB)"
+            );
             Some((a, b, true))
         } else {
             let k = mb(&v)?;
@@ -5124,7 +5130,10 @@ fn scratch_keep() -> Option<u64> {
         .map_or(0, |d| d.as_millis() as u64);
     let on = (unix_ms / 20_000).is_multiple_of(2);
     if STATE.swap(u8::from(on), Ordering::Relaxed) != u8::from(on) {
-        tracing::info!("scratch-keep switch {unix_ms} {}", if on { "on" } else { "off" });
+        tracing::info!(
+            "scratch-keep switch {unix_ms} {}",
+            if on { "on" } else { "off" }
+        );
     }
     Some(if on { b } else { a })
 }
@@ -18032,7 +18041,9 @@ fn guarded_refreshes(runs: &[&HostList]) -> Vec<(usize, usize)> {
 }
 
 /// The refreshes among a list's steps: copy, title address, bytes.
-fn refreshes_of(steps: &[Step]) -> impl Iterator<Item = (&std::sync::Arc<crate::shadow::Shadow>, usize, usize)> {
+fn refreshes_of(
+    steps: &[Step],
+) -> impl Iterator<Item = (&std::sync::Arc<crate::shadow::Shadow>, usize, usize)> {
     steps.iter().filter_map(|step| match step {
         Step::Refresh(shadow, address, len) => Some((shadow, *address, *len)),
         _ => None,
@@ -18627,8 +18638,10 @@ impl Batch {
         &mut self,
         first: impl Iterator<Item = (&'a std::sync::Arc<crate::shadow::Shadow>, usize, usize)>,
     ) {
-        let (mut spans, mut spans_at) =
-            (std::mem::take(&mut self.spans_room), std::mem::take(&mut self.spans_room_at));
+        let (mut spans, mut spans_at) = (
+            std::mem::take(&mut self.spans_room),
+            std::mem::take(&mut self.spans_room_at),
+        );
         std::mem::swap(&mut self.spans, &mut spans);
         std::mem::swap(&mut self.spans_at, &mut spans_at);
         self.spans.clear();
@@ -21726,7 +21739,8 @@ impl Meter {
                     .then(|| {
                         crate::descriptor::with_view_heap(|heap| {
                             let slots = heap.slots().max(1);
-                            let from = (WINDOW.fetch_add(N as u64, Ordering::Relaxed) as usize) % slots;
+                            let from =
+                                (WINDOW.fetch_add(N as u64, Ordering::Relaxed) as usize) % slots;
                             let (kept, stale) = heap.kept_census(from, N);
                             (from, slots, kept, stale)
                         })
@@ -22414,10 +22428,9 @@ impl Host {
         if output_format.is_some() && planes.is_none() {
             return None;
         }
-        let format = output_format.or_else(|| swap_format(desc.Format)).or((
-            planes.is_some() || single.is_some()
-        )
-        .then_some(DXGI_FORMAT_R16G16B16A16_FLOAT));
+        let format = output_format
+            .or_else(|| swap_format(desc.Format))
+            .or((planes.is_some() || single.is_some()).then_some(DXGI_FORMAT_R16G16B16A16_FLOAT));
         let Some(format) = format else {
             tracing::warn!(format = desc.Format.0, "cannot present this format");
             return None;
@@ -23341,7 +23354,9 @@ fn fullscreen_fit_on() -> bool {
         trim("REBAR_FIT_BARS").as_deref(),
         trim("REBAR_FULLSCREEN_BARS").as_deref(),
         wide.as_deref(),
-        crate::env_stem::fsr_framegen_var().as_deref().map(str::trim),
+        crate::env_stem::fsr_framegen_var()
+            .as_deref()
+            .map(str::trim),
         std::env::var_os("REBAR_FULLSCREEN_RES").is_some(),
     )
 }

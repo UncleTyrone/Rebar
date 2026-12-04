@@ -1566,7 +1566,9 @@ mod kept {
             use rebar_gpu::memcalls::sys::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
             // SAFETY: our view and handle, named by nothing else any more.
             unsafe {
-                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.window as *mut _ });
+                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                    Value: self.window as *mut _,
+                });
                 CloseHandle(self.handle);
             }
             fix(Fix::SectionLetGo, 1);
@@ -1641,7 +1643,10 @@ mod kept {
         let (found, gone) = {
             let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
             let gone = trim(&mut kept, 0);
-            let found = kept.iter().rposition(|k| k.pages == pages).map(|i| kept.remove(i));
+            let found = kept
+                .iter()
+                .rposition(|k| k.pages == pages)
+                .map(|i| kept.remove(i));
             (found, gone)
         };
         gone.into_iter().for_each(Kept::release);
@@ -1672,9 +1677,15 @@ mod kept {
         #[test]
         fn the_oldest_go_to_make_room_and_the_too_old_always() {
             let s = Duration::from_secs(1);
-            assert_eq!(to_let_go(&[(10, 3 * s), (10, 2 * s), (10, s)], 10, 30), vec![0]);
+            assert_eq!(
+                to_let_go(&[(10, 3 * s), (10, 2 * s), (10, s)], 10, 30),
+                vec![0]
+            );
             assert!(to_let_go(&[(10, 3 * s), (10, 2 * s), (10, s)], 0, 30).is_empty());
-            assert_eq!(to_let_go(&[(10, 3 * s), (10, 2 * s), (10, s)], 15, 30), vec![0, 1]);
+            assert_eq!(
+                to_let_go(&[(10, 3 * s), (10, 2 * s), (10, s)], 15, 30),
+                vec![0, 1]
+            );
             assert_eq!(to_let_go(&[(10, MOST_AGE + s), (10, s)], 0, 1000), vec![0]);
         }
 
@@ -1979,7 +1990,8 @@ impl Shown {
         if len / PAGE > SHORT {
             let before = self.long.len();
             self.long.retain(|view| view.0 != base);
-            if self.long.len() != before && COUNT_LET_GO.load(std::sync::atomic::Ordering::Relaxed) {
+            if self.long.len() != before && COUNT_LET_GO.load(std::sync::atomic::Ordering::Relaxed)
+            {
                 for k in 0..len / PAGE {
                     self.left((section, slice.index + k));
                 }
@@ -5055,7 +5067,10 @@ fn real_noted(base: usize, len: usize, slice: &Slice) {
     if !window_reads() || len == 0 {
         return;
     }
-    let before = REAL.write().unwrap_or_else(|e| e.into_inner()).insert(base, (len, slice.clone()));
+    let before = REAL
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(base, (len, slice.clone()));
     if before.is_none() {
         REAL_N.fetch_add(1, Ordering::AcqRel);
     }
@@ -5065,7 +5080,12 @@ fn real_gone(at: usize) {
     if REAL_N.load(Ordering::Acquire) == 0 {
         return;
     }
-    if REAL.write().unwrap_or_else(|e| e.into_inner()).remove(&at).is_some() {
+    if REAL
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&at)
+        .is_some()
+    {
         REAL_N.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -5076,14 +5096,28 @@ fn real_read(at: usize, to: *mut u8, len: usize) -> (bool, usize) {
     }
     let (base, size, slice) = {
         let real = REAL.read().unwrap_or_else(|e| e.into_inner());
-        match real.range(..=at).next_back().filter(|(base, view)| at < **base + view.0) {
+        match real
+            .range(..=at)
+            .next_back()
+            .filter(|(base, view)| at < **base + view.0)
+        {
             Some((&base, (size, slice))) => (base, *size, slice.clone()),
-            None => return (false, real.range(at..).next().map_or(len, |(&next, _)| (next - at).min(len))),
+            None => {
+                return (
+                    false,
+                    real.range(at..)
+                        .next()
+                        .map_or(len, |(&next, _)| (next - at).min(len)),
+                );
+            }
         }
     };
     let n = (base + size - at).min(len);
     let (first, within) = ((at - base) / PAGE, (at - base) % PAGE);
-    let Some(window) = slice.section.window(slice.index + first, (within + n).div_ceil(PAGE)) else {
+    let Some(window) = slice
+        .section
+        .window(slice.index + first, (within + n).div_ceil(PAGE))
+    else {
         return (false, n);
     };
     // SAFETY: `n` committed bytes of the section's view (held by `slice`);

@@ -170,8 +170,7 @@ static XMEM: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
 
 /// The `XMEM` allocation that holds `at`: its start and bytes.
 fn xmem_holding(book: &BTreeMap<usize, usize>, at: usize) -> Option<(usize, usize)> {
-    book
-        .range(..=at)
+    book.range(..=at)
         .next_back()
         .map(|(&a, &n)| (a, n))
         .filter(|&(a, n)| at < a + n)
@@ -228,8 +227,16 @@ fn region(at: usize) -> Region {
         (_, Some((a, n))) => (Owner::Allocation(a), n as u64),
         _ => (Owner::Allocation(base), allocation_bytes(base)),
     };
-    let r = Region { end, kind, owner, bytes };
-    CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(start, r);
+    let r = Region {
+        end,
+        kind,
+        owner,
+        bytes,
+    };
+    CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(start, r);
     r
 }
 
@@ -302,7 +309,10 @@ pub(crate) fn sent(at: usize, len: usize) {
 
 fn life(owner: Owner, f: impl FnOnce(&mut Life)) {
     let mut life = LIFE.lock().unwrap_or_else(|e| e.into_inner());
-    f(life.get_or_insert_with(HashMap::new).entry(owner).or_default());
+    f(life
+        .get_or_insert_with(HashMap::new)
+        .entry(owner)
+        .or_default());
 }
 
 /// `xmem` allocated `[at, at + len)` (`crate::title_memory_allocated`); a
@@ -405,7 +415,11 @@ fn text(totals: &[[u64; KINDS]; 2], frames: f64, hot: &[(Owner, Hot, Life)]) -> 
         let kinds: Vec<String> = (0..KINDS)
             .map(|k| format!("{} {:.2}", NAMES[k], totals[f][k] as f64 / MB / frames))
             .collect();
-        format!("{:.2} MB/frame [{}]", all as f64 / MB / frames, kinds.join(", "))
+        format!(
+            "{:.2} MB/frame [{}]",
+            all as f64 / MB / frames,
+            kinds.join(", ")
+        )
     };
     let mut sizes = [0usize; 4];
     for (_, h, _) in hot {
@@ -417,7 +431,10 @@ fn text(totals: &[[u64; KINDS]; 2], frames: f64, hot: &[(Owner, Hot, Life)]) -> 
             .cmp(&(a.1.flows[0] + a.1.flows[1]))
             .then(a.0.cmp(&b.0))
     });
-    let each: Vec<u64> = hot.iter().map(|(_, h, _)| h.flows[0] + h.flows[1]).collect();
+    let each: Vec<u64> = hot
+        .iter()
+        .map(|(_, h, _)| h.flows[0] + h.flows[1])
+        .collect();
     let most = holding(&each, 0.9);
     let listed: Vec<String> = hot
         .iter()
@@ -476,7 +493,11 @@ pub(crate) fn line(frames: f64) {
     };
     let totals: [[u64; KINDS]; 2] =
         std::array::from_fn(|f| std::array::from_fn(|k| TOTALS[f][k].swap(0, Ordering::Relaxed)));
-    let hot = HOT.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    let hot = HOT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_default();
     let hot: Vec<(Owner, Hot, Life)> = {
         let life = LIFE.lock().unwrap_or_else(|e| e.into_inner());
         hot.into_iter()
@@ -532,7 +553,10 @@ mod tests {
                 (16 * K, 16 * K + 100, None)
             ]
         );
-        assert_eq!(shares_in(&views, 11 * K + 5, 10), [(11 * K + 5, 11 * K + 15, Some(7))]);
+        assert_eq!(
+            shares_in(&views, 11 * K + 5, 10),
+            [(11 * K + 5, 11 * K + 15, Some(7))]
+        );
         assert_eq!(shares_in(&BTreeMap::new(), 4, 8), [(4, 12, None)]);
         assert!(shares_in(&views, 4, 0).is_empty());
     }
@@ -596,7 +620,10 @@ mod tests {
             "refreshed bytes by backing: refreshed 10.00 MB/frame [pool views 1.00, xmem private 9.00,"
         ), "{line}");
         assert!(line.contains("sent up 4.00 MB/frame"), "{line}");
-        assert!(line.contains("2 allocations (<1 MB 0, 1-16 MB 0, 16-256 MB 2, >=256 MB 0)"), "{line}");
+        assert!(
+            line.contains("2 allocations (<1 MB 0, 1-16 MB 0, 16-256 MB 2, >=256 MB 0)"),
+            "{line}"
+        );
         assert!(line.contains(
             "90% of the bytes in 1: xmem private @0x10000000 174.0 MB: 9.00 + 4.00 MB/frame, freed 0, views made 0 ("
         ), "{line}");
@@ -608,16 +635,28 @@ mod tests {
     fn private_memory_is_xmem_s_once_told_of() {
         const LEN: usize = 3 << 16;
         // SAFETY: a fresh allocation, released below.
-        let at = unsafe { VirtualAlloc(std::ptr::null(), LEN, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) }
-            as usize;
+        let at = unsafe {
+            VirtualAlloc(
+                std::ptr::null(),
+                LEN,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+        } as usize;
         assert_ne!(at, 0);
         forget_regions();
         let before = classify(at + 10, 100);
-        assert_eq!(before, [(100, Kind::Private, Owner::Allocation(at), LEN as u64)]);
+        assert_eq!(
+            before,
+            [(100, Kind::Private, Owner::Allocation(at), LEN as u64)]
+        );
         // (`allocated` and `freed` are off without the switch: as they would do.)
         XMEM.lock().unwrap().insert(at, LEN);
         forget_regions();
-        assert_eq!(classify(at, LEN), [(LEN, Kind::Xmem, Owner::Allocation(at), LEN as u64)]);
+        assert_eq!(
+            classify(at, LEN),
+            [(LEN, Kind::Xmem, Owner::Allocation(at), LEN as u64)]
+        );
         XMEM.lock().unwrap().remove(&at);
         forget_regions();
         // SAFETY: allocated above, not used after.

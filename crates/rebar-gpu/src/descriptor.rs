@@ -818,7 +818,11 @@ pub(crate) fn sync_heaps() {
                 let end_slot = ((to.saturating_sub(start as usize)) as u64).div_ceil(step);
                 let past_from = first_slot.max(u64::from(mirrored_count));
                 if end_slot > past_from {
-                    host::title_slots_past_share(end_slot - past_from, end_slot - 1, mirrored_count);
+                    host::title_slots_past_share(
+                        end_slot - past_from,
+                        end_slot - 1,
+                        mirrored_count,
+                    );
                     if past_share_count() {
                         past_share_page(
                             from,
@@ -1707,14 +1711,24 @@ fn past_share_count() -> bool {
 /// share once more and compares it under one lock, which the heap sync's jobs
 /// then wait on (the sync's reading and comparing went from about 2 ms to
 /// about 20 ms a frame with it always on).
-fn past_share_page(from: usize, to: usize, start: u64, step: u64, share: u32, count: u32, samplers: bool) {
+fn past_share_page(
+    from: usize,
+    to: usize,
+    start: u64,
+    step: u64,
+    share: u32,
+    count: u32,
+    samplers: bool,
+) {
     use std::sync::atomic::Ordering::Relaxed;
     if samplers || step == 0 || count <= share {
         return;
     }
     static MARKS: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
     let (share, count) = (u64::from(share), u64::from(count));
-    let first = ((from as u64).saturating_sub(start)).div_ceil(step).max(share);
+    let first = ((from as u64).saturating_sub(start))
+        .div_ceil(step)
+        .max(share);
     let end = (((to as u64).saturating_sub(start)) / step).min(count);
     if first >= end {
         return;

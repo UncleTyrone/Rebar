@@ -50,7 +50,11 @@ unsafe fn write_site(base: usize, size: usize, site: &Site, code: &[u8]) -> Patc
     if code.len() > site.bytes.len() {
         return Patched::Failed("replacement longer than the bytes compared");
     }
-    if site.at.checked_add(site.bytes.len()).is_none_or(|end| end > size) {
+    if site
+        .at
+        .checked_add(site.bytes.len())
+        .is_none_or(|end| end > size)
+    {
         return Patched::Failed("site past image end");
     }
     let at = base + site.at;
@@ -519,15 +523,12 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
         c[5] = 0x90;
         c
     };
-    if std::env::var("REBAR_GRASS_SHADOWS")
-        .ok()
-        .is_some_and(|s| {
-            matches!(
-                s.trim().to_ascii_lowercase().as_str(),
-                "0" | "off" | "low" | "false"
-            )
-        })
-    {
+    if std::env::var("REBAR_GRASS_SHADOWS").ok().is_some_and(|s| {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "low" | "false"
+        )
+    }) {
         asked.push((
             &SHADOW_GRASS_CALL,
             ecx_imm(&SHADOW_GRASS_CALL, 0),
@@ -535,29 +536,23 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
             Vec::new(),
         ));
     }
-    if std::env::var("REBAR_SHADOW_EXTRAS")
-        .ok()
-        .is_some_and(|s| {
-            matches!(
-                s.trim().to_ascii_lowercase().as_str(),
-                "0" | "off" | "false"
-            )
-        })
-    {
+    if std::env::var("REBAR_SHADOW_EXTRAS").ok().is_some_and(|s| {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false"
+        )
+    }) {
         let mut code = SHADOW_ALPHA_PARTICLE.bytes.to_vec();
         code[0..6].copy_from_slice(&[0xb1, 0x00, 0x90, 0x90, 0x90, 0x90]);
         code[20..26].copy_from_slice(&[0xb0, 0x00, 0x90, 0x90, 0x90, 0x90]);
         asked.push((&SHADOW_ALPHA_PARTICLE, code, "off".into(), Vec::new()));
     }
-    if std::env::var("REBAR_LOW_VOLUMETRIC")
-        .ok()
-        .is_some_and(|s| {
-            matches!(
-                s.trim().to_ascii_lowercase().as_str(),
-                "1" | "on" | "low" | "128"
-            )
-        })
-    {
+    if std::env::var("REBAR_LOW_VOLUMETRIC").ok().is_some_and(|s| {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "1" | "on" | "low" | "128"
+        )
+    }) {
         let mut code = VOLUMETRIC_RES.bytes.to_vec();
         code[16..19].copy_from_slice(&[0x90, 0x90, 0x90]);
         asked.push((&VOLUMETRIC_RES, code, "128px/7mips".into(), Vec::new()));

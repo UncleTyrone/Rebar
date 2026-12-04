@@ -760,7 +760,9 @@ impl<B: Clone> Pool<B> {
                 })
                 .max_by_key(|(since, _)| *since)
                 .map(|(_, i)| i)
-                && let Some(start) = self.blocks[i].as_mut().and_then(|b| b.free.take(len, align))
+                && let Some(start) = self.blocks[i]
+                    .as_mut()
+                    .and_then(|b| b.free.take(len, align))
             {
                 found = Some((i, start));
             }
@@ -2584,35 +2586,36 @@ unsafe fn texture_with_grow(
     }
     let ripe: fn() -> Ripe = if allow_grow { Ripe::now } else { || Ripe::ALL };
     #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
-    let (piece, heap, again) = take_from(pool, info.SizeInBytes, info.Alignment.max(1), ripe, || {
-        if !allow_grow || park_on() && !card_block_allowed() {
-            return None;
-        }
-        let desc = D3D12_HEAP_DESC {
-            SizeInBytes: BLOCK,
-            Properties: D3D12_HEAP_PROPERTIES {
-                Type: D3D12_HEAP_TYPE_DEFAULT,
-                ..Default::default()
-            },
-            Alignment: 0,
-            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES | crate::host::fresh(1),
-        };
-        let mut heap: Option<ID3D12Heap> = None;
-        if let Err(e) = unsafe { device.CreateHeap(&desc, &mut heap) } {
-            crate::residency::allocation_error(&e);
-            tracing::warn!(error = %e, "no block of texture memory");
-        }
-        if let Some(h) = &heap {
-            crate::cardledger::heap(h, crate::cardledger::Kind::TextureBlockSpare);
-        }
-        if let Some(h) = &heap
-            && let Err(e) = crate::host::resident_soon(device, h, true)
-        {
-            tracing::warn!(error = %e, "a block of texture memory is not resident");
-            return None;
-        }
-        heap
-    })?;
+    let (piece, heap, again) =
+        take_from(pool, info.SizeInBytes, info.Alignment.max(1), ripe, || {
+            if !allow_grow || park_on() && !card_block_allowed() {
+                return None;
+            }
+            let desc = D3D12_HEAP_DESC {
+                SizeInBytes: BLOCK,
+                Properties: D3D12_HEAP_PROPERTIES {
+                    Type: D3D12_HEAP_TYPE_DEFAULT,
+                    ..Default::default()
+                },
+                Alignment: 0,
+                Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES | crate::host::fresh(1),
+            };
+            let mut heap: Option<ID3D12Heap> = None;
+            if let Err(e) = unsafe { device.CreateHeap(&desc, &mut heap) } {
+                crate::residency::allocation_error(&e);
+                tracing::warn!(error = %e, "no block of texture memory");
+            }
+            if let Some(h) = &heap {
+                crate::cardledger::heap(h, crate::cardledger::Kind::TextureBlockSpare);
+            }
+            if let Some(h) = &heap
+                && let Err(e) = crate::host::resident_soon(device, h, true)
+            {
+                tracing::warn!(error = %e, "a block of texture memory is not resident");
+                return None;
+            }
+            heap
+        })?;
     let mut made: Option<ID3D12Resource> = None;
     let result =
         unsafe { device.CreatePlacedResource(&heap, piece.start, &d, state, None, &mut made) };

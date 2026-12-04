@@ -500,8 +500,13 @@ fn readable_len(addr: u64, max_bytes: u64) -> u64 {
         use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
         unsafe {
-            ReadProcessMemory(GetCurrentProcess(), at as _, (&raw mut byte).cast(), 1, std::ptr::null_mut())
-                != 0
+            ReadProcessMemory(
+                GetCurrentProcess(),
+                at as _,
+                (&raw mut byte).cast(),
+                1,
+                std::ptr::null_mut(),
+            ) != 0
         }
     }
 
@@ -632,7 +637,8 @@ fn decode_title_meshlet_ib_read(
     }
     let packed_tris_off = 12usize + num_meshlets as usize * 16;
     let used_end = packed_tris_off + tris as usize * 4;
-    let vertex_indices_off = (packed_tris_off as u64).checked_add(u64::from(num_packed_tris) * 4)?;
+    let vertex_indices_off =
+        (packed_tris_off as u64).checked_add(u64::from(num_packed_tris) * 4)?;
     let body = read_title(ib, used_end)?;
     let base_of = |meshlet_id: u32| {
         let m_off = 12 + meshlet_id as usize * 16;
@@ -646,7 +652,9 @@ fn decode_title_meshlet_ib_read(
         let packed = word_at(&body, packed_tris_off + t * 4);
         let meshlet_id = (packed >> 21) & 0x7FF;
         if meshlet_id < num_meshlets {
-            let max_loc = (packed & 0x7F).max((packed >> 7) & 0x7F).max((packed >> 14) & 0x7F);
+            let max_loc = (packed & 0x7F)
+                .max((packed >> 7) & 0x7F)
+                .max((packed >> 14) & 0x7F);
             reach = reach.max(base_of(meshlet_id) + max_loc + 1);
         }
     }
@@ -671,8 +679,11 @@ fn decode_title_meshlet_ib_read(
             continue;
         }
         let base_vi = base_of(meshlet_id);
-        let (mut v0, v1, mut v2) =
-            (vi_at(base_vi + i0_loc), vi_at(base_vi + i1_loc), vi_at(base_vi + i2_loc));
+        let (mut v0, v1, mut v2) = (
+            vi_at(base_vi + i0_loc),
+            vi_at(base_vi + i1_loc),
+            vi_at(base_vi + i2_loc),
+        );
         if flip_winding {
             std::mem::swap(&mut v0, &mut v2);
         }
@@ -842,7 +853,9 @@ fn decode_title_quant24_vb_read(
     if vb_va < 0x20 || vcount == 0 {
         return Some(None);
     }
-    let vbytes = (vcount as usize - 1).checked_mul(actual_stride)?.checked_add(8)?;
+    let vbytes = (vcount as usize - 1)
+        .checked_mul(actual_stride)?
+        .checked_add(8)?;
     let b = read_title(vb_va - 0x20, 0x20 + vbytes)?;
     let f = |i: usize| f32::from_bits(word_at(&b, i * 4));
     let (bias, swizzle, scale) = ([f(0), f(1), f(2)], word_at(&b, 12), [f(4), f(5), f(6)]);
@@ -6208,7 +6221,8 @@ mod tests {
         for flip in [false, true] {
             let (mut a, mut b) = (vec![1u8; 3], vec![1u8; 3]);
             let ra = decode_title_meshlet_ib_mapped(va, tris * 3, 300, flip, &mut a);
-            let rb = decode_title_meshlet_ib_read(va, tris * 3, 300, flip, &mut b).expect("readable");
+            let rb =
+                decode_title_meshlet_ib_read(va, tris * 3, 300, flip, &mut b).expect("readable");
             assert_eq!(ra, rb);
             assert!(ra.is_some());
             assert_eq!(a, b);

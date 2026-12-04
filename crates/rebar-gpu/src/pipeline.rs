@@ -215,11 +215,8 @@ impl Shader {
                     let stem = format!("{}.{}", self.hash, self.stage);
                     let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
                     if let Ok(t) = &done
-                        && let Some(code) = t
-                            .dxil
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .as_ref()
+                        && let Some(code) =
+                            t.dxil.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
                     {
                         let _ = std::fs::write(dir.join(format!("{stem}.dxil")), code.as_slice());
                     }
@@ -380,7 +377,10 @@ fn wave64_refused(error: &str) {
              (REBAR_WAVE_WIDE_GENERIC=1 tries that form on every such program; untested, off by default)"
         );
     } else {
-        tracing::info!(refused = n, "wave64 programs refused on this card's 32-lane waves (a title profile is loaded)");
+        tracing::info!(
+            refused = n,
+            "wave64 programs refused on this card's 32-lane waves (a title profile is loaded)"
+        );
     }
 }
 
@@ -985,7 +985,11 @@ pub(crate) fn note_drop(this: This) {
                 local.frame = frame;
                 return Some(true);
             }
-            match local.counts.iter_mut().find(|(p, _, _)| *p == this as usize) {
+            match local
+                .counts
+                .iter_mut()
+                .find(|(p, _, _)| *p == this as usize)
+            {
                 Some((_, _, n)) => *n += 1,
                 None => {
                     let why = drop_reason(this);

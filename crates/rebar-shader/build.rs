@@ -35,7 +35,10 @@ fn main() {
     // Read when the script runs, not baked in when it is compiled: worktrees sharing a target
     // folder can be given one compiled script, which then scanned another tree's sources (the
     // switch list missed REBAR_LEGACY_FINITE and three more, and the source hash was another's).
-    let src = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR")).join("src");
+    let src = PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+    )
+    .join("src");
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=Cargo.toml");
     let mut list = Vec::new();

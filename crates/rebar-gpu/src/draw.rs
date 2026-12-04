@@ -7693,8 +7693,7 @@ impl State {
                             ready: Vec::new(),
                         },
                     );
-                    if let Some(title) =
-                        heap.index(table).filter(|first| first + n <= host.count())
+                    if let Some(title) = heap.index(table).filter(|first| first + n <= host.count())
                     {
                         for k in (0..n).filter(|&k| n <= 64 || group.entry(k).is_some()) {
                             host.slot_tabled(title + k);

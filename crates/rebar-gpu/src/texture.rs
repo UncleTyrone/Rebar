@@ -239,8 +239,7 @@ pub(crate) fn texture_turn_max() -> u64 {
 pub(crate) fn texture_look_ms() -> Option<u64> {
     static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *MS.get_or_init(|| {
-        let ms = crate::switch::stem_var("TEXTURE_LOOK_MS")
-            .and_then(|v| v.trim().parse().ok())?;
+        let ms = crate::switch::stem_var("TEXTURE_LOOK_MS").and_then(|v| v.trim().parse().ok())?;
         (ms != 0).then_some(ms)
     })
 }

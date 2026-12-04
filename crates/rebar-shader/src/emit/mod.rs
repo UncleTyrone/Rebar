@@ -101,6 +101,8 @@ mod filter3d_tests;
 mod folded_join_tests;
 #[cfg(all(test, windows))]
 mod folded_tests;
+pub mod glass_dirt;
+pub mod glass_dither;
 #[cfg(all(windows, any(test, feature = "host")))]
 pub mod host;
 #[cfg(all(test, windows))]
@@ -119,8 +121,6 @@ mod probe_tests;
 #[cfg(all(test, windows))]
 mod rayquery_tests;
 mod rect;
-pub mod glass_dither;
-pub mod glass_dirt;
 #[cfg(all(test, windows))]
 mod sample_offsets_tests;
 mod sampler;
@@ -157,9 +157,9 @@ pub use shader::{
     SLOT_MEET, SLOT_MEMORY, SLOT_PAIR_MISSES, SLOT_SAMPLED, SLOT_STRIDES, SLOT_STRIDES_COUNT,
     SLOT_TABLE_STRIDES, SLOT_TLAS_BASE, SLOT_TLAS_MAX, SLOT_VIEW_ADDRESSES, USER_DATA_SPACE,
     USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_PIXEL_MASK, USER_ROOT_ADDRESS,
-    USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_INTEGER, VIEW_SIGNED, VIEW_START_MASK, VIEW_START_OUTSIDE,
-    VIEW_START_SHIFT, VIEW_STRIDE_BITS, constants_raw, view_start_remainder,
-    kind_site, program_key, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
+    USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_INTEGER, VIEW_SIGNED, VIEW_START_MASK,
+    VIEW_START_OUTSIDE, VIEW_START_SHIFT, VIEW_STRIDE_BITS, constants_raw, kind_site, program_key,
+    raw_views, set_raw_views, set_view_heap_limit, view_heap_limit, view_start_remainder,
 };
 
 /// Whether atomic subtractions are written as compare-exchange loops
@@ -709,7 +709,9 @@ pub fn program_loop_limits() -> &'static [(String, u32)] {
     static LIMITS: std::sync::OnceLock<Vec<(String, u32)>> = std::sync::OnceLock::new();
     LIMITS.get_or_init(|| {
         let value = std::env::var("REBAR_SHADER_LOOP_LIMIT_OF").ok();
-        parse_program_loop_limits(Some(value.as_deref().unwrap_or(PROGRAM_LOOP_LIMITS_BY_DEFAULT)))
+        parse_program_loop_limits(Some(
+            value.as_deref().unwrap_or(PROGRAM_LOOP_LIMITS_BY_DEFAULT),
+        ))
     })
 }
 
@@ -734,7 +736,8 @@ fn parse_program_loop_limits(value: Option<&str>) -> Vec<(String, u32)> {
             let (hash, limit) = entry.split_once(':')?;
             let hash = hash.trim().to_ascii_lowercase();
             let limit = parse_set(Some(limit), 0, u32::MAX);
-            (hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && limit > 0).then_some((hash, limit))
+            (hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) && limit > 0)
+                .then_some((hash, limit))
         })
         .collect()
 }
@@ -745,7 +748,10 @@ fn program_loop_limit_in(limits: &[(String, u32)], container: &[u8]) -> Option<u
         return None;
     }
     let hash = blake3::hash(container).to_hex();
-    limits.iter().find(|(h, _)| h.as_str() == &hash[..16]).map(|&(_, limit)| limit)
+    limits
+        .iter()
+        .find(|(h, _)| h.as_str() == &hash[..16])
+        .map(|&(_, limit)| limit)
 }
 
 thread_local! {
@@ -2058,7 +2064,11 @@ fn widens_exec(native: &NativeProgram) -> bool {
 /// (`CS_GenerateShadowMasks_HairOnly`) cost less unfolded on a 32-lane host: the
 /// `CS_ShadowRenderTiled` family -1.3 ms of an RTX 2080 Ti's replayed frame, -0.3 ms in the
 /// boat scene, picture unchanged (2026-12-02).
-const UNFOLDED_BY_DEFAULT: &[&str] = &["lightAtlas", "CS_ShadowRenderTiled", "CS_GenerateShadowMasks_HairOnly"];
+const UNFOLDED_BY_DEFAULT: &[&str] = &[
+    "lightAtlas",
+    "CS_ShadowRenderTiled",
+    "CS_GenerateShadowMasks_HairOnly",
+];
 
 /// The water's tiled light (`water_shading:CS_TransmissionVolumetrics_Tiled`, `_Tiled_LocalLights`
 /// and the submerged ones, the title, 1.0.2.1). `_Tiled_LocalLights` holds 156 console VGPRs, past
@@ -3075,19 +3085,33 @@ mod tests {
         use super::{parse_program_loop_limits, program_loop_limit_in};
         let a = blake3::hash(b"one container").to_hex()[..16].to_owned();
         let b = blake3::hash(b"another").to_hex()[..16].to_owned();
-        let limits = parse_program_loop_limits(Some(&format!(" {}:32, {b}:0x20,", a.to_uppercase())));
+        let limits =
+            parse_program_loop_limits(Some(&format!(" {}:32, {b}:0x20,", a.to_uppercase())));
         assert_eq!(limits, [(a.clone(), 32), (b, 32)]);
         assert_eq!(program_loop_limit_in(&limits, b"one container"), Some(32));
         assert_eq!(program_loop_limit_in(&limits, b"another"), Some(32));
         assert_eq!(program_loop_limit_in(&limits, b"not named"), None);
-        assert_eq!(program_loop_limit_in(&[], b"one container"), None, "unset, nothing is named");
+        assert_eq!(
+            program_loop_limit_in(&[], b"one container"),
+            None,
+            "unset, nothing is named"
+        );
         // a hash that is not 16 hex digits, a limit of 0 or none, and no colon are left out
-        for bad in [format!("{}:32", &a[..15]), format!("{a}z:32"), format!("{a}:0"), format!("{a}:"), a.clone()] {
+        for bad in [
+            format!("{}:32", &a[..15]),
+            format!("{a}z:32"),
+            format!("{a}:0"),
+            format!("{a}:"),
+            a.clone(),
+        ] {
             assert_eq!(parse_program_loop_limits(Some(&bad)), [], "{bad:?}");
         }
         assert_eq!(parse_program_loop_limits(None), []);
         // The default names CS_ShadowTileBalanceRTCost at 1,024.
-        assert_eq!(parse_program_loop_limits(Some(super::PROGRAM_LOOP_LIMITS_BY_DEFAULT)), [("7b2c3c1db2298f44".to_owned(), 1024)]);
+        assert_eq!(
+            parse_program_loop_limits(Some(super::PROGRAM_LOOP_LIMITS_BY_DEFAULT)),
+            [("7b2c3c1db2298f44".to_owned(), 1024)]
+        );
     }
 
     #[test]
