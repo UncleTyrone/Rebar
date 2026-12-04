@@ -338,6 +338,9 @@ pub(crate) fn found(copy: &Arc<Shadow>, at: usize) {
         .found
         .insert(copy.id())
     {
+        // (What was written so is on the card alone until it is landed, if
+        // it ever is: `REBAR_CARD_WORDS_KEPT`.)
+        copy.keep_card_words();
         let (start, len) = copy.span();
         tracing::info!(
             "a buffer is written through views picked from the heap: {start:#x}+{len:#x} (first seen at +{at:#x}; REBAR_PICKED_WRITES=1): \
