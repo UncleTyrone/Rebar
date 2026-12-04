@@ -2163,7 +2163,7 @@ mod tests {
             host: rebar_shader::emit::HostShader {
                 ray_queries: Default::default(),
                 stage: hw,
-                dxil,
+                dxil: dxil.clone(),
                 user_data,
                 samplers: Vec::new(),
                 static_samplers,
@@ -2180,6 +2180,7 @@ mod tests {
             stores_by_address: false,
             writes: stores,
             picks: Default::default(),
+            dxil: std::sync::Mutex::new(Some(Arc::new(dxil))),
         }));
         Arc::new(Shader {
             stage,

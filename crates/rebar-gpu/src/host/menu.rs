@@ -6962,6 +6962,7 @@ mod tests {
             preset_pick: None,
             auto: AutoRun::default(),
             hits: Default::default(),
+            pill: PillBlend::default(),
         };
         menu.started = menu.values.clone();
         let check = |menu: &Menu| {
