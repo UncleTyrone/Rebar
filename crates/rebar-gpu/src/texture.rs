@@ -174,10 +174,14 @@ pub(crate) fn trim_spare_linear() {
 /// state, and its pool size (0: not pooled). Its contents are whatever the
 /// last texture left: the card writes every row's own bytes anew.
 fn linear_buffer(host: &crate::host::Host, total: u64) -> Option<(ID3D12Resource, u64)> {
-    linear_buffer_from(host, total)
+    let taken = linear_buffer_from(host, total);
+    if let Some((buffer, _)) = &taken {
+        crate::cardledger::retag(buffer, crate::cardledger::Kind::Scratch);
+    }
+    taken
 }
 
-/// [`linear_buffer`], before optional card-ledger tagging when that thickens.
+/// [`linear_buffer`], before the card ledger is told whose the buffer is now.
 fn linear_buffer_from(host: &crate::host::Host, total: u64) -> Option<(ID3D12Resource, u64)> {
     let size = total.max(64 << 10).next_power_of_two();
     if size > LINEAR_ITEM_MOST {
@@ -1012,6 +1016,7 @@ impl Drop for Staging {
             let mut all = SPARE_LINEAR.lock().unwrap_or_else(|e| e.into_inner());
             if all.1 + gpu.pooled <= LINEAR_POOL_MOST {
                 all.1 += gpu.pooled;
+                crate::cardledger::retag(&gpu.linear, crate::cardledger::Kind::UavPool);
                 all.0
                     .entry(gpu.pooled)
                     .or_default()
@@ -3276,7 +3281,14 @@ impl Staging {
         if alone && !exact && last.hash.is_some() {
             return 0;
         }
-        if !alone
+        // `REBAR_TEXTURE_ONE_QUERY=0`: the write watch is asked first and the
+        // guards after, each with an ask of its own, as before (on by default:
+        // one ask answers both through `writes_since_allow`).
+        static ONE_QUERY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let one_query = *ONE_QUERY
+            .get_or_init(|| std::env::var_os("REBAR_TEXTURE_ONE_QUERY").is_none_or(|v| v != "0"));
+        if !one_query
+            && !alone
             && let Some((now, changed)) = waited(1, || {
                 crate::watch::writes_since(start, start + size, false, last.asked)
             })
@@ -3306,6 +3318,8 @@ impl Staging {
         // texture's address, so the textures take turns.
         // `REBAR_TEXTURE_GUARD=0` hashes at every check, as before.
         static GUARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let allow_guard = *GUARD
+            .get_or_init(|| std::env::var_os("REBAR_TEXTURE_GUARD").is_none_or(|v| v != "0"));
         // The guard saw no write: a change the hash finds came another way.
         let mut blind = false;
         // The guard saw a write since the last check.
@@ -3314,16 +3328,36 @@ impl Staging {
         // again were written (set for a guarded texture with a named write
         // and a complete staging buffer).
         let mut partial_since: Option<u64> = None;
+        let asked = last.asked;
         if !alone
-            && *GUARD
-                .get_or_init(|| std::env::var_os("REBAR_TEXTURE_GUARD").is_none_or(|v| v != "0"))
-            && let Some((now, changed)) = waited(1, || {
-                crate::watch::writes_since(start, start + size, true, last.asked)
-            })
+            && let Some((now, changed, guarded)) = if one_query {
+                waited(1, || {
+                    crate::watch::writes_since_allow(start, start + size, asked, allow_guard)
+                })
+            } else if allow_guard {
+                waited(1, || crate::watch::writes_since(start, start + size, true, asked))
+                    .map(|(now, changed)| (now, changed, true))
+            } else {
+                None
+            }
         {
+            if !guarded {
+                if !exact && asked != 0 && !changed {
+                    return 0;
+                }
+                last.asked = now;
+                // Read through the copy, which stands unmapped pages: memory of
+                // big pools is too slow to ask page by page.
+                with_read(size, |read| {
+                    crate::host::copy_mapped(read.as_mut_ptr(), self.memory, size, false);
+                    self.detile(read);
+                });
+                #[cfg(feature = "diagnostics")]
+                crate::copystat::add(crate::copystat::C::TexWatched, size as u64);
+                return size;
+            }
             const HASH_EVERY: u64 = 8;
-            let unwritten = last.asked != 0 && !changed;
-            let asked = last.asked;
+            let unwritten = asked != 0 && !changed;
             if partial()
                 && changed
                 && !exact
@@ -4563,6 +4597,7 @@ fn staging(
                 return None;
             }
             let (buffer, data) = host.upload_buffer(upload_bytes)?;
+            crate::cardledger::shared_use(&buffer, crate::cardledger::Use::TexStaging);
             crate::host::name(&buffer, || {
                 format!(
                     "staging of {resource:?} {}x{}x{} f{}",
