@@ -74,7 +74,7 @@
 //! The diffuse pass keeps that depth, up to 3840×2160, and the specular
 //! stand-in reads it unless `REBAR_AMBIENT_SPECULAR_KEPT_DEPTH=0`.
 
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 
 use std::sync::{Mutex, OnceLock};
 
@@ -87,10 +87,58 @@ use crate::host::{HostList, host};
 /// FNV-1a hash only: no names of the title are in this repository. Used by
 /// [`crate::title`] when a profile names shaders by name.
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // constructed once Wave C call sites ask title::name
 pub(crate) struct Name {
     pub len: usize,
     pub fnv: u64,
+}
+
+/// FNV-1a, 64 bits.
+pub(crate) const fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    let mut i = 0;
+    while i < bytes.len() {
+        h = (h ^ bytes[i] as u64).wrapping_mul(0x0100_0000_01b3);
+        i += 1;
+    }
+    h
+}
+
+/// The places in `container` where `name` starts (at `CS_` prefixes).
+pub(crate) fn starts(container: &[u8], name: Name) -> impl Iterator<Item = usize> + '_ {
+    struct At<'a> {
+        container: &'a [u8],
+        name: Name,
+        at: usize,
+    }
+    impl Iterator for At<'_> {
+        type Item = usize;
+        fn next(&mut self) -> Option<usize> {
+            while self.at + self.name.len <= self.container.len() {
+                if self.container[self.at..].starts_with(b"CS_")
+                    && self
+                        .container
+                        .get(self.at..self.at + self.name.len)
+                        .is_some_and(|w| fnv1a(w) == self.name.fnv)
+                {
+                    let i = self.at;
+                    self.at += 1;
+                    return Some(i);
+                }
+                self.at += 1;
+            }
+            None
+        }
+    }
+    At {
+        container,
+        name,
+        at: 0,
+    }
+}
+
+/// Whether `container` holds `name` anywhere.
+pub(crate) fn holds(container: &[u8], name: Name) -> bool {
+    starts(container, name).next().is_some()
 }
 
 /// Programs of the title the stand-in follows.
@@ -112,8 +160,238 @@ pub(crate) enum Role {
     Miss,
 }
 
-/// The program's part in this, by its name in the container.
+/// The names the stand-in follows, from the title profile's `ambient.*`
+/// roles (`resolve`, `radiance`, `air`, `miss`); a role the profile does not
+/// name is followed by nothing.
+struct Names {
+    resolve: Option<Name>,
+    radiance: Option<Name>,
+    air: Option<Name>,
+    /// Followed by the eight hex digits of a variant's hash and `_`.
+    miss: Option<Name>,
+}
+
+fn title_names() -> &'static Names {
+    static NAMES: OnceLock<Names> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let names = Names {
+            resolve: crate::title::name("ambient.resolve"),
+            radiance: crate::title::name("ambient.radiance"),
+            air: crate::title::name("ambient.air"),
+            miss: crate::title::name("ambient.miss"),
+        };
+        if names.resolve.is_none()
+            && names.radiance.is_none()
+            && names.air.is_none()
+            && names.miss.is_none()
+        {
+            if shape_on() {
+                tracing::info!(
+                    profile = rebar_profile::get().is_some(),
+                    "the stand-in for indirect light: the title profile names none of its programs; they are looked for by the places their tables bind (AMBIENT_SHAPE=1; the reflections' stand-in stays off)"
+                );
+            } else {
+                crate::title::without("the stand-in for indirect light and reflections");
+            }
+        }
+        names
+    })
+}
+
+/// The program's part in this, by its name in the container; without the
+/// profile's names, by the places its tables bind ([`shape_role`]).
 pub(crate) fn role(container: &[u8]) -> Option<Role> {
+    let role = find_role(container);
+    if role.is_some() {
+        FOUND_ANY.store(true, AtomicOrdering::Relaxed);
+    } else {
+        none_found();
+    }
+    role
+}
+
+static FOUND_ANY: AtomicBool = AtomicBool::new(false);
+
+fn none_found() {
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if FOUND_ANY.load(AtomicOrdering::Relaxed)
+        || SAID.load(AtomicOrdering::Relaxed)
+        || crate::frame::current() < 1800
+    {
+        return;
+    }
+    if (set() != Set::Off || specular().is_some())
+        && !SAID.swap(true, AtomicOrdering::Relaxed)
+    {
+        tracing::warn!(
+            profile = rebar_profile::get().is_some(),
+            by_shape = shape_on(),
+            "the indirect light's stand-in is asked for but no program of the title has been found for it (by the profile's names or the places its tables bind): it does nothing"
+        );
+    }
+}
+
+fn find_role(container: &[u8]) -> Option<Role> {
+    let names = title_names();
+    let named = names.resolve.is_some()
+        || names.radiance.is_some()
+        || names.air.is_some()
+        || names.miss.is_some();
+    if named {
+        let role = role_in(container, names);
+        if shape_on() {
+            compare_shape(container, role);
+        }
+        return role;
+    }
+    if !shape_on() {
+        return legacy_role(container);
+    }
+    let role = shape_role(container)?;
+    let mut found = BY_SHAPE.lock().unwrap_or_else(|e| e.into_inner());
+    let at = shape_index(role)?;
+    let key = *blake3::hash(container).as_bytes();
+    if !found[at].contains(&key) {
+        found[at].push(key);
+        let n = found[at].len();
+        if n <= 4 || n.is_power_of_two() {
+            tracing::info!(
+                ?role,
+                programs = n,
+                followed = n == 1 || !weak(role),
+                "indirect light's stand-in: a program found by the places its tables bind (no title profile names them)"
+            );
+        }
+    }
+    Some(role)
+}
+
+/// Whether the stand-in follows `role` now: always by the profile's names; by
+/// binding shape, the resolve always (its hook checks a 32-bit 2D image and a
+/// depth of its size before it records), the radiance and the air only while
+/// one program alone has their shape (one bound place each: with two, either
+/// could be another of the title's passes, and the estimate would be made of
+/// the wrong light).
+pub(crate) fn follows(role: Role) -> bool {
+    let names = title_names();
+    if names.resolve.is_some()
+        || names.radiance.is_some()
+        || names.air.is_some()
+        || names.miss.is_some()
+    {
+        return true;
+    }
+    !weak(role)
+        || BY_SHAPE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(shape_index(role).unwrap_or(0))
+            .is_some_and(|v| v.len() <= 1)
+}
+
+fn weak(role: Role) -> bool {
+    matches!(role, Role::Radiance | Role::Air)
+}
+
+static BY_SHAPE: Mutex<[Vec<[u8; 32]>; 4]> = Mutex::new([Vec::new(), Vec::new(), Vec::new(), Vec::new()]);
+
+fn shape_index(role: Role) -> Option<usize> {
+    match role {
+        Role::Resolve => Some(0),
+        Role::Radiance => Some(1),
+        Role::Air => Some(2),
+        Role::Miss => Some(3),
+        Role::Alpha => None,
+    }
+}
+
+fn shape_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on_if_one("AMBIENT_SHAPE"))
+}
+
+fn shape_role(container: &[u8]) -> Option<Role> {
+    use rebar_shader::{Container, FourCC};
+    let c = Container::parse(container).ok()?;
+    let programs = rebar_shader::native_programs(c.part(FourCC::DXIL)?.data).ok()?;
+    let [p] = programs.as_slice() else {
+        return None;
+    };
+    shape_of(p)
+}
+
+fn shape_of(p: &rebar_shader::NativeProgram) -> Option<Role> {
+    use rebar_shader::{HwStage, ResourceType, RootType};
+    if p.stage != HwStage::Cs {
+        return None;
+    }
+    let has = |kind: ResourceType, (slot, offset): (u8, u32)| {
+        p.used.iter().any(|u| {
+            u.kind == kind
+                && u.root == RootType::Table
+                && (u.slot, u.table_offset_dwords) == (slot, offset)
+        })
+    };
+    let (light, depth) = (has(ResourceType::Uav, LIGHT), has(ResourceType::Srv, DEPTH));
+    let (radiance, air) = (has(ResourceType::Uav, RADIANCE), has(ResourceType::Uav, AIR));
+    if light && depth {
+        Some(Role::Resolve)
+    } else if radiance && !air && !light {
+        Some(Role::Radiance)
+    } else if air && !radiance && !light {
+        Some(Role::Air)
+    } else {
+        None
+    }
+}
+
+fn compare_shape(container: &[u8], named: Option<Role>) {
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    if SAID.load(AtomicOrdering::Relaxed) >= 48 {
+        return;
+    }
+    let shaped = shape_role(container);
+    if named.is_none() && shaped.is_none() {
+        return;
+    }
+    let n = SAID.fetch_add(1, AtomicOrdering::Relaxed);
+    if n < 48 {
+        tracing::info!(
+            ?named,
+            ?shaped,
+            agree = named == shaped,
+            "indirect light's stand-in: the profile's name and the places the program binds (a check of the rule used without a profile)"
+        );
+    }
+}
+
+fn role_in(container: &[u8], names: &Names) -> Option<Role> {
+    let holds_name = |name: Option<Name>| name.is_some_and(|name| holds(container, name));
+    if holds_name(names.resolve) {
+        Some(Role::Resolve)
+    } else if holds_name(names.radiance) {
+        Some(Role::Radiance)
+    } else if holds_name(names.air) {
+        Some(Role::Air)
+    } else if alpha() > 0.0 && legacy_alpha(container) {
+        Some(Role::Alpha)
+    } else if names.miss.is_some_and(|name| profile_miss(container, name)) {
+        Some(Role::Miss)
+    } else {
+        None
+    }
+}
+
+fn profile_miss(container: &[u8], name: Name) -> bool {
+    starts(container, name).any(|at| {
+        container
+            .get(at + name.len..at + name.len + 9)
+            .is_some_and(|w| w[..8].iter().all(u8::is_ascii_hexdigit) && w[8] == b'_')
+    })
+}
+
+/// Built-in names when the profile names none and `AMBIENT_SHAPE` is off.
+fn legacy_role(container: &[u8]) -> Option<Role> {
     let has = |name: &[u8]| container.windows(name.len()).any(|w| w == name);
     if has(b"CS_ScreenProbes_TemporalResolve") {
         Some(Role::Resolve)
@@ -121,17 +399,23 @@ pub(crate) fn role(container: &[u8]) -> Option<Role> {
         Some(Role::Radiance)
     } else if has(b"CS_AccumulateLocalLightInscatteringVolume") {
         Some(Role::Air)
-    } else if alpha() > 0.0 && has(b"CS_SpatialFilterAlpha") {
+    } else if alpha() > 0.0 && legacy_alpha(container) {
         Some(Role::Alpha)
-    } else if is_miss(container) {
+    } else if legacy_miss(container) {
         Some(Role::Miss)
     } else {
         None
     }
 }
 
+fn legacy_alpha(container: &[u8]) -> bool {
+    container
+        .windows(b"CS_SpatialFilterAlpha".len())
+        .any(|w| w == b"CS_SpatialFilterAlpha")
+}
+
 /// `CS_RayMiss_` and the eight hex digits of a variant's hash.
-fn is_miss(container: &[u8]) -> bool {
+fn legacy_miss(container: &[u8]) -> bool {
     const NAME: &[u8] = b"CS_RayMiss_";
     container.windows(NAME.len() + 9).any(|w| {
         w.starts_with(NAME)
@@ -432,9 +716,26 @@ fn alpha_from(set: &str) -> f32 {
 /// stale screen probes on thin foliage edges while preserving neutral daylight,
 /// blue sky, coastal/deep water tones, warm lighting, and natural foliage
 /// bounce.
+/// Which probe colours are taken as garbage (`AMBIENT_FILTER`): 0 none; 1 magenta
+/// and deep blue; 2 neon green too. `REBAR_AMBIENT_CHROMA_SCRUB=1` also enables
+/// the green/cyan scrub (same as filter `2` for those clauses).
+fn garbage_filter() -> u32 {
+    static SET: OnceLock<u32> = OnceLock::new();
+    *SET.get_or_init(|| {
+        let set = crate::switch::stem_var("AMBIENT_FILTER").unwrap_or_default();
+        let kinds = set.trim().parse().ok().filter(|v: &u32| *v <= 2).unwrap_or(1);
+        tracing::info!(kinds, "probe colours taken as garbage: 0 none, 1 magenta and deep blue, 2 neon green too (AMBIENT_FILTER)");
+        kinds
+    })
+}
+
 fn chroma_scrub() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| chroma_scrub_for(std::env::var_os("REBAR_AMBIENT_CHROMA_SCRUB").as_deref()))
+    *ON.get_or_init(|| {
+        garbage_filter() >= 2
+            || chroma_scrub_for(std::env::var_os("REBAR_AMBIENT_CHROMA_SCRUB").as_deref())
+            || crate::switch::on_if_one("AMBIENT_CHROMA_SCRUB")
+    })
 }
 
 fn chroma_scrub_for(env: Option<&std::ffi::OsStr>) -> bool {
@@ -559,14 +860,16 @@ const SOURCE: &str = crate::shader_sources::AMBIENT;
 
 /// The passes' root constants (the `Set` cbuffer of [`SOURCE`]), and the
 /// places in them of the band's top and floor (`most`, `least`).
-const WORDS: usize = 17;
+const WORDS: usize = 18;
 const MOST: usize = 9;
-const LEAST: usize = 13;
+const GARBAGE_WORD: usize = 12;
+const CHROMA_WORD: usize = 13;
+const LEAST: usize = 14;
 /// Reflections read the depth the diffuse pass kept.
-const KEPT_WORD: usize = 14;
+const KEPT_WORD: usize = 15;
 /// [`Floor::least`] and [`Floor::share`].
-const FLOOR_LEAST: usize = 15;
-const FLOOR_SHARE: usize = 16;
+const FLOOR_LEAST: usize = 16;
+const FLOOR_SHARE: usize = 17;
 
 /// Bytes of the cells' buffer and of the points'.
 const CELLS: u64 = 64 * 36;
@@ -971,6 +1274,32 @@ pub(crate) enum MissNote {
     NotReady,
     /// Followed without a depth ([`without_depth`]).
     Bound,
+    /// Left with the title's own light (a layer not followed).
+    Left(u32),
+}
+
+/// Whether miss dispatches of layer `layer` are followed besides opaque surfaces
+/// and the alpha layer (`AMBIENT_SPECULAR_LAYERS`, comma-separated; none by default).
+pub(crate) fn follows_layer(layer: u32) -> bool {
+    static LAYERS: OnceLock<Vec<u32>> = OnceLock::new();
+    LAYERS
+        .get_or_init(|| {
+            parse_layers(crate::switch::stem_var("AMBIENT_SPECULAR_LAYERS").as_deref())
+        })
+        .contains(&layer)
+}
+
+fn parse_layers(v: Option<&str>) -> Vec<u32> {
+    v.unwrap_or("")
+        .split(',')
+        .filter_map(|s| {
+            let s = s.trim();
+            match s.strip_prefix("0x") {
+                Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                None => s.parse().ok(),
+            }
+        })
+        .collect()
 }
 
 /// Counts what came of a dispatch of the miss program; every ten seconds an
@@ -998,6 +1327,12 @@ pub(crate) fn note_miss(note: MissNote) {
         }
         MissNote::Bound => {
             s.bound.fetch_add(1, Relaxed);
+        }
+        MissNote::Left(layer) => {
+            tracing::info!(
+                layer = format_args!("{layer:#x}"),
+                "a miss dispatch of a layer the reflections' stand-in does not follow (AMBIENT_SPECULAR_LAYERS follows it)"
+            );
         }
     }
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
@@ -1199,7 +1534,8 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     }
     .to_bits();
     words[11] = if once() { 1.0f32 } else { 0.0 }.to_bits();
-    words[12] = u32::from(chroma_scrub());
+    words[GARBAGE_WORD] = garbage_filter();
+    words[CHROMA_WORD] = u32::from(chroma_scrub());
     words[LEAST] = least.to_bits();
     words[KEPT_WORD] = u32::from(kept);
     // Off without memory the host reads its counts from.
@@ -2150,7 +2486,8 @@ mod tests {
                     words[9] = 4.0f32.to_bits(); // most
                     words[10] = 0.0f32.to_bits(); // air
                     words[11] = 0.0f32.to_bits(); // once
-                    words[12] = u32::from(scrub_on); // chroma_scrub
+                    words[GARBAGE_WORD] = if scrub_on { 2 } else { 0 };
+                    words[CHROMA_WORD] = u32::from(scrub_on);
                     words[LEAST] = 1.0f32.to_bits(); // least (without rays)
 
                     list.SetDescriptorHeaps(&[Some(heap.clone())]);

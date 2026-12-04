@@ -719,6 +719,12 @@ pub(crate) struct State {
         FreshTable,
         std::hash::BuildHasherDefault<crate::host::AddressHash>,
     >,
+    /// With [`table_dedupe`]: (heap, count, hash) → (first dynamic slot, title table).
+    fresh_by_content: std::collections::HashMap<
+        (usize, u32, u64),
+        (u32, u64),
+        std::hash::BuildHasherDefault<crate::host::AddressHash>,
+    >,
     /// The dynamic slots the list holds: title heap, host heap id, first,
     /// count; given back when the list has run, is reset or released.
     dynamic: Vec<(usize, u64, u32, u32)>,
@@ -1504,6 +1510,94 @@ fn first_look(at: u64, wait: u64, looks: u8) -> (u64, u8) {
 /// Looks at uploaded textures picked by index that found the memory as it
 /// was, and that found it changed (uploaded again), since the start.
 pub(crate) static HEAP_TEXTURES_RECHECKED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// A measurement of the looks after upload (`RECHECK_FRAMES`): a texture whose last look found it
+/// unchanged is told done and never looked at again, so a change after that keeps the old bytes on
+/// the card. Such textures are looked at again here, 10 and 60 seconds after their last look, at
+/// most 32 a second, and the ones found changed are counted; nothing is uploaded. A line every ten
+/// seconds says the counts and the time they took (`LATE_LOOKS=0`: none of this).
+/// shortcut: memory a texture let go and another took counts as changed too, so the count is an
+/// upper bound.
+mod late_looks {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static DUE: Mutex<std::collections::VecDeque<(u64, u64, u64, u64, u8)>> =
+        Mutex::new(std::collections::VecDeque::new());
+    static COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+    const MOST: usize = 4096;
+    const AFTER_MS: [u64; 2] = [10_000, 60_000];
+
+    fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| crate::switch::on_unless_zero("LATE_LOOKS"))
+    }
+
+    pub(super) fn note(at: u64, len: u64, print: u64) {
+        if !on() {
+            return;
+        }
+        COUNTS[0].fetch_add(1, Ordering::Relaxed);
+        let mut due = DUE.lock().unwrap_or_else(|e| e.into_inner());
+        if due.len() >= MOST {
+            due.pop_front();
+        }
+        due.push_back((at, len, print, crate::host::now_ms() + AFTER_MS[0], 0));
+    }
+
+    pub(super) fn turn() {
+        if !on() {
+            return;
+        }
+        let now = crate::host::now_ms();
+        let last = COUNTS[4].load(Ordering::Relaxed);
+        if now < last + 1000
+            || COUNTS[4]
+                .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_err()
+        {
+            return;
+        }
+        let taken: Vec<_> = {
+            let mut due = DUE.lock().unwrap_or_else(|e| e.into_inner());
+            let mut taken = Vec::new();
+            while taken.len() < 32 && due.front().is_some_and(|d| d.3 <= now) {
+                taken.extend(due.pop_front());
+            }
+            taken
+        };
+        let began = std::time::Instant::now();
+        let mut again = Vec::new();
+        for (at, len, print, _, looks) in taken {
+            COUNTS[1].fetch_add(1, Ordering::Relaxed);
+            if crate::texture::fingerprint(at, len) != print {
+                COUNTS[2].fetch_add(1, Ordering::Relaxed);
+            } else if let Some(after) = AFTER_MS.get(usize::from(looks) + 1) {
+                again.push((at, len, print, now + after, looks + 1));
+            }
+        }
+        COUNTS[3].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+        if !again.is_empty() {
+            let mut due = DUE.lock().unwrap_or_else(|e| e.into_inner());
+            due.extend(again);
+            due.make_contiguous().sort_by_key(|d| d.3);
+        }
+        let said = COUNTS[5].load(Ordering::Relaxed);
+        if now >= said + 10_000
+            && COUNTS[5]
+                .compare_exchange(said, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            tracing::info!(
+                "textures looked at again after their last look, since the start (a count only, nothing uploaded; LATE_LOOKS=0: off): {} noted, {} looked at, {} found changed, {:.1} ms in all",
+                COUNTS[0].load(Ordering::Relaxed),
+                COUNTS[1].load(Ordering::Relaxed),
+                COUNTS[2].load(Ordering::Relaxed),
+                COUNTS[3].load(Ordering::Relaxed) as f64 / 1000.0
+            );
+        }
+    }
+}
 
 /// Uploads of textures already on the card made while it had no room for
 /// new ones, since the start.
@@ -4872,6 +4966,9 @@ impl State {
             How::Aside { first, .. } => first,
             How::Handed { .. } => false,
         };
+        if first_piece {
+            late_looks::turn();
+        }
         let aside = matches!(how, How::Aside { .. });
         let handed_back = matches!(how, How::Handed { .. });
         /// Marks this thread as the pass's while it runs
@@ -4885,6 +4982,10 @@ impl State {
         let _in_pass = InPass(crate::descriptor::IN_TEXTURE_PASS.replace(true));
         let entered = std::time::Instant::now();
         let mut memory = crate::host::host().and_then(|h| h.video_memory());
+        if let Some(m) = memory {
+            crate::resource::note_video_memory(m);
+        }
+        let mut pc_room;
         // `REBAR_TEXTURE_STAGE_MB` sets it: a backlog of tens of thousands of
         // textures (a scene's first minutes) then drains in fewer frames.
         static PER_FRAME_MB: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
@@ -4918,7 +5019,8 @@ impl State {
         // returned here, and a slot whose texture had been streamed out
         // kept its host copy for as long as the card was full).
         let mut room = crate::resource::room(memory);
-        if !room {
+        pc_room = !room && memory.is_some_and(|m| crate::resource::pc_room(Some(m)));
+        if !room && !pc_room {
             request_idle_reclaim();
         }
         if crate::pool::park_on() {
@@ -4931,7 +5033,7 @@ impl State {
         // 192 MB and more, and one asking a pass let the queue run some
         // 400 MB past its line while the world loaded: run 193).
         let mut since_asked = 0u64;
-        if !room {
+        if !room && !pc_room {
             HEAP_TEXTURES_FULL.fetch_add(1, Ordering::Relaxed);
             once!("textures picked by index: the card has no room for more; they wait");
         }
@@ -5481,7 +5583,10 @@ impl State {
                             Some((wait, looks)) => {
                                 Told::Recheck(frame + wait, (at, len), print, looks, uploaded)
                             }
-                            None => Told::Done(None),
+                            None => {
+                                late_looks::note(at, len, print);
+                                Told::Done(None)
+                            }
                         },
                     );
                     continue;
@@ -6188,13 +6293,17 @@ impl State {
             rest(6, || crate::texture::unstage(resource));
             SPENT.fetch_add(bytes, Ordering::Relaxed);
             since_asked += bytes;
-            if first_upload || (room && since_asked >= 32 << 20) {
+            if first_upload || ((room || pc_room) && since_asked >= 32 << 20) {
                 since_asked = 0;
                 // The next first-upload check and its window use this same budget sample.
                 (memory, room) = rest(6, || {
                     let current = crate::host::host().and_then(|h| h.video_memory());
+                    if let Some(m) = current {
+                        crate::resource::note_video_memory(m);
+                    }
                     (current, crate::resource::room(current))
                 });
+                pc_room = !room && memory.is_some_and(|m| crate::resource::pc_room(Some(m)));
             }
             HEAP_TEXTURE_BYTES.fetch_add(bytes, Ordering::Relaxed);
             HEAP_TEXTURES.fetch_add(1, Ordering::Relaxed);
@@ -6385,6 +6494,7 @@ impl State {
         {
             crate::hwrt::note_dispatch(&s.translated().host.ray_queries);
         }
+        crate::pipeline::builder_barrier(self.pipeline as This, list);
         self.prof_mark(list, crate::host::prof::DISPATCH);
         // SAFETY: an open list with everything set.
         unsafe { list.list.Dispatch(x, y, z) };
@@ -6396,6 +6506,7 @@ impl State {
         DISPATCHED.fetch_add(1, Ordering::Relaxed);
         if let Some(role) = p.stages.first().and_then(|s| s.shader.ambient)
             && crate::ambient::on(role)
+            && crate::ambient::follows(role)
             && ![x, y, z].contains(&0)
             && self.ambient(list, p, role)
         {
@@ -6458,13 +6569,15 @@ impl State {
         // On again by default (2026-11-27): those dark patches were water tiles the tile
         // list had dropped (`REBAR_LOOPS_WAVE`), not this; without it glass in a dark room
         // mirrors the bright sky (run fix2, spectacles 75 s into the opening). `=0`: off.
-        let alpha_too =
-            !std::env::var("REBAR_AMBIENT_SPECULAR_ALPHA").is_ok_and(|v| v.trim() == "0");
+        let alpha_too = !crate::switch::stem_var("AMBIENT_SPECULAR_ALPHA")
+            .is_some_and(|v| v.trim() == "0")
+            && !std::env::var("REBAR_AMBIENT_SPECULAR_ALPHA").is_ok_and(|v| v.trim() == "0");
         if role == Role::Miss
             && !(layer == crate::ambient::MISS_OPAQUE
-                || (alpha_too && layer == crate::ambient::MISS_ALPHA))
+                || (alpha_too && layer == crate::ambient::MISS_ALPHA)
+                || crate::ambient::follows_layer(layer))
         {
-            crate::ambient::note_miss(MissNote::Water);
+            crate::ambient::note_miss(MissNote::Left(layer));
             return false;
         }
         let Some(heap) = (self.heaps[0] != 0)
@@ -7561,6 +7674,36 @@ impl State {
                 depth: false,
             };
             let heap_key = (std::ptr::from_ref(heap) as usize, key);
+            if table_dedupe() && !self.fresh_tables.contains_key(&key) {
+                let content = (heap_key.0, n, key.2);
+                if let Some(&(first, other)) = self.fresh_by_content.get(&content)
+                    && (0..u64::from(n)).all(|k| {
+                        // SAFETY: descriptor slots in title memory.
+                        unsafe {
+                            ((table + k * 32) as *const [u32; 3]).read_unaligned()
+                                == ((other + k * 32) as *const [u32; 3]).read_unaligned()
+                        }
+                    })
+                {
+                    self.fresh_tables.insert(
+                        key,
+                        FreshTable {
+                            first,
+                            epoch: 0,
+                            ready: Vec::new(),
+                        },
+                    );
+                    if let Some(title) =
+                        heap.index(table).filter(|first| first + n <= host.count())
+                    {
+                        for k in (0..n).filter(|&k| n <= 64 || group.entry(k).is_some()) {
+                            host.slot_tabled(title + k);
+                        }
+                    }
+                    TABLE_DEDUPE[0].fetch_add(1, Ordering::Relaxed);
+                    TABLE_DEDUPE[1].fetch_add(u64::from(n), Ordering::Relaxed);
+                }
+            }
             if shared_tables()
                 && !self.fresh_tables.contains_key(&key)
                 && let Some(first) = SharedTables::find(heap_key, host.id())
@@ -7736,6 +7879,10 @@ impl State {
                     ready: Vec::new(),
                 },
             );
+            if table_dedupe() {
+                self.fresh_by_content
+                    .insert((heap_key.0, n, key.2), (first, table));
+            }
             // A constant view's bytes are this list's (copied at its
             // submission), so a table holding one is not shared.
             let mut constants = false;
@@ -10013,6 +10160,37 @@ fn pass_span_left(span: std::time::Duration, cap_ms: u64, spent_ns: u64) -> std:
     span.min(cap.saturating_sub(std::time::Duration::from_nanos(spent_ns)))
 }
 
+/// `REBAR_TABLE_DEDUPE=1` (off): reuse dynamic slots for the same descriptor contents at another address.
+pub(crate) fn table_dedupe() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_os("TABLE_DEDUPE").is_some_and(|v| v == "1"))
+}
+
+pub(crate) static TABLE_DEDUPE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+fn texture_burst() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_os("TEXTURE_BURST").is_some_and(|v| v == "1"))
+}
+
+fn texture_burst_threshold() -> u64 {
+    static DUE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *DUE.get_or_init(|| {
+        crate::switch::stem_var("TEXTURE_BURST_DUE")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(512)
+    })
+}
+
+fn texture_burst_due(pressured: bool, critical: bool) -> bool {
+    texture_burst()
+        && pressured
+        && !critical
+        && HEAP_TEXTURES_QUEUE[1].load(Ordering::Relaxed) >= texture_burst_threshold()
+}
+
+pub(crate) static TEXTURE_BURST: [AtomicU64; 1] = [const { AtomicU64::new(0) }; 1];
+
 /// Effective per-frame texture pass cap in milliseconds from the configured
 /// `REBAR_TEXSPK_PASS_MS` baseline.
 ///
@@ -10030,6 +10208,10 @@ fn texspk_cap_ms(
     catchup_active: bool,
 ) -> u64 {
     const GIB: u64 = 1 << 30;
+    if texture_burst_due(pressured, crate::residency::critical_commit()) {
+        TEXTURE_BURST[0].fetch_add(1, Ordering::Relaxed);
+        return base_cap_ms.saturating_mul(2).min(1000);
+    }
     if !room || pressured {
         return base_cap_ms;
     }

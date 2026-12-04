@@ -104,7 +104,7 @@ float4 ps_single(V v) : SV_Target {
 
 /// Moved unchanged from `ambient.rs` (used there under its old name).
 pub(crate) const AMBIENT: &str = r#"
-#define RS "RootConstants(num32BitConstants=17, b0), DescriptorTable(SRV(t0, flags=DESCRIPTORS_VOLATILE)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), UAV(u3), UAV(u4)"
+#define RS "RootConstants(num32BitConstants=18, b0), DescriptorTable(SRV(t0, flags=DESCRIPTORS_VOLATILE)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), UAV(u3), UAV(u4)"
 #define CX 64
 #define CY 36
 #define CELLS (CX * CY)
@@ -114,6 +114,7 @@ cbuffer Set : register(b0) {
     float level; float constant; float strength; float radius;
     float near; float tan_y; uint width; uint height;
     float follow; float most; float air; float once;
+    uint garbage;
     uint chroma_scrub;
     float least;
     // 1: reflections read the depth the diffuse pass kept (`keep_depth`).
@@ -491,11 +492,12 @@ void raise(uint3 at : SV_DispatchThreadID) {
     // blue): dropped, as Rebar-Belobug-AMD does (ambient.rs, "Filter magenta
     // garbage probes"). Seen on an RTX 5080 as a purple-blue glow on a lit
     // sheet of paper in the prison cell; not an AMD-only fault.
-    if (was.g < 0.5 * min(was.r, was.b) && max(was.r, was.b) > 0.02) was = 0.0;
+    if (garbage >= 1 && was.g < 0.5 * min(was.r, was.b) && max(was.r, was.b) > 0.02) was = 0.0;
     // And the bluer kind of it (blue over 2.5x green and over red): left as
     // a faint violet by the line above. The sky's light keeps green above
     // 0.4x blue, sunsets keep blue low, so neither is touched.
-    if (was.b > 2.5 * was.g && was.b > was.r && was.b > 0.02) was = 0.0;
+    if (garbage >= 1 && was.b > 2.5 * was.g && was.b > was.r && was.b > 0.02) was = 0.0;
+    if (garbage >= 2 && was.g > 1.8 * max(was.r, was.b) && was.g > 0.05) was = 0.0;
     if (chroma_scrub != 0) {
         // Opt-in chromatic probe-garbage scrub (`REBAR_AMBIENT_CHROMA_SCRUB=1`):
         // acid-green (> 2.5x max(r, b)) and electric-cyan (r < 0.35 * min(g, b))

@@ -636,6 +636,44 @@ fn feature_levels(data: *mut c_void) -> HRESULT {
 /// pipeline methods as a file `<slot>-<call>.bin`, for reading their formats
 /// away from the game: the description's 128 bytes, then for every
 /// (address, size) pair in it, the address, the size and the bytes.
+/// `DUMP_UNKNOWN_PIPELINES=<folder>`: the first 48 descriptions of each
+/// unknown pipeline method, as hex words and readable payload pairs.
+#[cfg(windows)]
+fn dump_unknown_pipeline(slot: usize, calls: u32, desc: *const u8) {
+    use std::sync::OnceLock;
+    if calls > 48 || desc.is_null() {
+        return;
+    }
+    static FOLDER: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    let Some(folder) =
+        FOLDER.get_or_init(|| crate::switch::stem_os("DUMP_UNKNOWN_PIPELINES").map(Into::into))
+    else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(folder);
+    let mut words = [0u8; 128];
+    if !crate::host::read_into(desc, &mut words) {
+        return;
+    }
+    let w: Vec<u64> = words
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|c| u64::from_le_bytes(*c))
+        .collect();
+    let name = |what: &str| folder.join(format!("{slot:x}-{calls:02}-{what}"));
+    let _ = std::fs::write(name("words.txt"), format!("{w:x?}"));
+    for pair in 0..7 {
+        let (at, len) = (w[1 + 2 * pair] as usize, w[2 + 2 * pair] as usize);
+        if at > 0x10000 && (1..=1 << 22).contains(&len) {
+            let mut bytes = vec![0u8; len];
+            if crate::host::read_into(at as *const u8, &mut bytes) {
+                let _ = std::fs::write(name(&format!("pair{pair}.bin")), bytes);
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 fn dump_description(slot: usize, calls: u32, desc: *const u8) {
     use std::sync::OnceLock;
@@ -710,7 +748,10 @@ pub(crate) extern "system" fn unknown_pipeline<const SLOT: usize>(
     let compute = SLOT == 0x218;
     let calls = CALLS[usize::from(compute)].fetch_add(1, Ordering::Relaxed) + 1;
     #[cfg(windows)]
-    dump_description(SLOT, calls, desc);
+    {
+        dump_description(SLOT, calls, desc);
+        dump_unknown_pipeline(SLOT, calls, desc);
+    }
     if !out.is_null() {
         // SAFETY: the title's out pointer (a local of its own).
         unsafe { *out = std::ptr::null() };

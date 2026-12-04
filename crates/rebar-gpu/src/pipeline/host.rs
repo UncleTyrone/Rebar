@@ -160,6 +160,16 @@ fn integer_format(f: DXGI_FORMAT) -> bool {
 /// description for every target, each target gets its own copy so the
 /// others keep theirs.
 fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D12_BLEND_DESC {
+    // `ALPHA_TO_COVERAGE=0`: alpha to coverage off (`rebar play` leaves unset).
+    if blend.AlphaToCoverageEnable.as_bool() {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::info!("a pipeline asks for alpha to coverage"));
+        if crate::switch::stem_os("ALPHA_TO_COVERAGE").is_some_and(|v| v == "0") {
+            let mut off = *blend;
+            off.AlphaToCoverageEnable = false.into();
+            return host_blend(&off, targets);
+        }
+    }
     let count = (targets.NumRenderTargets as usize).min(8);
     let per_target = blend.IndependentBlendEnable.as_bool();
     let blends = |i: usize| {
@@ -497,7 +507,11 @@ impl HostPipeline {
     /// A host pipeline for vertex and pixel shaders with the graphics
     /// state `g`, or for one compute shader.
     pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>) -> Option<HostPipeline> {
-        Self::build(shaders, g, None)
+        let made = Self::build(shaders, g, None);
+        if made.is_some() {
+            shaders.iter().for_each(|s| s.let_dxil_go());
+        }
+        made
     }
 
     /// Only a queued game pipeline has a later demand on which to retry.
@@ -708,11 +722,8 @@ impl HostPipeline {
             match root_signature(&host.device, &params, &samplers, compute.is_some()) {
                 Ok(root) => root,
                 Err(e) => {
-                    let dxils: Vec<&[u8]> = stages
-                        .iter()
-                        .filter_map(|(s, _)| s.translated())
-                        .map(|t| t.host.dxil.as_slice())
-                        .collect();
+                    let dxils: Vec<_> = stages.iter().filter_map(|(s, _)| s.dxil()).collect();
+                    let dxils: Vec<&[u8]> = dxils.iter().map(|c| c.as_slice()).collect();
                     super::refused::failed(
                         "root signature",
                         shaders,
@@ -739,11 +750,11 @@ impl HostPipeline {
         let _samplers =
             super::library::with_static_samplers(!samplers.is_empty(), places.as_deref());
         let code = |i: usize| {
-            stages.get(i).and_then(|(s, _)| s.translated()).map_or(
+            stages.get(i).and_then(|(s, _)| s.dxil()).map_or(
                 D3D12_SHADER_BYTECODE::default(),
-                |t| D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: t.host.dxil.as_ptr().cast(),
-                    BytecodeLength: t.host.dxil.len(),
+                |dxil| D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: dxil.as_ptr().cast(),
+                    BytecodeLength: dxil.len(),
                 },
             )
         };
@@ -766,11 +777,8 @@ impl HostPipeline {
                 Ok(pso) => pso,
                 Err(_) if super::library::naming_only() => return None,
                 Err(e) => {
-                    let dxils: Vec<&[u8]> = stages
-                        .iter()
-                        .filter_map(|(s, _)| s.translated())
-                        .map(|t| t.host.dxil.as_slice())
-                        .collect();
+                    let dxils: Vec<_> = stages.iter().filter_map(|(s, _)| s.dxil()).collect();
+                    let dxils: Vec<&[u8]> = dxils.iter().map(|c| c.as_slice()).collect();
                     if super::refused::failed(
                         "compute",
                         shaders,
@@ -881,11 +889,8 @@ impl HostPipeline {
                 Ok(pso) => pso,
                 Err(_) if super::library::naming_only() => return None,
                 Err(e) => {
-                    let dxils: Vec<&[u8]> = stages
-                        .iter()
-                        .filter_map(|(s, _)| s.translated())
-                        .map(|t| t.host.dxil.as_slice())
-                        .collect();
+                    let dxils: Vec<_> = stages.iter().filter_map(|(s, _)| s.dxil()).collect();
+                    let dxils: Vec<&[u8]> = dxils.iter().map(|c| c.as_slice()).collect();
                     super::refused::failed("mesh", shaders, &e, &dxils, driver_oom.as_deref_mut());
                     return None;
                 }
@@ -912,11 +917,17 @@ impl HostPipeline {
         // fall back on what `draw` does for rectangles.
         let mut rect_gs = None;
         if g.topology.0 == RECTANGLES {
-            let ps = stages.get(1).and_then(|(s, _)| s.translated());
-            let vs = &stages[0].0.translated()?.host.dxil;
-            match rebar_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
-                Ok(gs) => rect_gs = Some(gs),
-                Err(e) => tracing::warn!(error = %e, ?shaders, "no rectangle geometry stage"),
+            let ps = stages.get(1).map(|(s, _)| s);
+            if let Some(vs) = stages[0].0.dxil() {
+                match rebar_shader::emit::rect_list_gs(
+                    vs.as_slice(),
+                    ps.and_then(|s| s.dxil())
+                        .as_deref()
+                        .map(|c| c.as_slice()),
+                ) {
+                    Ok(gs) => rect_gs = Some(gs),
+                    Err(e) => tracing::warn!(error = %e, ?shaders, "no rectangle geometry stage"),
+                }
             }
         }
         let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
@@ -1003,11 +1014,8 @@ impl HostPipeline {
         let pso = match made {
             Ok(pso) => pso,
             Err(e) => {
-                let dxils: Vec<&[u8]> = stages
-                    .iter()
-                    .filter_map(|(s, _)| s.translated())
-                    .map(|t| t.host.dxil.as_slice())
-                    .collect();
+                let dxils: Vec<_> = stages.iter().filter_map(|(s, _)| s.dxil()).collect();
+                let dxils: Vec<&[u8]> = dxils.iter().map(|c| c.as_slice()).collect();
                 if super::refused::failed("graphics", shaders, &e, &dxils, driver_oom) {
                     return None;
                 }
