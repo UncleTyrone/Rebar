@@ -348,7 +348,8 @@ enum Kind {
 /// The stats panel's width at 100%, and the most rows it shows (every part on): rows of a
 /// name and a number, rows of smaller text, and lines between parts.
 const STATS_WIDTH: u32 = 264;
-const STATS_MOST: (u32, u32, u32) = (22, 7, 7);
+// rows includes FPS group's 1% LOW + HITCHES (Sandbar tip).
+const STATS_MOST: (u32, u32, u32) = (24, 7, 7);
 /// The most bars under the graphs ([`below`]).
 const BARS: u32 = 2;
 
@@ -360,11 +361,9 @@ fn box_size(kind: Kind, pct: u32) -> (u32, u32) {
         Kind::Stats => {
             let m = stats_measures(pct);
             let (rows, small, dividers) = STATS_MOST;
-            let graphs = m.divider
-                + m.frame_graph
-                + m.graph_gap
-                + GRAPHS as u32 * (m.graph + m.graph_gap)
-                - m.graph_gap;
+            let graphs =
+                m.divider + m.frame_graph + m.graph_gap + GRAPHS as u32 * (m.graph + m.graph_gap)
+                    - m.graph_gap;
             let bars = m.graph_gap + BARS * (m.graph + m.graph_gap);
             (
                 m.width,
@@ -1339,15 +1338,20 @@ fn render_stats(
             let bars = (across / pitch) as usize;
             let kept = frame_ms.len().min(FRAME_GRAPH).min(bars);
             let recent = &frame_ms[frame_ms.len() - kept..];
-            let at = top + high
-                - ((FRAME_TARGET_MS / FRAME_GRAPH_MS) * high as f32).round() as u32;
+            let at = top + high - ((FRAME_TARGET_MS / FRAME_GRAPH_MS) * high as f32).round() as u32;
             c.fill_rect(x0, at, x1, at + line, theme::DIVIDER);
             for (back, &ms) in recent.iter().rev().enumerate() {
                 let bx = x1 - back as u32 * pitch - wide;
                 let bar = ((ms / FRAME_GRAPH_MS).clamp(0.06, 1.0) * high as f32)
                     .round()
                     .max(1.0) as u32;
-                c.fill_rect(bx, top + high - bar, bx + wide, top + high, frame_colour(ms));
+                c.fill_rect(
+                    bx,
+                    top + high - bar,
+                    bx + wide,
+                    top + high,
+                    frame_colour(ms),
+                );
             }
             let face = Face::mono(text_px(9, pct), true);
             let patch = c.text_width(FRAME_GRAPH_NAME, face).max(0) as u32 + 2 * line + 2;
@@ -2823,7 +2827,15 @@ mod tests {
                 cost: true,
                 ..NONE
             }),
-            ["FPS", "FRAME", "1% LOW", "LONGEST", "HITCHES", "-", "THIS PANEL"]
+            [
+                "FPS",
+                "FRAME",
+                "1% LOW",
+                "LONGEST",
+                "HITCHES",
+                "-",
+                "THIS PANEL"
+            ]
         );
         let all = labels(ALL);
         assert_eq!(all.iter().filter(|l| *l == "-").count(), 7);
