@@ -1124,6 +1124,14 @@ fn section_heap(device: &ID3D12Device, stretch: &NativeStretch) -> Option<ID3D12
 /// The runtime lets go of a section, and of its handle: no view the title
 /// sees is of it any more, and [`beside`]'s view goes.
 pub fn title_memory_section_gone(section: usize) {
+    if let Some(bytes) = views_mut()
+        .sections
+        .iter()
+        .find(|s| s.0 == section)
+        .map(|s| s.1)
+    {
+        crate::procmem::section_freed(bytes);
+    }
     SECTION_HEAPS
         .lock()
         .unwrap_or_else(|e| e.into_inner())

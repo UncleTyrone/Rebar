@@ -97,6 +97,12 @@ pub fn section_made(bytes: u64) {
     SECTIONS[1].fetch_add(bytes, Relaxed);
 }
 
+/// A section of physical pages of `bytes` bytes was let go.
+pub fn section_freed(bytes: u64) {
+    SECTIONS[0].fetch_sub(1, Relaxed);
+    SECTIONS[1].fetch_sub(bytes, Relaxed);
+}
+
 /// The write-combined private bytes at host addresses the last walk found,
 /// plus one (0: no walk yet).
 static CARD_MAPPED: AtomicU64 = AtomicU64::new(0);
