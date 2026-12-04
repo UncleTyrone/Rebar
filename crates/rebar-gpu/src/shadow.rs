@@ -170,6 +170,13 @@ pub(crate) struct Shadow {
     /// Of a copy with two sides: only the dwords the title changed go up,
     /// as with [`send_changed`] ([`by_address`]).
     changes_only: std::sync::atomic::AtomicBool,
+    /// Marked by [`Shadow::keep_card_words`]: shaders' writes in it are left
+    /// on the card, and it goes up by changed dwords on their account.
+    words_kept: std::sync::atomic::AtomicBool,
+    /// The write watch's last asking when the copy was marked ([`Shadow::words_kept`];
+    /// 0 for a copy never marked). A page taken at or before it comes back
+    /// compared by dwords the first time (no whole-page reset).
+    kept_at: AtomicU64,
     /// Whether its title memory is write-combined ([`Shadow::write_combined`]):
     /// 0 not known yet, 1 no, 2 yes.
     wc: AtomicU8,
@@ -981,8 +988,11 @@ fn card_room_for(size: u64) -> Option<ID3D12Resource> {
         None
     };
     let buffer = ahead.or_else(|| host.uav_buffer(size));
-    if buffer.is_none() {
-        CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
+    match &buffer {
+        Some(buffer) => crate::cardledger::retag(buffer, crate::cardledger::Kind::BufferCopy),
+        None => {
+            CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
+        }
     }
     buffer
 }
@@ -1268,6 +1278,23 @@ mod window_mapped_default_tests {
         assert_eq!(window_mapped_default(false, false, true), 4096);
         assert_eq!(window_mapped_default(false, false, false), 0);
     }
+
+    #[test]
+    fn shared_pressure_idle_eviction_thresholds() {
+        assert_eq!(super::shared_pressure_idle_ms(Some([1000, 500, 1000, 650])), None);
+        assert_eq!(
+            super::shared_pressure_idle_ms(Some([1000, 500, 1000, 720])),
+            Some(5_000)
+        );
+        assert_eq!(
+            super::shared_pressure_idle_ms(Some([1000, 500, 1000, 820])),
+            Some(2_000)
+        );
+        assert_eq!(
+            super::shared_pressure_idle_ms(Some([1000, 500, 1000, 900])),
+            Some(500)
+        );
+    }
 }
 
 /// `REBAR_WINDOWS_BAR_FROM_BUDGET=1` (off): the room for windows in card
@@ -1340,6 +1367,32 @@ pub(crate) fn mapped_window_tiles() -> u64 {
 /// and [`card_stats`] count it.
 static WINDOW_MAPPED_BYTES: AtomicU64 = AtomicU64::new(0);
 
+/// `REBAR_SHARED_PRESSURE=1` (off, #122): with the PC's memory shared with the card 70 %
+/// full or more, card windows may take up to 90 % of the card (not 80 %), and idle windows
+/// are let go sooner ([`shared_pressure_idle_ms`]).
+fn shared_pressure() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_SHARED_PRESSURE").is_some_and(|v| v == "1"))
+}
+
+/// Tightens loose-window idle eviction as DXGI shared GPU memory fills on
+/// 16 GB hosts (5 s at >= 70%, 2 s at >= 80%, 500 ms at >= 88%).
+fn shared_pressure_idle_ms(video: Option<[u64; 4]>) -> Option<u64> {
+    let [_, _, shared_budget, shared_used] = video?;
+    if shared_budget == 0 {
+        return None;
+    }
+    if shared_used >= shared_budget / 100 * 88 {
+        Some(500)
+    } else if shared_used >= shared_budget / 100 * 80 {
+        Some(2_000)
+    } else if shared_used >= shared_budget / 100 * 70 {
+        Some(5_000)
+    } else {
+        None
+    }
+}
+
 /// A buffer for a window of `size` bytes in card memory the CPU maps, if it is
 /// to be there ([`window_mapped_most`]).
 fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
@@ -1352,10 +1405,25 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
     if !host.mapped_card_memory() {
         return None;
     }
-    if let Some([budget, used, ..]) = host.video_memory()
-        && used + size > budget / 10 * 8
-    {
-        return None;
+    // (The shared-memory relaxing only with `REBAR_SHARED_PRESSURE=1`.)
+    if let Some(video) = host.video_memory().map(|[b, u, sb, su]| {
+        if shared_pressure() {
+            [b, u, sb, su]
+        } else {
+            [b, u, 0, 0]
+        }
+    }) {
+        let [budget, used, shared_budget, shared_used] = video;
+        if budget != 0 {
+            let limit = if shared_budget > 0 && shared_used >= shared_budget / 10 * 7 {
+                budget / 100 * 90
+            } else {
+                budget / 10 * 8
+            };
+            if used.saturating_add(size) > limit {
+                return None;
+            }
+        }
     }
     let kept = if windows_tiled() {
         MAPPED_RESERVED.load(Ordering::Relaxed)
@@ -1372,8 +1440,13 @@ fn window_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         return None;
     }
     let made = host.mapped_card_buffer(size, true);
-    if made.is_none() {
-        WINDOW_MAPPED_BYTES.fetch_sub(size, Ordering::Relaxed);
+    match &made {
+        Some((buffer, _)) => {
+            crate::cardledger::retag(buffer, crate::cardledger::Kind::WindowMapped)
+        }
+        None => {
+            WINDOW_MAPPED_BYTES.fetch_sub(size, Ordering::Relaxed);
+        }
     }
     made
 }
@@ -1695,8 +1768,11 @@ fn window_room_for(size: u64) -> Option<ID3D12Resource> {
         return None;
     }
     let buffer = host.uav_buffer(size);
-    if buffer.is_none() {
-        WINDOW_CARD_BYTES.fetch_sub(size, Ordering::Relaxed);
+    match &buffer {
+        Some(buffer) => crate::cardledger::retag(buffer, crate::cardledger::Kind::Window),
+        None => {
+            WINDOW_CARD_BYTES.fetch_sub(size, Ordering::Relaxed);
+        }
     }
     buffer
 }
@@ -5969,7 +6045,18 @@ fn writable_subranges(start: u64, len: u64) -> Option<Vec<(u64, u64)>> {
 ///   see what shaders wrote through title memory.
 fn wc_no_back() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("REBAR_WC_NO_BACK").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| {
+        let asked = std::env::var_os("REBAR_WC_NO_BACK").is_some_and(|v| v == "1");
+        // With hardware ray tracing it stood down (the DXR lighting blinks of the wider
+        // REBAR_UNIFIED_BACK classes), but copying write-combined memory back is what made
+        // skinned clothes and skin stretch and explode, with or without RT (#214: the same
+        // fault with RT off and REBAR_WC_NO_BACK=0, clean with it on). Kept with hardware ray
+        // tracing too since 2026-12-02 (RTX 5070 Ti, Series S, HW RT: clothes and skin clean in
+        // two runs); `REBAR_WC_NO_BACK_RT=0` stands it down there as before.
+        asked
+            && (!crate::hwrt::requested()
+                || std::env::var_os("REBAR_WC_NO_BACK_RT").is_none_or(|v| v != "0"))
+    })
 }
 
 /// With `REBAR_UNIFIED_BACK`: whether the write-combined size rule takes
@@ -6090,8 +6177,13 @@ fn wc_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         return None;
     }
     let made = host.mapped_card_buffer(size, true);
-    if made.is_none() {
-        CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
+    match &made {
+        Some((buffer, _)) => {
+            crate::cardledger::retag(buffer, crate::cardledger::Kind::BufferCopyMapped)
+        }
+        None => {
+            CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
+        }
     }
     made
 }
@@ -6134,6 +6226,46 @@ fn send_changed() -> bool {
         }
         std::env::var_os("REBAR_SEND_CHANGED").is_some_and(|v| v != "0")
     })
+}
+
+/// Whether a copy in the card's memory that holds what shaders wrote and
+/// title memory never got is refreshed by the dwords the title changed and
+/// no others, from its first such write on (`REBAR_CARD_WORDS_KEPT=1`;
+/// off). Such copies are those of [`wc_no_back`], and those a compare found
+/// written through views nobody declared (`crate::picked`).
+///
+/// `1`: copies under [`WORDS_KEPT_LARGEST`] alone; `2`: every such copy.
+fn card_words_kept(len: u64) -> bool {
+    static ON: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    match *ON.get_or_init(|| match std::env::var("REBAR_CARD_WORDS_KEPT").as_deref().map(str::trim) {
+        Ok("1") => 1,
+        Ok("2") => 2,
+        _ => 0,
+    }) {
+        1 => len < WORDS_KEPT_LARGEST,
+        2 => true,
+        _ => false,
+    }
+}
+
+/// The size from which a copy is left out by `REBAR_CARD_WORDS_KEPT=1`.
+const WORDS_KEPT_LARGEST: u64 = 128 << 20;
+
+/// Copies marked by [`Shadow::keep_card_words`] since the start; and since
+/// the last frame-rate line, of the pages taken into them: bytes compared,
+/// bytes to go up, and parts the title wrote with no dword changed, sent
+/// whole ([`resent_whole`]).
+pub(crate) static WORDS_KEPT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+fn resent_whole(words_kept: bool, whole: bool, known: bool, changed: usize) -> bool {
+    words_kept && !whole && known && changed == 0
+}
+
+/// Whether a page taken into a copy in the card's memory goes up whole: one
+/// never taken before, of a copy no shader's write was declared for, that is
+/// not marked to keep the card's words.
+fn goes_whole(known: bool, declared: bool, words_kept: bool) -> bool {
+    !known && !declared && !words_kept
 }
 
 /// Since the last frame-rate line, of pages taken into copies in the
@@ -7355,19 +7487,30 @@ pub(crate) fn let_go_idle() {
         if map.is_empty() {
             return;
         }
-        let idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
+        let mut idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
+        if shared_pressure()
+            && let Some(shared_ms) = shared_pressure_idle_ms(host().and_then(|h| h.video_memory()))
+        {
+            idle_ms = idle_ms.min(shared_ms);
+        }
         let card_ms = card_windows_idle_ms();
         let held = std::time::Instant::now();
         let idle: Vec<(u64, u64)> = map
             .iter()
             .filter(|(_, s)| {
-                let ms = if card_ms > 0 && s.card.is_some() { idle_ms.min(card_ms) } else { idle_ms };
+                let ms = if card_ms > 0 && s.card.is_some() {
+                    idle_ms.min(card_ms)
+                } else {
+                    idle_ms
+                };
                 Arc::strong_count(s) == 1
                     && crate::host::long_ago(s.used.load(Ordering::Relaxed), ms, IDLE_FRAMES)
                     && crate::host::references(&s.buffer) == 1
                     // Slots made before a window went to the card late
                     // show its CPU's side ([`card_late_windows`]).
-                    && s.card.as_ref().is_none_or(|c| c.staging.shared().is_none_or(|b| crate::host::references(b) == 1))
+                    && s.card
+                        .as_ref()
+                        .is_none_or(|c| c.staging.shared().is_none_or(|b| crate::host::references(b) == 1))
             })
             .map(|(key, _)| *key)
             .collect();
@@ -7868,6 +8011,8 @@ impl Shadow {
             card: None,
             window: false,
             changes_only: Default::default(),
+            words_kept: Default::default(),
+            kept_at: AtomicU64::new(0),
             wc: AtomicU8::new(0),
             mapped: false,
             place: None,
@@ -8011,6 +8156,7 @@ impl Shadow {
             list.note_batch_write(address, clamped);
             self.mark_written();
             WC_LEFT.fetch_add(clamped, Ordering::Relaxed);
+            self.keep_card_words();
             if unified_stats() {
                 unified_pieces(address, clamped, true, false, None);
             }
@@ -10024,6 +10170,8 @@ impl Shadow {
         thread_local! {
             /// A page of title memory, as read.
             static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+            static RUNS: std::cell::RefCell<Vec<(usize, usize)>> =
+                const { std::cell::RefCell::new(Vec::new()) };
         }
         let Some(card) = self
             .card
@@ -10038,8 +10186,15 @@ impl Shadow {
             }
             return self.copy(from, to);
         };
-        let whole = !known && card.before.get().is_none();
+        let words_kept = self.words_kept.load(Ordering::Relaxed);
+        let kept_at = if words_kept {
+            self.kept_at.load(Ordering::Relaxed)
+        } else {
+            0
+        };
+        let whole = goes_whole(known, card.before.get().is_some(), words_kept);
         let start = self.start as usize;
+        let page_base = start / PAGE;
         let upcheck = crate::host::upcheck::on();
         let (mut send_total, mut send_unchanged, mut send_bytes, mut send_runs) =
             (0u64, 0u64, 0u64, 0u64);
@@ -10051,51 +10206,82 @@ impl Shadow {
             em.reserve(from - start, to - start);
         }
         TITLE.with_borrow_mut(|title| {
-            title.resize(PAGE, 0);
-            let mut at = from;
-            while at < to {
-                let n = (PAGE - at % PAGE).min(to - at);
-                let title = &mut title[..n];
-                // (Pages that are not there read as zeros.)
-                crate::host::copy_mapped(title.as_mut_ptr(), at as *const u8, n, false);
-                // SAFETY: inside the mapping of the copy's CPU side, which
-                // nothing else reads or writes there (the card copies from
-                // it): no shader's range holds it, and the parts of a
-                // refresh lie apart.
-                let held = unsafe { std::slice::from_raw_parts_mut(self.data.add(at - start), n) };
-                let was = upcheck.then(|| held.to_vec());
-                if whole {
-                    held.copy_from_slice(title);
-                    send_bytes += n as u64;
-                    send_runs += 1;
-                    if let Some(em) = onepass.as_mut() {
-                        em.run(at - start, n);
-                    }
-                } else {
-                    let runs = word_runs_and_update(at, title, held);
-                    if runs.is_empty() {
-                        send_unchanged += n as u64;
+            RUNS.with_borrow_mut(|runs| {
+                title.resize(PAGE, 0);
+                let mut at = from;
+                while at < to {
+                    let n = (PAGE - at % PAGE).min(to - at);
+                    let title = &mut title[..n];
+                    // (Pages that are not there read as zeros.)
+                    crate::host::copy_mapped(title.as_mut_ptr(), at as *const u8, n, false);
+                    // SAFETY: inside the mapping of the copy's CPU side, which
+                    // nothing else reads or writes there (the card copies from
+                    // it): no shader's range holds it, and the parts of a
+                    // refresh lie apart.
+                    let held =
+                        unsafe { std::slice::from_raw_parts_mut(self.data.add(at - start), n) };
+                    let was = upcheck.then(|| held.to_vec());
+                    // First asking after the mark: pages taken at or before
+                    // `kept_at` are compared by dwords only (no whole reset).
+                    let taken_epoch = self
+                        .copied
+                        .get(at / PAGE - page_base)
+                        .map(|a| a.load(Ordering::Relaxed))
+                        .unwrap_or(0);
+                    let compared =
+                        words_kept && known && taken_epoch != 0 && taken_epoch <= kept_at;
+                    if whole {
+                        held.copy_from_slice(title);
+                        send_bytes += n as u64;
+                        send_runs += 1;
+                        if let Some(em) = onepass.as_mut() {
+                            em.run(at - start, n);
+                        }
                     } else {
-                        send_runs += runs.len() as u64;
-                        let base = at - start;
-                        for (a, len) in runs {
-                            send_bytes += len as u64;
-                            all_runs.push((base + a, base + a + len));
+                        *runs = word_runs_and_update(at, title, held);
+                        // A page written with no dword changed (a reset) goes
+                        // up whole, so the reset reaches the card.
+                        if words_kept
+                            && known
+                            && !compared
+                            && resent_whole(words_kept, whole, known, runs.len())
+                        {
+                            WORDS_KEPT[3].fetch_add(1, Ordering::Relaxed);
+                            send_bytes += n as u64;
+                            send_runs += 1;
+                            let base = at - start;
+                            all_runs.push((base, base + n));
                             if let Some(em) = onepass.as_mut() {
-                                em.run(base + a, len);
+                                em.run(base, n);
+                            }
+                        } else if runs.is_empty() {
+                            send_unchanged += n as u64;
+                        } else {
+                            send_runs += runs.len() as u64;
+                            let base = at - start;
+                            for &(a, len) in runs.iter() {
+                                send_bytes += len as u64;
+                                all_runs.push((base + a, base + a + len));
+                                if let Some(em) = onepass.as_mut() {
+                                    em.run(base + a, len);
+                                }
                             }
                         }
                     }
+                    if let Some(was) = was {
+                        crate::host::upcheck::note(self.id, at - start, &was, held);
+                    }
+                    send_total += n as u64;
+                    at += n;
                 }
-                if let Some(was) = was {
-                    crate::host::upcheck::note(self.id, at - start, &was, held);
-                }
-                send_total += n as u64;
-                at += n;
-            }
+            });
         });
         if let Some(em) = onepass {
             em.finish();
+        }
+        if words_kept {
+            WORDS_KEPT[1].fetch_add(send_total, Ordering::Relaxed);
+            WORDS_KEPT[2].fetch_add(send_bytes, Ordering::Relaxed);
         }
         if whole {
             self.changed(from - start, to - start);
@@ -10395,6 +10581,39 @@ impl Shadow {
     pub(crate) fn keep_stores(&self) {
         self.changes_only.store(true, Ordering::Relaxed);
         // Its refreshes compare with the mirror from here on ([`no_mirror`]).
+        if self.mirrorless() {
+            self.revive_mirror();
+        }
+    }
+
+    /// What shaders write in it is left on the card, or was found written
+    /// through a view nobody declared: with [`card_words_kept`], a copy in
+    /// the card's memory goes up by the dwords the title changes from here
+    /// on, as with [`Shadow::keep_stores`]; counted once.
+    pub(crate) fn keep_card_words(&self) {
+        if self.card.is_some()
+            && card_words_kept(self.len)
+            && !self.words_kept.swap(true, Ordering::Relaxed)
+        {
+            self.kept_at
+                .store(crate::watch::asking_now(), Ordering::Relaxed);
+            self.changes_only.store(true, Ordering::Relaxed);
+            WORDS_KEPT[0].fetch_add(1, Ordering::Relaxed);
+            if self.mirrorless() {
+                self.revive_mirror();
+            }
+        }
+    }
+
+    /// Marked as [`Shadow::keep_card_words`] marks it, whatever the switch
+    /// says.
+    #[cfg(test)]
+    pub(crate) fn mark_card_words_kept(&self) {
+        if !self.words_kept.swap(true, Ordering::Relaxed) {
+            self.kept_at
+                .store(crate::watch::asking_now(), Ordering::Relaxed);
+        }
+        self.changes_only.store(true, Ordering::Relaxed);
         if self.mirrorless() {
             self.revive_mirror();
         }
@@ -12837,11 +13056,76 @@ fn let_go_taken_over() {
     }
 }
 
-/// For the memory line: windows taken over and still held, and their bytes.
-#[cfg(feature = "diagnostics")]
+/// For the memory line and card ledger: windows taken over and still held, and their bytes.
 pub(crate) fn taken_over_held() -> (u64, u64) {
     let map = TAKEN_OVER.read().unwrap_or_else(|e| e.into_inner());
     (map.len() as u64, map.values().map(|s| s.len).sum())
+}
+
+/// For the card ledger (`crate::cardledger`), in every build: the windows
+/// alive, each once (a window may stand under several keys), by what was
+/// asked of them.
+pub(crate) fn window_reach() -> WindowSpan {
+    let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
+    let mut seen = std::collections::HashSet::new();
+    asked_span(
+        loose
+            .values()
+            .filter(|s| seen.insert(Arc::as_ptr(s) as usize))
+            .map(|s| {
+                let asked = [
+                    s.asked[0].load(Ordering::Relaxed),
+                    s.asked[1].load(Ordering::Relaxed),
+                ];
+                (
+                    s.start,
+                    s.len,
+                    asked,
+                    s.unsized_asks.load(Ordering::Relaxed) > 0,
+                )
+            }),
+    )
+}
+
+/// What the windows alive were asked for, in two kinds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WindowSpan {
+    /// Windows only ever asked for with a length: their count, their bytes,
+    /// and the bytes between the lowest and the highest address asked for
+    /// in each.
+    pub(crate) sized: [u64; 3],
+    /// Windows asked for at least once without a length: their count, their
+    /// bytes, the bytes from the lowest ask to each window's end, and the
+    /// bytes between the lowest and the highest address any ask named.
+    pub(crate) unsized_asked: [u64; 4],
+    /// Windows nothing ever asked for: their count and bytes.
+    pub(crate) never: [u64; 2],
+}
+
+/// Of `windows` (start, bytes, the lowest and highest address asked for,
+/// whether an ask gave no length): [`WindowSpan`].
+fn asked_span(windows: impl Iterator<Item = (u64, u64, [u64; 2], bool)>) -> WindowSpan {
+    let mut out = WindowSpan::default();
+    for (start, bytes, [low, high], unsized_ask) in windows {
+        if low >= high {
+            out.never[0] += 1;
+            out.never[1] += bytes;
+            continue;
+        }
+        let end = start + bytes;
+        let between = high.min(end).saturating_sub(low.max(start)).min(bytes);
+        if unsized_ask {
+            out.unsized_asked[0] += 1;
+            out.unsized_asked[1] += bytes;
+            out.unsized_asked[2] += end.saturating_sub(low.max(start)).min(bytes);
+            out.unsized_asked[3] += between;
+        } else {
+            out.sized[0] += 1;
+            out.sized[1] += bytes;
+            out.sized[2] += between;
+        }
+    }
+    out
 }
 
 /// For the memory line: the bytes of title memory the windows alive lie
@@ -12927,8 +13211,11 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     let (staging, data) = CardCpu::allocate(len)?;
     let on_card = if room && take_under(&ARENA_CARD_BYTES, len, arena_card_most()) {
         let made = host.uav_buffer(len);
-        if made.is_none() {
-            ARENA_CARD_BYTES.fetch_sub(len, Ordering::Relaxed);
+        match &made {
+            Some(buffer) => crate::cardledger::retag(buffer, crate::cardledger::Kind::RtArena),
+            None => {
+                ARENA_CARD_BYTES.fetch_sub(len, Ordering::Relaxed);
+            }
         }
         made
     } else {
@@ -12938,6 +13225,7 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
         Some(buffer) => (buffer, Arena::OnCard),
         None => {
             let buffer = host.shared_buffer(len)?.0;
+            crate::cardledger::shared_use(&buffer, crate::cardledger::Use::RtSpill);
             ARENA_SPILLED_BYTES.fetch_add(len, Ordering::Relaxed);
             (buffer, Arena::Spilled)
         }
