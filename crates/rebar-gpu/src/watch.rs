@@ -595,6 +595,12 @@ fn journal_mut() -> std::sync::RwLockWriteGuard<'static, Journal> {
     waited(2, || JOURNAL.write().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// Log only (#414): the write watch's journal entries (pages noted written).
+pub(crate) fn journal_entries() -> (usize, usize) {
+    let j = journal();
+    (j.written.len(), 0)
+}
+
 /// Since the last line: waits and nanoseconds of waiting, of all threads, for
 /// the ranges held ([`ASKING`]), the journal to read it, the journal to note
 /// in it, and the guards (faults of the title's among them).
@@ -794,6 +800,25 @@ fn merged(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
         }
     }
     out
+}
+
+/// In-place merge of `ahead`'s page ranges (sorted, overlapping or touching made one).
+fn merge_ahead(ahead: &mut Vec<(usize, usize)>) {
+    if ahead.len() < 2 {
+        return;
+    }
+    ahead.sort_unstable();
+    let mut out = 0usize;
+    for i in 1..ahead.len() {
+        let (a, b) = ahead[i];
+        if a <= ahead[out].1 {
+            ahead[out].1 = ahead[out].1.max(b);
+        } else {
+            out += 1;
+            ahead[out] = (a, b);
+        }
+    }
+    ahead.truncate(out + 1);
 }
 
 thread_local! {
@@ -1288,8 +1313,16 @@ const AHEAD_MAX: usize = (1 << 30) / PAGE;
 /// [`AHEAD_GAP`], or `REBAR_AHEAD_GAP_KB` to try another: an asking also resets the pages the title wrote
 /// between its ranges (at 512, "asking the write watch" 2.0 ms against 2.3 on a 9950X3D, the frame rate the same).
 fn ahead_gap() -> usize {
+    const NEAR_GAP: usize = (512 << 10) / PAGE;
+    const WIDE_GAP: usize = (8 << 20) / PAGE;
+    if cfg!(test) {
+        return WIDE_GAP;
+    }
     static GAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *GAP.get_or_init(|| {
+        if crate::switch::stem_os("ASK_NEAR").is_some_and(|v| v == "1") {
+            return NEAR_GAP;
+        }
         let asked = std::env::var("REBAR_AHEAD_GAP_KB")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok());
@@ -2186,7 +2219,96 @@ pub(crate) fn ask_once_delta_reask_direct(uncovered: &[(usize, usize)], reask: &
 /// asked there.
 pub(crate) fn first() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| once() && std::env::var_os("REBAR_ASK_FIRST").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| {
+        once() && crate::switch::stem_os("ASK_FIRST").is_some_and(|v| v == "1")
+    })
+}
+
+/// The priority of the thread kept for [`ask_first`] (`REBAR_ASK_PRIORITY=<n>`, -2 to 2; `ab`: 2 and
+/// as made by turns every 20 seconds, said in the log). Set at each asking, on that thread, when it
+/// changes. Not given: the helpers' priority (`REBAR_HELPER_PRIORITY=<n>`, else 1, above normal).
+fn ask_thread_priority() {
+    use std::cell::Cell;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+    if std::thread::current().name() != Some("rebar-ask") {
+        return;
+    }
+    static MODE: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
+    let mode = *MODE.get_or_init(|| {
+        match crate::switch::stem_var("ASK_PRIORITY").as_deref().map(str::trim) {
+            Some("ab") => {
+                tracing::info!(
+                    "the asking thread at the highest priority by turns, 20 seconds each (REBAR_ASK_PRIORITY=ab)"
+                );
+                None
+            }
+            Some(v) => Some(v.parse::<i32>().map_or(2, |p| p.clamp(-2, 2))),
+            None => Some(
+                crate::switch::stem_var("HELPER_PRIORITY")
+                    .and_then(|v| v.trim().parse::<i32>().ok())
+                    .map_or(1, |p| p.clamp(-2, 2)),
+            ),
+        }
+    });
+    thread_local! {
+        static SET: Cell<Option<i32>> = const { Cell::new(None) };
+    }
+    let want = match mode {
+        Some(p) => p,
+        None => {
+            let unix_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let on = (unix_ms / 20_000).is_multiple_of(2);
+            if SET.get().is_some_and(|p| (p == 2) != on) || SET.get().is_none() {
+                tracing::info!("ask-priority switch {unix_ms} {}", if on { "on" } else { "off" });
+            }
+            if on {
+                2
+            } else {
+                crate::switch::stem_var("HELPER_PRIORITY")
+                    .and_then(|v| v.trim().parse::<i32>().ok())
+                    .map_or(1, |p| p.clamp(-2, 2))
+            }
+        }
+    };
+    if SET.get() != Some(want) {
+        // SAFETY: this thread's own priority.
+        unsafe { SetThreadPriority(GetCurrentThread(), want) };
+        SET.set(Some(want));
+    }
+}
+
+/// Whether the view memory a submission refreshes is guarded beside the asking that [`ask_first`]
+/// begins ([`guard_ahead`] on one of our helpers while the asking thread asks), and both beside the
+/// submitting thread's planning (`REBAR_GUARD_FIRST=1`, on by default; `0`: guarded on the
+/// submitting thread after the asking is waited for; `ab`: on and off by turns every 20 seconds).
+pub(crate) fn guard_first() -> bool {
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    let mode = *MODE.get_or_init(|| {
+        match crate::switch::stem_var("GUARD_FIRST").as_deref().map(str::trim) {
+            Some("0") => 0,
+            Some("ab") => {
+                tracing::info!(
+                    "view memory guarded on the asking thread by turns, 20 seconds each (REBAR_GUARD_FIRST=ab)"
+                );
+                2
+            }
+            _ => 1,
+        }
+    });
+    if mode != 2 {
+        return mode == 1;
+    }
+    static STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+    let unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let on = (unix_ms / 20_000).is_multiple_of(2);
+    if STATE.swap(u8::from(on), std::sync::atomic::Ordering::Relaxed) != u8::from(on) {
+        tracing::info!("guard-first switch {unix_ms} {}", if on { "on" } else { "off" });
+    }
+    on
 }
 
 /// A submission's one asking, begun by [`ask_first`]: whether it is made.
@@ -2204,17 +2326,29 @@ impl AskedFirst {
 }
 
 /// [`ask_once`] of `ranges`, begun on the thread kept for it ([`first`]);
-/// here and now if there is no such thread.
-pub(crate) fn ask_first(ranges: Vec<(usize, usize)>) -> AskedFirst {
+/// here and now if there is no such thread. Then [`guard_ahead`] of `guarded`
+/// there ([`guard_first`]; empty: none).
+pub(crate) fn ask_first(
+    ranges: Vec<(usize, usize)>,
+    guarded: Vec<(usize, usize)>,
+) -> AskedFirst {
     type Job = Box<dyn FnOnce() + Send>;
     static THREAD: std::sync::OnceLock<Option<Mutex<std::sync::mpsc::Sender<Job>>>> =
         std::sync::OnceLock::new();
     let done = std::sync::Arc::new((Mutex::new(false), Condvar::new()));
     let told = done.clone();
     let job: Job = Box::new(move || {
-        // (However it ends, the submission that waits goes on: where no
-        // asking stands it makes its own.)
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ask_once(&ranges)));
+        ask_thread_priority();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if guarded.is_empty() {
+                ask_once(&ranges);
+            } else {
+                crate::shadow::beside(
+                    move || ask_once(&ranges),
+                    Box::new(move || guard_ahead(&guarded)),
+                );
+            }
+        }));
         *told.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
         told.1.notify_all();
     });
@@ -2224,7 +2358,13 @@ pub(crate) fn ask_first(ranges: Vec<(usize, usize)>) -> AskedFirst {
             .name("rebar-ask".into())
             .spawn(move || {
                 crate::cores::keep_on_fast_cores("rebar-ask");
-                // (The submitting thread waits for it.)
+                if crate::switch::stem_os("HELPER_PRIORITY").is_none() {
+                    use windows_sys::Win32::System::Threading::{
+                        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+                    };
+                    // SAFETY: this thread's own priority.
+                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
+                }
                 let mut priority = crate::cores::Priority::new();
                 jobs.into_iter().for_each(|job| {
                     priority.keep();
@@ -2257,14 +2397,17 @@ pub(crate) fn ask_more(ranges: &[(usize, usize)]) -> bool {
         let j = journal();
         j.kept.then(|| j.ahead.clone())
     };
-    let Some(held) = held else {
+    let Some(mut held) = held else {
         ask_once(ranges);
         return true;
     };
+    let walk_once = copy_walk_once();
+    if walk_once {
+        merge_ahead(&mut held);
+    }
     // (Outside the journal's lock: `published` has locks of its own, so the held ranges, in
     // order and joined, are looked through first. `REBAR_COPY_WALK_ONCE=0`: the published bits
     // first, then each held range, as before.)
-    let walk_once = copy_walk_once();
     let all_held = ranges.iter().all(|&(start, end)| {
         if start >= end {
             return true;
@@ -2291,7 +2434,7 @@ pub(crate) fn ask_more(ranges: &[(usize, usize)]) -> bool {
 
 /// Whether a submission looks through the held ranges in order before the published bits
 /// (on by default; `REBAR_COPY_WALK_ONCE=0`: published bits first, as before).
-fn copy_walk_once() -> bool {
+pub(crate) fn copy_walk_once() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("REBAR_COPY_WALK_ONCE").is_none_or(|v| v != "0"))
 }
@@ -4689,6 +4832,8 @@ pub fn title_memory_allocated(at: usize, len: usize) {
     res_invalidate(at, len);
     crate::arena::mirror::pool_allocated(at, len);
     refusals_given(at, len);
+    #[cfg(feature = "diagnostics")]
+    crate::backing::allocated(at, len);
     if len == 0 || !known_holes() {
         return;
     }
@@ -4992,7 +5137,7 @@ fn open_one_view() -> bool {
 
 /// How long a block the title has just opened by a write is left open by
 /// those that take it (`REBAR_GUARD_REST=<microseconds>`, 3,000 unless
-/// given; `0`: not at all, as before).
+/// given; `0`: not at all; `REBAR_GUARD_REST_AB=<a>:<b>`: a and b by turns every 20 seconds).
 ///
 /// 220 of a frame's 586 faults came within 3 ms after a refresh had taken the
 /// block and made it read-only, while the title was still writing it, and
@@ -5008,13 +5153,31 @@ fn rest() -> std::time::Duration {
     }
     #[cfg(not(test))]
     {
+        static TURNS: std::sync::OnceLock<Option<(u64, u64)>> = std::sync::OnceLock::new();
+        if let Some((a, b)) = *TURNS.get_or_init(|| {
+            let v = crate::switch::stem_var("GUARD_REST_AB")?;
+            let mut it = v.trim().split(':').map(|x| x.trim().parse::<u64>().ok());
+            let (a, b) = (it.next()??, it.next()??);
+            tracing::info!(a, b, "the rest of blocks just written by turns (REBAR_GUARD_REST_AB)");
+            Some((a, b))
+        }) {
+            static STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+            let unix_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let on = (unix_ms / 20_000).is_multiple_of(2);
+            if STATE.swap(u8::from(on), std::sync::atomic::Ordering::Relaxed) != u8::from(on) {
+                tracing::info!("guard-rest switch {unix_ms} {}", if on { "on" } else { "off" });
+            }
+            return std::time::Duration::from_micros(if on { b } else { a });
+        }
         static US: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
         if !crate::toggled!("REBAR_GUARD_REST") {
             return std::time::Duration::ZERO;
         }
         let us = *US.get_or_init(|| {
-            std::env::var("REBAR_GUARD_REST")
-                .ok()
+            crate::switch::stem_var("GUARD_REST")
+                .or_else(|| std::env::var("REBAR_GUARD_REST").ok())
                 .and_then(|v| v.trim().parse().ok())
                 .filter(|us| *us > 1)
                 .unwrap_or(3000)
@@ -5588,6 +5751,103 @@ pub(crate) fn written_since_taken(at: usize, len: usize) -> bool {
     let g = guards();
     (at / BLOCK..=(at + len - 1) / BLOCK)
         .all(|b| !g.clean.contains(b) && !g.absent.contains(b) && !g.protected.contains(b))
+}
+
+/// Whether a submission guards the view memory its lists refresh in one go on its thread, after its
+/// one asking ([`guard_ahead`]; `REBAR_GUARD_BATCH=0`: each refresh guards its own range).
+fn guard_batch() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::stem_os("GUARD_BATCH").is_none_or(|v| v != "0"))
+}
+
+/// What [`writes`] would guard range by range is guarded here in one go on this thread, written pages
+/// noted in the journal and clean blocks published, as each [`writes`] of it would do.
+pub(crate) fn guard_ahead(ranges: &[(usize, usize)]) {
+    static ASK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !guard_batch()
+        || !light()
+        || *ASK.get_or_init(|| crate::switch::stem_os("GUARD_ASK").is_some_and(|v| v == "1"))
+    {
+        return;
+    }
+    let mut pieces: Vec<(usize, usize)> = ranges
+        .iter()
+        .filter(|r| r.0 < r.1 && !published(r.0, r.1))
+        .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
+        .collect();
+    {
+        let j = journal();
+        pieces.retain(|&(first, last)| !ahead_contains(&j.ahead, first, last));
+    }
+    if pieces.len() < 2 {
+        return;
+    }
+    if soft().is_none() {
+        for &(first, last) in &pieces {
+            materialize(first * PAGE, (last - first) * PAGE);
+        }
+    }
+    install();
+    {
+        let g = guards_timed();
+        pieces.retain(|&(first, _)| {
+            PROTECTED.any(first, first + 1) || g.protected.contains(first) || g.absent.contains(first)
+        });
+    }
+    if pieces.len() < 2 {
+        return;
+    }
+    let blocks = merged(pieces);
+    let _held = Askings::hold_or_all(blocks.clone());
+    let mut all_written = Vec::new();
+    for &(first, last) in &blocks {
+        if let Some(written) = guard_parts(first * PAGE, last * PAGE) {
+            all_written.extend(written);
+        }
+    }
+    if !all_written.is_empty() {
+        let mut j = journal_mut();
+        let now = next_asking();
+        for &(page, parts) in &all_written {
+            j.note(page, parts, now);
+        }
+        drop(j);
+        let pages: Vec<usize> = all_written.iter().map(|&(page, _)| page).collect();
+        publish_pages(&pages);
+    }
+}
+
+/// An asking made blocks of `pages` clean and noted them in the journal.
+fn publish_pages(pages: &[usize]) {
+    if fast_publish() {
+        for &page in pages {
+            if (CLEAN_BITS.any(page, page + 1) || HELD_BITS.any(page, page + 1))
+                && !unsettled(page, page + 1)
+                && !PARTLY.any(page, page + 1)
+            {
+                PUBLISHED.set(page);
+                if BESIDE.any(page, page + 1)
+                    || unsettled(page, page + 1)
+                    || PARTLY.any(page, page + 1)
+                {
+                    PUBLISHED.clear(page);
+                }
+            }
+        }
+        return;
+    }
+    let g = guards();
+    for &page in pages {
+        if (g.clean.contains(page) || g.held.contains(page))
+            && !unsettled(page, page + 1)
+            && !PARTLY.any(page, page + 1)
+        {
+            PUBLISHED.set(page);
+            if BESIDE.any(page, page + 1) || unsettled(page, page + 1) || PARTLY.any(page, page + 1) {
+                PUBLISHED.clear(page);
+            }
+        }
+    }
 }
 
 /// [`guard_parts`], the blocks alone.
@@ -7345,6 +7605,8 @@ pub fn title_memory_freed(at: usize, len: usize) {
     } else {
         0
     };
+    #[cfg(feature = "diagnostics")]
+    crate::backing::freed(at, len);
     crate::shadow::write_combined_freed(at, len);
     crate::shadow::protection_freed(at, len);
     crate::shadow::gpu_readonly_freed(at, ro_len);
@@ -8627,7 +8889,7 @@ mod tests {
         let (p, q) = (fresh(), fresh());
         // SAFETY: committed pages of ours.
         unsafe { ((p + PAGE) as *mut u8).write_volatile(1) };
-        ask_first(vec![(p, p + 4 * PAGE)]).wait();
+        ask_first(vec![(p, p + 4 * PAGE)], Vec::new()).wait();
         assert!(
             journal().written.contains_key(&(p / PAGE + 1)),
             "the first asking did not note the page written"
@@ -8644,7 +8906,7 @@ mod tests {
         );
         ask_once_end();
         // An empty asking is waited for like any other.
-        ask_first(Vec::new()).wait();
+        ask_first(Vec::new(), Vec::new()).wait();
         ask_once_end();
         // SAFETY: our allocations.
         unsafe {

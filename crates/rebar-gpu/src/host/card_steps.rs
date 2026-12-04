@@ -3,6 +3,7 @@
 //! CPU after a wait for them (`REBAR_CARD_STEPS`, see [`stage`]).
 
 use std::sync::Arc;
+use std::sync::{Condvar, Mutex, OnceLock};
 
 use super::*;
 use crate::shadow::Shadow;
@@ -367,6 +368,19 @@ fn side3(at: usize, len: usize) -> (Side, Option<Arc<Shadow>>) {
 /// Records [`three`]'s copies (destination buffer and offset, source buffer and offset, bytes)
 /// into `list` (open), after whatever it holds: every buffer in the common state before and
 /// after, what shaders of earlier lists wrote to them seen first.
+type Record3Op = (ID3D12Resource, u64, ID3D12Resource, u64, u64);
+
+fn record3_ops(
+    list: &ID3D12GraphicsCommandList,
+    copies: &[Record3Op],
+) {
+    let refs: Vec<(&ID3D12Resource, u64, &ID3D12Resource, u64, u64)> = copies
+        .iter()
+        .map(|(a, o, b, p, l)| (a, *o, b, *p, *l))
+        .collect();
+    record3(list, &refs);
+}
+
 fn record3(
     list: &ID3D12GraphicsCommandList,
     copies: &[(&ID3D12Resource, u64, &ID3D12Resource, u64, u64)],
@@ -564,6 +578,104 @@ const PLACED_READER: &str =
 /// Why [`Host::take_steps`] refuses for [`placed_source_written`].
 const PLACED_SOURCE: &str =
     "a copy at its place takes its source on the CPU where flights may write";
+
+/// What a submission whose card steps meet a copy at its place that needs flights' bytes
+/// ([`PLACED_SOURCE`], [`PLACED_READER`]) does (`REBAR_PLACED_WAIT` / `VICTORY_PLACED_WAIT`):
+/// - unset or `1`: the card still takes its steps, and the submission waits only until the flights
+///   that may write that copy's source or destination have landed ([`wait_for_placed`]);
+/// - `refuse`: the card's steps are refused, and the submission waits as without them;
+/// - `0`: neither (for comparing only).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum PlacedWait {
+    Narrow,
+    Refuse,
+    Off,
+}
+
+fn parse_placed_wait(v: Option<&str>) -> PlacedWait {
+    match v.map(str::trim) {
+        Some("refuse") => PlacedWait::Refuse,
+        Some("0") => PlacedWait::Off,
+        _ => PlacedWait::Narrow,
+    }
+}
+
+pub(super) fn placed_wait() -> PlacedWait {
+    static SET: OnceLock<PlacedWait> = OnceLock::new();
+    *SET.get_or_init(|| {
+        parse_placed_wait(crate::switch::stem_var("PLACED_WAIT").as_deref())
+    })
+}
+
+static PLACED_WAITS: std::sync::Mutex<Vec<(&'static str, u32)>> = std::sync::Mutex::new(Vec::new());
+static PLACED_WAITED_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn count_placed_wait(why: &'static str) {
+    let mut all = PLACED_WAITS.lock().unwrap_or_else(|e| e.into_inner());
+    match all.iter_mut().find(|(w, _)| std::ptr::eq(*w, why)) {
+        Some((_, n)) => *n += 1,
+        None => all.push((why, 1)),
+    }
+}
+
+/// Before the submission is prepared: until no flight in the air may write `ranges`.
+pub(super) fn wait_for_placed(ranges: &[(usize, usize)]) -> bool {
+    let started = std::time::Instant::now();
+    let stood = {
+        let line = line();
+        !ranges
+            .iter()
+            .any(|&(from, to)| touches(&line.written, from, to))
+    };
+    if stood {
+        PLACED_FREE.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+    relay_wait(WHY_READ, |line| {
+        !ranges
+            .iter()
+            .any(|&(from, to)| touches(&line.written, from, to))
+    });
+    PLACED_WAITED_US.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+    true
+}
+
+static PLACED_FREE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn placed_read_ranges(does: &[Does], written: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    for (p, d) in does.iter().enumerate() {
+        let Does::Placed { dst, src, len } = *d else {
+            continue;
+        };
+        if !touches(written, src, src + len) && !touches(written, dst, dst + len) {
+            continue;
+        }
+        let to = (dst, dst + len);
+        let read = does[p + 1..].iter().any(|r| match *r {
+            Does::Read { from, to: end, .. } => meet((from, end), to),
+            Does::Copy {
+                src,
+                len: n,
+                asked: false,
+                ..
+            }
+            | Does::Fill {
+                src,
+                len: n,
+                asked: false,
+                ..
+            } => meet((src, src + n), to),
+            Does::Placed { src, len: n, .. } => meet((src, src + n), to),
+            _ => false,
+        });
+        if read {
+            ranges.push((src, src + len));
+            ranges.push(to);
+        }
+    }
+    ranges
+}
 
 /// Whether a copy at its place in `runs` takes its source's bytes on the CPU (into its
 /// list's upload memory, `place::Placed::prepare`) where flights may write (`written`):
@@ -1531,6 +1643,123 @@ enum To {
 /// so, unless this is the first level), the others in the common state,
 /// as the submission's lists expect them.
 ///
+/// Whether the copies and barriers of the list of steps done on the card are
+/// recorded on a thread of ours (`rebar-card-steps`) while the submitting
+/// thread goes on with the submission (`CARD_STEPS_ASIDE=1`; off by default).
+pub(super) fn aside() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on_if_one("CARD_STEPS_ASIDE"))
+}
+
+type Level = (Vec<(ID3D12Resource, u64, u64, u64)>, Vec<(ID3D12Resource, u64, u64, u64)>);
+
+struct Record {
+    list: ID3D12GraphicsCommandList,
+    between: ID3D12Resource,
+    later_uav: Vec<ID3D12Resource>,
+    levels: Vec<Level>,
+}
+
+fn holding(copies: &[(&ID3D12Resource, u64, u64, u64)]) -> Vec<(ID3D12Resource, u64, u64, u64)> {
+    copies
+        .iter()
+        .map(|&(buffer, from, at, len)| (buffer.clone(), from, at, len))
+        .collect()
+}
+
+impl Record {
+    fn run(&self) {
+        for (level, (reads, writes)) in self.levels.iter().enumerate() {
+            let reads: Vec<(&ID3D12Resource, u64, u64, u64)> =
+                reads.iter().map(|(b, o, a, l)| (b, *o, *a, *l)).collect();
+            let writes: Vec<(&ID3D12Resource, u64, u64, u64)> =
+                writes.iter().map(|(b, o, a, l)| (b, *o, *a, *l)).collect();
+            let later_refs: Vec<&ID3D12Resource> = self.later_uav.iter().collect();
+            let first_uav = (level == 0).then_some(later_refs.as_slice());
+            record(first_uav, &self.list, &self.between, &reads, &writes);
+        }
+    }
+}
+
+type Ended = Arc<(Mutex<Option<bool>>, Condvar)>;
+
+struct AsideRecording(Ended);
+
+impl AsideRecording {
+    fn wait(&self) {
+        let (ended, moved) = &*self.0;
+        let mut ended = ended.lock().unwrap_or_else(|e| e.into_inner());
+        while ended.is_none() {
+            ended = moved.wait(ended).unwrap_or_else(|e| e.into_inner());
+        }
+        if *ended != Some(true) {
+            crate::host::fail(format_args!(
+                "the list of steps done on the card was not recorded: its thread panicked (CARD_STEPS_ASIDE)"
+            ));
+        }
+    }
+}
+
+impl Drop for AsideRecording {
+    fn drop(&mut self) {
+        self.wait();
+    }
+}
+
+struct Told {
+    ended: Ended,
+    done: bool,
+}
+
+impl Drop for Told {
+    fn drop(&mut self) {
+        let (ended, moved) = &*self.ended;
+        *ended.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.done);
+        moved.notify_all();
+    }
+}
+
+fn record_aside(work: Record) -> AsideRecording {
+    type Job = (Record, Told);
+    static THREAD: OnceLock<Option<Mutex<std::sync::mpsc::Sender<Job>>>> = OnceLock::new();
+    let ended: Ended = Arc::new((Mutex::new(None), Condvar::new()));
+    let told = Told {
+        ended: ended.clone(),
+        done: false,
+    };
+    let thread = THREAD.get_or_init(|| {
+        let (send, jobs) = std::sync::mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("rebar-card-steps".into())
+            .spawn(move || {
+                crate::cores::keep_helper_on_fast_cores("rebar-card-steps");
+                for (work, mut told) in jobs {
+                    work.run();
+                    drop(work);
+                    told.done = true;
+                    drop(told);
+                }
+            })
+            .ok()
+            .map(|_| Mutex::new(send))
+    });
+    let unsent = match thread {
+        Some(send) => send
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send((work, told))
+            .err()
+            .map(|e| e.0),
+        None => Some((work, told)),
+    };
+    if let Some((work, mut told)) = unsent {
+        work.run();
+        drop(work);
+        told.done = true;
+    }
+    AsideRecording(ended)
+}
+
 /// Pass `first_uav = Some(extra)` for the first level to emit resource-scoped
 /// UAV barriers covering `reads`, `writes`, and any buffers touched only by
 /// later levels (`extra`). Pass `None` for subsequent levels.
@@ -1643,8 +1872,13 @@ static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0
 /// for the submission to run first, and the steps the CPU leaves out (their
 /// list by address, their place in it).
 pub(super) struct Taken {
+    aside: Mutex<Option<AsideRecording>>,
+    /// [`three`]'s copies, recorded after [`AsideRecording`] when [`aside`].
+    record3_ops: Vec<Record3Op>,
     own: Own,
     steps: std::collections::HashSet<(usize, usize), std::hash::BuildHasherDefault<AddressHash>>,
+    /// Flights the submission still waits for before it is prepared ([`wait_for_placed`]).
+    placed_wait: Vec<(usize, usize)>,
     copied: Vec<(Arc<Shadow>, usize, usize)>,
     /// Copies of earlier flights it brought into other host copies, held
     /// so their host copies live as long as the list that copies them.
@@ -1660,6 +1894,12 @@ pub(super) struct Taken {
     put_off: Vec<(usize, usize, usize)>,
     /// The slots it fills, if they are written later ([`Host::card_steps`]).
     slots: Option<Slots>,
+}
+
+impl Taken {
+    pub(super) fn placed_wait(&self) -> &[(usize, usize)] {
+        &self.placed_wait
+    }
 }
 
 /// Places the title writes after the submission that reads them was sent.
@@ -2116,7 +2356,20 @@ impl Slots {
 }
 
 impl Taken {
+    fn join(&self) {
+        let Some(aside) = self.aside.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            return;
+        };
+        aside.wait();
+        drop(aside);
+        if !self.record3_ops.is_empty() {
+            record3_ops(&self.own.list.list, &self.record3_ops);
+        }
+        self.own.list.close();
+    }
+
     pub(super) fn list(&self) -> &HostList {
+        self.join();
         &self.own.list
     }
 
@@ -2238,14 +2491,47 @@ impl Host {
         // only when none are), and a copy at its place is never asked for: refused here when
         // it would take its source on the CPU under a flight's writes, or leave title memory
         // without its bytes for a step that reads them there. The old wait covers both.
+        // With `REBAR_PLACED_WAIT` unset the card still takes its steps and the submission waits
+        // only for the flights of those copies ([`PlacedWait`]).
+        let mode = placed_wait();
+        let mut placed_wait_ranges: Vec<(usize, usize)> = Vec::new();
+        let mut why_wait: Option<&'static str> = None;
+        if mode != PlacedWait::Off {
+            for list in runs {
+                for step in &list.deferred().copies {
+                    if let Step::Placed(p) = step
+                        && matches!(p.waits(written), place::Waits::Yes)
+                    {
+                        if mode == PlacedWait::Refuse {
+                            return Err(PLACED_SOURCE);
+                        }
+                        placed_wait_ranges.push((p.src, p.src + p.len));
+                        placed_wait_ranges.push((p.dst, p.dst + p.len));
+                        why_wait = Some(PLACED_SOURCE);
+                    }
+                }
+            }
+        }
         let guard = stage2 && placed_source_guard();
-        if guard && placed_source_written(written, runs) {
+        if guard
+            && placed_source_written(written, runs)
+            && mode == PlacedWait::Refuse
+        {
             return Err(PLACED_SOURCE);
         }
         let serve = placed_fills();
         let by_source =
             stage2 && !serve && placed_reads() && read_behind_placed(&mut does, written) > 0;
-        if (by_source || guard && !serve) && placed_read_on_cpu(&does, written) {
+        if mode != PlacedWait::Off {
+            let read = placed_read_ranges(&does, written);
+            if !read.is_empty() {
+                if mode == PlacedWait::Refuse {
+                    return Err(PLACED_READER);
+                }
+                placed_wait_ranges.extend(read);
+                why_wait.get_or_insert(PLACED_READER);
+            }
+        } else if (by_source || guard && !serve) && placed_read_on_cpu(&does, written) {
             return Err(PLACED_READER);
         }
         let mut served = Vec::new();
@@ -2355,6 +2641,9 @@ impl Host {
         }
         if chosen.is_empty() && served.is_empty() && forwards.is_empty() && copies3.is_empty() {
             return Ok(None);
+        }
+        if let Some(why) = why_wait {
+            count_placed_wait(why);
         }
         // The fills given a copy at its place's bytes: the slot, and where in
         // that copy's host copy on the card they are. Checked before anything
@@ -2576,8 +2865,7 @@ impl Host {
                 }
             }
         }
-        for level in 0..levels {
-            // One copy for each span of places of this level.
+        let level_copies = |level: u32| {
             let mut reads: Vec<(&ID3D12Resource, u64, u64, u64)> = read_spans
                 .iter()
                 .filter(|s| s.level == level)
@@ -2587,8 +2875,6 @@ impl Host {
                 })
                 .collect();
             let mut writes = Vec::new();
-            // Those first: what the submission's copies write over them
-            // comes after.
             for (f, &at) in forwards.iter().zip(&forwarded).filter(|_| level == 0) {
                 let len = (f.end - f.at) as u64;
                 reads.push((&f.from.buffer, f.from.offset(f.at as u64), at, len));
@@ -2604,12 +2890,37 @@ impl Host {
                     To::Slot(..) => {}
                 }
             }
-            let first_uav = (level == 0).then_some(later_uav.as_slice());
-            record(first_uav, &own.list.list, &own.between, &reads, &writes);
+            (reads, writes)
+        };
+        let recording = if aside() {
+            let level_copies_owned = |level: u32| {
+                let (reads, writes) = level_copies(level);
+                (holding(&reads), holding(&writes))
+            };
+            let levels: Vec<Level> = (0..levels).map(level_copies_owned).collect();
+            Some(record_aside(Record {
+                list: own.list.list.clone(),
+                between: own.between.clone(),
+                later_uav: later_uav.iter().map(|r| (*r).clone()).collect(),
+                levels,
+            }))
+        } else {
+            for level in 0..levels {
+                let (reads, writes) = level_copies(level);
+                let first_uav = (level == 0).then_some(later_uav.as_slice());
+                record(first_uav, &own.list.list, &own.between, &reads, &writes);
+            }
+            own.list.close();
+            None
+        };
+        let three_ops: Vec<Record3Op> = direct
+            .iter()
+            .map(|&(a, o, b, p, l)| (a.clone(), o, b.clone(), p, l))
+            .collect();
+        // [`three`]'s copies: on this thread unless card-step recording is aside.
+        if recording.is_none() {
+            record3_ops(&own.list.list, &three_ops);
         }
-        // [`three`]'s, behind stage 2's (whose steps ahead of them that read a destination read
-        // it before), card copy to card copy.
-        record3(&own.list.list, &direct);
         // What the fills read, read back ([`late`]): each place once, and
         // where its bytes are in the buffer between.
         let mut sent: Vec<(usize, usize, u64)> = Vec::new();
@@ -2632,7 +2943,6 @@ impl Host {
                 }
             }
         }
-        own.list.close();
         // SAFETY: a live buffer.
         let gpu = unsafe { own.between.GetGPUVirtualAddress() };
         spent.next("steps on the card: the slots");
@@ -2727,9 +3037,13 @@ impl Host {
         }
         let mut steps = steps;
         steps.extend(put_off);
+        let defer_three = recording.is_some();
         Ok(Some(Taken {
+            aside: Mutex::new(recording),
+            record3_ops: if defer_three { three_ops } else { Vec::new() },
             own,
             steps,
+            placed_wait: placed_wait_ranges,
             copied,
             _forwards: forwards,
             sent,
@@ -2800,6 +3114,26 @@ fn count_refusal(why: &'static str) {
 pub(super) fn log(frames: f64) {
     if stage() == 0 {
         return;
+    }
+    let waits = std::mem::take(&mut *PLACED_WAITS.lock().unwrap_or_else(|e| e.into_inner()));
+    let waited_ms = PLACED_WAITED_US.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames;
+    let free = PLACED_FREE.swap(0, Ordering::Relaxed) as f64 / frames;
+    if !waits.is_empty() || waited_ms > 0.0 {
+        let all: Vec<String> = waits
+            .iter()
+            .map(|(why, n)| format!("{:.2} {why}", f64::from(*n) / frames))
+            .collect();
+        tracing::info!(
+            "submissions whose steps the card took that waited only for the flights of a copy at its place, per frame \
+             (REBAR_PLACED_WAIT={:?}): {}; {waited_ms:.2} ms waited; {free:.2} found none of those flights in the air \
+             (no second sync of the heaps)",
+            placed_wait(),
+            if all.is_empty() {
+                "none".to_owned()
+            } else {
+                all.join("; ")
+            }
+        );
     }
     let refusals = std::mem::take(&mut *REFUSALS.lock().unwrap_or_else(|e| e.into_inner()));
     if !refusals.is_empty() {

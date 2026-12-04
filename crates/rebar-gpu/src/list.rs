@@ -2319,6 +2319,15 @@ extern "system" fn copy_texture_region(
     let _ = (this, dst, x, y, z, src, source_box);
 }
 
+/// Whether a read back lands only the box it copies, at the destination's
+/// corner (`READBACK_REGION`, on unless `=0`: every row of the destination's
+/// footprint, and a corner other than its own refused, as before).
+#[cfg(windows)]
+fn readback_regions() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on_unless_zero("READBACK_REGION"))
+}
+
 /// Records a texture to buffer copy (a read back) of [`copy_texture_region`]
 /// into `list`, or says why not.
 #[cfg(windows)]
@@ -2344,51 +2353,67 @@ fn read_back(
     }
     let host = crate::host::host().ok_or("no host")?;
     let texture = crate::resource::host_resource(src.resource).ok_or("no host texture")?;
-    // SAFETY: the title supplies either no box or six coordinates in the D3D12 layout.
-    let extent = if let Some(&[left, top, front, right, bottom, back]) =
-        unsafe { source_box.as_ref() }
-    {
-        if right <= left || bottom <= top || back <= front {
-            return Ok(());
-        }
-        [right - left, bottom - top, back - front]
-    } else {
-        // A null box copies the source subresource, which may be smaller than
-        // the destination footprint. The device also knows the plane's extent.
-        let mut layout =
-            windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
-        let mut total = 0;
-        let sub = src.footprint.offset as u32;
-        // SAFETY: a live source texture and output space for one footprint.
-        let desc = unsafe { texture.GetDesc() };
-        unsafe {
-            host.device.GetCopyableFootprints(
-                &desc,
-                sub,
-                1,
-                0,
-                Some(&mut layout),
-                None,
-                None,
-                Some(&mut total),
-            )
+    let (footprint, size, offset, shape) = if readback_regions() {
+        // SAFETY: the title supplies either no box or six coordinates in the D3D12 layout.
+        let extent = if let Some(&[left, top, front, right, bottom, back]) =
+            unsafe { source_box.as_ref() }
+        {
+            if right <= left || bottom <= top || back <= front {
+                return Ok(());
+            }
+            [right - left, bottom - top, back - front]
+        } else {
+            // A null box copies the source subresource, which may be smaller than
+            // the destination footprint. The device also knows the plane's extent.
+            let mut layout =
+                windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+            let mut total = 0;
+            let sub = src.footprint.offset as u32;
+            // SAFETY: a live source texture and output space for one footprint.
+            let desc = unsafe { texture.GetDesc() };
+            unsafe {
+                host.device.GetCopyableFootprints(
+                    &desc,
+                    sub,
+                    1,
+                    0,
+                    Some(&mut layout),
+                    None,
+                    None,
+                    Some(&mut total),
+                )
+            };
+            if total == u64::MAX || desc.MipLevels == 0 {
+                return Err("invalid source subresource");
+            }
+            let level = sub % u32::from(desc.MipLevels);
+            let width =
+                u32::try_from((desc.Width >> level).max(1)).map_err(|_| "source too wide")?;
+            let height = (desc.Height >> level).max(1);
+            [
+                layout.Footprint.Width.min(width),
+                layout.Footprint.Height.min(height),
+                layout.Footprint.Depth,
+            ]
         };
-        if total == u64::MAX || desc.MipLevels == 0 {
-            return Err("invalid source subresource");
+        dst.footprint
+            .readback_region([x, y, z], extent)
+            .ok_or("invalid destination readback region")?
+    } else {
+        if (x, y, z) != (0, 0, 0) {
+            return Err("a destination corner other than the footprint's");
         }
-        let level = sub % u32::from(desc.MipLevels);
-        let width = u32::try_from((desc.Width >> level).max(1)).map_err(|_| "source too wide")?;
-        let height = (desc.Height >> level).max(1);
-        [
-            layout.Footprint.Width.min(width),
-            layout.Footprint.Height.min(height),
-            layout.Footprint.Depth,
-        ]
+        let (footprint, [size, row, rows, pitch]) =
+            dst.footprint.host_rows().ok_or("an unknown format")?;
+        let shape = crate::resource::ReadbackRows {
+            row: row as usize,
+            rows: rows as usize,
+            depth: 1,
+            pitch: pitch as usize,
+            slice_pitch: (rows * pitch) as usize,
+        };
+        (footprint, size, dst.footprint.offset, shape)
     };
-    let (footprint, size, offset, shape) = dst
-        .footprint
-        .readback_region([x, y, z], extent)
-        .ok_or("invalid destination readback region")?;
     let data = buffer_range(dst.resource, offset, shape.guest_bytes() as u64)
         .ok_or("a destination outside its buffer")?;
     let buffer = host.read_back(size).ok_or("no read-back buffer")?;

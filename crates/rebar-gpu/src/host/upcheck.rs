@@ -30,7 +30,54 @@ use crate::shadow::Shadow;
 
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("REBAR_UPCOPY_CHECK").is_some_and(|v| v == "1"))
+    if !*ON.get_or_init(|| crate::switch::stem_os("UPCOPY_CHECK").is_some_and(|v| v == "1")) {
+        return false;
+    }
+    super::now_ms() >= after_ms() && !over_this_frame()
+}
+
+fn after_ms() -> u64 {
+    static MS: OnceLock<u64> = OnceLock::new();
+    *MS.get_or_init(|| {
+        crate::switch::stem_var("UPCOPY_CHECK_AFTER_S")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+            * 1000
+    })
+}
+
+fn frame_cap() -> u64 {
+    static BYTES: OnceLock<u64> = OnceLock::new();
+    *BYTES.get_or_init(|| {
+        crate::switch::stem_var("UPCOPY_CHECK_FRAME_MB")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(64)
+            .max(1)
+            << 20
+    })
+}
+
+static FRAME_NOTED: Mutex<(u64, u64)> = Mutex::new((u64::MAX, 0));
+static SKIPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn over_this_frame() -> bool {
+    let frame = crate::frame::current();
+    let noted = FRAME_NOTED.lock().unwrap_or_else(|e| e.into_inner());
+    noted.0 == frame && noted.1 >= frame_cap()
+}
+
+pub(crate) fn count_noted(bytes: u64) {
+    let frame = crate::frame::current();
+    let mut noted = FRAME_NOTED.lock().unwrap_or_else(|e| e.into_inner());
+    if noted.0 != frame {
+        *noted = (frame, 0);
+    }
+    let cap = frame_cap();
+    let was = noted.1;
+    noted.1 = noted.1.saturating_add(bytes);
+    if was < cap && noted.1 >= cap {
+        SKIPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// One dispatch looks at up to a piece: `words` words of the card's buffer
@@ -102,6 +149,7 @@ pub(crate) fn note(copy: u64, at: usize, was: &[u8], new: &[u8]) {
         return;
     }
     let at = at + skip;
+    count_noted(2 * n as u64);
     let (mut was, new) = (was[skip..skip + n].to_vec(), new[skip..skip + n].to_vec());
     let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
     let noted = noted.entry(copy).or_default();
