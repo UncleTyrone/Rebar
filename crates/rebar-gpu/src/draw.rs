@@ -1718,14 +1718,7 @@ fn handed_textures(
     host: &crate::descriptor::host::HostHeap,
     ms: u64,
 ) {
-    if ms == 0
-        || host
-            .handed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .len()
-            == 0
-    {
+    if ms == 0 || host.handed.lock().unwrap_or_else(|e| e.into_inner()).len() == 0 {
         return;
     }
     static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -4570,7 +4563,13 @@ impl State {
         // frame has several, and together they get `bake_ms`.
         static BAKED_MS: AtomicU64 = AtomicU64::new(0);
         let frame = crate::frame::current();
-        let first = FRAME.swap(frame, Ordering::Relaxed) != frame;
+        // (A load first: the line is written once a frame, not by every draw of the translators,
+        // `REBAR_THIN_QUIET_WRITES`.)
+        let first = if crate::pipeline::quiet_writes() && FRAME.load(Ordering::Relaxed) == frame {
+            false
+        } else {
+            FRAME.swap(frame, Ordering::Relaxed) != frame
+        };
         if first {
             BAKED_MS.store(0, Ordering::Relaxed);
         }
@@ -4944,8 +4943,7 @@ impl State {
         let required = PASS_BUDGET.get().is_some_and(|(_, _, bake)| bake);
         // (Beside the lists with a time of its own, `REBAR_TEXTURES_ASIDE_MS`:
         // not the frame's pass for that cap.)
-        let frame_pass =
-            !required && !baking && sync.is_none() && !(aside && aside_ms().is_some());
+        let frame_pass = !required && !baking && sync.is_none() && !(aside && aside_ms().is_some());
         static CATCHUP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let catchup = *CATCHUP
             .get_or_init(|| std::env::var_os("REBAR_TEXTURE_CATCHUP").is_none_or(|v| v != "0"));
@@ -4978,54 +4976,54 @@ impl State {
             }
         }
         if first_piece {
-        before(0, || {
-            // Room again: the slots held back while the card was full are
-            // due now (`full_card_pass`).
-            if crate::resource::tex_residency_three() {
-                crate::resource::tex_residency_grow(memory, frame);
-                if room {
+            before(0, || {
+                // Room again: the slots held back while the card was full are
+                // due now (`full_card_pass`).
+                if crate::resource::tex_residency_three() {
+                    crate::resource::tex_residency_grow(memory, frame);
+                    if room {
+                        host.texture_slots_room(frame);
+                    }
+                } else if room && crate::resource::tex_residency_on() {
+                    crate::resource::grow_small(GROW_PER_PASS_RESIDENCY);
                     host.texture_slots_room(frame);
+                } else if room {
+                    host.texture_slots_room(frame);
+                    // And the textures made small for want of room get their
+                    // levels, a part each pass (their copies are made at the
+                    // next pass; the queue asks for room every 32 MiB).
+                    crate::resource::grow_small(GROW_PER_PASS);
+                } else if let Some(free) = crate::pool::texture_room()
+                    .checked_sub(GROW_KEEP_FREE)
+                    .filter(|&f| f > 0)
+                {
+                    // No room on the card, but blocks of the texture pool that
+                    // are already the card's stand partly free (run lt6: 1.5 GB
+                    // of 4.5 GB, for minutes): copies grown there take no more
+                    // of it, and the small ones they replace go back there.
+                    crate::resource::grow_small(free.min(GROW_PER_PASS));
                 }
-            } else if room && crate::resource::tex_residency_on() {
-                crate::resource::grow_small(GROW_PER_PASS_RESIDENCY);
-                host.texture_slots_room(frame);
-            } else if room {
-                host.texture_slots_room(frame);
-                // And the textures made small for want of room get their
-                // levels, a part each pass (their copies are made at the
-                // next pass; the queue asks for room every 32 MiB).
-                crate::resource::grow_small(GROW_PER_PASS);
-            } else if let Some(free) = crate::pool::texture_room()
-                .checked_sub(GROW_KEEP_FREE)
-                .filter(|&f| f > 0)
-            {
-                // No room on the card, but blocks of the texture pool that
-                // are already the card's stand partly free (run lt6: 1.5 GB
-                // of 4.5 GB, for minutes): copies grown there take no more
-                // of it, and the small ones they replace go back there.
-                crate::resource::grow_small(free.min(GROW_PER_PASS));
+                // Slots whose texture's memory the runtime mapped, unmapped or
+                // wrote since the last pass are due again.
+                host.texture_slots_remapped(frame);
+                if baking {
+                    host.texture_slots_bake_written(frame);
+                }
+                host.texture_slots_short(frame);
+            });
+            before(1, || {
+                // The slots of textures whose first level with memory (levels
+                // on demand), or whose host copy for one with more levels,
+                // changed since the last pass are made again from it; those
+                // whose new view's upload has run are made from that.
+                host.texture_views_remade();
+                host.texture_slots_flip();
+            });
+            // And with room, the textures whose upload left a held level
+            // without the card's memory are uploaded again.
+            if room {
+                before(0, || host.texture_slots_waiting(frame));
             }
-            // Slots whose texture's memory the runtime mapped, unmapped or
-            // wrote since the last pass are due again.
-            host.texture_slots_remapped(frame);
-            if baking {
-                host.texture_slots_bake_written(frame);
-            }
-            host.texture_slots_short(frame);
-        });
-        before(1, || {
-            // The slots of textures whose first level with memory (levels
-            // on demand), or whose host copy for one with more levels,
-            // changed since the last pass are made again from it; those
-            // whose new view's upload has run are made from that.
-            host.texture_views_remade();
-            host.texture_slots_flip();
-        });
-        // And with room, the textures whose upload left a held level
-        // without the card's memory are uploaded again.
-        if room {
-            before(0, || host.texture_slots_waiting(frame));
-        }
         }
         // With thin lists and `REBAR_THIN_UPLOAD_ORDER`: open from before
         // slots are taken out of the queue until the pass ends, so that a
@@ -5045,9 +5043,9 @@ impl State {
                 .take(256);
             // (Served since by another pass, or written again: what the
             // queue holds now is the pass's.)
-            let (now, gone): (Vec<_>, Vec<_>) = handed.into_iter().partition(|&(index, slot)| {
-                host.texture_slot_due_as(index, slot.write, frame)
-            });
+            let (now, gone): (Vec<_>, Vec<_>) = handed
+                .into_iter()
+                .partition(|&(index, slot)| host.texture_slot_due_as(index, slot.write, frame));
             handed = now;
             host.handed
                 .lock()
@@ -5341,14 +5339,10 @@ impl State {
             // them, the queue as it is ([`crate::host::aside::Handed`]).
             let hand_back = |same: bool, soon: bool| {
                 HANDED_BACK.fetch_add(1, Ordering::Relaxed);
-                host.handed.lock().unwrap_or_else(|e| e.into_inner()).hand(
-                    index,
-                    crate::host::aside::HandedSlot {
-                        write,
-                        same,
-                        soon,
-                    },
-                );
+                host.handed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .hand(index, crate::host::aside::HandedSlot { write, same, soon });
             };
             let mark = if queue_batch() {
                 host.texture_slot_write(index)
@@ -5949,8 +5943,7 @@ impl State {
             // Without a list, anything the copy queue will not take is the
             // lists' to record.
             if list.is_none() && !to_ahead {
-                if crate::residency::take_staging_deferred() || crate::residency::upload_refused()
-                {
+                if crate::residency::take_staging_deferred() || crate::residency::upload_refused() {
                     served = false;
                     end = End::Budget;
                     break;
@@ -5968,7 +5961,9 @@ impl State {
                     end = End::Budget;
                     break;
                 }
-                let wait_until = until.unwrap_or_else(std::time::Instant::now).min(began + span);
+                let wait_until = until
+                    .unwrap_or_else(std::time::Instant::now)
+                    .min(began + span);
                 if crate::texture::ahead::busy() && !crate::texture::ahead::wait_room(wait_until) {
                     served = false;
                     end = End::Piece;
@@ -6041,12 +6036,14 @@ impl State {
                 sync.publish.push((index, handle, key));
             }
             if shows_other
-                && let (Some(handle), Some(key), Some(list)) = (heap.handle(index), upload_key, list)
+                && let (Some(handle), Some(key), Some(list)) =
+                    (heap.handle(index), upload_key, list)
             {
                 shown(2, || host.texture_slot_flip(list, index, handle, key));
             }
             if late
-                && let (Some(handle), Some(key), Some(list)) = (heap.handle(index), upload_key, list)
+                && let (Some(handle), Some(key), Some(list)) =
+                    (heap.handle(index), upload_key, list)
             {
                 shown(1, || host.texture_slot_show_after(list, index, handle, key));
             }
@@ -6609,7 +6606,10 @@ impl State {
                     DXGI_FORMAT_R32G8X24_TYPELESS | DXGI_FORMAT_D32_FLOAT_S8X24_UINT => {
                         static WIDE: AtomicU64 = AtomicU64::new(0);
                         if WIDE.fetch_add(1, Ordering::Relaxed) == 0 {
-                            tracing::info!(offset, "reflections stand-in: the picture's depth taken from the frame's table, a place the miss program does not read (counted once)");
+                            tracing::info!(
+                                offset,
+                                "reflections stand-in: the picture's depth taken from the frame's table, a place the miss program does not read (counted once)"
+                            );
                         }
                         return Some(found);
                     }
@@ -6627,7 +6627,9 @@ impl State {
         let depth = match role {
             Role::Resolve => usual_depth(DEPTH).or_else(|| {
                 let size = image.as_ref().map(|(d, _)| (d.Width, d.Height));
-                scan(ResourceType::Srv, &|d| depth_like(d) && size == Some((d.Width, d.Height)))
+                scan(ResourceType::Srv, &|d| {
+                    depth_like(d) && size == Some((d.Width, d.Height))
+                })
             }),
             // The frame's own depth-stencil first (`ambient::miss_frame_depth`).
             // `REBAR_AMBIENT_MISS_DEPTH=usual` keeps the program's own slot first.

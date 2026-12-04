@@ -1638,7 +1638,35 @@ struct ViewShapes {
 /// and a released resource take it alone.
 static VIEWS: std::sync::OnceLock<std::sync::RwLock<Views>> = std::sync::OnceLock::new();
 
+/// Shapes of placed views stay on this lock, not on [`VIEWS`]: every placed
+/// view a draw reads, and every one the title writes, looks its shape up,
+/// and those lookups need not wait behind a new table entry or a released
+/// resource. Foxhound gates the split with `VIEWS_SPLIT` (on unless `0`).
+/// Rebar's shapes never share the table lock, so the split is always on;
+/// [`forget`] still looks under the read lock first whether the resource
+/// has entries at all.
 static VIEW_SHAPES: std::sync::OnceLock<std::sync::RwLock<ViewShapes>> = std::sync::OnceLock::new();
+
+/// Calls of [`forget`] so far: an entry's view and generation change only there (a slot is
+/// freed, its generation moved on, and only a freed slot is given a new view), so what a thread
+/// read of the table stays right while this is unchanged. Bumped under the table's write lock,
+/// before any entry changes.
+static FORGOTTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether [`with_view_at`] answers from what this thread read of the table before, while no
+/// entry has changed since ([`FORGOTTEN`]), without [`VIEWS`]' read lock (on by default;
+/// `REBAR_THIN_VIEWS=0`: the lock at every lookup, as before).
+fn quick_views() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_THIN_VIEWS").is_none_or(|v| v != "0"))
+}
+
+thread_local! {
+    /// What [`with_view_at`] read on this thread: `FORGOTTEN` then, and entry `(i, generation)`'s
+    /// view (or none).
+    static VIEWS_SEEN: std::cell::RefCell<(u64, std::collections::HashMap<(u32, u32), Option<View>>)> =
+        std::cell::RefCell::new((0, std::collections::HashMap::new()));
+}
 
 #[inline]
 fn views_lock() -> &'static std::sync::RwLock<Views> {
@@ -2952,6 +2980,7 @@ pub(crate) fn forget(resource: usize) {
         return;
     }
     let mut views = views_write();
+    FORGOTTEN.fetch_add(1, std::sync::atomic::Ordering::Release);
     let Some(entries) = views.by_resource.remove(&resource) else {
         return;
     };
@@ -3004,6 +3033,45 @@ pub(super) fn view_address_at(i: u32, generation: u32) -> u64 {
 /// guest address. Resource destruction invalidates its generation under the write lock.
 fn with_view_at<R>(i: u32, generation: u32, read: impl FnOnce(&View) -> R) -> Option<R> {
     match generation >> KIND_SHIFT {
+        0 if quick_views() => {
+            use std::sync::atomic::Ordering::Acquire;
+            let now = FORGOTTEN.load(Acquire);
+            let known = VIEWS_SEEN.with(|cell| {
+                let (at, seen) = &*cell.borrow();
+                if *at == now {
+                    seen.get(&(i, generation)).cloned()
+                } else {
+                    None
+                }
+            });
+            if let Some(found) = known {
+                return found.as_ref().map(read);
+            }
+            let found = {
+                let views = views_read();
+                // (Under the read lock no `forget` runs, so `now` read again here is the table's.)
+                let now = FORGOTTEN.load(Acquire);
+                let entry = views.list.get(i as usize);
+                let found =
+                    entry.and_then(|(view, current)| (*current == generation).then(|| view.clone()));
+                // (An entry past the table's end can be added by a push, which does not move
+                // `FORGOTTEN`: that "none" is not kept. A generation that is not the entry's can
+                // become its own only through `forget`, which does.)
+                (now, found, entry.is_some())
+            };
+            if !found.2 {
+                return found.1.as_ref().map(read);
+            }
+            VIEWS_SEEN.with(|cell| {
+                let (at, seen) = &mut *cell.borrow_mut();
+                if *at != found.0 || seen.len() >= 1 << 16 {
+                    seen.clear();
+                    *at = found.0;
+                }
+                seen.insert((i, generation), found.1.clone());
+            });
+            found.1.as_ref().map(read)
+        }
         0 => {
             let views = views_read();
             let (view, current) = views.list.get(i as usize)?;

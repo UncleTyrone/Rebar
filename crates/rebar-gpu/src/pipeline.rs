@@ -279,9 +279,10 @@ impl Shader {
                 && self.programs().is_some_and(|programs| {
                     programs.iter().any(|program| {
                         rebar_shader::gfx10::decode(&program.code).is_ok_and(|insts| {
-                            insts
-                                .iter()
-                                .any(|inst| inst.name().is_some_and(|name| name.starts_with("image_bvh")))
+                            insts.iter().any(|inst| {
+                                inst.name()
+                                    .is_some_and(|name| name.starts_with("image_bvh"))
+                            })
                         })
                     })
                 })
@@ -608,11 +609,24 @@ fn pipeline<'a>(this: This) -> &'a Pipeline {
 
 /// List method: logs each pipeline's shaders the first time a list binds
 /// it, so a run lists the shaders its frames need first.
+/// Whether flags that every draw or bind set are read before they are written, so a flag
+/// already set is not written again (on by default; `REBAR_THIN_QUIET_WRITES=0`: written every
+/// time, as before). An unconditional atomic write takes the cache line from every other list
+/// translator that reads it.
+pub(crate) fn quiet_writes() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_THIN_QUIET_WRITES").is_none_or(|v| v != "0"))
+}
+
 pub(crate) fn bound(this: This) {
     if this.is_null() {
         return;
     }
     let p = pipeline(this);
+    // (A load first: a pipeline bound before is not written again by every list that binds it.)
+    if quiet_writes() && p.bound.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     if p.bound.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
@@ -733,7 +747,11 @@ pub(crate) fn hold_present() -> bool {
             );
         }
     } else if HOLDING.swap(false, Relaxed) {
-        tracing::info!(held = HELD.load(Relaxed), waiting, "first start: frames are shown again");
+        tracing::info!(
+            held = HELD.load(Relaxed),
+            waiting,
+            "first start: frames are shown again"
+        );
     }
     hold
 }

@@ -2149,6 +2149,9 @@ struct Hosted {
     gone: std::sync::atomic::AtomicBool,
     /// A texture of [`PLACED_TEXTURES`].
     placed: std::sync::atomic::AtomicBool,
+    /// [`TARGETS_ADDED`] plus one when [`alias_with`] last found no target at this address
+    /// (`REBAR_THIN_LOOKUPS`). 0: not asked.
+    no_alias_at: std::sync::atomic::AtomicU64,
     /// The lowest level a view asked for since it had no host copy
     /// ([`want_level`]; `u32::MAX`: none said).
     wanted: std::sync::atomic::AtomicU32,
@@ -2858,6 +2861,20 @@ impl Drop for Held {
 static TARGETS_AT: std::sync::Mutex<std::collections::BTreeMap<u64, usize>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
+/// Inserts into [`TARGETS_AT`] so far: a texture's "no target at my address" stays true while
+/// this is unchanged (a removal cannot make one appear). Bumped under the table's lock.
+#[cfg(windows)]
+static TARGETS_ADDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether [`alias_with`] and [`texture_at`] answer from what they found before without the
+/// global locks (on by default; `REBAR_THIN_LOOKUPS=0`: each lookup takes its lock, as before).
+/// The list translators ask both for every texture view of every draw.
+#[cfg(windows)]
+pub(crate) fn quick_lookups() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_THIN_LOOKUPS").is_none_or(|v| v != "0"))
+}
+
 /// For `this`, a texture made for a view the title placed in memory
 /// ([`texture_at`]): the title texture the host writes that lies in the
 /// same memory, if there is one of the same size, levels and layers with
@@ -2926,9 +2943,26 @@ fn alias_with<R>(this: This, found: impl FnOnce(This) -> R) -> Option<R> {
     if !r.host.placed.load(Relaxed) || !fills(&r.desc) || !one(&r.desc) {
         return None;
     }
+    // No target here when last asked, and none added anywhere since: still none.
+    let quick = quick_lookups();
+    if quick
+        && r.host.no_alias_at.load(Relaxed)
+            == TARGETS_ADDED.load(std::sync::atomic::Ordering::Acquire) + 1
+    {
+        return None;
+    }
     // Under the table's lock: a texture leaves it before it is freed.
     let targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
-    let other = *targets.get(&(r.data() as u64))? as This;
+    let Some(&other) = targets.get(&(r.data() as u64)) else {
+        if quick {
+            // (Read under the lock, so no insert falls between the miss and the count.)
+            r.host
+                .no_alias_at
+                .store(TARGETS_ADDED.load(Relaxed) + 1, Relaxed);
+        }
+        return None;
+    };
+    let other = other as This;
     let o = resource(other);
     const DEPTH: u32 = 0x2;
     let same = one(&o.desc)
@@ -7648,6 +7682,7 @@ fn hand_out_resource(
             creation: std::sync::atomic::AtomicU8::new(0),
             gone: std::sync::atomic::AtomicBool::new(false),
             placed: std::sync::atomic::AtomicBool::new(false),
+            no_alias_at: std::sync::atomic::AtomicU64::new(0),
             wanted: std::sync::atomic::AtomicU32::new(u32::MAX),
             grown: std::sync::atomic::AtomicBool::new(false),
             slot_evicted: std::sync::atomic::AtomicU64::new(0),
@@ -7668,10 +7703,11 @@ fn hand_out_resource(
         crate::texback::replaced(resource.data() as usize);
         if !fills(&desc) {
             TARGET_TEXTURES[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            TARGETS_AT
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(resource.data() as u64, at);
+            {
+                let mut targets = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
+                targets.insert(resource.data() as u64, at);
+                TARGETS_ADDED.fetch_add(1, std::sync::atomic::Ordering::Release);
+            }
         }
         if !lazy() {
             let _ = hosted(at as This, true);
@@ -7917,6 +7953,31 @@ pub(crate) extern "system" fn create_at_address(
 #[cfg(windows)]
 static PLACED_TEXTURES: std::sync::Mutex<std::collections::BTreeMap<(u64, [u32; 14]), usize>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(windows)]
+thread_local! {
+    /// What [`texture_at`] found on this thread, by its key ([`quick_lookups`]).
+    static PLACED_SEEN: std::cell::RefCell<std::collections::HashMap<(u64, [u32; 14]), usize>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Keeps `r` as [`texture_at`]'s answer for `(address, desc)` on this thread; a thread's table
+/// is cleared at 64k entries, so it stays small.
+#[cfg(windows)]
+fn placed_seen(address: u64, desc: &[u32; 14], r: usize) {
+    if !quick_lookups() {
+        return;
+    }
+    PLACED_SEEN.with(|seen| {
+        let mut seen = seen.borrow_mut();
+        if seen.len() >= 1 << 16 {
+            // (And its room: cleared alone, a full table kept some 9 MB a thread.)
+            seen.clear();
+            seen.shrink_to(1 << 12);
+        }
+        seen.insert((address, *desc), r);
+    });
+}
 
 /// The placed textures asked for with filler words set, as asked
 /// (address and description): for [`PLACED_TWINS`]. Diagnostics builds
@@ -8324,6 +8385,13 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
     {
         return Some(written);
     }
+    // PLACED_TEXTURES only grows (its resources are never released), so an answer once found
+    // stays right: each list translator keeps the ones it found (`REBAR_THIN_LOOKUPS`).
+    if quick_lookups()
+        && let Some(r) = PLACED_SEEN.with(|seen| seen.borrow().get(&(address, *desc)).copied())
+    {
+        return Some(r as This);
+    }
     let mut map = PLACED_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
     // How many resources the filler alone would have added (a count for
     // the log: `placed_filler_twins`). Diagnostics builds only: without
@@ -8348,6 +8416,8 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
         }
     }
     if let Some(&r) = map.get(&(address, *desc)) {
+        drop(map);
+        placed_seen(address, desc, r);
         return Some(r as This);
     }
     // SAFETY: 56 bytes in the description's layout.
@@ -8397,6 +8467,7 @@ pub(crate) fn texture_at(address: u64, desc: &[u32; 14]) -> Option<This> {
         .host
         .placed
         .store(true, std::sync::atomic::Ordering::Relaxed);
+    placed_seen(address, desc, out as usize);
     Some(out)
 }
 
