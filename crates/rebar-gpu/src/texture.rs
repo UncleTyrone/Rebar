@@ -219,12 +219,14 @@ pub(crate) static DETILED: [std::sync::atomic::AtomicU64; 3] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// Diagnostics (`REBAR_DETILE_COUNT=1`): detiles after a named write.
+#[allow(dead_code)] // Foxhound detile diagnostics switch
 pub(crate) fn detile_count_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| crate::switch::stem_os("DETILE_COUNT").is_some_and(|v| v == "1"))
 }
 
 /// Longest guarded texture turn interval (`REBAR_TEXTURE_TURN_MAX`, power-of-two frames, default 8).
+#[allow(dead_code)] // Foxhound texture turn pacing
 pub(crate) fn texture_turn_max() -> u64 {
     static FRAMES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *FRAMES.get_or_init(|| {
@@ -236,6 +238,7 @@ pub(crate) fn texture_turn_max() -> u64 {
 }
 
 /// Texture look pacing (`REBAR_TEXTURE_LOOK_MS`; unset or `0`: uncapped).
+#[allow(dead_code)] // Foxhound texture look pacing
 pub(crate) fn texture_look_ms() -> Option<u64> {
     static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *MS.get_or_init(|| {

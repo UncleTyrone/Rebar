@@ -5139,6 +5139,7 @@ fn scratch_keep() -> Option<u64> {
 }
 
 /// Spare scratch chunks kept while host memory is pressured (`REBAR_SPARE_WARM_MB`; 128 unless set).
+#[allow(dead_code)] // Foxhound heap-pressure spare policy
 fn spare_warm() -> u64 {
     static WARM: OnceLock<u64> = OnceLock::new();
     *WARM.get_or_init(|| {
@@ -17977,6 +17978,7 @@ fn coming_at_submit() -> bool {
 /// The write-watch journal and the guards are behind their own locks, as
 /// they are for the title's threads.
 /// `REBAR_JOURNAL_SHORT=1`: write-watch journal checks one copy at a time.
+#[allow(dead_code)] // Foxhound wide-refresh journal mode
 fn journal_short() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| crate::switch::stem_os("JOURNAL_SHORT").is_some_and(|v| v == "1"))

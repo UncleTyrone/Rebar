@@ -3594,7 +3594,7 @@ pub(crate) fn object_texture_bytes(this: This) -> Option<u64> {
 #[cfg(windows)]
 pub(crate) fn textures_in_pc() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::switch::stem_var("TEXTURES_IN_PC").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| crate::switch::stem_var("TEXTURES_IN_PC").is_none_or(|v| v.trim() != "0"))
 }
 
 /// Whether a texture may be made in the PC's memory now ([`textures_in_pc`]).
@@ -4226,6 +4226,7 @@ fn targets_seen(last: u64, since: u64, targets: u64, now: u64) -> (u64, u64) {
 /// growing, the unused reserve is returned. If a new scene grows them by
 /// 64 MiB, [`targets_seen`] starts the clock and the reserve comes back.
 #[cfg(any(windows, test))]
+#[allow(dead_code)] // Foxhound targets-room reserve policy
 fn targets_kept(most: u64, targets: u64, still_ms: u64, settle: u64) -> u64 {
     if settle > 0 && targets >= most / 4 && still_ms >= settle {
         0
@@ -5240,8 +5241,7 @@ fn compact_sparse(
 #[cfg(windows)]
 fn textures_back(memory: Option<[u64; 4]>) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON
-        .get_or_init(|| crate::switch::stem_var("TEXTURES_BACK").map_or(true, |v| v.trim() != "0"))
+    if !*ON.get_or_init(|| crate::switch::stem_var("TEXTURES_BACK").is_none_or(|v| v.trim() != "0"))
     {
         return;
     }

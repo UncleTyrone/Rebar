@@ -1272,6 +1272,7 @@ fn size_text(word: u64) -> String {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum MissNote {
     Ran(u32),
+    #[allow(dead_code)] // Foxhound water-layer miss dispatch path
     Water,
     NotReady,
     /// Followed without a depth ([`without_depth`]).
