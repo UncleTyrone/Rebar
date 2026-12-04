@@ -286,28 +286,25 @@ pub(crate) fn command(action: crate::ProfileAction) -> anyhow::Result<()> {
         Ok((exe, hash))
     };
     match action {
-        crate::ProfileAction::Status { exe } => {
-            let (exe, hash) = hashed(&exe)?;
-            println!("{}", status_line(&exe, &hash));
-        }
+        crate::ProfileAction::Status { exe } => match hashed(&exe) {
+            Ok((exe, hash)) => println!("{}", status_line(&exe, &hash)),
+            Err(e) => println!(
+                "PROFILE refused {} | {}",
+                field(&format!("the title's executable: {e}")),
+                field(&exe.display().to_string())
+            ),
+        },
         crate::ProfileAction::Install { profile, exe } => {
-            let (_, hash) = hashed(&exe)?;
+            let (exe, hash) = hashed(&exe)?;
             let into = rebar_profile::installed_place(&hash)
                 .ok_or_else(|| anyhow::anyhow!("LOCALAPPDATA is not set"))?;
             match rebar_profile::install_file(&profile, &hash, &into) {
-                Ok(dir) => println!(
-                    "PROFILE loaded {} | groups= | tables=ok | roles=0/{} | bcpack=missing | file={}",
-                    field(&dir.display().to_string()),
-                    rebar_profile::ROLES.len(),
-                    field(&dir.join(rebar_profile::FILE).display().to_string())
+                Ok(_) => println!("{}", status_line(&exe, &hash)),
+                Err(rebar_profile::Refused::Image { .. }) => println!(
+                    "PROFILE refused {} | {}",
+                    field("not for this executable"),
+                    field(&profile.display().to_string())
                 ),
-                Err(rebar_profile::Refused::Image { .. }) => {
-                    println!(
-                        "PROFILE refused {} | {}",
-                        field("not for this executable"),
-                        field(&profile.display().to_string())
-                    )
-                }
                 Err(e) => println!(
                     "PROFILE refused {} | {}",
                     field(&format!("{e}")),
