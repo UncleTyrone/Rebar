@@ -622,6 +622,10 @@ enum Command {
         /// (the library, which were made, which failed, which were slow). The record is kept.
         #[arg(long)]
         start_over: bool,
+        /// With `--start-over`: also the pipeline record, every build's shaders, and patched
+        /// images. The next start is a first start. Saves in the data folder stay.
+        #[arg(long, requires = "start_over")]
+        everything: bool,
     },
     #[command(about = i18n::text("cli.command.config"))]
     Config,
@@ -881,7 +885,11 @@ fn main() -> Result<()> {
             threads,
         } => warm::run(jobs, limit, again, used, these, threads),
         #[cfg(windows)]
-        Command::Caches { delete, start_over } => caches::run(delete, start_over),
+        Command::Caches {
+            delete,
+            start_over,
+            everything,
+        } => caches::run(delete, start_over, everything),
         #[cfg(windows)]
         Command::Preload {
             paths,

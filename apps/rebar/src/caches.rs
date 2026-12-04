@@ -16,6 +16,10 @@
 //! `static-samplers.txt`. The next preload translates shaders again and rebuilds host pipelines
 //! from that record.
 //!
+//! `--everything` (with `--start-over`): also the record, every build's translations under
+//! `shaders/`, and patched images under `images/` (`rebar-image-*.dll`, `native-*`,
+//! `upscaler-*`, `1080p-to-*`, `renderer-temporal`). The data folder (saves) is never touched.
+//!
 //! The lines it prints, for the launcher:
 //! `current <stamp>`, then `other <bytes> <name>` for each (`item <bytes> <name>` with
 //! `--start-over`), then `total <bytes> <count>`, with `--start-over` also `older 0 0`, and with
@@ -73,34 +77,78 @@ pub(crate) fn is_made_pipeline(name: &str) -> bool {
         || name == "slow-pipelines.txt"
 }
 
+/// The pipeline record: removed only with `--everything`.
+const RECORD: [&str; 5] = [
+    "known-pipelines.bin",
+    "known-shaders.bin",
+    "early-pipelines.txt",
+    "early-pipelines-runs.txt",
+    "static-samplers.txt",
+];
+
+/// A patched image the loader wrote (`rebar_loader::prepare`).
+fn image_file(name: &str) -> bool {
+    name.starts_with("rebar-image-") && name.ends_with(".dll")
+}
+
+/// A folder of patched images for one output or upscaler (`run.rs`).
+fn image_folder(name: &str) -> bool {
+    name.starts_with("native-")
+        || name.starts_with("upscaler-")
+        || name.starts_with("1080p-to-")
+        || name == "renderer-temporal"
+}
+
+/// Direct entries of `dir` that `pick` takes, named `<shown>/<name>`.
+fn picked(dir: &Path, shown: &str, pick: impl Fn(&str, bool) -> bool) -> Vec<(PathBuf, String)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if !reparse(&meta) && pick(&name, meta.is_dir()) {
+            out.push((entry.path(), format!("{shown}/{name}")));
+        }
+    }
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    out
+}
+
 /// What prepare-again takes from the cache folder: this build's `shaders/`
 /// (the translator writes straight into it) and the host-pipeline files the
-/// record is made into. The record stays.
+/// record is made into. The record stays unless `everything`.
 pub(crate) fn prepare_again(cache: &Path) -> Vec<(PathBuf, String)> {
+    prepare_again_with(cache, false)
+}
+
+/// Like [`prepare_again`]; with `everything`, also the record and patched images.
+pub(crate) fn prepare_again_with(cache: &Path, everything: bool) -> Vec<(PathBuf, String)> {
     let mut items = Vec::new();
     let shaders = cache.join("shaders");
+    // Rebar writes this translator's entries straight into `shaders/`: remove the folder whole.
     if std::fs::symlink_metadata(&shaders).is_ok_and(|meta| meta.is_dir() && !reparse(&meta)) {
         items.push((shaders, "shaders".to_owned()));
     }
-    let mut made = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(cache.join("pipelines")) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !is_made_pipeline(&name) {
-                continue;
+    items.extend(picked(&cache.join("pipelines"), "pipelines", |name, dir| {
+        !dir && (is_made_pipeline(name) || (everything && RECORD.contains(&name)))
+    }));
+    if everything {
+        let images = cache.join("images");
+        items.extend(picked(&images, "images", |name, dir| {
+            if !dir {
+                return image_file(name);
             }
-            let path = entry.path();
-            if std::fs::symlink_metadata(&path).is_ok_and(|meta| !reparse(&meta)) {
-                made.push((path, format!("pipelines/{name}")));
-            }
-        }
+            image_folder(name)
+        }));
     }
-    made.sort_by(|a, b| a.1.cmp(&b.1));
-    items.extend(made);
     items
 }
 
-pub fn run(delete: bool, start_over: bool) -> Result<()> {
+pub fn run(delete: bool, start_over: bool, everything: bool) -> Result<()> {
     let cfg = rebar_core::Config::load()?;
     let current = rebar_gpu::shader_cache::translator_id();
     println!("current {current}");
@@ -113,9 +161,13 @@ pub fn run(delete: bool, start_over: bool) -> Result<()> {
         cache.display(),
         data.display()
     );
+    ensure!(
+        !everything || start_over,
+        "--everything needs --start-over"
+    );
     if start_over {
         let mut found: Vec<(PathBuf, String, u64)> = Vec::new();
-        for (path, name) in prepare_again(&cfg.cache_dir) {
+        for (path, name) in prepare_again_with(&cfg.cache_dir, everything) {
             let size = bytes(&path);
             println!("item {size} {name}");
             found.push((path, name, size));
@@ -200,7 +252,7 @@ pub fn run(delete: bool, start_over: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_made_pipeline, others, prepare_again};
+    use super::{is_made_pipeline, others, prepare_again, prepare_again_with};
 
     #[test]
     fn only_other_builds_folders_and_stopped_writes() {
@@ -276,5 +328,43 @@ mod tests {
                 "shaders",
             ]
         );
+    }
+
+    #[test]
+    fn everything_also_takes_the_record_and_patched_images() {
+        let base = tempfile::tempdir().unwrap();
+        let p = base.path();
+        for dir in ["shaders", "pipelines", "images/native-2560x1440-sdr"] {
+            std::fs::create_dir_all(p.join(dir)).unwrap();
+        }
+        for file in [
+            "pipelines/host-pipelines.bin",
+            "pipelines/known-pipelines.bin",
+            "pipelines/known-shaders.bin",
+            "pipelines/early-pipelines.txt",
+            "pipelines/early-pipelines-runs.txt",
+            "pipelines/static-samplers.txt",
+            "images/rebar-image-0123456789abcdef.dll",
+            "images/native-2560x1440-sdr/rebar-image-fedcba9876543210.dll",
+        ] {
+            if let Some(parent) = p.join(file).parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            std::fs::write(p.join(file), b"x").unwrap();
+        }
+        let mut names: Vec<String> = prepare_again_with(p, true)
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+        names.sort();
+        assert!(names.iter().any(|n| n == "shaders"));
+        assert!(names.iter().any(|n| n == "pipelines/known-pipelines.bin"));
+        assert!(names.iter().any(|n| n == "pipelines/static-samplers.txt"));
+        assert!(
+            names
+                .iter()
+                .any(|n| n == "images/rebar-image-0123456789abcdef.dll")
+        );
+        assert!(names.iter().any(|n| n == "images/native-2560x1440-sdr"));
     }
 }
