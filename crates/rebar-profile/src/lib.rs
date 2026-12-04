@@ -1,7 +1,6 @@
 // Ported from foxhound @ 5e44415 (H2.1 title profile loader, H2.2 max_step value).
 // Edits: REBAR_* names. Install dir is %LOCALAPPDATA%\rebar\profiles.
-// Foxhound's install folder is still searched. The format-doc role-table
-// test is not copied: rebar's title-profile-format.md has no identity column.
+// Foxhound's install folder is still searched.
 
 //! A title profile: what the engine knows of one title, read at start from a
 //! file kept outside the repository (`docs/title-profile-format.md`).
@@ -1970,6 +1969,53 @@ blake3 = "{}"
                 fnv: 0xcbf2_9ce4_8422_2325
             }]
         );
+    }
+
+    /// docs/title-profile-format.md's role table has one row per role, with
+    /// the identity the code matches it by, and its list of translator roles
+    /// is [`TRANSLATOR_ROLES`].
+    #[test]
+    fn the_format_doc_says_every_role_as_the_code_reads_it() {
+        let doc = include_str!("../../../docs/title-profile-format.md");
+        let rows: Vec<(String, String)> = doc
+            .lines()
+            .filter_map(|l| {
+                let cells: Vec<&str> = l.strip_prefix("| `")?.split('|').map(str::trim).collect();
+                Some((
+                    cells[0].trim_end_matches('`').to_string(),
+                    cells.get(1)?.to_string(),
+                ))
+            })
+            .filter(|(_, kind)| ["hash", "digest", "name"].contains(&kind.as_str()))
+            .collect();
+        for &role in ROLES {
+            let written = role
+                .strip_suffix('.')
+                .map_or(role.to_string(), |family| format!("{family}.*"));
+            let sample = role
+                .strip_suffix('.')
+                .map_or(role.to_string(), |family| format!("{family}.x"));
+            let row = rows
+                .iter()
+                .find(|(r, _)| *r == written)
+                .unwrap_or_else(|| panic!("no row for {written}"));
+            assert_eq!(row.1, identity_of(&sample), "{written}");
+        }
+        assert_eq!(
+            rows.len(),
+            ROLES.len(),
+            "a row for a role the code does not know"
+        );
+        let listed = doc
+            .lines()
+            .find_map(|l| l.strip_prefix("Translator roles: "))
+            .expect("the translator roles line");
+        let listed: Vec<&str> = listed
+            .trim_end_matches('.')
+            .split(", ")
+            .map(|r| r.trim_matches('`'))
+            .collect();
+        assert_eq!(listed, TRANSLATOR_ROLES);
     }
 
     #[test]
