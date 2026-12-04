@@ -424,7 +424,18 @@ fn events_tick() {
             frame = last.0,
             ms = started.elapsed().as_millis() as u64,
             "hardware RT events (REBAR_HWRT_EVENTS): TLAS misses {}, TLAS builds {}, TLAS new buffers {}, BLAS new buffers {}, BLAS builds {}, refits {}, deferred {}, evicted {}, freed with title memory {}, rebuilt after eviction {}, geometries inactive {}, transform missing {}",
-            d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11],
+            d[0],
+            d[1],
+            d[2],
+            d[3],
+            d[4],
+            d[5],
+            d[6],
+            d[7],
+            d[8],
+            d[9],
+            d[10],
+            d[11],
         );
     }
     *last = (frame, now, last.2);
@@ -818,7 +829,14 @@ fn meshlet_layout(ib_va: u64, icount: u32) -> Option<MeshletLayout> {
     if max_vi_u16s == 0 {
         return None;
     }
-    Some(MeshletLayout { ib, num_meshlets, tris, packed_tris_off, vertex_indices_off, max_vi_u16s })
+    Some(MeshletLayout {
+        ib,
+        num_meshlets,
+        tris,
+        packed_tris_off,
+        vertex_indices_off,
+        max_vi_u16s,
+    })
 }
 
 /// Of a packed triangle of `l`, the `u16` vertex indices it reads (their
@@ -849,7 +867,11 @@ unsafe fn meshlet_triangle(l: &MeshletLayout, packed: u32) -> Option<[u64; 3]> {
     if u64::from(base_vi + max_loc) >= l.max_vi_u16s {
         return None;
     }
-    Some([u64::from(base_vi + i0_loc), u64::from(base_vi + i1_loc), u64::from(base_vi + i2_loc)])
+    Some([
+        u64::from(base_vi + i0_loc),
+        u64::from(base_vi + i1_loc),
+        u64::from(base_vi + i2_loc),
+    ])
 }
 
 /// The title memory a decode of the meshlet index buffer at `ib_va`
@@ -881,7 +903,12 @@ fn meshlet_source_len(ib_va: u64, icount: u32) -> Option<u64> {
 /// # Safety
 /// `len` bytes at `at` are readable.
 unsafe fn stamp_bytes(at: *const u8, len: usize) -> u64 {
-    const K: [u64; 4] = [0x9E37_79B9_7F4A_7C15, 0xC2B2_AE3D_27D4_EB4F, 0x1656_67B1_9E37_79F9, 0xD6E8_FEB8_6659_FD93];
+    const K: [u64; 4] = [
+        0x9E37_79B9_7F4A_7C15,
+        0xC2B2_AE3D_27D4_EB4F,
+        0x1656_67B1_9E37_79F9,
+        0xD6E8_FEB8_6659_FD93,
+    ];
     // SAFETY: `i + 8 <= len` at every read (the caller: `len` readable).
     let word = |i: usize| unsafe { at.add(i).cast::<u64>().read_unaligned() };
     let mut h = K;
@@ -2804,7 +2831,11 @@ struct HwRtManager {
     copy_vb_pso: ID3D12PipelineState,
     /// `DECODE_HLSL` with [`card_decode`]: its root signature, `quant24`,
     /// `meshlet` (`None` without the switch, or if they could not be made).
-    decode: Option<(ID3D12RootSignature, ID3D12PipelineState, ID3D12PipelineState)>,
+    decode: Option<(
+        ID3D12RootSignature,
+        ID3D12PipelineState,
+        ID3D12PipelineState,
+    )>,
     /// Three NaN vertices (at 0) and a NaN box (at 64): what a geometry that
     /// cannot be given is built from, inactive, in its place.
     inactive: ID3D12Resource,
@@ -3278,7 +3309,10 @@ unsafe extern "system" fn slot_return_add_ref(this: *mut std::ffi::c_void) -> u3
 
 unsafe extern "system" fn slot_return_release(this: *mut std::ffi::c_void) -> u32 {
     // SAFETY: `this` is a live `SlotReturnCom` (one of ours).
-    let left = unsafe { &*this.cast::<SlotReturnCom>() }.refs.fetch_sub(1, Ordering::AcqRel) - 1;
+    let left = unsafe { &*this.cast::<SlotReturnCom>() }
+        .refs
+        .fetch_sub(1, Ordering::AcqRel)
+        - 1;
     if left == 0 {
         // SAFETY: the last reference: made by `Box::into_raw` in `slot_return`.
         drop(unsafe { Box::from_raw(this.cast::<SlotReturnCom>()) });
@@ -3512,7 +3546,11 @@ fn arena_write(device: &ID3D12Device, bytes: &[u8]) -> Option<(ArenaSlot, u64)> 
             }
         };
         ARENA_STATS[2].fetch_add(units as u64, Ordering::Relaxed);
-        ArenaSlot { block, start, units }
+        ArenaSlot {
+            block,
+            start,
+            units,
+        }
     };
     let offset = slot.start as u64 * ARENA_UNIT;
     // SAFETY: `offset + bytes.len()` lies inside the block's mapping, in
@@ -3563,11 +3601,7 @@ fn make_arena_block(device: &ID3D12Device) -> Option<ArenaBlock> {
         name(&buffer, || "hwrt decoded meshlet index block".to_owned());
         let mut ptr = std::ptr::null_mut();
         buffer
-            .Map(
-                0,
-                Some(&D3D12_RANGE { Begin: 0, End: 0 }),
-                Some(&mut ptr),
-            )
+            .Map(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }), Some(&mut ptr))
             .ok()?;
         let gpu_va = buffer.GetGPUVirtualAddress();
         Some(ArenaBlock {
@@ -4100,7 +4134,16 @@ impl HwRtManager {
         count: u32,
         rest: [u32; 6],
     ) {
-        let params: [u32; 8] = [count, rest[0], (src & 15) as u32, rest[1], rest[2], rest[3], rest[4], rest[5]];
+        let params: [u32; 8] = [
+            count,
+            rest[0],
+            (src & 15) as u32,
+            rest[1],
+            rest[2],
+            rest[3],
+            rest[4],
+            rest[5],
+        ];
         // A root view of the source: promoted to a read state, as the
         // sanitising copies' ([`Self::sanitize`]).
         list.read_by_us(src_buffer);
@@ -4138,9 +4181,13 @@ impl HwRtManager {
             return None;
         }
         let at = vb_va - 0x20;
-        let bytes = u64::from(vcount - 1).checked_mul(stride)?.checked_add(0x28)?;
+        let bytes = u64::from(vcount - 1)
+            .checked_mul(stride)?
+            .checked_add(0x28)?;
         let found = crate::shadow::find(at, bytes).map(|sh| (sh.gpu(at), sh));
-        let Some((src, sh)) = found.filter(|(src, _)| *src != 0 && src.is_multiple_of(4) && (src & 15) + bytes <= u64::from(u32::MAX)) else {
+        let Some((src, sh)) = found.filter(|(src, _)| {
+            *src != 0 && src.is_multiple_of(4) && (src & 15) + bytes <= u64::from(u32::MAX)
+        }) else {
             CARD_DECODED[3].fetch_add(1, Ordering::Relaxed);
             return None;
         };
@@ -4149,7 +4196,16 @@ impl HwRtManager {
         let dst = self.work(list, work, u64::from(vcount) * 12)?;
         #[cfg(feature = "diagnostics")]
         list.note_op(|| format!("hardware RT: quant24 decode on the card, {vcount} vertices"));
-        self.decode(list, list4, root, pso, (&sh.buffer, src), dst, vcount, [stride as u32, 0, 0, 0, 0, 0]);
+        self.decode(
+            list,
+            list4,
+            root,
+            pso,
+            (&sh.buffer, src),
+            dst,
+            vcount,
+            [stride as u32, 0, 0, 0, 0, 0],
+        );
         CARD_DECODED[0].fetch_add(1, Ordering::Relaxed);
         Some(dst)
     }
@@ -4179,7 +4235,9 @@ impl HwRtManager {
         if vertex_count == 0 {
             return fallback();
         }
-        let Some(l) = meshlet_layout(ib_va, icount) else { return fallback() };
+        let Some(l) = meshlet_layout(ib_va, icount) else {
+            return fallback();
+        };
         if l.tris > SANITIZE_MOST {
             return fallback();
         }
@@ -4198,15 +4256,26 @@ impl HwRtManager {
         let vi_count = top.min(l.max_vi_u16s);
         let bytes = l.vertex_indices_off + vi_count * 2;
         let found = crate::shadow::find(l.ib, bytes).map(|sh| (sh.gpu(l.ib), sh));
-        let Some((src, sh)) = found.filter(|(src, _)| *src != 0 && src.is_multiple_of(4) && (src & 15) + bytes <= u64::from(u32::MAX)) else {
+        let Some((src, sh)) = found.filter(|(src, _)| {
+            *src != 0 && src.is_multiple_of(4) && (src & 15) + bytes <= u64::from(u32::MAX)
+        }) else {
             return fallback();
         };
         sh.refresh_rt(list, l.ib, bytes);
         list.keep(&sh.buffer);
-        let content = if meshlet_check() { meshlet_stamp(l.ib, l.vertex_indices_off).unwrap_or(0) } else { 0 };
+        let content = if meshlet_check() {
+            meshlet_stamp(l.ib, l.vertex_indices_off).unwrap_or(0)
+        } else {
+            0
+        };
         let dst = self.work(list, work, u64::from(l.tris) * 12)?;
         #[cfg(feature = "diagnostics")]
-        list.note_op(|| format!("hardware RT: meshlet decode on the card, {} triangles", l.tris));
+        list.note_op(|| {
+            format!(
+                "hardware RT: meshlet decode on the card, {} triangles",
+                l.tris
+            )
+        });
         let rest = [
             vertex_count,
             u32::from(flip_winding),
@@ -4345,7 +4414,9 @@ impl HwRtManager {
         }
         .ok()?;
         crate::cardledger::retag(&buffer, crate::cardledger::Kind::AccelStructure);
-        name(&buffer, || format!("hwrt {kind:?} for console {console_va:#x}"));
+        name(&buffer, || {
+            format!("hwrt {kind:?} for console {console_va:#x}")
+        });
         // SAFETY: live resource.
         let gpu_va = unsafe { buffer.GetGPUVirtualAddress() };
         STATS[14].fetch_add(alloc_size, Ordering::Relaxed);
@@ -4591,8 +4662,7 @@ impl HwRtManager {
             };
             // A committed buffer uses a whole D3D12 placement unit even when
             // its useful data is only a few hundred bytes.
-            let charge =
-                width.next_multiple_of(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64);
+            let charge = width.next_multiple_of(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64);
             (entry, charge)
         };
         let (entry, retired) = {
@@ -5033,9 +5103,7 @@ impl HwRtManager {
             new.retain(|b| {
                 b.is_rehydrate
                     || !b.postbuild.is_empty()
-                    || !map
-                        .get(&b.dest_va)
-                        .is_some_and(|e| e.kind == AsKind::Blas)
+                    || !map.get(&b.dest_va).is_some_and(|e| e.kind == AsKind::Blas)
             });
             FROZEN.fetch_add((before - new.len()) as u64, Ordering::Relaxed);
         }
@@ -5212,7 +5280,10 @@ impl HwRtManager {
         };
         let started = std::time::Instant::now();
         if crate::asked_for!("REBAR_HWRT_PRE_BARRIER") || card_decode() {
-            let uav_barrier = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
+            let uav_barrier = D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                ..Default::default()
+            };
             unsafe { list4.ResourceBarrier(&[uav_barrier]) };
         }
         let mut stage: Vec<u8> = Vec::new();
@@ -5396,7 +5467,16 @@ impl HwRtManager {
         // The host copy the vertices are read from by address, if any.
         let mut vb_buffer: Option<ID3D12Resource> = None;
         let q24_card = (vertex_format == TITLE_QUANT24_VFMT && card_decode())
-            .then(|| self.quant24_on_card(list, list4, vertex_buffer, vertex_count, actual_stride, work))
+            .then(|| {
+                self.quant24_on_card(
+                    list,
+                    list4,
+                    vertex_buffer,
+                    vertex_count,
+                    actual_stride,
+                    work,
+                )
+            })
             .flatten();
         let (mut vfmt, mut host_vb, mut vstride, vb_staged) = if let Some(dst) = q24_card {
             *bound = true;
@@ -5482,18 +5562,18 @@ impl HwRtManager {
             && index_buffer != 0
             && index_count >= 3
             && card_decode())
-            .then(|| {
-                self.meshlet_on_card(
-                    list,
-                    list4,
-                    index_buffer,
-                    index_count,
-                    vertex_count,
-                    flip_winding,
-                    work,
-                )
-            })
-            .flatten();
+        .then(|| {
+            self.meshlet_on_card(
+                list,
+                list4,
+                index_buffer,
+                index_count,
+                vertex_count,
+                flip_winding,
+                work,
+            )
+        })
+        .flatten();
         let (host_ib, icount, ifmt_eff, vcount_eff) = if let Some((dst, n, _stamp)) = mib_card {
             *bound = true;
             (dst, n, DXGI_FORMAT_R32_UINT, vertex_count)
@@ -5518,7 +5598,11 @@ impl HwRtManager {
                     stage,
                 )
                 .map(|(off, n)| {
-                    stale_read(crate::rtcard::stale::MIB, index_buffer, meshlet_extent(index_buffer));
+                    stale_read(
+                        crate::rtcard::stale::MIB,
+                        index_buffer,
+                        meshlet_extent(index_buffer),
+                    );
                     STATS[9].fetch_add(1, Ordering::Relaxed);
                     STATS[15].fetch_add(u64::from(n) * 2, Ordering::Relaxed);
                     staged |= 2;
@@ -5765,7 +5849,16 @@ impl HwRtManager {
                 {
                     #[cfg(feature = "diagnostics")]
                     list.note_op(|| "hardware RT: transform copy on the card".to_string());
-                    self.sanitize(list, list4, &self.copy_vb_pso, (&sh.buffer, tx), dst, 4, 12, 3);
+                    self.sanitize(
+                        list,
+                        list4,
+                        &self.copy_vb_pso,
+                        (&sh.buffer, tx),
+                        dst,
+                        4,
+                        12,
+                        3,
+                    );
                     *bound = true;
                     CARD_DECODED[2].fetch_add(1, Ordering::Relaxed);
                     dst
@@ -7236,8 +7329,7 @@ mod tests {
     // --- BLAS budget, least recently used out (#3706) ---
 
     use super::{
-        BlasLru, BlasMemory, Ledger, LiveBlas, OwnedBuild, OwnedGeometry, blas_budget,
-        blas_budget_for, marked,
+        BlasLru, BlasMemory, Ledger, LiveBlas, OwnedBuild, OwnedGeometry, blas_budget_for, marked,
     };
 
     fn blas(dest: u64, flags: u32) -> OwnedBuild {
@@ -7276,9 +7368,21 @@ mod tests {
     fn the_budget_is_a_tenth_of_the_cards_capped_at_1_5_gb() {
         assert_eq!(blas_budget_for(0), 256 << 20, "unknown: the least");
         assert_eq!(blas_budget_for(10_000 << 20), 1000 << 20);
-        assert_eq!(blas_budget_for(22_000 << 20), 1536 << 20, "RTX 4090: capped");
-        assert_eq!(blas_budget_for(30_500 << 20), 3050 << 20, "RTX 5090: a tenth");
-        assert_eq!(blas_budget_for(64_000 << 20), 4096 << 20, "larger: capped higher");
+        assert_eq!(
+            blas_budget_for(22_000 << 20),
+            1536 << 20,
+            "RTX 4090: capped"
+        );
+        assert_eq!(
+            blas_budget_for(30_500 << 20),
+            3050 << 20,
+            "RTX 5090: a tenth"
+        );
+        assert_eq!(
+            blas_budget_for(64_000 << 20),
+            4096 << 20,
+            "larger: capped higher"
+        );
     }
 
     #[test]
