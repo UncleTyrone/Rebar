@@ -1537,6 +1537,15 @@ fn settings(
         for (k, v) in s_output_switches(s_out).unwrap_or_default() {
             set(k, v);
         }
+        // DLAA at the Series X's 4K output, for which the title's render-target heap and
+        // scene pool are too small (`heap_budget`: it stops a few seconds in). Made as big as
+        // ran on an RTX 5090 (8,000 MB and 1,600 MB). The scene stays the title's 2560x1440:
+        // a 3840x2160 one (REBAR_NATIVE_SIZE) stops the title at once on Series X
+        // (0x80000003 at +0x56a2afd, RTX 5070, 2026-12-02).
+        if !series_s && res == "4k" && dlss == "dlaa" {
+            set("REBAR_RT_HEAP_MB", "8000");
+            set("REBAR_SCENE_POOL_MB", "1600");
+        }
         if framegen {
             framegen_x = Some(times);
         } else if o.framegen_ready && !o.no_framegen_ready {
@@ -2982,6 +2991,14 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     {
         let list = s.entry("REBAR_LEAVE_OUT".to_owned()).or_default();
         *list = with_left_out(list, AMD_GLASS_PREPASS);
+    }
+    // Structured view starts off on AMD cards unless set: AMD's shader compiler
+    // crashed building pipelines with it. The switch is in the shader cache key.
+    if !s.contains_key("REBAR_VIEW_START_REMAINDER")
+        && std::env::var_os("REBAR_VIEW_START_REMAINDER").is_none()
+        && rebar_hle::streamline::adapter_name().is_some_and(|c| amd_card(&c))
+    {
+        s.insert("REBAR_VIEW_START_REMAINDER".to_owned(), "0".to_owned());
     }
     // The relay (REBAR_RELAY) at stage 0 on AMD cards unless the player set it (the settings
     // file, F1, `--set` or the environment). Players' AMD runs with ray tracing off, 2026-12-02/03:
