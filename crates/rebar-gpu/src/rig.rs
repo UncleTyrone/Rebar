@@ -1174,9 +1174,57 @@ fn windows_build() -> Option<u32> {
     String::from_utf16_lossy(&out[..len]).trim().parse().ok()
 }
 
-/// Hardware-accelerated GPU scheduling, as play-rig reads it: `HwSchMode` = 2. No value: off.
+/// Hardware-accelerated GPU scheduling on the card the game runs on, as Windows' graphics
+/// kernel says it; where that cannot be asked (before Windows 10 2004, Wine), the registry.
 #[cfg(windows)]
 fn hags() -> Option<bool> {
+    kernel_hags().or_else(registry_hags)
+}
+
+/// `D3DKMT_WDDM_2_7_CAPS`: bit 0 `HwSchSupported`, bit 1 `HwSchEnabled`, bit 2
+/// `HwSchEnabledByDefault`.
+#[cfg(any(windows, test))]
+fn hags_enabled(caps: u32) -> bool {
+    caps & 2 != 0
+}
+
+#[cfg(windows)]
+fn kernel_hags() -> Option<bool> {
+    use windows_sys::Wdk::Graphics::Direct3D::{
+        D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO, D3DKMT_WDDM_2_7_CAPS,
+        D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, KMTQAITYPE_WDDM_2_7_CAPS,
+    };
+    use windows_sys::Win32::Foundation::LUID;
+    if crate::resource::on_wine() {
+        return None;
+    }
+    let (adapter, ..) = rebar_shader::emit::host::hardware_adapter()?;
+    let luid = unsafe { adapter.GetDesc1() }.ok()?.AdapterLuid;
+    let mut open = D3DKMT_OPENADAPTERFROMLUID {
+        AdapterLuid: LUID {
+            LowPart: luid.LowPart,
+            HighPart: luid.HighPart,
+        },
+        hAdapter: 0,
+    };
+    if unsafe { D3DKMTOpenAdapterFromLuid(&mut open) } != 0 {
+        return None;
+    }
+    let mut caps = D3DKMT_WDDM_2_7_CAPS::default();
+    let mut query = D3DKMT_QUERYADAPTERINFO {
+        hAdapter: open.hAdapter,
+        Type: KMTQAITYPE_WDDM_2_7_CAPS,
+        pPrivateDriverData: (&raw mut caps).cast(),
+        PrivateDriverDataSize: size_of::<D3DKMT_WDDM_2_7_CAPS>() as u32,
+    };
+    let status = unsafe { D3DKMTQueryAdapterInfo(&mut query) };
+    unsafe { D3DKMTCloseAdapter(&D3DKMT_CLOSEADAPTER { hAdapter: open.hAdapter }) };
+    (status == 0).then(|| hags_enabled(unsafe { caps.Anonymous.Value }))
+}
+
+/// `HwSchMode` = 2. No value: off.
+#[cfg(windows)]
+fn registry_hags() -> Option<bool> {
     use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
     use windows_sys::Win32::System::Registry::{
         HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
@@ -1188,7 +1236,6 @@ fn hags() -> Option<bool> {
     );
     let mut out = 0u32;
     let mut bytes = 4u32;
-    // SAFETY: NUL-terminated names and room for a DWORD.
     let status = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,

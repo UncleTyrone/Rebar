@@ -646,6 +646,16 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
     for (index, (path, len)) in files.iter().enumerate() {
         let at = (index + 1, files.len(), bytes_before, total_bytes);
         bytes_before += len;
+        // Before the read: the first files hold no shaders, so the count of shaders alone
+        // printed nothing for the first 15 to 20 s and the preload window looked stuck.
+        println!(
+            "{}",
+            progress_line(
+                done.load(Ordering::Relaxed),
+                at,
+                started.elapsed().as_secs_f64(),
+            )
+        );
         let Ok(data) = std::fs::read(path) else {
             continue;
         };
@@ -772,7 +782,8 @@ fn translate(
     let before: Option<BTreeMap<String, usize>> = dump
         .as_ref()
         .map(|_| t.failed.iter().map(|(k, v)| (k.clone(), v.0)).collect());
-    translate_programs(&container, &bytes, programs, &example, t, checks);
+    // (with the loop limit `REBAR_SHADER_LOOP_LIMIT_OF` names for the program, as a run has it)
+    emit::with_program_loop_limit(&bytes, || translate_programs(&container, &bytes, programs, &example, t, checks));
     if let (Some(dir), Some(before)) = (dump, before) {
         for (reason, (n, _)) in &t.failed {
             let was = before.get(reason).copied().unwrap_or(0);

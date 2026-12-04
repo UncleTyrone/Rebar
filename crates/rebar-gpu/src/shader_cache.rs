@@ -73,7 +73,7 @@ pub(crate) fn counts() -> (u64, u64) {
 /// `REBAR_HDR_CLAMP=0`, `REBAR_SAMPLED_MARKS=1` or `REBAR_DEFRAG=0` still
 /// were. The other switches the translator reads are in the key another way or
 /// change no translation: the tests check each of them.
-const KEYED: [&str; 71] = [
+const KEYED: [&str; 76] = [
     "REBAR_EXACT64",
     "REBAR_WAVE_WIDE",
     "REBAR_WATER_VOLUME_PORTALS",
@@ -89,6 +89,8 @@ const KEYED: [&str; 71] = [
     "REBAR_WAVE_WIDE_FALLBACK",
     "REBAR_WAVE_WIDE_FALLBACK_SKIP",
     "REBAR_WAVE_WIDE_REFUSED",
+    "REBAR_FAULT_NOTES_WAVE",
+    "REBAR_CUT_LANE_COUNT",
     "REBAR_HWRT_MIN_T",
     "REBAR_F16_NEAREST",
     "REBAR_FILTER_3D",
@@ -136,6 +138,9 @@ const KEYED: [&str; 71] = [
     "REBAR_GUARD_LIVENESS",
     "REBAR_LDS_BATCH",
     "REBAR_PAIR_FIRST",
+    "REBAR_LEGACY_FINITE",
+    "REBAR_MOVREL_WATERFALL",
+    "REBAR_LICM_CBUF",
     "REBAR_ATOMIC_SUB_LOOP",
     "REBAR_NULL_VIEW",
     "REBAR_TYPED_STORE_BASE",
@@ -209,6 +214,11 @@ fn build() -> [u8; 32] {
         if rebar_shader::emit::sampled_marks_on() {
             bytes.extend_from_slice(b"REBAR_SAMPLED_MARKS=1");
             bytes.push(0);
+        }
+        // (Programs with loop limits of their own are keyed apart, `host_shader`.)
+        let named = rebar_shader::emit::program_loop_limits();
+        if !named.is_empty() {
+            tracing::warn!(programs = ?named, "REBAR_SHADER_LOOP_LIMIT_OF: these programs' loops stop sooner");
         }
         // And which clean-up passes ran over the translated code.
         bytes.extend_from_slice(&rebar_shader::emit::shader_opt().to_le_bytes());
@@ -469,7 +479,18 @@ fn shader_variant_as(
     };
     let key = variant_key(build(), link.as_ref(), masked);
     let shader = match CACHE.get() {
-        Some(cache) => cached(cache, &key, container, translate),
+        // A program with a loop limit of its own (`REBAR_SHADER_LOOP_LIMIT_OF`) has its own
+        // key, the variant's with the limit; every other program keeps the one it had.
+        Some(cache) => match rebar_shader::emit::program_loop_limit(container) {
+            Some(limit) => {
+                let mut named = blake3::Hasher::new();
+                named.update(&key);
+                named.update(b"REBAR_SHADER_LOOP_LIMIT_OF=");
+                named.update(&limit.to_le_bytes());
+                cached(cache, named.finalize().as_bytes(), container, translate)
+            }
+            None => cached(cache, &key, container, translate),
+        },
         None => translate(container),
     }?;
     // Its static samplers into the list every process makes them from.
@@ -1184,6 +1205,8 @@ mod tests {
             "REBAR_RDNA_FLOAT",
             // #404: keyed only when on, beside REBAR_BVH_NO_HIT.
             "REBAR_PORT_CBV",
+            // Keyed only when set, as above (program_loop_limit: the named programs' own key).
+            "REBAR_SHADER_LOOP_LIMIT_OF",
             // #2156: keyed only when set, beside the fixed part (`particle_knee`).
             "REBAR_PARTICLE_KNEE",
             // Hardware ray tracing: keyed only when on, as REBAR_PORT_CBV.

@@ -179,6 +179,12 @@ const ABOUT_FRAMEGEN_RESTART: [&str; 3] = [
     "menu.help.framegen_restart.3",
 ];
 const FRAMEGEN: &str = "REBAR_MENU_FRAMEGEN";
+const REFLEX: &str = "REBAR_REFLEX";
+const ABOUT_REFLEX_RESTART: [&str; 3] = [
+    "menu.help.reflex_restart.1",
+    "menu.help.reflex_restart.2",
+    "menu.help.reflex_restart.3",
+];
 /// The console, and the picture row of each: only the one of the console picked is shown.
 const CONSOLE: &str = "REBAR_MENU_CONSOLE";
 const X_RES: &str = "REBAR_MENU_RES";
@@ -223,9 +229,11 @@ fn page_of(var: &str) -> &'static str {
         | "REBAR_TEXTURE_NO_WAIT"
         | "REBAR_TEXTURE_QUALITY"
         | "REBAR_WC_NO_BACK" => "memory",
-        FRAMEGEN | "REBAR_MENU_FG_TYPE" | "REBAR_MOVIE_GATE" | MFG | FORCE_MFG => "framegen",
+        FRAMEGEN | REFLEX | "REBAR_MENU_FG_TYPE" | "REBAR_MOVIE_GATE" | MFG | FORCE_MFG => {
+            "framegen"
+        }
         "REBAR_ADVISOR" | "REBAR_FPS_LINE" | HUD_SIDE | "REBAR_FULLSCREEN" | "REBAR_HDR"
-        | LANGUAGE => "display",
+        | LANGUAGE | "REBAR_SKIP_BINK" => "display",
         v if v == "REBAR_PANEL" || v.starts_with("REBAR_PANEL_") => "stats",
         "REBAR_CONTROLS"
         | "REBAR_MOUSE_CAPTURE"
@@ -649,12 +657,13 @@ const ITEMS: &[Item] = &[
     Item { var: MFG, label: "menu.setting.mfg_unlocker", values: UNSET_ON, live: false },
     Item { var: FORCE_MFG, label: "menu.setting.force_mfg_rtx40", values: UNSET_ON, live: false },
     Item { var: "REBAR_MENU_FPS", label: "menu.setting.frame_rate_cap", values: &[("1000", "menu.value.none"), ("120", "120"), ("60", "60"), ("30", "menu.option.frame_rate_cap.30")], live: false },
+    Item { var: REFLEX, label: "menu.setting.reflex", values: &[("", "menu.value.off"), ("on", "menu.value.on"), ("boost", "menu.option.reflex.boost")], live: false },
     Item { var: "REBAR_FPS_LINE", label: "menu.setting.fps_hud", values: &[("1", "menu.value.on"), ("0", "menu.value.off")], live: true },
     Item { var: HUD_SIDE, label: "menu.setting.hud_position", values: &[("left", "menu.option.hud_position.left"), ("right", "menu.option.hud_position.right"), ("bottom-left", "menu.option.hud_position.bottom_left"), ("bottom-right", "menu.option.hud_position.bottom_right")], live: true },
     Item { var: LANGUAGE, label: "menu.setting.interface_language", values: &[("auto", "menu.language.system")], live: false },
     Item { var: "REBAR_PANEL", label: "menu.setting.stats_panel", values: &[("0", "menu.value.off"), ("1", "menu.value.on")], live: true },
     // What the stats panel shows, and how much of the game shows through it (panel.rs).
-    Item { var: "REBAR_PANEL_SEE", label: "menu.setting.stats_transparency", values: &[("", "menu.option.stats_transparency.default"), ("25", "25%"), ("50", "50%"), ("75", "75%")], live: true },
+    Item { var: "REBAR_PANEL_SEE", label: "menu.setting.stats_transparency", values: &[("", "menu.option.stats_transparency.default"), ("25", "25%"), ("50", "50%"), ("75", "75%"), ("100", "100%")], live: true },
     Item { var: "REBAR_PANEL_FPS", label: "menu.setting.stats_fps", values: SHOWN_HIDDEN, live: true },
     Item { var: "REBAR_PANEL_GAME", label: "menu.setting.stats_game", values: SHOWN_HIDDEN, live: true },
     Item { var: "REBAR_PANEL_PICTURE", label: "menu.setting.stats_picture", values: SHOWN_HIDDEN, live: true },
@@ -666,6 +675,7 @@ const ITEMS: &[Item] = &[
     Item { var: "REBAR_PANEL_COST", label: "menu.setting.stats_cost", values: UNSET_ON, live: true },
     Item { var: "REBAR_FULLSCREEN", label: "menu.setting.fullscreen", values: UNSET_ON, live: false },
     Item { var: "REBAR_HDR", label: "menu.setting.hdr", values: UNSET_ON, live: false },
+    Item { var: "REBAR_SKIP_BINK", label: "menu.setting.skip_intro", values: UNSET_ON, live: false },
     Item { var: "REBAR_CONTROLS", label: "menu.setting.controls", values: &[("", "menu.value.auto"), ("keyboard", "menu.option.controls.keyboard"), ("gamepad", "menu.option.controls.gamepad"), ("dualsense", "menu.option.controls.dualsense")], live: false },
     Item { var: "REBAR_MOUSE_CAPTURE", label: "menu.setting.mouse_capture", values: UNSET_ON, live: false },
     // Keys and sensitivity in bindings.ini in %LOCALAPPDATA%\rebar (apps\rebar\src\play.rs).
@@ -823,6 +833,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "menu.setting.stats_transparency.help.2",
             "",
         ],
+        "REBAR_SKIP_BINK" => [
+            "menu.setting.skip_intro.help.1",
+            "menu.setting.skip_intro.help.2",
+            "",
+        ],
         "REBAR_PANEL_SPECS" => [
             "menu.setting.stats_specs.help.1",
             "menu.setting.stats_specs.help.2",
@@ -872,6 +887,11 @@ fn about_item(var: &str) -> [&'static str; 3] {
             "menu.setting.frame_rate_cap.help.1",
             "menu.setting.frame_rate_cap.help.2",
             "menu.setting.frame_rate_cap.help.3",
+        ],
+        REFLEX => [
+            "menu.setting.reflex.help.1",
+            "menu.setting.reflex.help.2",
+            "menu.setting.reflex.help.3",
         ],
         "REBAR_FPS_LINE" => [
             "menu.setting.fps_hud.help.1",
@@ -1498,7 +1518,9 @@ fn new_console(command_line: &str, cwd: Option<&std::ffi::OsStr>) -> std::io::Re
 /// Whether a change of `item` shows at once. Frame generation does when this run started with
 /// it ready (the launcher asks for that whenever Streamline is there).
 fn live(item: &Item) -> bool {
-    item.live || (item.var == "REBAR_MENU_FRAMEGEN" && crate::streamline::framegen_live())
+    item.live
+        || (item.var == "REBAR_MENU_FRAMEGEN" && crate::streamline::framegen_live())
+        || (item.var == REFLEX && crate::streamline::reflex_ready())
 }
 
 /// Whether the frame-rate line is shown at the top while the menu is closed
@@ -1608,6 +1630,35 @@ fn setting_value<'a>(item: &Item, value: &'a str) -> (&'a str, &'a str) {
         None if value.is_empty() => ("menu.value.not_set", tr("menu.value.not_set")),
         None => (value, value),
     }
+}
+
+fn large_series_s_resolution(
+    scene: &str,
+    picture: &str,
+    dlss: &str,
+    pc_fsr: bool,
+    streamline_configured: bool,
+) -> Option<String> {
+    let output = match picture {
+        "1440" => [2560, 1440],
+        "4k" => [3840, 2160],
+        _ => return None,
+    };
+    let (_, mut mode) = *S_MODES.iter().find(|(size, _)| *size == scene)?;
+    if matches!(dlss, "" | "off") {
+        if !pc_fsr {
+            return Some(tr("menu.option.series_s_resolution.720").to_owned());
+        }
+        mode = "quality";
+    }
+    let item = ITEMS.iter().find(|i| i.var == DLSS)?;
+    let choice = shown_value(item, mode);
+    if pc_fsr || !streamline_configured {
+        return Some(choice);
+    }
+    let target = crate::streamline::Mode::from_name(mode)?.for_series_s_output(output);
+    let [width, height] = target.render_size(output);
+    Some(format!("{choice} ({width}X{height})"))
 }
 
 /// [`setting_value`]'s shown text, owned, with an unknown value in capitals (the menu's own
@@ -2086,7 +2137,8 @@ fn value_colour(var: &str, shown: &str) -> Rgb {
         | "3X"
         | "4X"
         | "5X"
-        | "menu.option.frame_generation.6" => theme::MINT,
+        | "menu.option.frame_generation.6"
+        | "menu.option.reflex.boost" => theme::MINT,
         "menu.value.off"
         | "menu.value.hidden"
         | "menu.value.none"
@@ -2755,6 +2807,17 @@ fn render_hits(view: &View, layout: &Layout) -> Option<(Canvas, Hits)> {
     );
     let link = REPO.to_ascii_lowercase();
     let link_w = c.text_mid(px(w - 36.0), px(674.0), &link, foot, theme::MUTED, true);
+    let build = format!("rebar {}", crate::start_notice::BUILD);
+    let link_w = link_w
+        + px(18.0)
+        + c.text_mid(
+            px(w - 36.0) - link_w - px(18.0),
+            px(674.0),
+            &build,
+            foot,
+            theme::LABEL,
+            true,
+        );
     let note = sentence(&view.note);
     let note = c
         .fitted(&note, foot, px(w - 72.0) - link_w - px(24.0))
@@ -2792,8 +2855,8 @@ fn render_pill(text: &str, layout: &Layout) -> Option<(Canvas, (u32, u32))> {
 }
 
 struct Buffers {
+    blend: bool,
     format: DXGI_FORMAT,
-    /// The scale they were made for ([`Layout::new`]), and the box's size at it.
     pct: u32,
     width: u32,
     height: u32,
@@ -2802,11 +2865,7 @@ struct Buffers {
     card: ID3D12Resource,
     turn: usize,
     fresh: bool,
-    /// The card's buffer was copied into before (it is in the copy-source state;
-    /// at first it is in the common state, promoted by the first copy).
     used: bool,
-    /// The size of the picture written last, from the buffers' upper left corner (the whole
-    /// box, or the frame-rate line's); none before the first.
     drawn: Option<(u32, u32)>,
 }
 
@@ -2816,8 +2875,25 @@ unsafe impl Send for Buffers {}
 impl Buffers {
     fn new(host: &Host, format: DXGI_FORMAT, pct: u32) -> Option<Buffers> {
         let layout = Layout::new(pct);
-        let (width, height) = (layout.width, layout.height);
-        let pitch = (width * bpp(format)?).next_multiple_of(256);
+        Self::new_for(host, format, pct, layout.width, layout.height, false)
+    }
+
+    fn new_pill_blend(host: &Host, format: DXGI_FORMAT, pct: u32) -> Option<Buffers> {
+        let layout = Layout::new(pct);
+        let (_, height, _) = layout.pill();
+        Self::new_for(host, format, pct, layout.width, height, true)
+    }
+
+    fn new_for(
+        host: &Host,
+        format: DXGI_FORMAT,
+        pct: u32,
+        width: u32,
+        height: u32,
+        blend: bool,
+    ) -> Option<Buffers> {
+        let bytes_each = if blend { 4 } else { bpp(format)? };
+        let pitch = (width * bytes_each).next_multiple_of(256);
         let bytes = u64::from(pitch) * u64::from(height);
         let uploads = (0..UPLOADS)
             .map(|_| host.upload_buffer(bytes))
@@ -2840,7 +2916,6 @@ impl Buffers {
             ..Default::default()
         };
         let mut card: Option<ID3D12Resource> = None;
-        // SAFETY: plain creation of a buffer.
         unsafe {
             host.device
                 .CreateCommittedResource(
@@ -2856,6 +2931,7 @@ impl Buffers {
         let card = card?;
         crate::cardledger::made(&host.device, &card, crate::cardledger::Kind::OtherLocal);
         Some(Buffers {
+            blend,
             format,
             pct,
             width,
@@ -2870,13 +2946,16 @@ impl Buffers {
         })
     }
 
-    /// Writes the picture `canvas`, as wide as the buffers and no higher, of which `drawn`
-    /// is shown.
     fn write(&mut self, canvas: &Canvas, drawn: (u32, u32)) {
         if canvas.width != self.width || canvas.height > self.height {
             return;
         }
-        let Some(picture) = canvas.pack(self.format, self.pitch as usize) else {
+        let picture = if self.blend {
+            canvas.pack_see(self.pitch as usize, theme::BG)
+        } else {
+            canvas.pack(self.format, self.pitch as usize)
+        };
+        let Some(picture) = picture else {
             return;
         };
         self.drawn = Some((drawn.0.min(canvas.width), drawn.1.min(canvas.height)));
@@ -2891,6 +2970,14 @@ impl Buffers {
         };
         self.fresh = true;
     }
+}
+
+#[derive(Default)]
+struct PillBlend {
+    painted: Option<(u32, u32)>,
+    buffers: Option<Buffers>,
+    failed: bool,
+    failed_at: Option<(DXGI_FORMAT, u32)>,
 }
 
 /// The menu of a presenter.
@@ -2911,6 +2998,7 @@ pub(super) struct Menu {
     failed: bool,
     /// The picture the failed buffers were for: a change of it tries again.
     failed_at: Option<(DXGI_FORMAT, u32)>,
+    pill: PillBlend,
     /// The saves in `Saves` that can be imported (read when the menu opens), and the line
     /// picked in their list (`imports.len()`: the line back), shown while `picking`.
     imports: Vec<String>,
@@ -2966,6 +3054,12 @@ impl Menu {
                             }
                         },
                     )
+                } else if i.var == REFLEX {
+                    match crate::streamline::ReflexMode::from_env_value(&v) {
+                        crate::streamline::ReflexMode::Off => String::new(),
+                        crate::streamline::ReflexMode::On => "on".to_owned(),
+                        crate::streamline::ReflexMode::Boost => "boost".to_owned(),
+                    }
                 } else if i.var == "REBAR_VEHICLE_AUTO_CENTER" && v != "1" {
                     String::new()
                 } else if i.var == HOME_ROW || i.var == CACHE_ROW {
@@ -2989,6 +3083,7 @@ impl Menu {
             buffers: None,
             failed: false,
             failed_at: None,
+            pill: PillBlend::default(),
             imports: Vec::new(),
             import_at: 0,
             picking: false,
@@ -3230,6 +3325,14 @@ impl Menu {
                             "menu.preset.press_enter",
                             &[&shown_value(item, pick)],
                         ),
+                        None if item.var == S_RES => large_series_s_resolution(
+                            value,
+                            self.value(S_OUT),
+                            self.value(DLSS),
+                            self.value("REBAR_MENU_FG_TYPE") == "fsr4",
+                            streamline_configured,
+                        )
+                        .unwrap_or_else(|| shown_value(item, value)),
                         None => shown_value(item, value),
                     };
                     if item.var == RT {
@@ -3391,6 +3494,15 @@ impl Menu {
             && !matches!(self.values[self.at].as_str(), "" | "0")
         {
             (ABOUT_FRAMEGEN_RESTART, theme::AMBER)
+        } else if ITEMS.get(self.at).is_some_and(|i| i.var == REFLEX)
+            && !matches!(self.values[self.at].as_str(), "" | "off")
+            && !streamline_configured
+        {
+            (ABOUT_NO_DLSS, theme::AMBER)
+        } else if ITEMS.get(self.at).is_some_and(|i| i.var == REFLEX && !live(i))
+            && !matches!(self.values[self.at].as_str(), "" | "off")
+        {
+            (ABOUT_REFLEX_RESTART, theme::AMBER)
         } else if self.at == ITEMS.len() + SAVE_RESTART {
             (ABOUT_SAVE_RESTART, theme::PINK)
         } else if self.at == ITEMS.len() + SAVE_NEXT {
@@ -3572,6 +3684,9 @@ impl Menu {
         if item.var == FRAMEGEN && !live(item) && !matches!(self.values[i].as_str(), "" | "0") {
             "menu.notice.frame_generation_restart_required".clone_into(&mut self.note);
         }
+        if item.var == REFLEX && !live(item) && !matches!(self.values[i].as_str(), "" | "off") {
+            "menu.notice.reflex_restart_required".clone_into(&mut self.note);
+        }
         if item.var == S_OUT && self.values[i] == "4k" {
             S_OUT_4K_NOTE.clone_into(&mut self.note);
         }
@@ -3681,6 +3796,7 @@ impl Menu {
         match var {
             // Off (0) or the frames shown for each one rendered, from the next present on.
             "REBAR_MENU_FRAMEGEN" => crate::streamline::set_framegen(value.parse().unwrap_or(0)),
+            REFLEX => crate::streamline::set_reflex_mode(value),
             "REBAR_FPS_LINE" => fps_line_on().store(value != "0", Ordering::Relaxed),
             HUD_SIDE => {
                 hud_right().store(hud_side_right(value), Ordering::Relaxed);
@@ -4609,6 +4725,84 @@ impl Menu {
         // in builds with the `record` feature).
         #[cfg(feature = "diagnostics")]
         let _ours = crate::replay::record::unrecorded();
+        let layout = Layout::new(pct);
+        if let Some((tenths, per)) = line
+            && let Some(solid) = super::overlay::solid().filter(|_| super::overlay::takes(format))
+        {
+            if self.pill.failed && self.pill.failed_at == Some((format, pct)) {
+                return;
+            }
+            let mut repaint = self.pill.painted != line;
+            if self
+                .pill
+                .buffers
+                .as_ref()
+                .is_none_or(|b| (b.format, b.pct) != (format, pct))
+            {
+                std::mem::forget(self.pill.buffers.take());
+                self.pill.buffers = Buffers::new_pill_blend(host, format, pct);
+                self.pill.failed = self.pill.buffers.is_none();
+                self.pill.failed_at = self.pill.failed.then_some((format, pct));
+                repaint = true;
+            }
+            let Some(buffers) = &mut self.pill.buffers else {
+                return;
+            };
+            if repaint {
+                self.pill.painted = line;
+                if let Some((canvas, drawn)) = render_pill(&format_fps_line(tenths, per), &layout) {
+                    buffers.write(&canvas, drawn);
+                }
+            }
+            let Some(drawn) = buffers.drawn else {
+                return;
+            };
+            let (w, h) = (drawn.0.min(width), drawn.1.min(height));
+            let margin = layout.pill().2;
+            let at = (
+                hud_x(hud_right().load(Ordering::Relaxed), w, width, margin),
+                hud_y(hud_bottom().load(Ordering::Relaxed), h, height, margin),
+            );
+            unsafe {
+                if std::mem::take(&mut buffers.fresh) {
+                    if std::mem::replace(&mut buffers.used, true) {
+                        crate::barstat::rb(
+                            &list.list,
+                            &[transition(
+                                &buffers.card,
+                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                D3D12_RESOURCE_STATE_COPY_DEST,
+                            )],
+                        );
+                    }
+                    list.list.CopyResource(&buffers.card, &buffers.uploads[buffers.turn].0);
+                    crate::barstat::rb(
+                        &list.list,
+                        &[transition(
+                            &buffers.card,
+                            D3D12_RESOURCE_STATE_COPY_DEST,
+                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                        )],
+                    );
+                }
+            }
+            if !super::overlay::draw(
+                host,
+                list,
+                back,
+                format,
+                (width, height),
+                &buffers.card,
+                buffers.pitch,
+                at,
+                (w, h),
+                solid,
+            ) {
+                unsafe { std::env::remove_var("REBAR_PANEL_SEE") };
+                self.changed = true;
+            }
+            return;
+        }
         if self
             .buffers
             .as_ref()
@@ -4624,7 +4818,6 @@ impl Menu {
             self.painted = line;
             self.changed = true;
         }
-        let layout = Layout::new(pct);
         // The whole box, or the frame-rate line's small one.
         let picture = if std::mem::take(&mut self.changed) {
             match line {
@@ -5414,6 +5607,7 @@ mod tests {
             buffers: None,
             failed: false,
             failed_at: None,
+            pill: PillBlend::default(),
             imports: Vec::new(),
             import_at: 0,
             picking: false,
@@ -5554,6 +5748,7 @@ mod tests {
             buffers: None,
             failed: false,
             failed_at: None,
+            pill: PillBlend::default(),
             imports: Vec::new(),
             import_at: 0,
             picking: false,
@@ -5650,6 +5845,7 @@ mod tests {
             buffers: None,
             failed: false,
             failed_at: None,
+            pill: PillBlend::default(),
             imports: Vec::new(),
             import_at: 0,
             picking: false,
@@ -5836,6 +6032,7 @@ mod tests {
             buffers: None,
             failed: false,
             failed_at: None,
+            pill: PillBlend::default(),
             imports: Vec::new(),
             import_at: 0,
             picking: false,
@@ -5928,6 +6125,7 @@ mod tests {
             buffers: None,
             failed: false,
             failed_at: None,
+            pill: PillBlend::default(),
             imports: Vec::new(),
             import_at: 0,
             picking: false,
@@ -6110,6 +6308,7 @@ mod tests {
             buffers: None,
             failed: false,
             failed_at: None,
+            pill: PillBlend::default(),
             imports: Vec::new(),
             import_at: 0,
             picking: false,
@@ -6263,6 +6462,7 @@ mod tests {
             buffers: None,
             failed: false,
             failed_at: None,
+            pill: PillBlend::default(),
             imports: Vec::new(),
             import_at: 0,
             picking: false,
@@ -6632,6 +6832,7 @@ mod tests {
             buffers: None,
             failed: false,
             failed_at: None,
+            pill: PillBlend::default(),
             imports: Vec::new(),
             import_at: 0,
             picking: false,
@@ -6670,6 +6871,7 @@ mod tests {
             buffers: None,
             failed: false,
             failed_at: None,
+            pill: PillBlend::default(),
             imports: Vec::new(),
             import_at: 0,
             picking: false,
@@ -6839,6 +7041,7 @@ mod tests {
             buffers: None,
             failed: false,
             failed_at: None,
+            pill: PillBlend::default(),
             imports: Vec::new(),
             import_at: 0,
             picking: false,

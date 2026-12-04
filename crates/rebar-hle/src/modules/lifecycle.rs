@@ -427,6 +427,14 @@ fn fullscreen(hwnd: HWND, orig_w: i32, orig_h: i32) {
 
 /// The style bits of a borderless full-screen window: no frame or title
 /// bar, `WS_POPUP`, none of the edge styles. Pure, for testing.
+/// The style Alt+Enter goes back to: the one saved before the window was made borderless,
+/// with the window's visibility as it is now. `REBAR_FULLSCREEN` makes the window borderless
+/// at its creation, before the title shows it, so the saved style had no `WS_VISIBLE`, and
+/// going back hid the window (#136).
+fn restored_style(saved: u32, now: u32) -> u32 {
+    (saved & !wm::WS_VISIBLE) | (now & wm::WS_VISIBLE)
+}
+
 fn borderless_style(style: u32, ex: u32) -> (u32, u32) {
     (
         (style & !wm::WS_OVERLAPPEDWINDOW) | wm::WS_POPUP,
@@ -501,7 +509,8 @@ fn toggle_fullscreen(hwnd: HWND) {
             if !backdrop.is_null() {
                 wm::DestroyWindow(backdrop);
             }
-            wm::SetWindowLongW(hwnd, wm::GWL_STYLE, saved.style as i32);
+            let now = wm::GetWindowLongW(hwnd, wm::GWL_STYLE) as u32;
+            wm::SetWindowLongW(hwnd, wm::GWL_STYLE, restored_style(saved.style, now) as i32);
             wm::SetWindowLongW(hwnd, wm::GWL_EXSTYLE, saved.ex as i32);
             let r = saved.rect;
             wm::SetWindowPos(

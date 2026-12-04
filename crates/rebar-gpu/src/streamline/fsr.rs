@@ -15,8 +15,10 @@
 //! Anything missing (the folder, a signature, the swap chain) leaves our plain
 //! present as it was, with a warning in the log. Like DLSS Frame Generation,
 //! it needs the line of submissions (`REBAR_THIN=1` or
-//! `REBAR_ASYNC_SUBMIT=1`), and the title's upscaling has to run (its own
-//! FidelityFX at the Series S sizes, or DLSS).
+//! `REBAR_ASYNC_SUBMIT=1`), except with the PC FidelityFX upscaler, which
+//! copies depth and motion vectors at the upscaling without the line; and
+//! the title's upscaling has to run (its own FidelityFX at the Series S
+//! sizes, DLSS, or the PC FidelityFX upscaler).
 
 use std::ffi::{CStr, c_void};
 use std::path::{Path, PathBuf};
@@ -627,21 +629,27 @@ pub(crate) fn swap_chain(
                 swap_chain: provider(query, device, CREATE_SWAPCHAIN_FOR_HWND_DX12, b"4.0.0")?,
             })
         });
-        let Some(selected) = selected else {
-            tracing::warn!(
-                "FSR 4 frame generation: the adapter does not expose both the 4.0.2 generator and 4.0.0 swap chain; using ordinary presents"
-            );
-            return None;
-        };
-        if desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM {
-            tracing::warn!(
-                format = desc.Format.0,
-                "FSR 4 frame generation: only the donor's SDR swap-chain format is supported; using ordinary presents"
-            );
-            HDR_REFUSED.store(true, Relaxed);
-            return None;
+        match selected {
+            None => {
+                tracing::warn!(
+                    "FSR 4 frame generation: the adapter does not expose both the 4.0.2 generator and 4.0.0 swap chain; AMD's default frame generation instead"
+                );
+                None
+            }
+            Some(_) if !matches!(
+                desc.Format,
+                DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R10G10B10A2_UNORM
+            ) =>
+            {
+                tracing::warn!(
+                    format = desc.Format.0,
+                    "FSR 4 frame generation: only the SDR (R8G8B8A8) and HDR10 (R10G10B10A2) swap-chain formats are supported; using ordinary presents"
+                );
+                HDR_REFUSED.store(true, Relaxed);
+                return None;
+            }
+            selected => selected,
         }
-        Some(selected)
     } else {
         None
     };
@@ -941,25 +949,22 @@ pub(crate) fn before_present(
     let line = crate::queue::line_on() || super::CHECKING.load(Relaxed);
     if !line {
         once!(
-            warn,
-            "FSR 3 frame generation: the line of submissions did not start; frame generation stays off"
+            info,
+            "FSR 3 frame generation: no line of submissions; it reads copies of depth and motion vectors made at the upscaling"
         );
     }
-    if video && line && super::framegen_wanted() != 0 {
+    if video && super::framegen_wanted() != 0 {
         once!(
             info,
             "FSR 3 frame generation: held off for a movie plane letterbox"
         );
     }
-    // Only while the title's own frames hold their rate (`super::gate`); asked on every title present.
     let wanted = super::gate::allow("FSR frame generation")
         && super::framegen_wanted() != 0
-        && line
         && !video
         && !crate::frame::pause_idle_active();
-    // Take the newest inputs even while held off: leaving them queued would
-    // let the first present after the movie generate from stale movie frames.
-    let mut fresh = super::fresh_inputs().filter(|_| wanted);
+    let mut fresh =
+        super::fresh_inputs().filter(|inputs| wanted && (line || inputs.snapshot.is_some()));
     if live.ml.is_some() {
         if let Some(inputs) = &fresh {
             once!(

@@ -675,6 +675,27 @@ const LIBRARY_FILE: &str = "host-pipelines.bin";
 const NEXT_FILE: &str = "host-pipelines.next";
 /// Held locked by the run writing the library ([`writer`]).
 const LOCK_FILE: &str = "host-pipelines.lock";
+/// The translator ([`crate::shader_cache::translator_id`]) of the build that
+/// wrote [`LIBRARY_FILE`] beside it, written with every replacement.
+const TRANSLATOR_FILE: &str = "host-pipelines.translator";
+
+/// Whether the library in `dir` was written by another build's translator (or
+/// by a build before [`TRANSLATOR_FILE`]): its pipelines of changed shaders are
+/// never asked for again, but stay in it and slow every load from it (#188: a
+/// preload of 80 minutes with an old library, 10 from none; a player's 1.6 GB
+/// library from older builds ran 29.8 fps where a new one held the 30 cap).
+/// `REBAR_LIBRARY_KEEP_OLD=1` keeps it, as before.
+fn made_by_another_build(dir: &Path) -> bool {
+    if std::env::var_os("REBAR_LIBRARY_KEEP_OLD").is_some_and(|v| v == "1") {
+        return false;
+    }
+    if !dir.join(LIBRARY_FILE).exists() && !dir.join(NEXT_FILE).exists() {
+        return false;
+    }
+    let ours = crate::shader_cache::translator_id();
+    let theirs = std::fs::read_to_string(dir.join(TRANSLATOR_FILE)).unwrap_or_default();
+    theirs.trim() != ours.trim()
+}
 const EARLY_FILE: &str = "early-pipelines.txt";
 /// Early list with per-key run numbers ([`keep_runs`]). An older build's
 /// [`EARLY_FILE`] alone still loads; this file is what a current save writes.
@@ -768,6 +789,14 @@ fn library() -> Option<&'static Library> {
                 let scoped = device_adapter(device).map(|adapter| adapter_dir(root, &adapter));
                 if scoped.is_none() {
                     tracing::warn!("host adapter could not be identified; pipeline library writes are disabled");
+                }
+                if let Some(dir) = scoped.as_deref().filter(|d| made_by_another_build(d)) {
+                    // Not read, and so not mapped: the first save replaces it.
+                    tracing::info!(
+                        path = %dir.display(),
+                        "host pipeline library made by another build's translator: starting an empty one (REBAR_LIBRARY_KEEP_OLD=1 keeps it)"
+                    );
+                    return (Blob::None, scoped, false);
                 }
                 load_cache(root, scoped)
             });
@@ -1269,8 +1298,23 @@ fn store(library: &Library, name: &HSTRING, pso: &ID3D12PipelineState) {
     let _call = call("store", &name.to_string());
     // SAFETY: a live pipeline; a name already stored (a description that
     // differs) is refused, which leaves the library as it was.
-    if unsafe { library.library.StorePipeline(PCWSTR(name.as_ptr()), pso) }.is_ok() {
-        library.added.fetch_add(1, Ordering::Relaxed);
+    match unsafe { library.library.StorePipeline(PCWSTR(name.as_ptr()), pso) } {
+        Ok(()) => {
+            library.added.fetch_add(1, Ordering::Relaxed);
+        }
+        Err(e) if e.code() == windows::Win32::Foundation::E_INVALIDARG => {}
+        Err(e) => {
+            static REFUSED: AtomicU64 = AtomicU64::new(0);
+            let n = REFUSED.fetch_add(1, Ordering::Relaxed) + 1;
+            if n == 1 || n.is_power_of_two() && n >= 1024 {
+                tracing::warn!(
+                    error = %e,
+                    code = format_args!("{:#x}", e.code().0),
+                    refused = n,
+                    "host pipeline library: the driver refused to store a pipeline; it will be made again next start"
+                );
+            }
+        }
     }
 }
 
@@ -1316,9 +1360,31 @@ fn store_waiting(library: &Library) {
 /// faults. The save at exit (`now`) is unchanged, so nothing made is lost
 /// unless the process ends without one.
 pub(crate) fn save(now: bool) {
+    let _ = save_inner(now);
+}
+
+/// A preload's workers have joined. The launcher can only mark it complete
+/// after the final write succeeds and the library has no pending entries.
+pub(super) fn save_preload() -> std::io::Result<()> {
+    let saved = save_inner(true);
+    let pending = library().map_or(0, |library| library.added.load(Ordering::Relaxed));
+    check_preload_save(saved, pending)
+}
+
+fn check_preload_save(saved: std::io::Result<usize>, pending: u64) -> std::io::Result<()> {
+    saved?;
+    if pending > 0 {
+        return Err(std::io::Error::other(format!(
+            "{pending} host pipeline library entries remain unsaved"
+        )));
+    }
+    Ok(())
+}
+
+fn save_inner(now: bool) -> std::io::Result<usize> {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     const SAVE_EVERY_PRESSURED: std::time::Duration = std::time::Duration::from_secs(600);
-    let Some(dir) = DIR.get() else { return };
+    let Some(dir) = DIR.get() else { return Ok(0) };
     // Keep periodic and shutdown saves in order through publication.
     let mut last = if now {
         LAST.lock().unwrap_or_else(|e| e.into_inner())
@@ -1326,7 +1392,7 @@ pub(crate) fn save(now: bool) {
         match LAST.try_lock() {
             Ok(last) => last,
             Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return,
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(0),
         }
     };
     let every = if crate::residency::pressured() {
@@ -1352,7 +1418,7 @@ pub(crate) fn save(now: bool) {
             if library().is_some_and(|library| library.added.load(Ordering::Relaxed) > 0) {
                 follow_up(held);
             }
-            return;
+            return Ok(0);
         }
     }
     *last = Some(std::time::Instant::now());
@@ -1368,15 +1434,15 @@ pub(crate) fn save(now: bool) {
             follow_up(every);
         }
     }
-    let bytes = match saved {
-        Ok(bytes) => bytes,
+    let bytes = match &saved {
+        Ok(bytes) => *bytes,
         Err(error) => {
             tracing::warn!(%error, "host pipeline library not saved");
             0
         }
     };
     if !USED_CHANGED.swap(false, Ordering::Relaxed) && bytes == 0 {
-        return;
+        return saved;
     }
     // Both lists describe title pipelines and stay shared across adapters.
     // Of the keys, those asked for lately (`keep_runs`).
@@ -1417,6 +1483,7 @@ pub(crate) fn save(now: bool) {
             tracing::warn!(%error, "shared pipeline lists not saved");
         }
     }
+    saved
 }
 
 /// How long [`save`] holds a save back: what is left of the interval since the
@@ -1903,10 +1970,18 @@ fn zeroed(n: usize) -> Option<Vec<u8>> {
 fn replace_library(dir: &Path, tmp: &Path) -> std::io::Result<bool> {
     let next = dir.join(NEXT_FILE);
     // An existing pending save would take precedence over the primary file.
-    if !next.try_exists()? && std::fs::rename(tmp, dir.join(LIBRARY_FILE)).is_ok() {
-        return Ok(true);
-    }
-    std::fs::rename(tmp, next).map(|()| false)
+    let in_place = if !next.try_exists()? && std::fs::rename(tmp, dir.join(LIBRARY_FILE)).is_ok() {
+        true
+    } else {
+        std::fs::rename(tmp, next).map(|()| false)?
+    };
+    // Which translator wrote it ([`made_by_another_build`]); a failure only
+    // costs the next start an empty library.
+    let _ = write_atomically(
+        &dir.join(TRANSLATOR_FILE),
+        crate::shader_cache::translator_id().as_bytes(),
+    );
+    Ok(in_place)
 }
 
 /// Writes `bytes` to a temporary file beside `path`, then renames it over
@@ -2512,6 +2587,44 @@ mod tests {
         assert!(blob.bytes().is_empty());
         assert_eq!(save_to, Some(scoped));
         assert!(found);
+    }
+
+    #[test]
+    fn preload_requires_the_final_library_entries_to_be_saved() {
+        assert!(
+            check_preload_save(Ok(0), 0).is_ok(),
+            "an already warm library needs no write"
+        );
+        assert!(
+            check_preload_save(Ok(0), 2).is_err(),
+            "a skipped write still has pending entries"
+        );
+        assert!(
+            check_preload_save(Ok(4096), 1).is_err(),
+            "an entry deferred during the write still needs saving"
+        );
+    }
+
+    #[test]
+    fn a_library_from_another_builds_translator_is_not_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        // No library: nothing to leave out.
+        assert!(!made_by_another_build(dir.path()));
+        // A library from a build before the translator file.
+        std::fs::write(dir.path().join(LIBRARY_FILE), b"old").unwrap();
+        assert!(made_by_another_build(dir.path()));
+        // Another translator.
+        std::fs::write(dir.path().join(TRANSLATOR_FILE), b"another 1").unwrap();
+        assert!(made_by_another_build(dir.path()));
+        // A replacement writes ours beside it.
+        let tmp = dir.path().join("test.tmp");
+        std::fs::write(&tmp, b"new").unwrap();
+        assert!(replace_library(dir.path(), &tmp).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(TRANSLATOR_FILE)).unwrap(),
+            crate::shader_cache::translator_id()
+        );
+        assert!(!made_by_another_build(dir.path()));
     }
 
     #[test]

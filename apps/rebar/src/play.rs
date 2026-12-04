@@ -155,14 +155,15 @@ const SETTINGS: &[(&str, &str)] = &[
     ("REBAR_POOL_TRIM", "1"),
     ("REBAR_SLOT_EVICT_KEPT", "1"),
     // Darner foliage recipe (play.rs): LEVELS_ON_DEMAND=0, PRELUDE/SHOW_NEW_LATER on,
-    // POOL_SMALL=0. Tree flicker itself is the wave64 fold-before-wave-wide path in
-    // rebar-shader (v2026.11.29.03 / CS_Tree_BatchCull) — do not set WAVE_FOLDED=0.
-    // NO_NEUTRAL stays unset: Darner tried mode 2 for leaf-alpha blink then left it off
-    // (device loss); mode 1 was our 2 fps spiral, not their fix.
+    // POOL_SMALL=auto (4 KiB small textures on discrete NVIDIA only). Tree flicker itself
+    // is the wave64 fold-before-wave-wide path in rebar-shader (v2026.11.29.03 /
+    // CS_Tree_BatchCull) — do not set WAVE_FOLDED=0. NO_NEUTRAL stays unset: Darner tried
+    // mode 2 for leaf-alpha blink then left it off (device loss); mode 1 was our 2 fps
+    // spiral, not their fix.
     ("REBAR_LEVELS_ON_DEMAND", "0"),
     ("REBAR_PRELUDE_UPLOADS", "1"),
     ("REBAR_SHOW_NEW_LATER", "1"),
-    ("REBAR_POOL_SMALL", "0"),
+    ("REBAR_POOL_SMALL", "auto"),
     ("REBAR_TABLED_REREAD", "1"),
     ("REBAR_QUEUE_HOST_TEXTURES", "0"),
     // Heap sync: Darner play has FIRST=1 / AT_SUBMIT=1. Under Rebar cardpool those
@@ -468,6 +469,11 @@ const AUTO_SWITCHES: &str = "REBAR_AUTO_SWITCHES";
 /// (answered either way), so it is never asked again.
 const AUTO_OFFERED: &str = "REBAR_MENU_AUTO_OFFERED";
 
+/// Whether the player can be asked a question here: stdin and stdout must both be TTYs.
+fn can_ask() -> bool {
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
 /// Whether the first-start offer is still due: auto-detect never wrote to this file (no
 /// `REBAR_MENU_AUTO` mark) and the offer was not made before.
 fn auto_offer_due(lines: &[(String, String)]) -> bool {
@@ -483,7 +489,7 @@ fn auto_offer_due(lines: &[(String, String)]) -> bool {
 fn offer_auto_detect(home: &Path) {
     let file = rebar_hle::settings::file_in(home);
     let lines = rebar_hle::settings::read(&file).unwrap_or_default();
-    if !auto_offer_due(&lines) || !std::io::stdin().is_terminal() {
+    if !auto_offer_due(&lines) || !can_ask() {
         return;
     }
     let rec = rebar_hle::rig::recommend(&rebar_hle::rig::detect());
@@ -661,6 +667,7 @@ const DLSS_MODES: [&str; 6] = [
     "performance",
     "ultraperformance",
 ];
+const REFLEX_MODES: [&str; 3] = ["off", "on", "boost"];
 /// The Series S scene heights the F1 menu offers and the DLSS mode of each: the picture
 /// is 1920x1080, the scene that mode's share of it (720: the game's own size, and what
 /// it stays at without DLSS: the title's own FidelityFX path from 540 stopped it at the
@@ -695,6 +702,8 @@ pub(crate) struct Play {
     no_framegen_ready: bool,
     #[arg(help = i18n::text("cli.play.fg_type"), long, default_value = "auto", value_parser = FG_TYPES)]
     fg_type: String,
+    #[arg(help = i18n::text("cli.play.reflex"), long, default_value = "off", value_parser = REFLEX_MODES)]
+    reflex: String,
     /// Default 60 matches Darner's paced world runs; uncapped (1000) made early
     /// presents and FG pacing feel broken before the hitch even started.
     #[arg(help = i18n::text("cli.play.fps"), long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=1000))]
@@ -1233,6 +1242,7 @@ fn players_own(key: &str) -> bool {
         "REBAR_DUALSENSE",
         "REBAR_DLSS_PRESET",
         "REBAR_MOVIE_GATE",
+        "REBAR_SKIP_BINK",
         "REBAR_MFG_UNLOCKER",
         "REBAR_FORCE_MFG_RTX40",
         "REBAR_TEXTURE_QUALITY",
@@ -1246,6 +1256,7 @@ fn players_own(key: &str) -> bool {
         // (Saved by F1 rows too: the v2 question took them away, codeberg #80.)
         "REBAR_TEARING",
         "REBAR_SHARPEN",
+        "REBAR_REFLEX",
         "REBAR_KEY_STICK_MENU",
         "REBAR_SHOW_CONSOLE",
     ];
@@ -1474,6 +1485,12 @@ fn settings(
         .and_then(|f| f.parse::<u32>().ok())
         .filter(|f| (1..=1000).contains(f))
         .unwrap_or(o.fps);
+    let reflex = match saved("REBAR_REFLEX") {
+        Some("" | "off") => "off",
+        Some("on") => "on",
+        Some("boost") => "boost",
+        _ => o.reflex.as_str(),
+    };
 
     let mut s: BTreeMap<String, String> = SETTINGS
         .iter()
@@ -1577,12 +1594,22 @@ fn settings(
                 .or_insert_with(|| "1".to_owned());
         }
     }
+    if reflex != "off"
+        && let Some(dir) = streamline
+    {
+        s.insert("REBAR_REFLEX".to_owned(), reflex.to_owned());
+        s.entry("REBAR_STREAMLINE_DIR".to_owned())
+            .or_insert_with(|| dir.to_string_lossy().into_owned());
+    }
     let mut set = |k: &str, v: &str| drop(s.insert(k.to_owned(), v.to_owned()));
     set(
         "REBAR_FRAME_INTERVAL_US",
         &(1_000_000.0 / f64::from(fps)).round().to_string(),
     );
-    for (k, v) in menu.iter().filter(|(k, _)| !k.starts_with("REBAR_MENU_")) {
+    for (k, v) in menu
+        .iter()
+        .filter(|(k, _)| !k.starts_with("REBAR_MENU_") && k != "REBAR_REFLEX")
+    {
         if k == "REBAR_TEXTURE_ROOM_PERCENT" {
             s.remove("REBAR_FRAMEGEN_ROOM_RESERVE");
         }
@@ -1599,6 +1626,9 @@ fn settings(
             s.remove("REBAR_FRAMEGEN_ROOM_RESERVE");
         }
         s.insert(k.trim().to_owned(), v.trim().to_owned());
+    }
+    if s.get("REBAR_REFLEX").is_some_and(|v| matches!(v.as_str(), "" | "off")) {
+        s.remove("REBAR_REFLEX");
     }
     // F1 RAY TRACING wins over the launcher checkbox / `--set REBAR_BVH_BUILDER`
     // (Reset to the default preset was forcing software RT even when the file
@@ -1825,7 +1855,7 @@ fn offer_dlss(picked: bool) {
         return;
     }
     let declined = to.join("declined");
-    if declined.exists() || !std::io::stdin().is_terminal() {
+    if declined.exists() || !can_ask() {
         println!(
             "No NVIDIA files: running without DLSS and frame generation (`rebar get-dlss` fetches them)."
         );
@@ -1877,7 +1907,7 @@ pub(crate) fn get_fsr() -> Result<()> {
 fn offer_fsr(card: &str) {
     let Ok(to) = amd_home() else { return };
     let declined = to.join("declined");
-    if declined.exists() || !std::io::stdin().is_terminal() {
+    if declined.exists() || !can_ask() {
         println!(
             "No AMD FSR 3 files: frame generation stays off on this card (`rebar get-fsr` fetches them)."
         );
@@ -1966,7 +1996,7 @@ pub(crate) fn get_mfg() -> Result<()> {
 fn offer_mfg(card: &str, menu_file: &Path) -> bool {
     let Ok(to) = mfg_home() else { return false };
     let declined = to.join("declined");
-    if declined.exists() || !std::io::stdin().is_terminal() {
+    if declined.exists() || !can_ask() {
         return false;
     }
     println!(
@@ -2229,6 +2259,24 @@ fn player_set(menu: &[(String, String)], o: &Play, key: &str) -> bool {
 fn amd_card(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n.contains("radeon") || n.starts_with("amd ")
+}
+
+const AMD_GLASS_PREPASS: &str = "cad3ecfdcdcf2a7d";
+
+fn with_left_out(list: &str, hash: &str) -> String {
+    if list.split(',').any(|h| h.trim().eq_ignore_ascii_case(hash)) {
+        list.to_owned()
+    } else if list.trim().is_empty() {
+        hash.to_owned()
+    } else {
+        format!("{},{hash}", list.trim_end_matches(','))
+    }
+}
+
+/// Whether a frame generation type (F1's, or `--fg-type`) is FSR 4 on an AMD card FSR 4 runs
+/// on: AUTO, and FSR 3, which needs DLSS (see `prepare`).
+fn amd_takes_fsr4(fg_type: &str) -> bool {
+    matches!(fg_type, "auto" | "fsr")
 }
 
 /// An AMD RDNA 2 / 3 / 3.5 (e.g. Radeon 8060S, 890M) / 4 card that can use
@@ -2516,7 +2564,7 @@ fn check_shader_model() -> Result<()> {
             "It is Microsoft's own, under Microsoft's licence, from nuget.org (about 22 MB, once),"
         );
         println!("and goes into {}.", to.display());
-        let yes = if std::io::stdin().is_terminal() {
+        let yes = if can_ask() {
             print!("Download it now? [Y/n] ");
             let _ = std::io::stdout().flush();
             let mut answer = String::new();
@@ -2845,18 +2893,47 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
         .iter()
         .rev()
         .find(|(k, _)| k == "REBAR_MENU_DLSS")
-        .map(|(_, v)| v.as_str());
+        .map(|(_, v)| v.clone());
+    let picked_reflex = menu
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "REBAR_REFLEX")
+        .is_some_and(|(_, v)| matches!(v.as_str(), "on" | "boost"));
     let mut effective = o.clone();
-    if effective.fg_type == "auto"
-        && !menu.iter().any(|(k, _)| k == "REBAR_MENU_FG_TYPE")
+    // AMD cards FSR 4 runs on: AUTO, or FSR 3 (which needs DLSS for the upscaling and so never
+    // runs on them), is FSR 4. AUTO saved by F1 counted as a choice before, and frame generation
+    // stayed off on those cards (2026-12-03: RX 9070 XT, "FSR 3 frame generation stays off").
+    let fg_chosen = menu
+        .iter()
+        .rev()
+        .find(|(k, v)| k == "REBAR_MENU_FG_TYPE" && FG_TYPES.contains(&v.as_str()))
+        .map_or(effective.fg_type.clone(), |(_, v)| v.clone());
+    if amd_takes_fsr4(&fg_chosen)
         && rebar_hle::streamline::adapter_name().is_some_and(|c| amd_fsr4_card(&c))
     {
+        if fg_chosen == "fsr" {
+            println!(
+                "AMD card: FSR 3 frame generation needs DLSS, which AMD cards do not have; FSR 4 is used."
+            );
+        }
         effective.fg_type = "fsr4".to_owned();
+        for (k, v) in &mut menu {
+            if k == "REBAR_MENU_FG_TYPE" {
+                *v = "fsr4".to_owned();
+            }
+        }
     }
     let (planned, _) = settings(&effective, &menu, Some(Path::new(".")));
     let uses_pc_fsr = planned.get("REBAR_PC_FSR").is_some_and(|v| v == "1");
-    if !uses_pc_fsr && planned.contains_key("REBAR_DLSS") && streamline_dir(&here).is_none() {
-        offer_dlss(picked.is_some_and(|d| DLSS_MODES.contains(&d)));
+    if ((!uses_pc_fsr && planned.contains_key("REBAR_DLSS")) || planned.contains_key("REBAR_REFLEX"))
+        && streamline_dir(&here).is_none()
+    {
+        offer_dlss(
+            picked
+                .as_deref()
+                .is_some_and(|d| DLSS_MODES.contains(&d))
+                || picked_reflex,
+        );
     }
     let streamline = streamline_dir(&here);
     let (mut s, series_s) = settings(&effective, &menu, streamline.as_deref());
@@ -2898,6 +2975,13 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
                 dir.to_string_lossy().into_owned(),
             );
         }
+    }
+    if std::env::var_os("REBAR_AMD_GLASS_PREPASS").is_none_or(|v| v != "1")
+        && s.get("REBAR_AMD_GLASS_PREPASS").is_none_or(|v| v != "1")
+        && rebar_hle::streamline::adapter_name().is_some_and(|c| amd_card(&c))
+    {
+        let list = s.entry("REBAR_LEAVE_OUT".to_owned()).or_default();
+        *list = with_left_out(list, AMD_GLASS_PREPASS);
     }
     // The relay (REBAR_RELAY) at stage 0 on AMD cards unless the player set it (the settings
     // file, F1, `--set` or the environment). Players' AMD runs with ray tracing off, 2026-12-02/03:
@@ -3147,6 +3231,9 @@ fn restart_args(o: &Play) -> String {
         "--fps".to_owned(),
         o.fps.to_string(),
     ]);
+    if o.reflex != "off" {
+        args.extend(["--reflex".to_owned(), quoted(&o.reflex)]);
+    }
     for more in &o.more {
         // The running environment already carries this count. Let F1's saved choice win on restart.
         if rebar_core::renamed::new_names(more)
@@ -3561,6 +3648,7 @@ mod tests {
             framegen_ready: false,
             no_framegen_ready: false,
             fg_type: "auto".to_owned(),
+            reflex: "off".to_owned(),
             fps: 60,
             more: Vec::new(),
             preload: false,

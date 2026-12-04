@@ -10,6 +10,8 @@
 //! making pipelines on several threads, so as many are made at once as
 //! before. `REBAR_WARM_PROCESSES=<n>` sets the number of processes.
 
+mod stderr;
+
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -715,6 +717,43 @@ fn spawn_library_worker<'scope, 'env>(
     Ok(())
 }
 
+/// `REBAR_PRELOAD_SAVE_EVERY=<seconds>` (default: off, saved once at the end): `into_library`
+/// also saves the host pipeline library every that many seconds while it works, so a pass
+/// stopped by Play now, Quit or a crash keeps what it made and the next start loads those
+/// pipelines instead of making them again. Seconds, not a pipeline count: a save writes the
+/// whole file (1 to 2 GB once warm) however few pipelines were added, so a time bounds the
+/// writing, where a count would write the same file more often through the quick pipelines.
+/// Anything that is not a whole number of seconds, and 0, is off; less than 30 is 30.
+fn save_every_from(value: Option<&str>) -> Option<Duration> {
+    const LEAST_S: u64 = 30;
+    let s: u64 = value?.trim().parse().ok()?;
+    (s > 0).then(|| Duration::from_secs(s.max(LEAST_S)))
+}
+
+/// Counts a library worker out when its thread ends, however it ends.
+struct WorkerGone<'a>(&'a AtomicUsize);
+
+impl Drop for WorkerGone<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Calls `save` every `every` while any worker is alive (`alive` > 0). The workers go on
+/// adding while it writes (the library's own lock holds their stores for the seconds it
+/// takes), and what a save leaves out the final one at the end takes.
+fn save_in_chunks(alive: &AtomicUsize, every: Duration, mut save: impl FnMut()) {
+    let tick = Duration::from_millis(500).min(every);
+    let mut last = Instant::now();
+    while alive.load(Ordering::Acquire) > 0 {
+        std::thread::sleep(tick);
+        if alive.load(Ordering::Acquire) > 0 && last.elapsed() >= every {
+            save();
+            last = Instant::now();
+        }
+    }
+}
+
 /// `rebar preload`'s last step: the pipelines a run makes while it loads
 /// (the early list) and those that take a second or more, made again in this
 /// process and stored in the host pipeline library the runs load at their
@@ -756,11 +795,17 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
     );
     let began = Instant::now();
     let (count, made) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let (alive, save_every) = (
+        AtomicUsize::new(0),
+        save_every_from(std::env::var("REBAR_PRELOAD_SAVE_EVERY").ok().as_deref()),
+    );
     std::thread::scope(|s| -> Result<()> {
         for t in 0..threads {
             let these: Vec<usize> = all.iter().copied().skip(t).step_by(threads).collect();
-            let (count, made, total, dir) = (&count, &made, all.len(), &dir);
+            let (count, made, total, dir, alive) = (&count, &made, all.len(), &dir, &alive);
+            alive.fetch_add(1, Ordering::AcqRel);
             spawn_library_worker(s, t, move || {
+                let _gone = WorkerGone(alive);
                 known::make(dir, &these, |_, came| {
                     let Some((_, there)) = came else { return };
                     made.fetch_add(usize::from(there), Ordering::Relaxed);
@@ -774,9 +819,16 @@ pub fn into_library(jobs: Option<usize>) -> Result<()> {
                 });
             })?;
         }
+        if let Some(every) = save_every {
+            let alive = &alive;
+            std::thread::Builder::new()
+                .name("rebar-pipelines-save".into())
+                .spawn_scoped(s, move || save_in_chunks(alive, every, known::keep_library))
+                .context("spawning the library saver")?;
+        }
         Ok(())
     })?;
-    known::keep_library();
+    known::keep_preloaded_library().context("saving the preloaded host pipeline library")?;
     println!(
         "{} of {} in the pipeline library in {:.0} s",
         made.load(Ordering::Relaxed),
@@ -802,20 +854,37 @@ fn child(
     let list: Vec<String> = these.iter().map(usize::to_string).collect();
     let threads_arg = threads.max(1).to_string();
     let listed = list.join(",");
+    let capture_stderr =
+        std::env::var_os("REBAR_WARM_CAPTURE_STDERR").is_some_and(|v| v == "1");
     let spawned = std::env::current_exe().and_then(|exe| {
         use std::os::windows::process::CommandExt;
         const IDLE_PRIORITY_CLASS: u32 = 0x40;
-        Command::new(exe)
+        let mut command = Command::new(exe);
+        command
             .args(["warm", "--threads", &threads_arg, "--these", &listed])
-            // The title's executable and its hash: each child would hash it again.
             .envs(crate::title_profile::child_env())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .creation_flags(IDLE_PRIORITY_CLASS)
-            .spawn()
+            .creation_flags(IDLE_PRIORITY_CLASS);
+        if capture_stderr {
+            match stderr::Capture::start() {
+                Ok((capture, write)) => {
+                    command.stderr(Stdio::from(write));
+                    let child = command.spawn()?;
+                    return Ok((child, Some(capture)));
+                }
+                Err(e) => {
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "warm child stderr capture unavailable: {e}"
+                    );
+                }
+            }
+        }
+        command.stderr(Stdio::null());
+        command.spawn().map(|child| (child, None))
     });
-    let Ok(mut process) = spawned else {
+    let Ok((mut process, mut stderr_capture)) = spawned else {
         return (all(), Vec::new(), None);
     };
     let Some(out) = process.stdout.take() else {
@@ -863,6 +932,8 @@ fn child(
         over.store(true, Ordering::Relaxed);
     });
     let status = lock(&process).wait();
+    let pid = lock(&process).id();
+    let tail = stderr_capture.as_mut().and_then(stderr::Capture::finish);
     let well = status.as_ref().is_ok_and(|s| s.success());
     if well {
         return (all(), Vec::new(), None);
@@ -872,6 +943,17 @@ fn child(
     } else {
         status.map_or_else(|e| e.to_string(), |s| format!("{s}"))
     };
+    if let Some(mut tail) = tail {
+        let bytes = tail.bytes.make_contiguous();
+        let text = String::from_utf8_lossy(bytes);
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "warm child {pid} ({why}): stderr {}/{} bytes (incomplete={}): {text:?}",
+            bytes.len(),
+            tail.total,
+            tail.incomplete
+        );
+    }
     (made, begun, Some(why))
 }
 

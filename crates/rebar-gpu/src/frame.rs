@@ -343,7 +343,10 @@ pub(crate) extern "system" fn wait(
         pace::begun();
         // Frame generation's latency markers: the simulation begins.
         #[cfg(windows)]
-        crate::streamline::title_frame_begins(crate::queue::presented());
+        {
+            crate::streamline::title_frame_begins(crate::queue::presented());
+            crate::streamline::simulation_begin(crate::queue::presented().wrapping_add(1) as u32);
+        }
         #[cfg(windows)]
         crate::chain::origin(crate::queue::presented());
         if !token.is_null() {

@@ -126,6 +126,24 @@ pub const REFLEX_OPTIONS: StructType = guid(
     0x4902,
     [0xa6, 0x51, 0xc4, 0x96, 0x5e, 0x21, 0x54, 0x34],
 );
+pub const REFLEX_REPORT: StructType = guid(
+    0x0d56_9b37,
+    0xa1c8,
+    0x4453,
+    [0xbe, 0x4d, 0x40, 0xf4, 0xde, 0x57, 0x95, 0x2b],
+);
+pub const REFLEX_REPORT2: StructType = guid(
+    0x68bb_0632,
+    0x5e1c,
+    0x402b,
+    [0x89, 0x9d, 0xb4, 0x9f, 0x63, 0x3c, 0x56, 0xc2],
+);
+pub const REFLEX_STATE: StructType = guid(
+    0xf0bb_5985,
+    0xdaf9,
+    0x4728,
+    [0xb2, 0xfd, 0xae, 0x80, 0xa2, 0xbd, 0x79, 0x89],
+);
 
 /// `sl::kSDKVersion` of the headers mirrored here (2.14.16).
 pub const SDK_VERSION: u64 = (2 << 48) | (14 << 32) | (16 << 16) | 0xfedc;
@@ -627,6 +645,101 @@ pub struct ReflexOptions {
     pub id_thread: u32,
 }
 
+pub const REFLEX_FRAME_REPORT_COUNT: usize = 64;
+
+/// `sl::ReflexReport` (version 1).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ReflexReport {
+    pub base: BaseStructure,
+    pub frame_id: u64,
+    pub input_sample_time: u64,
+    pub sim_start_time: u64,
+    pub sim_end_time: u64,
+    pub render_submit_start_time: u64,
+    pub render_submit_end_time: u64,
+    pub present_start_time: u64,
+    pub present_end_time: u64,
+    pub driver_start_time: u64,
+    pub driver_end_time: u64,
+    pub os_render_queue_start_time: u64,
+    pub os_render_queue_end_time: u64,
+    pub gpu_render_start_time: u64,
+    pub gpu_render_end_time: u64,
+    pub gpu_active_render_time_us: u32,
+    pub gpu_frame_time_us: u32,
+}
+
+impl Default for ReflexReport {
+    fn default() -> Self {
+        Self {
+            base: BaseStructure::new(REFLEX_REPORT, 1),
+            frame_id: 0,
+            input_sample_time: 0,
+            sim_start_time: 0,
+            sim_end_time: 0,
+            render_submit_start_time: 0,
+            render_submit_end_time: 0,
+            present_start_time: 0,
+            present_end_time: 0,
+            driver_start_time: 0,
+            driver_end_time: 0,
+            os_render_queue_start_time: 0,
+            os_render_queue_end_time: 0,
+            gpu_render_start_time: 0,
+            gpu_render_end_time: 0,
+            gpu_active_render_time_us: 0,
+            gpu_frame_time_us: 0,
+        }
+    }
+}
+
+/// `sl::ReflexReport2` (version 1).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ReflexReport2 {
+    pub base: BaseStructure,
+    pub camera_constructed_time: u64,
+    pub cross_adapter_copy_time_us: u32,
+}
+
+impl Default for ReflexReport2 {
+    fn default() -> Self {
+        Self {
+            base: BaseStructure::new(REFLEX_REPORT2, 1),
+            camera_constructed_time: 0,
+            cross_adapter_copy_time_us: 0,
+        }
+    }
+}
+
+/// `sl::ReflexState` (version 2).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ReflexState {
+    pub base: BaseStructure,
+    pub low_latency_available: bool,
+    pub latency_report_available: bool,
+    pub stats_window_message: u32,
+    pub frame_report: [ReflexReport; REFLEX_FRAME_REPORT_COUNT],
+    pub flash_indicator_driver_controlled: bool,
+    pub frame_report2: [ReflexReport2; REFLEX_FRAME_REPORT_COUNT],
+}
+
+impl Default for ReflexState {
+    fn default() -> Self {
+        Self {
+            base: BaseStructure::new(REFLEX_STATE, 2),
+            low_latency_available: false,
+            latency_report_available: false,
+            stats_window_message: 0,
+            frame_report: [ReflexReport::default(); REFLEX_FRAME_REPORT_COUNT],
+            flash_indicator_driver_controlled: false,
+            frame_report2: [ReflexReport2::default(); REFLEX_FRAME_REPORT_COUNT],
+        }
+    }
+}
+
 /// An opaque `sl::FrameToken` (a structure with a virtual table).
 pub type FrameToken = c_void;
 
@@ -670,6 +783,8 @@ pub type SlDlssgSetOptions =
 pub type SlDlssgGetState =
     unsafe extern "C" fn(*const ViewportHandle, *mut DlssgState, *const DlssgOptions) -> i32;
 pub type SlReflexSetOptions = unsafe extern "C" fn(*const ReflexOptions) -> i32;
+pub type SlReflexSleep = unsafe extern "C" fn(*const FrameToken) -> i32;
+pub type SlReflexGetState = unsafe extern "C" fn(*mut ReflexState) -> i32;
 pub type SlPclSetMarker = unsafe extern "C" fn(u32, *const FrameToken) -> i32;
 
 // `sl::Result` codes inspected explicitly (`result_name` lists all 40).
@@ -784,6 +899,17 @@ mod tests {
         assert_eq!(offset_of!(DlssgState, is_dynamic_mfg_supported), 80);
         assert_eq!(offset_of!(ReflexOptions, virtual_key), 42);
         assert_eq!(size_of::<ReflexOptions>(), 48);
+        assert_eq!(offset_of!(ReflexReport, gpu_active_render_time_us), 144);
+        assert_eq!(size_of::<ReflexReport>(), 152);
+        assert_eq!(offset_of!(ReflexReport2, cross_adapter_copy_time_us), 40);
+        assert_eq!(size_of::<ReflexReport2>(), 48);
+        assert_eq!(offset_of!(ReflexState, frame_report), 40);
+        assert_eq!(
+            offset_of!(ReflexState, flash_indicator_driver_controlled),
+            9768
+        );
+        assert_eq!(offset_of!(ReflexState, frame_report2), 9776);
+        assert_eq!(size_of::<ReflexState>(), 12848);
         assert_eq!(size_of::<Resource>(), 112);
         assert_eq!(size_of::<ResourceTag>(), 64);
     }

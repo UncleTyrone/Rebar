@@ -664,6 +664,40 @@ fn generated(fps: f64, reading: crate::streamline::FramegenReading) -> StatRow {
     }
 }
 
+/// The NVIDIA Reflex row: off, or on/boost (with the latest PCL sim-to-GPU latency when available).
+fn reflex_row(reading: crate::streamline::ReflexReading) -> StatRow {
+    use crate::streamline::{ReflexMode, ReflexReading};
+    match reading {
+        ReflexReading::Off => StatRow::Metric {
+            label: tr("panel.metric.reflex").to_owned(),
+            value: tr("panel.reflex.off").to_owned(),
+            color: theme::MUTED,
+            bold: false,
+            small: false,
+        },
+        ReflexReading::Active { mode, latency_us } => {
+            let mode_text = match mode {
+                ReflexMode::Boost => tr("panel.reflex.boost"),
+                ReflexMode::On | ReflexMode::Off => tr("panel.reflex.on"),
+            };
+            let value = match latency_us {
+                Some(us) => tr_format(
+                    "panel.reflex.latency",
+                    &[&mode_text, &format_args!("{:.1}", us as f64 / 1e3)],
+                ),
+                None => mode_text.to_owned(),
+            };
+            StatRow::Metric {
+                label: tr("panel.metric.reflex").to_owned(),
+                value,
+                color: theme::MINT,
+                bold: true,
+                small: false,
+            }
+        }
+    }
+}
+
 /// The upscaling row: DLSS's mode and preset, or that the title's own
 /// upscaling runs.
 fn upscaler(dlss: Option<(&str, Option<char>)>) -> StatRow {
@@ -732,6 +766,7 @@ struct Numbers {
     hdr: Option<u32>,
     upscaler: StatRow,
     framegen: StatRow,
+    reflex: StatRow,
     /// Which ray tracing runs, and whether any does.
     rays: (&'static str, bool),
     /// The PC's parts (`specs.rs`).
@@ -788,6 +823,7 @@ fn rows(n: &Numbers, parts: Parts) -> Vec<StatRow> {
         group.push(metric("OUTPUT", output, theme::TEXT));
         group.push(n.upscaler.clone());
         group.push(n.framegen.clone());
+        group.push(n.reflex.clone());
         let (rays, on) = n.rays;
         group.push(StatRow::Metric {
             label: "RAY TRACING".to_owned(),
@@ -984,6 +1020,7 @@ fn numbers(
             _ => upscaler(dlss.map(|(mode, _, _, preset)| (mode, preset))),
         },
         framegen: generated(1e3 / ms.max(0.001), crate::streamline::framegen_reading()),
+        reflex: reflex_row(crate::streamline::reflex_reading()),
         rays,
         specs: if parts.specs {
             super::specs::lines(host, COLUMNS as usize)
@@ -2539,6 +2576,7 @@ mod tests {
             hdr: Some(400),
             upscaler: upscaler(Some(("ultra performance", Some('M')))),
             framegen: generated(999.9, crate::streamline::FramegenReading::Dlss(Some(6))),
+            reflex: reflex_row(crate::streamline::ReflexReading::Off),
             rays: ("HARDWARE (DXR)", true),
             specs: vec!["W".repeat(COLUMNS as usize + 5); 4],
         }

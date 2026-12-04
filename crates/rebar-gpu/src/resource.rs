@@ -1107,7 +1107,7 @@ fn windows_build() -> Option<u32> {
 
 /// Whether this runs under Wine (Proton included): its ntdll exports `wine_get_version`.
 #[cfg(windows)]
-fn on_wine() -> bool {
+pub(crate) fn on_wine() -> bool {
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     // SAFETY: ntdll is always loaded; the names are NUL-terminated literals.
     unsafe {

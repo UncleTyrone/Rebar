@@ -1266,7 +1266,8 @@ fn textures_let_go() {
 /// climb at scene changes, where residency waits pile up.
 fn memory_now(video: Option<[u64; 4]>) {
     use windows_sys::Win32::System::ProcessStatus::{
-        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        K32GetPerformanceInfo, K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION,
+        PROCESS_MEMORY_COUNTERS,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut c = PROCESS_MEMORY_COUNTERS {
@@ -1275,6 +1276,22 @@ fn memory_now(video: Option<[u64; 4]>) {
     };
     // SAFETY: our own process and a sized structure.
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
+    let mut pi = PERFORMANCE_INFORMATION {
+        cb: size_of::<PERFORMANCE_INFORMATION>() as u32,
+        ..Default::default()
+    };
+    let charge = if unsafe { K32GetPerformanceInfo(&mut pi, pi.cb) } != 0 {
+        let page = pi.PageSize as u64;
+        let bytes = |pages: usize| (pages as u64).saturating_mul(page);
+        commit_charge(
+            bytes(pi.CommitTotal),
+            bytes(pi.CommitLimit),
+            bytes(pi.CommitPeak),
+            bytes(pi.PhysicalTotal),
+        )
+    } else {
+        String::new()
+    };
     let [budget, used, _, shared] = video.unwrap_or_default();
     let breakdown = if std::env::var_os("REBAR_CARD_BREAKDOWN").is_some() {
         format!("; {}", crate::resource::breakdown())
@@ -1282,13 +1299,31 @@ fn memory_now(video: Option<[u64; 4]>) {
         String::new()
     };
     tracing::info!(
-        "memory now: committed {} MB, the card's own {} MB in use of a budget of {} MB, the PC's shared with the card {} MB in use{}",
+        "memory now: committed {} MB, the card's own {} MB in use of a budget of {} MB, the PC's shared with the card {} MB in use{}{}",
         c.PagefileUsage >> 20,
         used >> 20,
         budget >> 20,
         shared >> 20,
+        charge,
         breakdown
     );
+}
+
+fn commit_charge(total: u64, limit: u64, peak: u64, ram: u64) -> String {
+    let mb = |b: u64| b >> 20;
+    let past = |b: u64| match b.saturating_sub(ram) {
+        0 => "within the RAM".to_owned(),
+        over => format!("{} MB past the RAM", mb(over)),
+    };
+    format!(
+        "; the PC's commit charge {} MB of a limit of {} MB, against {} MB of RAM ({}; the most since Windows started {} MB, {})",
+        mb(total),
+        mb(limit),
+        mb(ram),
+        past(total),
+        mb(peak),
+        past(peak)
+    )
 }
 
 /// The number of the newest submission begun, and of the newest of which all
@@ -2937,7 +2972,7 @@ fn create() -> anyhow::Result<Host> {
         tracing::info!("host D3D12 device ready");
         crate::upload::reserve_early();
         say_separation_switches();
-        Ok(Host {
+        let host = Host {
             device,
             queue,
             fence,
@@ -2957,7 +2992,9 @@ fn create() -> anyhow::Result<Host> {
             fallback_view: OnceLock::new(),
             fallback_sampler: OnceLock::new(),
             relay_copying: OnceLock::new(),
-        })
+        };
+        crate::pool::note_card(host.discrete_nvidia());
+        Ok(host)
     }
 }
 
@@ -20487,6 +20524,13 @@ mod swap_buffers_tests {
     }
 }
 
+/// Where to draw the planes and, when composing, which format to write.
+#[derive(Default)]
+pub(crate) struct PresentComposition {
+    pub(crate) placement: [crate::compose::Placement; 2],
+    pub(crate) output_format: Option<DXGI_FORMAT>,
+}
+
 /// The swap chain and whether making or resizing it may be tried now: a
 /// desktop can become presentable again, and DXGI calls during an outage
 /// are throttled to one a second.
@@ -21792,7 +21836,7 @@ impl Host {
             texture,
             state,
             overlay,
-            [crate::compose::Placement::WHOLE; 2],
+            PresentComposition::default(),
             frame,
             video,
         )
@@ -21801,16 +21845,21 @@ impl Host {
     /// [`Host::present_planes`] with each plane's source rectangle and place
     /// on the screen (`placement`: the base plane's, the overlay's). A base
     /// plane shown whole with no overlay is copied as it is; anything else
-    /// is drawn by the composer.
+    /// is drawn by the composer. With an explicit output format, a present
+    /// that cannot be composed returns None.
     pub(crate) fn present_placed(
         &self,
         texture: &ID3D12Resource,
         state: u32,
         overlay: Option<(&ID3D12Resource, u32)>,
-        placement: [crate::compose::Placement; 2],
+        composition: PresentComposition,
         frame: u64,
         video: bool,
     ) -> Option<bool> {
+        let PresentComposition {
+            placement,
+            output_format,
+        } = composition;
         // SAFETY: a live resource.
         let desc = unsafe { texture.GetDesc() };
         let base_view = crate::compose::view(&desc);
@@ -21896,8 +21945,13 @@ impl Host {
         // 8-bit back buffer under a 10-bit or float scene bands its gradients.
         // A scene the swap chain cannot take as it is (R9G9B9E5) still composes,
         // into half floats.
-        let format = swap_format(desc.Format)
-            .or((planes.is_some() || single.is_some()).then_some(DXGI_FORMAT_R16G16B16A16_FLOAT));
+        if output_format.is_some() && planes.is_none() {
+            return None;
+        }
+        let format = output_format.or_else(|| swap_format(desc.Format)).or((
+            planes.is_some() || single.is_some()
+        )
+        .then_some(DXGI_FORMAT_R16G16B16A16_FLOAT));
         let Some(format) = format else {
             tracing::warn!(format = desc.Format.0, "cannot present this format");
             return None;
@@ -21929,6 +21983,12 @@ impl Host {
             };
         }
         let state_u32 = state;
+        let show_base_only = || {
+            if output_format.is_some() {
+                return None;
+            }
+            self.present_planes(texture, state_u32, None, frame, video)
+        };
         let p = presenter.as_mut()?;
         // The present held back for an even pace ([`pace`]) is shown first:
         // this frame's copy goes into the back buffer after it.
@@ -21947,7 +22007,7 @@ impl Host {
             } else {
                 let Some(made) = composer_aside(format) else {
                     drop(presentation);
-                    return self.present_planes(texture, state_u32, None, frame, video);
+                    return show_base_only();
                 };
                 made
             };
@@ -21959,10 +22019,10 @@ impl Host {
                         drop(presentation);
                         return bars_failed();
                     }
-                    tracing::warn!(error = %e, "two-plane composer not made; showing base plane only");
+                    tracing::warn!(error = %e, fallback = output_format.is_none(), "two-plane composer not made");
                     // The mutex goes back first: the fallback present locks it again.
                     drop(presentation);
-                    return self.present_planes(texture, state_u32, None, frame, video);
+                    return show_base_only();
                 }
             }
         }
@@ -22022,10 +22082,10 @@ impl Host {
                         drop(presentation);
                         return bars_failed();
                     }
-                    tracing::warn!(error = %e, "two-plane composer not made after resize; showing base plane only");
+                    tracing::warn!(error = %e, fallback = output_format.is_none(), "two-plane composer not made after resize");
                     // The mutex goes back first: the fallback present locks it again.
                     drop(presentation);
-                    return self.present_planes(texture, state_u32, None, frame, video);
+                    return show_base_only();
                 }
             }
         }
@@ -22147,8 +22207,8 @@ impl Host {
                             tracing::warn!(%err, "could not record fullscreen aspect-ratio fit");
                             return bars_failed();
                         }
-                        tracing::warn!(%err, "could not record display composite; presenting the base plane");
-                        return self.present_planes(texture, state_u32, None, frame, video);
+                        tracing::warn!(%err, fallback = output_format.is_none(), "could not record display composite");
+                        return show_base_only();
                     }
                     // Once for two planes, once for one plane placed.
                     static ONCE: [std::sync::atomic::AtomicBool; 2] =

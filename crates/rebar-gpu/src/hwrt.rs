@@ -381,10 +381,7 @@ unsafe fn read_geometries(inputs: &XboxBuildInputs) -> Vec<OwnedGeometry> {
             let index_buffer = g.data[3];
             let vertex_buffer = g.data[4];
             let vertex_stride = g.data[5];
-            let tx_copy = (transform3x4 != 0 && title_readable(transform3x4, 48)).then(|| {
-                // SAFETY: `title_readable(transform3x4, 48)` verified.
-                unsafe { (transform3x4 as *const [u32; 12]).read_unaligned() }
-            });
+            let tx_copy = transform_words(transform3x4);
             out.push(OwnedGeometry::Triangles {
                 flags: g.flags & 0x3,
                 transform3x4,
@@ -495,70 +492,81 @@ fn format_bytes(fmt: DXGI_FORMAT) -> u64 {
 /// Returns how many contiguous committed, CPU-readable bytes exist starting at
 /// `addr` (capped at `max_bytes`).
 fn readable_len(addr: u64, max_bytes: u64) -> u64 {
-    #[repr(C)]
-    #[derive(Default)]
-    struct MemBasicInfo {
-        base_address: usize,
-        allocation_base: usize,
-        allocation_protect: u32,
-        partition_id: u16,
-        _pad: u16,
-        region_size: usize,
-        state: u32,
-        protect: u32,
-        ty: u32,
-        _pad2: u32,
+    fn page_readable(at: u64) -> bool {
+        let mut byte = 0u8;
+        if crate::safecopy::on() {
+            return unsafe { crate::safecopy::copy(&mut byte, at as *const u8, 1) };
+        }
+        use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        unsafe {
+            ReadProcessMemory(GetCurrentProcess(), at as _, (&raw mut byte).cast(), 1, std::ptr::null_mut())
+                != 0
+        }
     }
-    unsafe extern "system" {
-        fn VirtualQuery(
-            address: *const std::ffi::c_void,
-            buffer: *mut MemBasicInfo,
-            length: usize,
-        ) -> usize;
-    }
-    const MEM_COMMIT: u32 = 0x1000;
-    const PAGE_NOACCESS: u32 = 0x01;
-    const PAGE_GUARD: u32 = 0x100;
 
     if addr == 0 || max_bytes == 0 {
         return 0;
     }
-    // Views the runtime keeps in its books alone (`REBAR_SOFT_VIEWS`) are
-    // placeholders to Windows until something touches them: make them
-    // mappings of the host's before asking about the pages, as every touch
-    // the fault handler does not see must (`watch::materialize`). Without
-    // this nearly every the title's quant24 VB and meshlet IB read as not there
-    // and the ray-tracing scene had 7 meshes instead of ~950 (nvrt-1).
+    let Some(end) = addr.checked_add(max_bytes) else {
+        return 0;
+    };
     crate::watch::materialize(addr as usize, max_bytes as usize);
-    let mut cur = addr;
-    let end = addr.saturating_add(max_bytes);
-    while cur < end {
-        let mut mbi = MemBasicInfo::default();
-        // SAFETY: plain VirtualQuery on a process VA.
-        let got = unsafe {
-            VirtualQuery(
-                cur as *const std::ffi::c_void,
-                &mut mbi,
-                size_of::<MemBasicInfo>(),
-            )
-        };
-        if got == 0 || mbi.state != MEM_COMMIT {
-            break;
+    let mut page = addr;
+    while page < end {
+        if !page_readable(page) {
+            return page - addr;
         }
-        if (mbi.protect & 0xFF) == PAGE_NOACCESS || (mbi.protect & PAGE_GUARD) != 0 {
-            break;
-        }
-        let next = (mbi.base_address as u64).saturating_add(mbi.region_size as u64);
-        if next <= cur {
-            break;
-        }
-        cur = next.min(end);
+        page = (page | 0xFFF).saturating_add(1);
     }
-    cur.saturating_sub(addr)
+    max_bytes
 }
 
 fn title_readable(addr: u64, len: u64) -> bool {
     len > 0 && readable_len(addr, len) >= len
+}
+
+/// `REBAR_HW_RT_SOFT_READS` (on unless `0`): the title memory the BLAS
+/// inputs are read from (transforms, quant24 vertices, meshlet and plain
+/// indices) is read as the GPU side reads it ([`read_title`]), not through
+/// [`title_readable`], which made every view the runtime keeps in its books
+/// alone (`REBAR_SOFT_VIEWS`) a mapping of the host's first: driving with
+/// hardware RT (RTX 5090, 2026-12-03) made 1,400-2,400 such mappings every
+/// 10 s ("asked for by the GPU side"; none with RT off), and a meshlet index
+/// decode took ~240 us, quant24 vertices ~10 times what decoding costs.
+fn soft_reads() -> bool {
+    crate::toggled!("REBAR_HW_RT_SOFT_READS")
+}
+
+/// `len` bytes of title memory at `addr`, read as the GPU side reads it
+/// ([`crate::host::read_into`]: views in the runtime's books alone from
+/// their pages, no view of the host's made); `None` if a page is not there.
+fn read_title(addr: u64, len: usize) -> Option<Vec<u8>> {
+    if addr == 0 || len == 0 {
+        return None;
+    }
+    let mut bytes = vec![0u8; len];
+    crate::host::read_into(addr as *const u8, &mut bytes).then_some(bytes)
+}
+
+/// The little-endian `u32` at byte `at` of `b`.
+#[inline]
+fn word_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+/// A transform's 12 words, read as [`read_title`] does (or, with the switch
+/// off, as before).
+fn transform_words(addr: u64) -> Option<[u32; 12]> {
+    if addr == 0 {
+        return None;
+    }
+    if soft_reads() {
+        let b = read_title(addr, 48)?;
+        return Some(std::array::from_fn(|i| word_at(&b, i * 4)));
+    }
+    // SAFETY: `title_readable(addr, 48)` verified.
+    title_readable(addr, 48).then(|| unsafe { (addr as *const [u32; 12]).read_unaligned() })
 }
 
 #[inline]
@@ -582,7 +590,119 @@ fn align_stage(stage: &mut Vec<u8>) -> u64 {
 /// - `[packed_tris_off .. packed_tris_off + num_packed_tris*4]`: 4-byte packed
 ///   triangles `(i0_loc:7, i1_loc:7, i2_loc:7, meshlet_id:11)`
 /// - `[vertex_indices_off ..]`: `u16` vertex indices referenced by `base_vi + i_loc`
+///
+/// [`decode_title_meshlet_ib_mapped`]'s result from bytes read as
+/// [`read_title`] reads them; that one where they cannot all be read so.
 fn decode_title_meshlet_ib(
+    ib_va: u64,
+    icount: u32,
+    vertex_count: u32,
+    flip_winding: bool,
+    stage: &mut Vec<u8>,
+) -> Option<(u64, u32)> {
+    if soft_reads()
+        && let Some(done) =
+            decode_title_meshlet_ib_read(ib_va, icount, vertex_count, flip_winding, stage)
+    {
+        return done;
+    }
+    decode_title_meshlet_ib_mapped(ib_va, icount, vertex_count, flip_winding, stage)
+}
+
+/// The decode from copies ([`read_title`]): `None` if a part could not be
+/// read (the caller then reads as before), else the decode's answer.
+fn decode_title_meshlet_ib_read(
+    ib_va: u64,
+    icount: u32,
+    vertex_count: u32,
+    flip_winding: bool,
+    stage: &mut Vec<u8>,
+) -> Option<Option<(u64, u32)>> {
+    let ib = ib_va & !3;
+    let req_tris = icount / 3;
+    if ib == 0 || req_tris == 0 || vertex_count == 0 {
+        return Some(None);
+    }
+    let head = read_title(ib, 12)?;
+    let num_meshlets = word_at(&head, 0) & 0x1_FFFF;
+    let num_packed_tris = word_at(&head, 4);
+    let tris = req_tris.min(num_packed_tris);
+    if num_meshlets == 0 || tris == 0 {
+        return Some(None);
+    }
+    let packed_tris_off = 12usize + num_meshlets as usize * 16;
+    let used_end = packed_tris_off + tris as usize * 4;
+    let vertex_indices_off = (packed_tris_off as u64).checked_add(u64::from(num_packed_tris) * 4)?;
+    let body = read_title(ib, used_end)?;
+    let base_of = |meshlet_id: u32| {
+        let m_off = 12 + meshlet_id as usize * 16;
+        let (m0, m1) = (word_at(&body, m_off), word_at(&body, m_off + 4));
+        ((m0 << 2) & 0x1_0000) | (m1 & 0xFFFF)
+    };
+    // The vertex indices the triangles reach (each at most `base_vi` (17
+    // bits) + a 7-bit local index): read just those.
+    let mut reach = 0u32;
+    for t in 0..tris as usize {
+        let packed = word_at(&body, packed_tris_off + t * 4);
+        let meshlet_id = (packed >> 21) & 0x7FF;
+        if meshlet_id < num_meshlets {
+            let max_loc = (packed & 0x7F).max((packed >> 7) & 0x7F).max((packed >> 14) & 0x7F);
+            reach = reach.max(base_of(meshlet_id) + max_loc + 1);
+        }
+    }
+    let vi_addr = ib.checked_add(vertex_indices_off)?;
+    let vi = if reach == 0 {
+        Vec::new()
+    } else {
+        read_title(vi_addr, reach as usize * 2)?
+    };
+    let vi_at = |i: u32| u16::from_le_bytes([vi[i as usize * 2], vi[i as usize * 2 + 1]]);
+
+    let stage_off = align_stage(stage);
+    stage.reserve((tris as usize) * 6);
+    let mut bad_tris = 0u32;
+    for t in 0..tris as usize {
+        let packed = word_at(&body, packed_tris_off + t * 4);
+        let (i0_loc, i1_loc, i2_loc) = (packed & 0x7F, (packed >> 7) & 0x7F, (packed >> 14) & 0x7F);
+        let meshlet_id = (packed >> 21) & 0x7FF;
+        if meshlet_id >= num_meshlets {
+            bad_tris += 1;
+            stage.extend_from_slice(&[0u8; 6]);
+            continue;
+        }
+        let base_vi = base_of(meshlet_id);
+        let (mut v0, v1, mut v2) =
+            (vi_at(base_vi + i0_loc), vi_at(base_vi + i1_loc), vi_at(base_vi + i2_loc));
+        if flip_winding {
+            std::mem::swap(&mut v0, &mut v2);
+        }
+        let tri = [u32::from(v0), u32::from(v1), u32::from(v2)];
+        if sane_triangle(tri, vertex_count) != tri {
+            bad_tris += 1;
+            stage.extend_from_slice(&[0u8; 6]);
+            continue;
+        }
+        stage.extend_from_slice(&v0.to_le_bytes());
+        stage.extend_from_slice(&v1.to_le_bytes());
+        stage.extend_from_slice(&v2.to_le_bytes());
+    }
+    if bad_tris > 0 {
+        static BAD_MESHLET: AtomicU64 = AtomicU64::new(0);
+        if BAD_MESHLET.fetch_add(1, Ordering::Relaxed) < 8 {
+            tracing::warn!(
+                ib = format_args!("{ib_va:#x}"),
+                tris,
+                bad_tris,
+                num_meshlets,
+                vertex_count,
+                "hwrt: meshlet IB had out-of-range triangles (degenerated)"
+            );
+        }
+    }
+    Some(Some((stage_off, tris * 3)))
+}
+
+fn decode_title_meshlet_ib_mapped(
     ib_va: u64,
     icount: u32,
     vertex_count: u32,
@@ -696,6 +816,67 @@ fn decode_title_meshlet_ib(
 /// - `vb - 0x20`: `bias: [f32; 3]`, `swizzle: u32` (`0`, `1`, `2`)
 /// - `vb - 0x10`: `scale: [f32; 3]`
 fn decode_title_quant24_vb(
+    vb_va: u64,
+    vcount: u32,
+    stride: u64,
+    stage: &mut Vec<u8>,
+) -> Option<(u64, [f32; 3], [f32; 3], u32, [f32; 3])> {
+    if soft_reads()
+        && let Some(done) = decode_title_quant24_vb_read(vb_va, vcount, stride, stage)
+    {
+        return done;
+    }
+    decode_title_quant24_vb_mapped(vb_va, vcount, stride, stage)
+}
+
+/// The decode from one copy of the header and vertices ([`read_title`]):
+/// `None` if it could not be read (the caller then reads as before).
+#[allow(clippy::type_complexity)]
+fn decode_title_quant24_vb_read(
+    vb_va: u64,
+    vcount: u32,
+    stride: u64,
+    stage: &mut Vec<u8>,
+) -> Option<Option<(u64, [f32; 3], [f32; 3], u32, [f32; 3])>> {
+    let actual_stride = (stride & 0x7FFF).max(8) as usize;
+    if vb_va < 0x20 || vcount == 0 {
+        return Some(None);
+    }
+    let vbytes = (vcount as usize - 1).checked_mul(actual_stride)?.checked_add(8)?;
+    let b = read_title(vb_va - 0x20, 0x20 + vbytes)?;
+    let f = |i: usize| f32::from_bits(word_at(&b, i * 4));
+    let (bias, swizzle, scale) = ([f(0), f(1), f(2)], word_at(&b, 12), [f(4), f(5), f(6)]);
+    if !bias.iter().all(|f| f.is_finite()) || !scale.iter().all(|f| f.is_finite()) {
+        return Some(None);
+    }
+    let stage_off = align_stage(stage);
+    stage.reserve((vcount as usize) * 12);
+    let mut first_pos = [0.0f32; 3];
+    for i in 0..vcount as usize {
+        let at = 0x20 + i * actual_stride;
+        let (w0, w1) = (word_at(&b, at), word_at(&b, at + 4));
+        let q0 = w0 >> 8;
+        let q1 = ((w1 & 0xFFFF) << 8) | (w0 & 0xFF);
+        let q2 = w1 >> 16;
+        let a = scale[0].mul_add(q0 as f32, bias[0]);
+        let bb = scale[1].mul_add(q1 as f32, bias[1]);
+        let c = scale[2].mul_add(q2 as f32, bias[2]);
+        let pos = sane_position(match swizzle {
+            0 => [c, bb, a],
+            1 => [bb, c, a],
+            _ => [a, bb, c],
+        });
+        if i == 0 {
+            first_pos = pos;
+        }
+        stage.extend_from_slice(&pos[0].to_le_bytes());
+        stage.extend_from_slice(&pos[1].to_le_bytes());
+        stage.extend_from_slice(&pos[2].to_le_bytes());
+    }
+    Some(Some((stage_off, bias, scale, swizzle, first_pos)))
+}
+
+fn decode_title_quant24_vb_mapped(
     vb_va: u64,
     vcount: u32,
     stride: u64,
@@ -4125,6 +4306,31 @@ impl HwRtManager {
                 };
                 let scanned_max = if let Some(m) = cached_max {
                     Some(m)
+                } else if soft_reads() {
+                    let m = read_title(index_buffer, ibytes as usize).map(|bytes| {
+                        if ifmt == DXGI_FORMAT_R16_UINT {
+                            bytes[..icount as usize * 2]
+                                .chunks_exact(2)
+                                .map(|c| u32::from(u16::from_le_bytes([c[0], c[1]])))
+                                .max()
+                                .unwrap_or(0)
+                        } else {
+                            bytes[..icount as usize * 4]
+                                .chunks_exact(4)
+                                .map(|c| word_at(c, 0))
+                                .max()
+                                .unwrap_or(0)
+                        }
+                    });
+                    if let Some(m) = m
+                        && !b.is_rehydrate
+                    {
+                        self.validated_ibs
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(ib_key, m);
+                    }
+                    m
                 } else if title_readable(index_buffer, ibytes) {
                     let m: u32 = if ifmt == DXGI_FORMAT_R16_UINT {
                         // SAFETY: `title_readable` verified `ibytes`.
@@ -4274,12 +4480,11 @@ impl HwRtManager {
                     // Read by the build where it is.
                     list.read_by_us(&sh.buffer);
                     tx
-                } else if title_readable(transform3x4, 48) {
+                } else if let Some(words) = transform_words(transform3x4) {
                     let tx_off = align_stage(stage);
-                    // SAFETY: `title_readable(transform3x4, 48)` verified.
-                    let slice =
-                        unsafe { std::slice::from_raw_parts(transform3x4 as *const u8, 48) };
-                    stage.extend_from_slice(slice);
+                    for w in words {
+                        stage.extend_from_slice(&w.to_le_bytes());
+                    }
                     staged |= 4;
                     tx_off
                 } else {
@@ -5972,5 +6177,63 @@ mod tests {
         let wanted = lru.take_wanted();
         assert_eq!(wanted.len(), 1);
         assert_eq!(wanted[0].1.dest_va, 0xC);
+    }
+
+    /// The decodes from copies give what the decodes in place gave.
+    #[test]
+    fn decodes_from_copies_match_those_in_place() {
+        use super::{
+            decode_title_meshlet_ib_mapped, decode_title_meshlet_ib_read,
+            decode_title_quant24_vb_mapped, decode_title_quant24_vb_read,
+        };
+        // A meshlet index buffer: header, 3 meshlets, 40 packed triangles
+        // (one naming a meshlet past the count, one an index past the
+        // vertex count), then the vertex indices.
+        let (meshlets, tris) = (3u32, 40u32);
+        let mut ib: Vec<u32> = vec![meshlets, tris, 0];
+        for m in 0..meshlets {
+            let base = m * 20;
+            ib.extend_from_slice(&[0, base & 0xFFFF, 0, 0]);
+        }
+        for t in 0..tris {
+            let meshlet = if t == 7 { 9 } else { t % meshlets };
+            let (a, b, c) = (t % 20, (t + 3) % 20, (t * 7) % 20);
+            ib.push(a | (b << 7) | (c << 14) | (meshlet << 21));
+        }
+        let mut vi: Vec<u16> = (0..80u16).map(|i| (i * 37) % 300).collect();
+        vi[25] = 5000;
+        let mut bytes: Vec<u8> = ib.iter().flat_map(|w| w.to_le_bytes()).collect();
+        bytes.extend(vi.iter().flat_map(|v| v.to_le_bytes()));
+        let va = bytes.as_ptr() as u64;
+        for flip in [false, true] {
+            let (mut a, mut b) = (vec![1u8; 3], vec![1u8; 3]);
+            let ra = decode_title_meshlet_ib_mapped(va, tris * 3, 300, flip, &mut a);
+            let rb = decode_title_meshlet_ib_read(va, tris * 3, 300, flip, &mut b).expect("readable");
+            assert_eq!(ra, rb);
+            assert!(ra.is_some());
+            assert_eq!(a, b);
+        }
+        // Quant24 vertices: a 32-byte header, then 50 vertices of 12 bytes.
+        let mut vb: Vec<u8> = Vec::new();
+        for f in [1.5f32, -2.0, 0.25] {
+            vb.extend_from_slice(&f.to_le_bytes());
+        }
+        vb.extend_from_slice(&1u32.to_le_bytes());
+        for f in [0.001f32, 0.002, 0.5] {
+            vb.extend_from_slice(&f.to_le_bytes());
+        }
+        vb.extend_from_slice(&0u32.to_le_bytes());
+        for i in 0..50u32 {
+            vb.extend_from_slice(&i.wrapping_mul(2_654_435_761).to_le_bytes());
+            vb.extend_from_slice(&i.wrapping_mul(40_503).to_le_bytes());
+            vb.extend_from_slice(&0xAAu32.to_le_bytes());
+        }
+        let va = vb.as_ptr() as u64 + 0x20;
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        let ra = decode_title_quant24_vb_mapped(va, 50, 12, &mut a);
+        let rb = decode_title_quant24_vb_read(va, 50, 12, &mut b).expect("readable");
+        assert_eq!(ra.map(|r| r.0), rb.map(|r| r.0));
+        assert!(ra.is_some());
+        assert_eq!(a, b);
     }
 }

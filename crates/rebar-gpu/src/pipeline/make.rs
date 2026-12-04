@@ -21,7 +21,7 @@
 //! its end (run textures-d2, the first after a new translation; Belobug
 //! 18e57db8 found the same).
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -343,6 +343,61 @@ fn walks_left_out_from(profile_names_them: bool, hw_rt: bool, asked: bool) -> bo
     !profile_names_them && !hw_rt && !asked
 }
 
+/// Pipelines that hung or ended a rebar warm worker process (`warm-bad.txt`).
+const WARM_BAD_FILE: &str = "warm-bad.txt";
+
+/// The keys `warm-bad.txt` (`text`) holds against `fingerprint` (same lines as
+/// `apps/rebar/src/warm.rs` [`bad_keys`]: `<key> fp=<fingerprint> <why>`, and
+/// older forms without `fp=`).
+fn warm_bad_keys(text: &str, fingerprint: &str) -> HashSet<String> {
+    let hex = |word: &str, len| word.len() == len && word.bytes().all(|b| b.is_ascii_hexdigit());
+    text.lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let first = words.next()?;
+            let second = words.next();
+            let (key, recorded) = match second {
+                Some(key) if hex(first, 16) && hex(key, 32) => (key, Some(first)),
+                _ => (
+                    first,
+                    second
+                        .and_then(|word| word.strip_prefix("fp="))
+                        .filter(|fp| hex(fp, 16)),
+                ),
+            };
+            (hex(key, 32) && recorded.is_none_or(|fp| fp.eq_ignore_ascii_case(fingerprint)))
+                .then(|| key.to_owned())
+        })
+        .collect()
+}
+
+/// Whether the pipeline `key` is named in [`WARM_BAD_FILE`] under this translator and driver
+/// (`known::fingerprint`, which `rebar warm` writes as `fp=` on each line) as one the warm pass
+/// should skip; such a pipeline is left out of live compilation too, which has no watchdog, so a
+/// compiler that hung on it would hold its worker for good. Deleting the file tries them all again.
+/// `REBAR_WARM_BAD_SKIP=0`: none left out.
+fn warm_bad(key: &str) -> bool {
+    static BAD: OnceLock<HashSet<String>> = OnceLock::new();
+    BAD.get_or_init(|| {
+        if std::env::var_os("REBAR_WARM_BAD_SKIP").is_some_and(|v| v == "0") {
+            return Default::default();
+        }
+        let listed = super::library::folder()
+            .and_then(|d| std::fs::read_to_string(d.join(WARM_BAD_FILE)).ok())
+            .unwrap_or_default();
+        let set = warm_bad_keys(&listed, &super::known::fingerprint());
+        if !set.is_empty() {
+            tracing::info!(
+                "{} pipelines named in {} under this translator and driver are left out (they hung or ended the warm worker); delete the file to try them again (REBAR_WARM_BAD_SKIP=0: none left out)",
+                set.len(),
+                WARM_BAD_FILE,
+            );
+        }
+        set
+    })
+    .contains(key)
+}
+
 fn left_out(shaders: &[Arc<Shader>], dead_rt: DeadRtPolicy) -> Option<&'static str> {
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
         return Some("named in REBAR_LEAVE_OUT or the title profile, left out");
@@ -481,8 +536,11 @@ impl Pending {
                 );
             }
         }
-        let left_out = left_out(&shaders, dead_rt);
         let long = long_compute(&shaders);
+        let key = key.finalize().to_hex()[..32].to_owned();
+        let left_out = left_out(&shaders, dead_rt).or_else(|| {
+            warm_bad(&key).then_some("named in warm-bad.txt, left out")
+        });
         Pending {
             screen,
             character,
@@ -503,7 +561,7 @@ impl Pending {
             timed_out: AtomicBool::new(false),
             waited_ms: AtomicU64::new(0),
             made: OnceLock::new(),
-            key: key.finalize().to_hex()[..32].to_owned(),
+            key,
             used: AtomicBool::new(false),
             maker: AtomicU64::new(0),
             waiters: AtomicU32::new(0),

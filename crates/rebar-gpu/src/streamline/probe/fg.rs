@@ -243,10 +243,17 @@ fn run(
                     view_space_to_meters: 1.0,
                     pose: None,
                 });
-                host.present_planes(
+                // DLSS-G needs a supported back-buffer format. Keep SR and the
+                // HUD-less input in FP16 while composing into an RGBA8 back buffer.
+                let composition = crate::host::PresentComposition {
+                    output_format: Some(DXGI_FORMAT_R8G8B8A8_UNORM),
+                    ..Default::default()
+                };
+                host.present_placed(
                     &s.out,
                     SHADER_READ,
                     Some((&s.overlay, SHADER_READ)),
+                    composition,
                     frame,
                     false,
                 )

@@ -18,7 +18,7 @@ use crate::gfx10::{Dpp, Fields, NULL, Operand};
 use crate::io::{Attribute, Barycentric, Export, Input, Interp, Io, Target};
 use crate::ir::{EXEC, Exit, Inst, Program, Reg, Value};
 use crate::native::{HwStage, NativeProgram, ResourceType, RootType, StageIo, Usage, UsedResource};
-use crate::resource::{Address, CODE, MEMORY, Resources, Role, Site, Source};
+use crate::resource::{Address, BvhNodes, CODE, MEMORY, Resources, Role, Site, Source};
 use crate::structure::{Atom, Bool, LaneExit, Structured};
 
 #[path = "descriptor_data.rs"]
@@ -102,6 +102,9 @@ pub(crate) struct Lowered {
     /// Whether the program emitted a loop-cap `abort_block` exit.
     #[cfg(test)]
     pub has_abort: bool,
+    /// Whether the program counts the lanes the loop limit stops ([`Lower::count_cut_lanes`]).
+    #[cfg(test)]
+    pub counts_cut_lanes: bool,
     /// Group barriers emitted (a wait for every thread of the group).
     #[cfg(test)]
     pub group_barriers: u32,
@@ -517,6 +520,11 @@ struct Lower<'a> {
     /// conditional done export, or `LaneExit::End` without a done export),
     /// distinct from `abort_block`'s loop-cap safety exit.
     emitted_real_discard: bool,
+    /// The last loop counter and limit compared on a back edge ([`Self::count_iteration`]).
+    last_count: Option<(V, V)>,
+    /// Loop exits a lane reaches because the iteration limit stopped it
+    /// ([`Lower::count_cut_lanes`] fills them).
+    cut_exits: Vec<usize>,
     /// Element strides read from the host's table by heap slot
     /// ([`super::shader::SLOT_STRIDES`]), by block and descriptor load.
     strides: HashMap<(usize, Site, u8), V>,
@@ -792,6 +800,19 @@ use analysis::{
     lds_analyze, lds_bounds, lds_init_hoist_on, log_wave64_why, meeting_mode, need, uav_order,
 };
 pub use analysis::{lds_clamped, lds_clamped_mesh};
+
+/// `REBAR_LEGACY_FINITE`: the values a legacy multiply takes as numbers and no infinities
+/// ([`super::bitcode::opt`]'s `assumed_finite`): 1 constant buffer reads, 2 texture reads, 4 buffer
+/// reads, 8 sums, products, selects, minima and maxima of such values, 16 a loop's phi of them.
+/// Default 0: each one is proved. 31 (all of them) took 1.5 ms of the 3.9 ms the zero guards cost
+/// a frame on an RTX 2080 Ti (boat scene, 2026-12-02), but a test of PR #76 on an RTX 5090 showed
+/// dark speckled blotches on roads at sunset with 31 that were gone with 0, so 31 stays opt-in
+/// until the value that is not finite is found. It only acts where the legacy products are
+/// guarded (`host_rdna`: AMD RDNA cards, or `REBAR_HOST_RDNA=1`).
+fn legacy_finite() -> u32 {
+    static BITS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *BITS.get_or_init(|| std::env::var("REBAR_LEGACY_FINITE").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0) & 31)
+}
 pub use analysis::{with_lds_unbounded, with_program};
 
 /// The widest wave the host GPU runs (0: not known – no host-specific forms); see
@@ -2116,6 +2137,8 @@ impl<'a> Lower<'a> {
             #[cfg(test)]
             loop_caps: Vec::new(),
             abort: None,
+            last_count: None,
+            cut_exits: Vec::new(),
             exit_caps: HashMap::new(),
             half_meet,
             meet_base,
@@ -2998,6 +3021,9 @@ impl<'a> Lower<'a> {
             self.tail[b] = Some(self.cur);
         }
         self.fill_phis()?;
+        let counts_cut_lanes = self.count_cut_lanes();
+        #[cfg(not(test))]
+        let _ = counts_cut_lanes;
         #[cfg(test)]
         if let Some(inspect) = tests::INSPECT_OFFSETS.take() {
             inspect(&self.s.m);
@@ -3073,6 +3099,8 @@ impl<'a> Lower<'a> {
             early_depth: self.s.flags & flags::EARLY_DEPTH_STENCIL != 0,
             #[cfg(test)]
             has_abort: self.abort.is_some(),
+            #[cfg(test)]
+            counts_cut_lanes,
             #[cfg(test)]
             group_barriers: self.group_barriers,
             #[cfg(test)]
@@ -3830,6 +3858,24 @@ impl<'a> Lower<'a> {
         let places = k(self, MEMORY_FAULTS - 1);
         let faults = self.s.root_uav_handle(SLOT_FAULTS);
         let noting = self.begin_guarded(Some(missing));
+        // One note per page a host wave finds without a copy, not one per lane: the lanes of a
+        // wave walking one structure mostly miss the same page, and every note is a write over
+        // the bus. The pages noted are the same; a lane whose page is the first noting lane's
+        // leaves its note to it. After bigsplash 9d1cf611 (SloppyBro).
+        // `REBAR_FAULT_NOTES_WAVE=0`: a note per lane.
+        let once = super::fault_notes_wave().then(|| {
+            // (The program now uses wave operations: its flags say so.)
+            self.s.flags |= flags::WAVE_OPS;
+            let c = self.cur;
+            let i32t = self.s.t.i32;
+            let lane = self.s.op(c, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
+            let first_lane = self.s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[lane]);
+            let first_page = self.s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[page]);
+            let is_first = self.s.m.cmp(c, pred::EQ, lane, first_lane);
+            let other = self.s.m.cmp(c, pred::NE, page, first_page);
+            let note = self.s.m.bin(c, Bin::Or, is_first, other);
+            self.begin_guarded(Some(note))
+        });
         let c = self.cur;
         let place = self.s.m.bin(c, Bin::URem, page, places);
         let one = k(self, 1);
@@ -3846,6 +3892,9 @@ impl<'a> Lower<'a> {
             140,
             &[faults, place, iu, page, iu, iu, iu, mask, align],
         );
+        if let Some(once) = once {
+            self.end_guarded(once, &[]);
+        }
         self.end_guarded(noting, &[]);
         let c = self.cur;
         let there = self.s.m.cmp(c, pred::NE, copy, zero);
@@ -4977,9 +5026,10 @@ impl<'a> Lower<'a> {
             // A product is not 0 only where one factor is 0 and the other an
             // infinity or no number: never of a value with itself, nor of two
             // finite ones, and only where the finite one of two is 0.
+            let k = legacy_finite();
             let (fa, fb) = (
-                self.s.m.bounded(a, 12).is_some(),
-                self.s.m.bounded(b, 12).is_some(),
+                self.s.m.assumed_finite(a, k, 8),
+                self.s.m.assumed_finite(b, k, 8),
             );
             let not_zero =
                 |l: &Self, x: V| l.s.m.float_k(x).is_some_and(|k| k != 0.0 && k.is_finite());
@@ -15550,14 +15600,42 @@ impl<'a> Lower<'a> {
                 };
                 // Critical edges get a block of their own, so loops have
                 // dedicated exits and preheaders as DXC emits them.
-                let (t, f) = (self.edge(b, taken), self.edge(b, not_taken));
+                let (mut t, mut f) = (self.edge(b, taken), self.edge(b, not_taken));
+                // In a walk over title memory, a lane leaving a loop because of the limit (not
+                // its own exit) passes a block of its own on the way out, where it is counted:
+                // e (stopped?) -> cut -> j, or e -> j; j -> the exit as before. Nothing else
+                // changes: the lane goes on after the loop as it did.
+                let mut exit_from = None;
+                let counted = back(self, taken) != back(self, not_taken);
+                if counted && self.walks_title_memory() {
+                    let (next, limit) = self.last_count.expect("a back edge was counted");
+                    let (e, cut, j) = (self.s.m.new_block(), self.s.m.new_block(), self.s.m.new_block());
+                    let stopped = self.s.m.cmp(e, pred::IUGE, next, limit);
+                    self.s.m.tag(stopped, Tag::Counter);
+                    self.s.m.terminate(e, Term::CondBr(stopped, cut, j));
+                    self.s.m.terminate(cut, Term::Br(j));
+                    let (to, via) = if back(self, taken) { (not_taken, f) } else { (taken, t) };
+                    self.s.m.terminate(j, Term::Br(via));
+                    // The exit's phis take what comes from `j` (an edge block of the exit's own
+                    // stays its last block before it, now after `j`).
+                    if Some(via) == self.block[to] {
+                        self.edges.insert((b, to), j);
+                    }
+                    if back(self, taken) {
+                        f = e;
+                    } else {
+                        t = e;
+                    }
+                    exit_from = Some((to, if Some(via) == self.block[to] { j } else { via }));
+                    self.cut_exits.push(cut);
+                }
                 for (to, via) in [(taken, t), (not_taken, f)] {
                     if !back(self, to) {
                         // From an edge block, or from here.
-                        let from = if Some(via) == self.block[to] {
-                            self.cur
-                        } else {
-                            via
+                        let from = match exit_from {
+                            Some((exit, from)) if exit == to => from,
+                            _ if Some(via) == self.block[to] => self.cur,
+                            _ => via,
                         };
                         self.enter_loop(b, to, from);
                     }
@@ -15707,6 +15785,7 @@ impl<'a> Lower<'a> {
         let limit = self.s.m.i32(limit);
         let over = self.s.m.cmp(c, p, next, limit);
         self.s.m.tag(over, Tag::Counter);
+        self.last_count = Some((next, limit));
         over
     }
 
@@ -15745,11 +15824,17 @@ impl<'a> Lower<'a> {
         // count (at most `trips::TRIP_CEILING`): PS_IntegrateEnvBRDF's 256
         // and 512 samples a texel were cut to 128.
         let own = self.trips.get(&h).copied().unwrap_or(0);
-        match super::loop_limit() {
+        let limit = match super::loop_limit() {
             LOOP_LIMIT if self.s.pixel => own.max(1 << 7),
             LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => own.max(1 << 8),
             LOOP_LIMIT => own.max(1 << 12),
             named => named,
+        };
+        // A program named with a limit of its own (`REBAR_SHADER_LOOP_LIMIT_OF`) has it in
+        // place of its stage's.
+        match super::loop_limit() {
+            LOOP_LIMIT => super::translating_loop_limit().unwrap_or(limit),
+            _ => limit,
         }
     }
 
@@ -15779,6 +15864,42 @@ impl<'a> Lower<'a> {
             #[cfg(test)]
             self.loop_caps.push(self.loop_cap(h));
         }
+    }
+
+    /// Whether the program walks title memory with the node test (a structure read by address):
+    /// its loops' exits at [`LOOP_LIMIT`] are counted ([`Lower::count_cut_lanes`]).
+    fn walks_title_memory(&self) -> bool {
+        self.x.res.bvh.iter().any(|n| matches!(n.1, BvhNodes::Memory { .. }))
+    }
+
+    /// A program with the faults buffer (one that reads title memory by address: the structure
+    /// builder and the walks of its structures) counts the lanes the loop limit stops, in the
+    /// buffer's dword [`super::shader::FAULTS_CUT_LANES`], for the log: a lane leaving the program
+    /// at a loop's unconditional back edge ([`Lower::abort_block`]), and in a walk over title
+    /// memory a lane leaving a loop through its exit because of the limit (`exit`). Other
+    /// programs are left as they are (no buffer is added for it). Not in pixel programs, whose
+    /// stopped lanes discard. `REBAR_CUT_LANE_COUNT=0`: no program counts them (0.8.3 added the
+    /// count with no switch; an atomic at each such exit). Part of the translation: the shader
+    /// cache keys on it.
+    fn count_cut_lanes(&mut self) -> bool {
+        use super::shader::{FAULTS_CUT_LANES, SLOT_FAULTS};
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var_os("REBAR_CUT_LANE_COUNT").is_none_or(|v| v != "0")) {
+            return false;
+        }
+        let blocks: Vec<usize> = self.abort.into_iter().chain(self.cut_exits.iter().copied()).collect();
+        if blocks.is_empty() || self.s.pixel || !self.s.root_uavs.iter().any(|r| r.0 == SLOT_FAULTS) {
+            return false;
+        }
+        let faults = self.s.root_uav_handle(SLOT_FAULTS);
+        let i32t = self.s.t.i32;
+        let (iu, add, one) = (self.s.m.undef(i32t), self.s.m.i32(0), self.s.m.i32(1));
+        let byte = self.s.m.i32(FAULTS_CUT_LANES * 4);
+        // (Each block holds nothing but its branch or return: this goes before it.)
+        for a in blocks {
+            self.s.op(a, "atomicBinOp.i32", Attr::NoUnwind, i32t, 78, &[faults, add, byte, iu, iu, one]);
+        }
+        true
     }
 
     /// The block a lane stopped by [`LOOP_LIMIT`] leaves through.
