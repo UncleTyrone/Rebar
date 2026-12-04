@@ -2519,12 +2519,21 @@ fn check_for_update() {
     });
 }
 
+/// Whether the Windows 10 Direct3D 12 / Agility SDK check is skipped
+/// (`REBAR_D3D12_CHECK=0` or `VICTORY_D3D12_CHECK=0`, as in Foxhound).
+fn d3d12_check_skipped() -> bool {
+    ["REBAR_D3D12_CHECK", "VICTORY_D3D12_CHECK"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok())
+        .is_some_and(|v| v.trim() == "0")
+}
+
 /// Under Wine and Proton nothing is checked or fetched: Wine says Windows 10,
 /// but its Direct3D 12 is vkd3d-proton, which never loads Microsoft's
 /// D3D12Core.dll and takes those root signatures (and the fetcher needs a
 /// PowerShell that Proton does not have, so it asked at every start).
 fn check_shader_model() -> Result<()> {
-    if crate::on_wine() {
+    if crate::on_wine() || d3d12_check_skipped() {
         return Ok(());
     }
     let needed = rebar_hle::streamline::SHADER_MODEL_NEEDED;
