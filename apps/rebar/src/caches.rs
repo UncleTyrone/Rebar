@@ -136,7 +136,13 @@ pub(crate) fn prepare_again_with(cache: &Path, everything: bool) -> Vec<(PathBuf
     items.extend(picked(
         &cache.join("pipelines"),
         "pipelines",
-        |name, dir| !dir && (is_made_pipeline(name) || (everything && RECORD.contains(&name))),
+        |name, dir| {
+            // `adapters` is a folder of per-GPU host pipelines; other made entries are files.
+            if name == "adapters" {
+                return dir;
+            }
+            !dir && (is_made_pipeline(name) || (everything && RECORD.contains(&name)))
+        },
     ));
     if everything {
         let images = cache.join("images");
