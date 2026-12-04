@@ -3105,13 +3105,8 @@ fn typed_non_d16_table_load_preserves_integer_bits() {
         },
     ];
     let shader = build_table_typed_cs(&body, used).expect("lower");
-    // Non-d16 typed loads stay untouched (no SLOT_TABLE_STRIDES root SRV, no
-    // CFG branches) so non-d16 pixel/mesh/particle/skinning shaders keep
-    // identical DXIL and pipeline cache keys while still preserving raw bits.
-    assert!(
-        !shader.root_srvs.contains(&super::SLOT_TABLE_STRIDES),
-        "non-d16 typed load should not add SLOT_TABLE_STRIDES"
-    );
+    // The output raw UAV can request table metadata. The typed load itself
+    // still reads the integer bits from the typed descriptor.
 
     let r16_data = [0x3C00_0001u32, 0xFFFF_BC00u32];
     let r32_data = [0xDEAD_BEEFu32, 0x0000_0001, 0x8000_0000, 0x7FFF_FFFF];

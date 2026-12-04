@@ -45,8 +45,30 @@ pub const VIEW_START_OUTSIDE: u32 = !15;
 /// on the original buffer, with the start remainder added by the shader.
 /// `REBAR_VIEW_START_REMAINDER=0` restores both old paths.
 pub fn view_start_remainder() -> bool {
+    #[cfg(test)]
+    if let Some(on) = VIEW_START_REMAINDER_HERE.get() {
+        return on;
+    }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("REBAR_VIEW_START_REMAINDER").is_none_or(|v| v != "0"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For a test's thread alone: [`view_start_remainder`].
+    pub(crate) static VIEW_START_REMAINDER_HERE: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// See [`view_start_remainder`].
+#[cfg(test)]
+pub fn set_view_start_remainder(on: bool) {
+    VIEW_START_REMAINDER_HERE.set(Some(on));
+}
+
+#[cfg(test)]
+pub fn clear_view_start_remainder() {
+    VIEW_START_REMAINDER_HERE.set(None);
 }
 /// In a [`SLOT_STRIDES`] dword: a typed buffer view of an integer format
 /// (`UINT` or `SINT`), whose 16-bit typed accesses (`_d16`) pass bits.

@@ -162,6 +162,9 @@ pub use shader::{
     raw_views, set_raw_views, set_view_heap_limit, view_heap_limit, view_start_remainder,
 };
 
+#[cfg(test)]
+pub use shader::{clear_view_start_remainder, set_view_start_remainder};
+
 /// Whether atomic subtractions are written as compare-exchange loops
 /// (`bitcode::Module::atomic_subtracts`, in `Shader::finish`, which every
 /// translation ends in): `atomicrmw sub`, and `atomicrmw add` of a value
@@ -5393,9 +5396,16 @@ mod tests {
         };
         let (before, after) = (lowered(false), lowered(true));
         assert_eq!(before.root_cbvs, vec![0]);
-        assert!(before.root_srvs.is_empty());
+        let title_srvs = |slots: &[u8]| -> Vec<u8> {
+            slots
+                .iter()
+                .copied()
+                .filter(|&slot| slot != super::SLOT_TABLE_STRIDES)
+                .collect()
+        };
+        assert!(title_srvs(&before.root_srvs).is_empty());
         assert!(after.root_cbvs.is_empty());
-        assert_eq!(after.root_srvs, vec![0]);
+        assert_eq!(title_srvs(&after.root_srvs), vec![0]);
 
         let data: Vec<u32> = (0..16u32)
             .map(|i| 0x0202_0202u32.wrapping_mul(i + 5) ^ 0x3000_0000)
