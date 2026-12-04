@@ -1781,6 +1781,7 @@ fn past_share_page(
     }
 }
 
+#[allow(dead_code)] // Foxhound REBAR_VIEWS_SPLIT; shapes always split on rebar
 fn views_split() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| crate::switch::stem_os("VIEWS_SPLIT").is_none_or(|v| v != "0"))

@@ -60,11 +60,6 @@ mod strides_wb_tests {
     }
 }
 
-/// Bound dynamic raw views to their host buffer. Set REBAR_RAW_VIEW_CLAMP=0
-/// to use the requested range without querying the host width. From
-/// fxceless/rebar-fork pull request 1266 by lichenlang89 (dd5e8c9e), as
-/// carried in CuteBooty/rebar-8gb.
-
 /// `REBAR_RELEASE_STALE_SLOTS=1` (off): host view slots made from a record
 /// whose view is gone (the title released its resource) are made null in a
 /// slow sweep, a window of slots a second, and the host resource each kept is
@@ -90,6 +85,10 @@ fn stale_release(seen: u64, now: u64, now_alive: bool) -> bool {
     seen != 0 && seen >> 32 != 0 && now == seen && !now_alive
 }
 
+/// Bound dynamic raw views to their host buffer. Set REBAR_RAW_VIEW_CLAMP=0
+/// to use the requested range without querying the host width. From
+/// fxceless/rebar-fork pull request 1266 by lichenlang89 (dd5e8c9e), as
+/// carried in CuteBooty/rebar-8gb.
 fn raw_view_clamp() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("REBAR_RAW_VIEW_CLAMP").is_none_or(|v| v != "0"))
@@ -799,7 +798,7 @@ fn replaces_kept(before: noneutral::Before) -> bool {
 /// of `view` at `at`, if the view is a 2D texture's or an array's (with
 /// [`neutral_all_kinds`] also a 1D, 3D or cube texture's, of a stand-in of
 /// that kind); else a null one of its kind.
-
+///
 /// Gives a pending block-compressed SRV the same neutral sample as a deferred
 /// upload (`REBAR_NEUTRAL_PENDING=0`: typed null, as before).
 fn streaming_fallback(
@@ -846,7 +845,9 @@ fn neutral_pending() -> bool {
 }
 
 const TAKEN_BACK: usize = 0;
+#[allow(dead_code)] // Foxhound neutral-pending path index
 const NO_OBJECT: usize = 1;
+#[allow(dead_code)] // Foxhound neutral-pending path index
 const UPLOAD_WAITS: usize = 2;
 static NEUTRAL_PENDING: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
@@ -2647,7 +2648,6 @@ impl TextureQueue {
     /// slots in the first gameplay area kept it 1-5 ms a pass, and the
     /// title's recording threads, whose every descriptor copy notes its slot
     /// here, waited that long behind it (run timeline, 2026-11-26).
-
     fn copy_entries(&self, into: &mut Vec<Entry>) {
         into.clear();
         into.extend_from_slice(&self.entries);
@@ -4764,7 +4764,7 @@ impl HostHeap {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .as_ref()
-                .map(|t| crate::resource::host_bytes(&t));
+                .map(crate::resource::host_bytes);
             self.make_null(index as u32);
             self.made.set(index as u32, 0);
             if let Some(q) = self.quick.get(index) {
@@ -10275,6 +10275,7 @@ fn keep_views() -> bool {
 }
 
 /// Diagnostics (`REBAR_TEXTURE_AGES=1`): texture-age histograms for the memory line.
+#[allow(dead_code)] // Foxhound TEXTURE_AGES hooks; wired when diagnostics call in
 mod ages {
     use super::{Kin, View, kin};
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -10628,6 +10629,7 @@ pub(crate) static PAST_CHANGED: [std::sync::atomic::AtomicU64; 2] = [
 /// line has moved it: what the host heap holds for the title), and their slots (the table is
 /// made in our per-draw slots from title memory all the same; what a shader
 /// picks by index there it does not get).
+#[allow(dead_code)] // Foxhound frame-rate past-table counters
 pub(crate) static PAST_TABLES: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
@@ -10658,6 +10660,7 @@ pub(crate) fn texture_slots_past_share(n: u64, highest: u64) {
 
 /// A host copy of title texture `this` (at title memory `address`) was
 /// made ([`ages`]).
+#[allow(dead_code)] // Foxhound ages::made hook; title paths use descriptor::texture_made
 pub(crate) fn texture_made(this: usize, address: u64) {
     ages::made(this, address);
 }
