@@ -2256,6 +2256,8 @@ struct DecodedIb {
     buffer: ID3D12Resource,
     gpu_va: u64,
     icount: u32,
+    /// Written into a shared block ([`arena_write`]): its units there.
+    slot: Option<ArenaSlot>,
 }
 
 type MeshletKey = (u64, u32, u32, bool);
@@ -2263,6 +2265,10 @@ type MeshletKey = (u64, u32, u32, bool);
 /// A separate budget for cached committed upload buffers. The scratch leases
 /// and BLAS ledger account for different resources.
 const MESHLET_CACHE_BYTES: u64 = 256 << 20;
+
+/// The cache's misses since the start: 0 count, 1 microseconds (decode, its
+/// buffer made and filled, those it pushed out let go).
+static MESHLET_MISSES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 struct MeshletCacheEntry<T> {
     value: T,
@@ -2368,6 +2374,9 @@ unsafe impl Sync for DecodedIb {}
 impl Drop for DecodedIb {
     fn drop(&mut self) {
         retire_resource(self.buffer.clone());
+        if let Some(slot) = self.slot.take() {
+            retire(slot);
+        }
     }
 }
 
@@ -2575,6 +2584,7 @@ pub(crate) fn report_line(frames: f64) {
         meshlet_bytes >> 20,
         MESHLET_CACHE_BYTES >> 20,
     );
+    blas_heap_line();
     let waiting = mgr
         .queue
         .lock()
@@ -2680,6 +2690,327 @@ fn create_default_buffer(
     // (Its caller says what it is for: [`crate::cardledger::retag`].)
     crate::cardledger::made(device, &res, crate::cardledger::Kind::OtherLocal);
     Ok(res)
+}
+
+// ---------------------------------------------------------------------------
+// BLAS buffers placed in shared heaps (REBAR_HW_RT_BLAS_HEAPS)
+// ---------------------------------------------------------------------------
+//
+// Every BLAS had a committed buffer of its own. On an RTX 5090 (driver
+// 621.14, 2026-12-03) `CreateCommittedResource` of a 64 KB-4 MB default
+// buffer took 225-310 us and its release 135-160 us; a placed buffer in a
+// heap made beforehand 2.6 us and 0.6 us. Driving in hardware RT makes
+// BLASes all the time (an 8-minute run: 39,686 built, 13,747 rehydrated,
+// some 8 GB of structures made and let go), each made on the thread that
+// records the list: the frames fell to 12-15 fps while driving, 124 standing.
+//
+// A BLAS up to [`BLAS_HEAP_LARGEST`] now takes a run of 64 KiB units in one
+// of these heaps. Its units are given back when the D3D12 object itself goes
+// (the [`SlotReturn`] object kept as its private data is released by the
+// runtime then), so every holder a committed buffer had (lists keeping it,
+// retirements past their fences, TLASes naming it) holds the memory just as
+// long. Heaps are kept for the rest of the run. `REBAR_HW_RT_BLAS_HEAPS=0`:
+// committed buffers, as before.
+
+/// One shared heap's size.
+const BLAS_HEAP_BYTES: u64 = 64 << 20;
+/// Its unit: a placed buffer's alignment.
+const BLAS_HEAP_UNIT: u64 = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64;
+/// Units in one heap.
+const BLAS_HEAP_UNITS: usize = (BLAS_HEAP_BYTES / BLAS_HEAP_UNIT) as usize;
+/// A BLAS larger than this keeps a committed buffer.
+const BLAS_HEAP_LARGEST: u64 = 16 << 20;
+
+/// Placed BLAS buffers since the start: 0 placed, 1 committed (too large, or
+/// the switch off, or a heap could not be made), 2 heaps made, 3 microseconds
+/// spent making BLAS buffers (both kinds), 4 units in use now.
+static BLAS_HEAP_STATS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// The first free run of `units` in a heap's bitmap (bit set: in use).
+fn first_free_run(used: &[u64], units: usize) -> Option<usize> {
+    let total = used.len() * 64;
+    let mut run = 0usize;
+    let mut i = 0usize;
+    while i < total {
+        let word = used[i / 64];
+        if i.is_multiple_of(64) && word == u64::MAX {
+            run = 0;
+            i += 64;
+            continue;
+        }
+        if i.is_multiple_of(64) && word == 0 {
+            // The whole word is free: the run that began `run` units back
+            // completes inside it if it needs 64 more or fewer.
+            if run + 64 >= units {
+                return Some(i - run);
+            }
+            run += 64;
+            i += 64;
+            continue;
+        }
+        if word & (1 << (i % 64)) == 0 {
+            run += 1;
+            if run == units {
+                return Some(i + 1 - units);
+            }
+        } else {
+            run = 0;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn mark_units(used: &mut [u64], start: usize, units: usize, on: bool) {
+    for u in start..start + units {
+        let bit = 1u64 << (u % 64);
+        if on {
+            used[u / 64] |= bit;
+        } else {
+            used[u / 64] &= !bit;
+        }
+    }
+}
+
+struct BlasHeap {
+    heap: ID3D12Heap,
+    /// Bit set: the unit is in use. With the free units' count.
+    used: Mutex<([u64; BLAS_HEAP_UNITS / 64], usize)>,
+}
+
+// SAFETY: D3D12 heaps are free-threaded; the bitmap is under its mutex.
+unsafe impl Send for BlasHeap {}
+// SAFETY: as above.
+unsafe impl Sync for BlasHeap {}
+
+fn blas_heaps() -> &'static Mutex<Vec<Arc<BlasHeap>>> {
+    static HEAPS: OnceLock<Mutex<Vec<Arc<BlasHeap>>>> = OnceLock::new();
+    HEAPS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Gives a placed BLAS buffer's units back when the runtime releases it
+/// (kept as the buffer's private data: released when the object goes).
+struct SlotReturn {
+    heap: Arc<BlasHeap>,
+    start: usize,
+    units: usize,
+}
+
+impl Drop for SlotReturn {
+    fn drop(&mut self) {
+        let mut used = self.heap.used.lock().unwrap_or_else(|e| e.into_inner());
+        mark_units(&mut used.0, self.start, self.units, false);
+        used.1 += self.units;
+        BLAS_HEAP_STATS[4].fetch_sub(self.units as u64, Ordering::Relaxed);
+    }
+}
+
+/// A [`SlotReturn`] as a plain COM object (`IUnknown` only, written out so
+/// that this crate needs no `windows-core` of its own: a new dependency
+/// would change `Cargo.lock`, which is hashed into every shader cache).
+#[repr(C)]
+struct SlotReturnCom {
+    vtable: *const windows::core::IUnknown_Vtbl,
+    refs: std::sync::atomic::AtomicU32,
+    slot: SlotReturn,
+}
+
+static SLOT_RETURN_VTABLE: windows::core::IUnknown_Vtbl = windows::core::IUnknown_Vtbl {
+    QueryInterface: slot_return_query,
+    AddRef: slot_return_add_ref,
+    Release: slot_return_release,
+};
+
+unsafe extern "system" fn slot_return_query(
+    this: *mut std::ffi::c_void,
+    iid: *const windows::core::GUID,
+    out: *mut *mut std::ffi::c_void,
+) -> windows::core::HRESULT {
+    if out.is_null() {
+        return windows::core::HRESULT(0x8000_4003_u32 as i32); // E_POINTER
+    }
+    // SAFETY: the runtime passes a valid IID and out pointer.
+    unsafe {
+        if !iid.is_null() && *iid == <windows::core::IUnknown as Interface>::IID {
+            slot_return_add_ref(this);
+            *out = this;
+            windows::core::HRESULT(0)
+        } else {
+            *out = std::ptr::null_mut();
+            windows::core::HRESULT(0x8000_4002_u32 as i32) // E_NOINTERFACE
+        }
+    }
+}
+
+unsafe extern "system" fn slot_return_add_ref(this: *mut std::ffi::c_void) -> u32 {
+    // SAFETY: `this` is a live `SlotReturnCom` (one of ours).
+    let com = unsafe { &*this.cast::<SlotReturnCom>() };
+    com.refs.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+unsafe extern "system" fn slot_return_release(this: *mut std::ffi::c_void) -> u32 {
+    // SAFETY: `this` is a live `SlotReturnCom` (one of ours).
+    let left = unsafe { &*this.cast::<SlotReturnCom>() }.refs.fetch_sub(1, Ordering::AcqRel) - 1;
+    if left == 0 {
+        // SAFETY: the last reference: made by `Box::into_raw` in `slot_return`.
+        drop(unsafe { Box::from_raw(this.cast::<SlotReturnCom>()) });
+    }
+    left
+}
+
+/// `slot` as an `IUnknown` holding the only reference.
+fn slot_return(slot: SlotReturn) -> windows::core::IUnknown {
+    let com = Box::into_raw(Box::new(SlotReturnCom {
+        vtable: &SLOT_RETURN_VTABLE,
+        refs: std::sync::atomic::AtomicU32::new(1),
+        slot,
+    }));
+    // SAFETY: a COM object with one reference, which the `IUnknown` takes.
+    unsafe { windows::core::IUnknown::from_raw(com.cast()) }
+}
+
+/// The private data GUID under which a placed BLAS buffer keeps its
+/// [`SlotReturn`].
+const SLOT_RETURN_GUID: windows::core::GUID =
+    windows::core::GUID::from_u128(0x6d61_7262_4c41_5348_6561_7053_6c6f_7431);
+
+/// A run of `units` in one of the heaps, a new heap made if none has one.
+fn take_units(device: &ID3D12Device, units: usize) -> Option<(Arc<BlasHeap>, usize)> {
+    let mut heaps = blas_heaps().lock().unwrap_or_else(|e| e.into_inner());
+    // The newest first: the older ones are the more crowded.
+    for heap in heaps.iter().rev() {
+        let mut used = heap.used.lock().unwrap_or_else(|e| e.into_inner());
+        if used.1 < units {
+            continue;
+        }
+        if let Some(start) = first_free_run(&used.0, units) {
+            mark_units(&mut used.0, start, units, true);
+            used.1 -= units;
+            return Some((heap.clone(), start));
+        }
+    }
+    let mut made: Option<ID3D12Heap> = None;
+    // SAFETY: plain heap creation.
+    unsafe {
+        device.CreateHeap(
+            &D3D12_HEAP_DESC {
+                SizeInBytes: BLAS_HEAP_BYTES,
+                Properties: D3D12_HEAP_PROPERTIES {
+                    Type: D3D12_HEAP_TYPE_DEFAULT,
+                    ..Default::default()
+                },
+                Alignment: 0,
+                Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+            },
+            &mut made,
+        )
+    }
+    .ok()?;
+    let heap = made?;
+    crate::cardledger::retag(&heap, crate::cardledger::Kind::AccelStructure);
+    BLAS_HEAP_STATS[2].fetch_add(1, Ordering::Relaxed);
+    let mut used = ([0u64; BLAS_HEAP_UNITS / 64], BLAS_HEAP_UNITS - units);
+    mark_units(&mut used.0, 0, units, true);
+    let heap = Arc::new(BlasHeap {
+        heap,
+        used: Mutex::new(used),
+    });
+    heaps.push(heap.clone());
+    Some((heap, 0))
+}
+
+/// A BLAS buffer of `bytes`: placed in a shared heap when it fits one and
+/// the switch is on, else committed ([`create_default_buffer`]).
+fn create_blas_buffer(device: &ID3D12Device, bytes: u64) -> windows::core::Result<ID3D12Resource> {
+    let started = std::time::Instant::now();
+    let width = bytes.max(256).next_multiple_of(256);
+    let placed = if width <= BLAS_HEAP_LARGEST && crate::toggled!("REBAR_HW_RT_BLAS_HEAPS") {
+        place_blas_buffer(device, width)
+    } else {
+        None
+    };
+    let res = match placed {
+        Some(res) => {
+            BLAS_HEAP_STATS[0].fetch_add(1, Ordering::Relaxed);
+            Ok(res)
+        }
+        None => {
+            BLAS_HEAP_STATS[1].fetch_add(1, Ordering::Relaxed);
+            create_default_buffer(
+                device,
+                width,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+            )
+        }
+    };
+    BLAS_HEAP_STATS[3].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+    res
+}
+
+fn place_blas_buffer(device: &ID3D12Device, width: u64) -> Option<ID3D12Resource> {
+    let units = width.div_ceil(BLAS_HEAP_UNIT) as usize;
+    let (heap, start) = take_units(device, units)?;
+    // From here on the units go back when `ret` (or the buffer holding it) goes.
+    BLAS_HEAP_STATS[4].fetch_add(units as u64, Ordering::Relaxed);
+    let ret = slot_return(SlotReturn {
+        heap: heap.clone(),
+        start,
+        units,
+    });
+    let mut res: Option<ID3D12Resource> = None;
+    // SAFETY: a buffer placed at a 64 KiB-aligned offset inside the heap
+    // (`start + units <= BLAS_HEAP_UNITS`), in units no other live buffer has.
+    unsafe {
+        device.CreatePlacedResource(
+            &heap.heap,
+            start as u64 * BLAS_HEAP_UNIT,
+            &D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: width,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                ..Default::default()
+            },
+            D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+            None,
+            &mut res,
+        )
+    }
+    .ok()?;
+    let res = res?;
+    // SAFETY: a plain call on a live object; the runtime holds `ret` until
+    // the buffer goes, then releases it (its units go back).
+    unsafe { res.SetPrivateDataInterface(&SLOT_RETURN_GUID, &ret) }.ok()?;
+    Some(res)
+}
+
+/// The line about placed BLAS buffers, with the report.
+fn blas_heap_line() {
+    let s = |i: usize| BLAS_HEAP_STATS[i].load(Ordering::Relaxed);
+    let made = s(0) + s(1);
+    tracing::info!(
+        "hardware RT BLAS buffers: {} placed in shared heaps, {} committed; {} heaps of {} MB ({} MB in use); \
+         making them {} ms in all ({:.1} us each)",
+        s(0),
+        s(1),
+        s(2),
+        BLAS_HEAP_BYTES >> 20,
+        (s(4) * BLAS_HEAP_UNIT) >> 20,
+        s(3) / 1000,
+        if made == 0 {
+            0.0
+        } else {
+            s(3) as f64 / made as f64
+        },
+    );
 }
 
 /// Names one of our structures or their scratch, so that a device-removed
@@ -3241,17 +3572,19 @@ impl HwRtManager {
         } else {
             need
         };
-        let buffer = create_default_buffer(
-            &self.device,
-            alloc_size,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-            D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-        )
+        let buffer = if kind == AsKind::Blas {
+            create_blas_buffer(&self.device, alloc_size)
+        } else {
+            create_default_buffer(
+                &self.device,
+                alloc_size,
+                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+            )
+        }
         .ok()?;
         crate::cardledger::retag(&buffer, crate::cardledger::Kind::AccelStructure);
-        name(&buffer, || {
-            format!("hwrt {kind:?} for console {console_va:#x}")
-        });
+        name(&buffer, || format!("hwrt {kind:?} for console {console_va:#x}"));
         // SAFETY: live resource.
         let gpu_va = unsafe { buffer.GetGPUVirtualAddress() };
         STATS[14].fetch_add(alloc_size, Ordering::Relaxed);
@@ -6088,6 +6421,31 @@ mod tests {
         assert_eq!(blas_budget_for(22_000 << 20), 1536 << 20, "RTX 4090: capped");
         assert_eq!(blas_budget_for(30_500 << 20), 3050 << 20, "RTX 5090: a tenth");
         assert_eq!(blas_budget_for(64_000 << 20), 4096 << 20, "larger: capped higher");
+    }
+
+    #[test]
+    fn free_runs_are_found_across_words_and_given_back() {
+        use super::{BLAS_HEAP_UNITS, first_free_run, mark_units};
+        let mut used = [0u64; BLAS_HEAP_UNITS / 64];
+        assert_eq!(first_free_run(&used, 1), Some(0));
+        assert_eq!(first_free_run(&used, BLAS_HEAP_UNITS), Some(0));
+        mark_units(&mut used, 0, 3, true);
+        assert_eq!(first_free_run(&used, 2), Some(3));
+        // A run crossing from a partly used word into free ones.
+        mark_units(&mut used, 3, 60, true);
+        assert_eq!(first_free_run(&used, 70), Some(63));
+        // Whole words used, then a hole of exactly 64 at an aligned word.
+        mark_units(&mut used, 0, BLAS_HEAP_UNITS, true);
+        mark_units(&mut used, 128, 64, false);
+        assert_eq!(first_free_run(&used, 65), None);
+        assert_eq!(first_free_run(&used, 64), Some(128));
+        assert_eq!(first_free_run(&used, 5), Some(128));
+        // A hole spanning words, not aligned.
+        mark_units(&mut used, 300, 100, false);
+        assert_eq!(first_free_run(&used, 100), Some(300));
+        assert_eq!(first_free_run(&used, 101), None);
+        mark_units(&mut used, 0, BLAS_HEAP_UNITS, false);
+        assert_eq!(first_free_run(&used, BLAS_HEAP_UNITS + 1), None);
     }
 
     /// Nothing is judged on a frame whose TLASes have not come back: a BLAS
