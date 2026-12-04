@@ -631,7 +631,10 @@ pub fn run(
     if std::env::var("REBAR_CARD_CPU_FILE").as_deref() == Ok("1") {
         // cache_subdir enforces the asset policy; the absolute path survives
         // a title changing its process working directory after startup.
-        let folder = cfg.cache_subdir("cpu-mirrors")?.canonicalize()?;
+        let folder = match crate::play::linux_tmpfs_mirrors() {
+            Some(folder) => folder,
+            None => cfg.cache_subdir("cpu-mirrors")?.canonicalize()?,
+        };
         rebar_hle::cpu_mirror_files(folder)?;
     }
     // DLSS and frame generation (`REBAR_DLSS`, `REBAR_FRAMEGEN`): Streamline

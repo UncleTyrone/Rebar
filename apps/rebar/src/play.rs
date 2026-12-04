@@ -329,6 +329,84 @@ const SETTINGS: &[(&str, &str)] = &[
     // note in shadow.rs describes. Their gain was 1 fps.
 ];
 
+/// PCs with at most this much RAM are small for tmpfs mirrors ([`linux_tmpfs_mirrors`]).
+const LOW_RAM_GB: u64 = 20;
+
+/// The PC's physical memory in GB (rounded up: a "16 GB" PC reports a little less).
+#[cfg(windows)]
+fn pc_ram_gb() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a sized structure of ours.
+    (unsafe { GlobalMemoryStatusEx(&mut status) } != 0)
+        .then(|| status.ullTotalPhys.div_ceil(1 << 30))
+}
+
+#[cfg(not(windows))]
+fn pc_ram_gb() -> Option<u64> {
+    None
+}
+
+/// Linux (Proton/Wine): the CPU mirrors (`REBAR_CARD_CPU_FILE`) go to tmpfs, `/dev/shm`, when
+/// the PC has more than [`LOW_RAM_GB`] of RAM and tmpfs has [`TMPFS_ROOM_GB`] free. Codeberg #144
+/// (RTX 5070 Ti, 32 GB, btrfs with zstd): ~3,800 mapped-shared mirror files on btrfs put 28-31% of
+/// the game's CPU in the kernel (btrfs_page_mkwrite spin locks, TLB-flush interrupts); on
+/// /dev/shm 12-15%, prep median/p90 32/105 -> 20/31 ms, fps p10 9.8 -> 21.7. Pages of a shared
+/// file mapping take RAM on either; tmpfs only never writes them to a disk, so small-RAM PCs keep
+/// the cache folder. `REBAR_MIRRORS_TMPFS=0` keeps it too.
+#[cfg(windows)]
+pub(crate) fn linux_tmpfs_mirrors() -> Option<std::path::PathBuf> {
+    if std::env::var("REBAR_MIRRORS_TMPFS").as_deref() == Ok("0") || !crate::on_wine() {
+        return None;
+    }
+    // Wine maps the Linux root to Z:.
+    let shm = std::path::Path::new(r"Z:\dev\shm");
+    let room_gb = free_gb(shm)?;
+    if !pc_ram_gb().is_some_and(|gb| gb > LOW_RAM_GB) || room_gb < TMPFS_ROOM_GB {
+        return None;
+    }
+    let folder = shm.join("rebar-cpu-mirrors");
+    std::fs::create_dir_all(&folder).ok()?;
+    // Files of a run that crashed stay in RAM until removed: `cpu_mirror_files` removes them,
+    // here and in the cache folder.
+    println!(
+        "cpu mirrors    on tmpfs (/dev/shm, {room_gb} GB free): no disk file system locks (REBAR_MIRRORS_TMPFS=0 for the cache folder)"
+    );
+    Some(folder)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn linux_tmpfs_mirrors() -> Option<std::path::PathBuf> {
+    None
+}
+
+/// Free space tmpfs needs for the mirrors: Series S flights used ~3.3 GB of them (#144).
+const TMPFS_ROOM_GB: u64 = 8;
+
+#[cfg(windows)]
+fn free_gb(path: &std::path::Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    if !path.is_dir() {
+        return None;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0u64;
+    // SAFETY: a NUL-terminated path and one out value of ours; the others may be null.
+    (unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    } != 0)
+    .then_some(free >> 30)
+}
+
 /// Settings a start keeps from its surroundings; every other
 /// `REBAR_...` variable is cleared before the settings are put in (a
 /// restart from the menu inherits the last run's).
@@ -344,6 +422,8 @@ const KEPT: &[&str] = &[
     // (Said by `rebar_core::folders::apply`: these two came from F1's picks, not from Windows.)
     "REBAR_HOME_PICKED",
     "REBAR_CACHE_DIR_PICKED",
+    rebar_core::i18n::LANGUAGE,
+    "REBAR_KEEP_OLD_SHADERS",
     "REBAR_ADAPTER",
     "REBAR_CONFIG",
     "REBAR_GAME_DIR",
@@ -352,7 +432,6 @@ const KEPT: &[&str] = &[
     "REBAR_STREAMLINE_DIR",
     "REBAR_FIDELITYFX_DIR",
     "REBAR_LOG",
-    rebar_core::i18n::LANGUAGE,
     "REBAR_PRELOAD_JOBS",
     "REBAR_ALLOW_MODDED",
     "REBAR_MENU_PAD",
@@ -3618,6 +3697,8 @@ mod tests {
         ] {
             assert!(!stale_switch(name), "{name}");
         }
+        assert!(!stale_switch("REBAR_KEEP_OLD_SHADERS"));
+        assert!(!stale_switch("Rebar_Keep_Old_Shaders"));
         assert!(stale_switch("REBAR_PRELOAD"));
         assert!(stale_switch("REBAR_LOG_FILE"));
     }
