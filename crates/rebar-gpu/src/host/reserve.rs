@@ -429,11 +429,14 @@ fn line(counts: &[u64; 12]) {
     let uav = uav_pool::UAV_SPARE_STATS
         .each_ref()
         .map(|c| c.load(Ordering::Relaxed));
+    let placed = super::place::PLACED_POOL
+        .each_ref()
+        .map(|c| c.load(Ordering::Relaxed));
     tracing::info!(
         "new memory for lists made ahead (REBAR_RESIDENT_AHEAD), since the start: {} taken, {} made by lists that found none \
          ready ({:.1} ms, the longest {:.1} ms); made here {} ({:.1} ms, the longest {:.1} ms; waited for {} times resident, \
          {:.1} ms, and {} times mapped, {:.1} ms), {} let go unused; ready now {chunks} scratch chunks ({} MB) and {cards} card \
-         buffers. The card's scratch pool: {} taken from it, {} not found there",
+         buffers. The card's scratch pool: {} taken from it, {} not found there; placed constants' buffers {} back to it, {} let go as a slot still showed them, {} of those back later (REBAR_PLACED_REUSE)",
         counts[at::TAKEN],
         counts[at::OWN],
         ms(at::OWN_US),
@@ -449,6 +452,9 @@ fn line(counts: &[u64; 12]) {
         chunk_bytes >> 20,
         uav[0],
         uav[1],
+        placed[0],
+        placed[1],
+        placed[2],
     );
 }
 
