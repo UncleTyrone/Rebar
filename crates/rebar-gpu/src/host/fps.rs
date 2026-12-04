@@ -1,12 +1,15 @@
 // Ported from foxhound @ 7dbcdcb.
 //! A small in-game frame-rate overlay, copied into the presented image.
+//!
+//! With `REBAR_PANEL_SEE` set, the overlay blends through [`super::overlay`]
+//! the same way as the F1 FPS line and stats panel (Darner #176 / FPS-SEE).
 
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
-use super::{Host, HostList};
+use super::{Host, HostList, transition};
 
 const EVERY: Duration = Duration::from_millis(500);
 const GLYPH: (u32, u32) = (5, 7);
@@ -121,15 +124,61 @@ fn painted(lines: &[String], scale: u32, colours: [&[u8]; 2], pitch: usize) -> V
     out
 }
 
+/// See-through raster for [`super::overlay`]: alpha 0 on the clear background,
+/// 255 on lit glyphs (matches `font::Canvas::pack_see`).
+fn painted_see(lines: &[String], scale: u32, text: &[u8], pitch: usize) -> Vec<u8> {
+    let (width, height) = size(scale);
+    let mut out = vec![0; pitch * height as usize];
+    for y in 0..height / scale {
+        let inside_y = y.checked_sub(RIM);
+        for x in 0..width / scale {
+            let lit = match (x.checked_sub(RIM), inside_y) {
+                (Some(x), Some(y))
+                    if x % CELL.0 < GLYPH.0 && y % CELL.1 < GLYPH.1 && x / CELL.0 < COLUMNS =>
+                {
+                    let line = (y / CELL.1) as usize;
+                    lines
+                        .get(line)
+                        .and_then(|text| text.as_bytes().get((x / CELL.0) as usize))
+                        .is_some_and(|c| {
+                            (glyph(c.to_ascii_uppercase())[(y % CELL.1) as usize]
+                                >> (GLYPH.0 - 1 - x % CELL.0))
+                                & 1
+                                != 0
+                        })
+                }
+                _ => false,
+            };
+            let color: [u8; 4] = if lit {
+                [text[0], text[1], text[2], 0xFF]
+            } else {
+                [0, 0, 0, 0]
+            };
+            let row = pitch * (y * scale) as usize;
+            for sy in 0..scale as usize {
+                for sx in 0..scale as usize {
+                    let at = row + sy * pitch + ((x * scale) as usize + sx) * 4;
+                    out[at..at + 4].copy_from_slice(&color);
+                }
+            }
+        }
+    }
+    out
+}
+
 struct Buffers {
     format: DXGI_FORMAT,
     scale: u32,
+    blend: bool,
     pitch: u32,
     uploads: Vec<(
         windows::Win32::Graphics::Direct3D12::ID3D12Resource,
         *mut u8,
     )>,
+    card: Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource>,
     turn: usize,
+    fresh: bool,
+    used: bool,
 }
 
 // SAFETY: mapped upload resources are only written while the presenter lock
@@ -137,28 +186,78 @@ struct Buffers {
 unsafe impl Send for Buffers {}
 
 impl Buffers {
-    fn new(host: &Host, format: DXGI_FORMAT, scale: u32) -> Option<Self> {
+    fn new(host: &Host, format: DXGI_FORMAT, scale: u32, blend: bool) -> Option<Self> {
         let (width, height) = size(scale);
-        let pixel_bytes = colours(format)?[0].len() as u32;
+        let pixel_bytes = if blend {
+            4
+        } else {
+            colours(format)?[0].len() as u32
+        };
         let pitch = (width * pixel_bytes).next_multiple_of(256);
         let bytes = u64::from(pitch) * u64::from(height);
         let uploads = (0..UPLOADS)
             .map(|_| host.upload_buffer(bytes))
             .collect::<Option<Vec<_>>>()?;
+        let card = if blend {
+            let heap = D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_DEFAULT,
+                ..Default::default()
+            };
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: bytes,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            };
+            let mut card: Option<ID3D12Resource> = None;
+            unsafe {
+                host.device
+                    .CreateCommittedResource(
+                        &heap,
+                        D3D12_HEAP_FLAG_NONE,
+                        &desc,
+                        D3D12_RESOURCE_STATE_COMMON,
+                        None,
+                        &mut card,
+                    )
+                    .ok()?;
+            }
+            let card = card?;
+            crate::cardledger::made(&host.device, &card, crate::cardledger::Kind::OtherLocal);
+            Some(card)
+        } else {
+            None
+        };
         Some(Self {
             format,
             scale,
+            blend,
             pitch,
             uploads,
+            card,
             turn: 0,
+            fresh: false,
+            used: false,
         })
     }
 
     fn write(&mut self, lines: &[String]) {
-        let Some(colours) = colours(self.format) else {
-            return;
+        let picture = if self.blend {
+            let text = colours(DXGI_FORMAT_R8G8B8A8_UNORM).map(|c| c[1]).unwrap_or(&[0xFF; 4]);
+            painted_see(lines, self.scale, text, self.pitch as usize)
+        } else {
+            let Some(colours) = colours(self.format) else {
+                return;
+            };
+            painted(lines, self.scale, colours, self.pitch as usize)
         };
-        let picture = painted(lines, self.scale, colours, self.pitch as usize);
         self.turn = (self.turn + 1) % UPLOADS;
         // SAFETY: this upload slot is not used by the GPU after its rotation.
         unsafe {
@@ -168,6 +267,7 @@ impl Buffers {
                 picture.len(),
             )
         };
+        self.fresh = true;
     }
 }
 
@@ -266,10 +366,13 @@ impl Overlay {
         let now = self.draws;
         self.retired.retain(|(at, _)| now < at + RETIRE_AFTER);
         let scale = scale(height);
+        let blend = super::overlay::solid()
+            .filter(|_| super::overlay::takes(format))
+            .is_some();
         if self
             .buffers
             .as_ref()
-            .is_none_or(|b| (b.format, b.scale) != (format, scale))
+            .is_none_or(|b| (b.format, b.scale, b.blend) != (format, scale, blend))
         {
             if let Some(buffers) = self.buffers.take() {
                 self.retired.push((self.draws, buffers));
@@ -282,7 +385,7 @@ impl Overlay {
                 self.failed = true;
                 return;
             }
-            self.buffers = Buffers::new(host, format, scale);
+            self.buffers = Buffers::new(host, format, scale, blend);
             if self.buffers.is_none() {
                 tracing::warn!(
                     format = format.0,
@@ -302,6 +405,66 @@ impl Overlay {
         }
         let (overlay_width, _) = size(scale);
         let overlay_height = (2 * RIM + self.lines.len() as u32 * CELL.1) * scale;
+        // The statistics panel takes the top left corner: with it shown the
+        // counter goes to the top right (it drew over the panel's lines).
+        use std::sync::atomic::Ordering;
+        let x = if super::panel::shown().load(Ordering::Relaxed) {
+            width.saturating_sub(overlay_width)
+        } else {
+            0
+        };
+        let at = (x, 0);
+        let drawn = (
+            overlay_width.min(width),
+            overlay_height.min(height),
+        );
+
+        if let Some(solid) = super::overlay::solid().filter(|_| super::overlay::takes(format)) {
+            let Some(card) = &buffers.card else {
+                return;
+            };
+            unsafe {
+                if std::mem::take(&mut buffers.fresh) {
+                    if std::mem::replace(&mut buffers.used, true) {
+                        crate::barstat::rb(
+                            &list.list,
+                            &[transition(
+                                card,
+                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                D3D12_RESOURCE_STATE_COPY_DEST,
+                            )],
+                        );
+                    }
+                    list.list
+                        .CopyResource(card, &buffers.uploads[buffers.turn].0);
+                    crate::barstat::rb(
+                        &list.list,
+                        &[transition(
+                            card,
+                            D3D12_RESOURCE_STATE_COPY_DEST,
+                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                        )],
+                    );
+                }
+            }
+            if !super::overlay::draw(
+                host,
+                list,
+                back,
+                format,
+                (width, height),
+                card,
+                buffers.pitch,
+                at,
+                drawn,
+                solid,
+            ) {
+                unsafe { std::env::remove_var("REBAR_PANEL_SEE") };
+                self.changed = true;
+            }
+            return;
+        }
+
         let from = D3D12_TEXTURE_COPY_LOCATION {
             // SAFETY: the location borrows the upload resource; its owner
             // remains in `buffers` for the whole submission.
@@ -332,17 +495,9 @@ impl Overlay {
             left: 0,
             top: 0,
             front: 0,
-            right: overlay_width.min(width),
-            bottom: overlay_height.min(height),
+            right: drawn.0,
+            bottom: drawn.1,
             back: 1,
-        };
-        // The statistics panel takes the top left corner: with it shown the
-        // counter goes to the top right (it drew over the panel's lines).
-        use std::sync::atomic::Ordering;
-        let x = if super::panel::shown().load(Ordering::Relaxed) {
-            width.saturating_sub(overlay_width)
-        } else {
-            0
         };
         // SAFETY: the upload buffer holds a correctly pitched footprint and
         // the destination is in COPY_DEST for this presentation.
@@ -376,6 +531,10 @@ mod tests {
                 width as usize * 4
             )
             .len(),
+            width as usize * height as usize * 4
+        );
+        assert_eq!(
+            painted_see(&lines, 1, &[0xFF; 4], width as usize * 4).len(),
             width as usize * height as usize * 4
         );
     }
