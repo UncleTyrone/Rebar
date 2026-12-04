@@ -323,7 +323,10 @@ fn parse_foxhound_hex(text: &str) -> Result<Bindings, String> {
             }
             continue;
         }
-        if matches!(name_lc.as_str(), "mouse" | "invert_y" | "deadzone" | "curve" | "full_at") {
+        if matches!(
+            name_lc.as_str(),
+            "mouse" | "invert_y" | "deadzone" | "curve" | "full_at"
+        ) {
             continue;
         }
         let Some((_, rebar_name)) = FOXHOUND_FUNCTIONS.iter().find(|(n, _)| *n == name_lc) else {
@@ -337,7 +340,10 @@ fn parse_foxhound_hex(text: &str) -> Result<Bindings, String> {
         }
         let hex_keys: Vec<String> = keys.iter().map(|k| format!("0X{k:02X}")).collect();
         ini.push_str(&format!("{rebar_name}={}\n", hex_keys.join(",")));
-        if let Some((_, bit)) = BUTTONS.iter().find(|(n, _)| n.eq_ignore_ascii_case(rebar_name)) {
+        if let Some((_, bit)) = BUTTONS
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(rebar_name))
+        {
             out.buttons.extend(keys.into_iter().map(|k| (k, *bit)));
         } else if let Some(index) = AXES.iter().position(|s| s.eq_ignore_ascii_case(rebar_name)) {
             out.axes[index].extend(keys);
@@ -849,8 +855,8 @@ DpadDown = wheeldown",
         let b = parse_foxhound_hex("a 0D 20\nmove_up 57\nlt 5A").unwrap();
         assert!(b.buttons.iter().any(|&(k, bit)| k == 0x0D && bit == A));
         assert!(b.buttons.iter().any(|&(k, bit)| k == 0x20 && bit == A));
-        assert_eq!(b.axes[4], vec![b'W']);
-        assert_eq!(b.axes[0], vec![b'Z']);
+        assert_eq!(b.axes[5], vec![b'W']); // MoveUp
+        assert_eq!(b.axes[0], vec![b'Z']); // LT
         assert!(is_foxhound_controls("a 0D"));
         assert!(!is_foxhound_controls("A=0D"));
     }
