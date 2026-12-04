@@ -2580,11 +2580,20 @@ pub(crate) fn report_line(frames: f64) {
         (cache.entries.len(), cache.bytes)
     };
     tracing::info!(
-        "hardware RT meshlet index cache: {meshlets} buffers, {} MB kept of {} MB",
+        "hardware RT meshlet index cache: {meshlets} buffers, {} MB kept of {} MB; {} misses since the start, {} ms on them",
         meshlet_bytes >> 20,
         MESHLET_CACHE_BYTES >> 20,
+        MESHLET_MISSES[0].load(Ordering::Relaxed),
+        MESHLET_MISSES[1].load(Ordering::Relaxed) / 1000,
     );
     blas_heap_line();
+    tracing::info!(
+        "hardware RT decoded meshlet index blocks: {} entries written, {} blocks of {} MB ({} MB in use)",
+        ARENA_STATS[0].load(Ordering::Relaxed),
+        ARENA_STATS[1].load(Ordering::Relaxed),
+        ARENA_BLOCK_BYTES >> 20,
+        (ARENA_STATS[2].load(Ordering::Relaxed) * ARENA_UNIT) >> 20,
+    );
     let waiting = mgr
         .queue
         .lock()
@@ -2990,6 +2999,165 @@ fn place_blas_buffer(device: &ID3D12Device, width: u64) -> Option<ID3D12Resource
     // the buffer goes, then releases it (its units go back).
     unsafe { res.SetPrivateDataInterface(&SLOT_RETURN_GUID, &ret) }.ok()?;
     Some(res)
+}
+
+// ---------------------------------------------------------------------------
+// Decoded meshlet indices in shared upload blocks (REBAR_HW_RT_MESHLET_ARENA)
+// ---------------------------------------------------------------------------
+//
+// The meshlet index cache gave each decoded index buffer (the cars' and
+// people's BLASes, rebuilt every frame) a committed UPLOAD buffer of its own,
+// charged a whole 64 KiB placement unit however small: its 256 MB held some
+// 4,000, and driving through traffic missed 13,586 times in 42 s at ~350 us
+// each (RTX 5090, 2026-12-03: 4.7 s of 7.9 s of BLAS prep). They are now
+// written into 32 MB persistently mapped upload blocks in 4 KiB units,
+// charged what they take; a unit is reused only after the entry's retirement
+// (past the submissions that may read it, as the committed buffers were).
+// `REBAR_HW_RT_MESHLET_ARENA=0`: committed buffers, as before.
+
+const ARENA_BLOCK_BYTES: u64 = 32 << 20;
+const ARENA_UNIT: u64 = 4 << 10;
+const ARENA_UNITS: usize = (ARENA_BLOCK_BYTES / ARENA_UNIT) as usize;
+/// A decoded buffer larger than this keeps a committed buffer.
+const ARENA_LARGEST: u64 = 2 << 20;
+
+/// 0 entries written into blocks, 1 blocks made, 2 units in use now.
+static ARENA_STATS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+struct ArenaBlock {
+    buffer: ID3D12Resource,
+    gpu_va: u64,
+    cpu: *mut u8,
+    /// Bit set: the unit is in use. With the free units' count.
+    used: Mutex<([u64; ARENA_UNITS / 64], usize)>,
+}
+
+// SAFETY: a D3D12 resource and its persistent mapping; the units written
+// through `cpu` are each one entry's alone ([`ArenaSlot`]).
+unsafe impl Send for ArenaBlock {}
+// SAFETY: as above.
+unsafe impl Sync for ArenaBlock {}
+
+/// An entry's units in a block: given back when it is dropped (by the
+/// retirement of the entry that held it, past the submissions that may read it).
+struct ArenaSlot {
+    block: Arc<ArenaBlock>,
+    start: usize,
+    units: usize,
+}
+
+impl Drop for ArenaSlot {
+    fn drop(&mut self) {
+        let mut used = self.block.used.lock().unwrap_or_else(|e| e.into_inner());
+        mark_units(&mut used.0, self.start, self.units, false);
+        used.1 += self.units;
+        ARENA_STATS[2].fetch_sub(self.units as u64, Ordering::Relaxed);
+    }
+}
+
+fn arena_blocks() -> &'static Mutex<Vec<Arc<ArenaBlock>>> {
+    static BLOCKS: OnceLock<Mutex<Vec<Arc<ArenaBlock>>>> = OnceLock::new();
+    BLOCKS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// `bytes` written into a block: the slot, and the GPU address written.
+fn arena_write(device: &ID3D12Device, bytes: &[u8]) -> Option<(ArenaSlot, u64)> {
+    let units = (bytes.len() as u64).max(1).div_ceil(ARENA_UNIT) as usize;
+    let slot = {
+        let mut blocks = arena_blocks().lock().unwrap_or_else(|e| e.into_inner());
+        let mut found = None;
+        for block in blocks.iter().rev() {
+            let mut used = block.used.lock().unwrap_or_else(|e| e.into_inner());
+            if used.1 < units {
+                continue;
+            }
+            if let Some(start) = first_free_run(&used.0, units) {
+                mark_units(&mut used.0, start, units, true);
+                used.1 -= units;
+                found = Some((block.clone(), start));
+                break;
+            }
+        }
+        let (block, start) = match found {
+            Some(f) => f,
+            None => {
+                let block = Arc::new(make_arena_block(device)?);
+                {
+                    let mut used = block.used.lock().unwrap_or_else(|e| e.into_inner());
+                    mark_units(&mut used.0, 0, units, true);
+                    used.1 -= units;
+                }
+                blocks.push(block.clone());
+                ARENA_STATS[1].fetch_add(1, Ordering::Relaxed);
+                (block, 0)
+            }
+        };
+        ARENA_STATS[2].fetch_add(units as u64, Ordering::Relaxed);
+        ArenaSlot { block, start, units }
+    };
+    let offset = slot.start as u64 * ARENA_UNIT;
+    // SAFETY: `offset + bytes.len()` lies inside the block's mapping, in
+    // units this slot alone holds.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            slot.block.cpu.add(offset as usize),
+            bytes.len(),
+        );
+    };
+    ARENA_STATS[0].fetch_add(1, Ordering::Relaxed);
+    let gpu_va = slot.block.gpu_va + offset;
+    Some((slot, gpu_va))
+}
+
+fn make_arena_block(device: &ID3D12Device) -> Option<ArenaBlock> {
+    let mut res: Option<ID3D12Resource> = None;
+    // SAFETY: plain committed UPLOAD buffer creation, mapped for good.
+    unsafe {
+        device
+            .CreateCommittedResource(
+                &D3D12_HEAP_PROPERTIES {
+                    Type: D3D12_HEAP_TYPE_UPLOAD,
+                    ..Default::default()
+                },
+                D3D12_HEAP_FLAG_NONE,
+                &D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                    Width: ARENA_BLOCK_BYTES,
+                    Height: 1,
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                    ..Default::default()
+                },
+                D3D12_RESOURCE_STATE_GENERIC_READ,
+                None,
+                &mut res,
+            )
+            .ok()?;
+        let buffer = res?;
+        crate::cardledger::made(device, &buffer, crate::cardledger::Kind::Shared);
+        name(&buffer, || "hwrt decoded meshlet index block".to_owned());
+        let mut ptr = std::ptr::null_mut();
+        buffer
+            .Map(
+                0,
+                Some(&D3D12_RANGE { Begin: 0, End: 0 }),
+                Some(&mut ptr),
+            )
+            .ok()?;
+        let gpu_va = buffer.GetGPUVirtualAddress();
+        Some(ArenaBlock {
+            buffer,
+            gpu_va,
+            cpu: ptr.cast(),
+            used: Mutex::new(([0u64; ARENA_UNITS / 64], ARENA_UNITS)),
+        })
+    }
 }
 
 /// The line about placed BLAS buffers, with the report.
@@ -3764,55 +3932,76 @@ impl HwRtManager {
             }
             cache.generation
         };
+        let miss_started = std::time::Instant::now();
         let mut bytes = Vec::new();
         let (_, decoded_icount) =
             decode_title_meshlet_ib(ib_va, icount, vertex_count, flip_winding, &mut bytes)?;
         STATS[15].fetch_add(bytes.len() as u64, Ordering::Relaxed);
         let width = (bytes.len() as u64).max(256).next_multiple_of(256);
-        let mut res: Option<ID3D12Resource> = None;
-        // SAFETY: plain committed UPLOAD buffer creation + one-shot fill + Unmap.
-        let entry = unsafe {
-            self.device
-                .CreateCommittedResource(
-                    &D3D12_HEAP_PROPERTIES {
-                        Type: D3D12_HEAP_TYPE_UPLOAD,
-                        ..Default::default()
-                    },
-                    D3D12_HEAP_FLAG_NONE,
-                    &D3D12_RESOURCE_DESC {
-                        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-                        Width: width,
-                        Height: 1,
-                        DepthOrArraySize: 1,
-                        MipLevels: 1,
-                        SampleDesc: DXGI_SAMPLE_DESC {
-                            Count: 1,
-                            Quality: 0,
+        let in_arena = (width <= ARENA_LARGEST && crate::toggled!("REBAR_HW_RT_MESHLET_ARENA"))
+            .then(|| arena_write(&self.device, &bytes))
+            .flatten();
+        let (entry, charge) = if let Some((slot, gpu_va)) = in_arena {
+            let charge = slot.units as u64 * ARENA_UNIT;
+            let buffer = slot.block.buffer.clone();
+            (
+                Arc::new(DecodedIb {
+                    buffer,
+                    gpu_va,
+                    icount: decoded_icount,
+                    slot: Some(slot),
+                }),
+                charge,
+            )
+        } else {
+            let mut res: Option<ID3D12Resource> = None;
+            // SAFETY: plain committed UPLOAD buffer creation + one-shot fill + Unmap.
+            let entry = unsafe {
+                self.device
+                    .CreateCommittedResource(
+                        &D3D12_HEAP_PROPERTIES {
+                            Type: D3D12_HEAP_TYPE_UPLOAD,
+                            ..Default::default()
                         },
-                        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-                        ..Default::default()
-                    },
-                    D3D12_RESOURCE_STATE_GENERIC_READ,
-                    None,
-                    &mut res,
-                )
-                .ok()?;
-            let buffer = res?;
-            crate::cardledger::made(&self.device, &buffer, crate::cardledger::Kind::Shared);
-            let mut ptr = std::ptr::null_mut();
-            buffer.Map(0, None, Some(&mut ptr)).ok()?;
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
-            buffer.Unmap(0, None);
-            let gpu_va = buffer.GetGPUVirtualAddress();
-            Arc::new(DecodedIb {
-                buffer,
-                gpu_va,
-                icount: decoded_icount,
-            })
+                        D3D12_HEAP_FLAG_NONE,
+                        &D3D12_RESOURCE_DESC {
+                            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                            Width: width,
+                            Height: 1,
+                            DepthOrArraySize: 1,
+                            MipLevels: 1,
+                            SampleDesc: DXGI_SAMPLE_DESC {
+                                Count: 1,
+                                Quality: 0,
+                            },
+                            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                            ..Default::default()
+                        },
+                        D3D12_RESOURCE_STATE_GENERIC_READ,
+                        None,
+                        &mut res,
+                    )
+                    .ok()?;
+                let buffer = res?;
+                crate::cardledger::made(&self.device, &buffer, crate::cardledger::Kind::Shared);
+                let mut ptr = std::ptr::null_mut();
+                buffer.Map(0, None, Some(&mut ptr)).ok()?;
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
+                buffer.Unmap(0, None);
+                let gpu_va = buffer.GetGPUVirtualAddress();
+                Arc::new(DecodedIb {
+                    buffer,
+                    gpu_va,
+                    icount: decoded_icount,
+                    slot: None,
+                })
+            };
+            // A committed buffer uses a whole D3D12 placement unit even when
+            // its useful data is only a few hundred bytes.
+            let charge =
+                width.next_multiple_of(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64);
+            (entry, charge)
         };
-        // A committed buffer uses a whole D3D12 placement unit even when
-        // its useful data is only a few hundred bytes.
-        let charge = width.next_multiple_of(D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT as u64);
         let (entry, retired) = {
             let mut cache = self.decoded_ibs.write().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = cache.get(&key, frame) {
@@ -3825,6 +4014,8 @@ impl HwRtManager {
         list.keep(&entry.buffer);
         drop(retired);
         STATS[9].fetch_add(1, Ordering::Relaxed);
+        MESHLET_MISSES[0].fetch_add(1, Ordering::Relaxed);
+        MESHLET_MISSES[1].fetch_add(miss_started.elapsed().as_micros() as u64, Ordering::Relaxed);
         Some((entry.gpu_va, entry.icount))
     }
 
