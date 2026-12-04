@@ -276,6 +276,57 @@ fn tx_copy_on() -> bool {
     *ON.get_or_init(|| !std::env::var_os("REBAR_HW_RT_TX_COPY").is_some_and(|v| v == "0"))
 }
 
+/// `REBAR_HW_RT_BLAS=0` (a test, #31): no BLAS is built or refitted on the
+/// card. The inputs are still sanitised and size answers still written, so
+/// every TLAS is built with all its instances masked (a BLAS never shown).
+/// Tells the BLAS builds apart from the TLAS builds in a device loss.
+fn blas_builds_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("REBAR_HW_RT_BLAS").is_none_or(|v| v != "0");
+        if !on {
+            tracing::warn!(
+                "hardware RT: no BLAS is built on the card (REBAR_HW_RT_BLAS=0); every instance is masked, RT shows nothing"
+            );
+        }
+        on
+    })
+}
+
+/// `REBAR_HW_RT_TLAS_FRESH=1` (a test, #343; off): every TLAS build gets a buffer of its
+/// own instead of rebuilding the last one in place. A TLAS copy makes its destination name
+/// the source's buffer at record time, and lists are recorded on several threads in another
+/// order than they run: a build recorded before the copy rebuilds in place the buffer that
+/// the copy's readers (a frame's tracing, perhaps on another queue) still read. The old
+/// buffers go when no list keeps them.
+fn tlas_fresh() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("REBAR_HW_RT_TLAS_FRESH").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!(
+                "hardware RT: every TLAS build gets a buffer of its own (REBAR_HW_RT_TLAS_FRESH=1)"
+            );
+        }
+        on
+    })
+}
+
+/// `REBAR_HW_RT_TLAS_INSTANCES=0` (a test, #31): every TLAS is built empty,
+/// with no instance remap before it; BLASes are built as usual.
+fn tlas_instances_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("REBAR_HW_RT_TLAS_INSTANCES").is_none_or(|v| v != "0");
+        if !on {
+            tracing::warn!(
+                "hardware RT: every TLAS is built with no instances (REBAR_HW_RT_TLAS_INSTANCES=0); RT shows nothing"
+            );
+        }
+        on
+    })
+}
+
 /// Converts a slice of `XboxGeometryDesc` (array or array-of-pointers) into
 /// owned geometry descriptions.
 ///
@@ -873,6 +924,7 @@ impl Drop for Lease {
         let Some(buffer) = self.buffer.take() else {
             return;
         };
+        crate::cardledger::retag(&buffer, crate::cardledger::Kind::RtLeaseSpare);
         let over = match manager() {
             Some(mgr) => mgr
                 .leases
@@ -2343,7 +2395,10 @@ fn create_default_buffer(
             &mut res,
         )?;
     }
-    res.ok_or_else(windows::core::Error::empty)
+    let res = res.ok_or_else(windows::core::Error::empty)?;
+    // (Its caller says what it is for: [`crate::cardledger::retag`].)
+    crate::cardledger::made(device, &res, crate::cardledger::Kind::OtherLocal);
+    Ok(res)
 }
 
 /// Names one of our structures or their scratch, so that a device-removed
@@ -2546,6 +2601,7 @@ impl HwRtManager {
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
         )?;
+        crate::cardledger::retag(&buffer, crate::cardledger::Kind::AccelStructure);
         name(&buffer, || "hwrt empty TLAS".to_owned());
         let scratch = create_default_buffer(
             device,
@@ -2553,6 +2609,7 @@ impl HwRtManager {
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
         )?;
+        crate::cardledger::retag(&scratch, crate::cardledger::Kind::RtScratch);
         // SAFETY: one-shot build of empty TLAS on a temporary direct queue.
         let gpu_va = unsafe {
             let gpu_va = buffer.GetGPUVirtualAddress();
@@ -2624,6 +2681,7 @@ impl HwRtManager {
                 SANITY[4].fetch_add(1, Ordering::Relaxed);
                 SANITY[5].fetch_add(bucket, Ordering::Relaxed);
                 name(&made, || format!("hwrt scratch/work lease {bucket} bytes"));
+                crate::cardledger::retag(&made, crate::cardledger::Kind::RtScratch);
                 made
             }
         };
@@ -2877,7 +2935,7 @@ impl HwRtManager {
         force_new: bool,
     ) -> Option<Arc<HostAs>> {
         let need = size.max(256).next_multiple_of(256);
-        if !force_new {
+        if !force_new && !(kind == AsKind::Tlas && tlas_fresh()) {
             let map = self.as_map.read().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = map.get(&console_va)
                 && existing.kind == kind
@@ -2909,6 +2967,7 @@ impl HwRtManager {
             D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
         )
         .ok()?;
+        crate::cardledger::retag(&buffer, crate::cardledger::Kind::AccelStructure);
         name(&buffer, || {
             format!("hwrt {kind:?} for console {console_va:#x}")
         });
@@ -3124,6 +3183,7 @@ impl HwRtManager {
                 )
                 .ok()?;
             let buffer = res?;
+            crate::cardledger::made(&self.device, &buffer, crate::cardledger::Kind::Shared);
             let mut ptr = std::ptr::null_mut();
             buffer.Map(0, None, Some(&mut ptr)).ok()?;
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
@@ -3173,6 +3233,27 @@ impl HwRtManager {
             Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
             ..Default::default()
         };
+        if !blas_builds_on() {
+            // Not built, not shown: only the size answers the title waits for.
+            let posts: Vec<(u64, u64, Vec<(u64, u32)>)> = wave
+                .drain(..)
+                .filter_map(|r| {
+                    let sizes: Vec<(u64, u32)> = r
+                        .postbuild
+                        .iter()
+                        .copied()
+                        .filter(|&(_, t)| t == 0 || t == 3)
+                        .collect();
+                    (!sizes.is_empty()).then_some((r.dest_as.gpu_va, r.dest_as.size, sizes))
+                })
+                .collect();
+            let posts_ref: Vec<(u64, u64, &[(u64, u32)])> = posts
+                .iter()
+                .map(|(va, size, sizes)| (*va, *size, sizes.as_slice()))
+                .collect();
+            self.emit_postbuild(list, list4, &posts_ref);
+            return;
+        }
 
         for r in wave.iter() {
             list.keep(&r.dest_as.buffer);
@@ -4270,7 +4351,7 @@ impl HwRtManager {
             let n = b.num_descs;
             let mut host_inst_va = 0u64;
             let mut dst_inst_used: Option<ID3D12Resource> = None;
-            if n > 0 && b.instance_descs_va != 0 {
+            if n > 0 && b.instance_descs_va != 0 && tlas_instances_on() {
                 let ibytes = u64::from(n) * 64;
                 let Some(src_shadow) = crate::shadow::find(b.instance_descs_va, ibytes) else {
                     tracing::warn!(
@@ -5035,6 +5116,24 @@ pub fn build_single(
 }
 
 /// `XboxBvhBuilder::RehydrateRaytracingAccelerationStructureBatched2X` (and `BatchedX`).
+/// Whether the title's rehydrated (console-built, static) BLASes are built
+/// (`REBAR_HW_RT_REHYDRATE=0`: left out, their instances masked, so static
+/// geometry is missing from ray-traced reflections and shadows). A test: a
+/// 4090 hung within 1-2 min with hardware RT in four runs, frame generation
+/// and BLAS refits off too, each time right after rehydrates and TLAS builds.
+fn rehydrate_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("REBAR_HW_RT_REHYDRATE").is_none_or(|v| v != "0");
+        if !on {
+            tracing::warn!(
+                "hardware RT: the title's rehydrated BLASes are left out (REBAR_HW_RT_REHYDRATE=0); static geometry is missing from RT"
+            );
+        }
+        on
+    })
+}
+
 pub fn rehydrate_batched2(
     list: This,
     num_descs: u32,
@@ -5045,6 +5144,11 @@ pub fn rehydrate_batched2(
         return E_INVALIDARG;
     }
     if num_descs == 0 {
+        return S_OK;
+    }
+    if !rehydrate_on() {
+        // Never built: the TLAS masks their instances (a BLAS not in the map).
+        STATS[3].fetch_add(u64::from(num_descs), Ordering::Relaxed);
         return S_OK;
     }
     let mut builds = Vec::with_capacity(num_descs as usize);
