@@ -5566,8 +5566,7 @@ impl State {
                             crate::resource::LevelMove::Fewer => {
                                 if list.is_some() {
                                     crate::resource::show_whole_from(texture, from);
-                                    crate::resource::PARTLY_CLAMPED
-                                        .fetch_add(1, Ordering::Relaxed);
+                                    crate::resource::PARTLY_CLAMPED.fetch_add(1, Ordering::Relaxed);
                                     if let Some(list) = list {
                                         list.defer_host(move || {
                                             crate::descriptor::host::levels_changed_after(address)
@@ -8143,8 +8142,9 @@ impl State {
     /// it patches the image for it): the frontend's last triangle is drawn
     /// in output pixels, but some screens project it against the legacy
     /// 3840x2160 canvas; for that draw the viewport is the canvas, so that
-    /// the projection lands on the 2560x1440 target. The scissor and target
-    /// stay 1440p. From DexNom's fork (`State::native_frontend_viewport`,
+    /// the projection lands on the output target (`REBAR_OUTPUT_SIZE`, else
+    /// 2560x1440). The scissor and target stay at that output. From DexNom's
+    /// fork (`State::native_frontend_viewport`,
     /// GPL-3.0-or-later). Not while the interface keeps its 4K canvas
     /// (`REBAR_INTERFACE_CANVAS=1`, set by the runner when those patches keep
     /// the legacy 3840x2160 UI): the program then lays its interface out on
@@ -8162,12 +8162,13 @@ impl State {
         let [viewport] = self.viewports.as_slice() else {
             return None;
         };
+        let (output_width, output_height) = Self::output_size();
         if (
             viewport.TopLeftX,
             viewport.TopLeftY,
             viewport.Width,
             viewport.Height,
-        ) != (0.0, 0.0, 2560.0, 1440.0)
+        ) != (0.0, 0.0, output_width as f32, output_height as f32)
         {
             return None;
         }
@@ -8218,6 +8219,30 @@ impl State {
             Height: 2160.0,
             ..*viewport
         })
+    }
+
+    /// The output size the runner asked for (`REBAR_OUTPUT_SIZE=WxH`, set
+    /// beside a native output that was actually patched, including
+    /// 3440x1440), read once; else 2560x1440.
+    fn output_size() -> (u32, u32) {
+        static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+        *SIZE.get_or_init(|| {
+            Self::output_size_of(std::env::var("REBAR_OUTPUT_SIZE").ok().as_deref())
+        })
+    }
+
+    /// Parses `REBAR_OUTPUT_SIZE=WxH` (fallback 2560x1440 when unset or
+    /// malformed): the output-pixel viewport the frontend's last triangle
+    /// draws with.
+    fn output_size_of(value: Option<&str>) -> (u32, u32) {
+        let asked = value.and_then(|v| {
+            let (w, h) = v.trim().split_once(['x', 'X'])?;
+            Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))
+        });
+        match asked {
+            Some((w, h)) if w > 0 && h > 0 => (w, h),
+            _ => (2560, 1440),
+        }
     }
 
     /// Binds vertex buffers holding the rectangles of vertices `first..first
@@ -10028,7 +10053,20 @@ fn staging_budget_per_frame(vram_budget: Option<u64>) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{SharedTables, staging_budget_per_frame};
+    use super::{SharedTables, State, staging_budget_per_frame};
+
+    #[test]
+    fn parses_the_output_size_or_falls_back() {
+        assert_eq!(State::output_size_of(Some("3440x1440")), (3440, 1440));
+        assert_eq!(State::output_size_of(Some("2560x1440")), (2560, 1440));
+        assert_eq!(State::output_size_of(Some(" 3440X1440 ")), (3440, 1440));
+        assert_eq!(State::output_size_of(None), (2560, 1440));
+        assert_eq!(State::output_size_of(Some("")), (2560, 1440));
+        assert_eq!(State::output_size_of(Some("garbage")), (2560, 1440));
+        assert_eq!(State::output_size_of(Some("3440x")), (2560, 1440));
+        assert_eq!(State::output_size_of(Some("0x1440")), (2560, 1440));
+        assert_eq!(State::output_size_of(Some("3440x0")), (2560, 1440));
+    }
 
     #[test]
     fn shared_tables_go_back_with_the_last_list() {

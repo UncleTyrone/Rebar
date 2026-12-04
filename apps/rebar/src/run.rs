@@ -7,6 +7,9 @@ use crate::{Console, Unimplemented};
 #[path = "native_1440p.rs"]
 mod native_1440p;
 
+#[path = "run/display.rs"]
+mod display;
+
 #[path = "heap_budget.rs"]
 mod heap_budget;
 
@@ -298,6 +301,150 @@ const WITHOUT_THE_1440P_PATCH: &str = "The 2560x1440 picture needs that file, wi
      set SERIES X PICTURE to 3840X2160 (`REBAR_MENU_RES=4k` in rebar-settings.txt) or CONSOLE to SERIES S: \
      those start with this file, though DLSS may then leave the game's own upscaling in place.";
 
+/// Groups with their values, as the patch-group calls take them.
+fn group_refs<'a>(
+    all: &'a [(&'static str, rebar_profile::Values)],
+) -> Vec<(&'static str, &'a rebar_profile::Values)> {
+    all.iter().map(|(g, v)| (*g, v)).collect()
+}
+
+fn clear_ultrawide_request() {
+    // SAFETY: nothing else runs yet; later readers see these unset.
+    unsafe {
+        std::env::remove_var("REBAR_NATIVE_ULTRAWIDE");
+        std::env::remove_var("REBAR_NATIVE_WIDE");
+    }
+}
+
+/// 3440x1440 through a title profile's `native_output` and `scene_scale`
+/// groups (and `upscaler_path` when an upscaler is drawing the scene).
+///
+/// Without an upscaler the scene scale is 0.7 (2408x1008), inside the
+/// 2560x1440 console budget. With an upscaler the output stays full width
+/// and the scene scale is the mode's. Returns the image-cache path relative
+/// to the cache root when every group was written. `None` when the profile
+/// cannot do it: the caller drops the request so the host does not present
+/// a wide picture that was not patched. Not a play default.
+fn prepare_ultrawide(
+    prepared: &mut rebar_loader::PreparedImage,
+    console: crate::Console,
+    upscaler: Option<rebar_hle::streamline::Mode>,
+    exe: &Path,
+) -> Result<Option<String>> {
+    let width = display::ULTRAWIDE_WIDTH;
+    let height = display::HEIGHT;
+    let Some(profile) = rebar_profile::get() else {
+        println!(
+            "display        3440x1440 needs a title profile with native_output and scene_scale (docs/title-profile-format.md). REBAR_NATIVE_WIDE alone leaves the window at 2560 and the picture seams; the request is left out"
+        );
+        return Ok(None);
+    };
+    if profile.exe_differs() {
+        println!(
+            "display        3440x1440 was not patched: the title profile is for another executable (exe=differs), so its patch groups are left out"
+        );
+        return Ok(None);
+    }
+    if !profile.has_group("native_output") || !profile.has_group("scene_scale") {
+        println!(
+            "display        3440x1440 needs native_output and scene_scale in the title profile. The retail 1.0.2.1 patches write a settings size and a scene scale, not the scanout or the window, so REBAR_NATIVE_WIDE is left out"
+        );
+        return Ok(None);
+    }
+    if !matches!(console, crate::Console::SeriesX) {
+        println!("display        3440x1440 needs the Series X profile; the request is left out");
+        return Ok(None);
+    }
+    let (scene_w, scene_h, render_scale) = display::scene_for(width, height, false);
+    // Wider than 16:9: the interface stays at this output. The 4K canvas is
+    // only for a smaller 16:9 picture.
+    debug_assert!(!display::keeps_canvas(width, height));
+    let output = rebar_profile::Values::default()
+        .u32("output_width", width)
+        .u32("output_height", height)
+        .u32("scanout_bytes", display::scanout_bytes(width, height)?);
+    let groups =
+        |rest: &[(&'static str, &rebar_profile::Values)]| -> Vec<(&'static str, rebar_profile::Values)> {
+            let mut all = vec![("native_output", output.clone())];
+            all.extend(rest.iter().map(|&(g, v)| (g, v.clone())));
+            all
+        };
+    let upscaler_values = |mode: rebar_hle::streamline::Mode| {
+        rebar_profile::Values::default()
+            .u8("upscaler_mode", mode.ffx_mode())
+            .f32("upscaler_scale", mode.scale())
+    };
+    let scale_values = |scale: f32| rebar_profile::Values::default().f32("scene_scale", scale);
+    let route = profile.has_group("upscaler_path");
+    let with_route = upscaler.map(|mode| {
+        let (up, scale) = (upscaler_values(mode), scale_values(mode.scale()));
+        let planned = if route {
+            rebar_loader::patch_groups::plan_prepared(
+                profile,
+                &group_refs(&groups(&[("upscaler_path", &up), ("scene_scale", &scale)])),
+                prepared,
+            )
+            .map_err(|e| e.to_string())
+        } else {
+            Err(
+                "the upscaler route needs a title profile with upscaler_path and scene_scale (docs/title-profile-format.md)"
+                    .to_string(),
+            )
+        };
+        (mode, planned)
+    });
+    let sub = match with_route {
+        Some((mode, Ok(runs))) => {
+            rebar_loader::patch_groups::write_prepared(&runs, prepared);
+            let [rw, rh] = mode.render_size([width, height]);
+            println!(
+                "display        {width}x{height} SDR, scene {rw}x{rh} through the title's FidelityFX path ({})",
+                mode.name()
+            );
+            format!("images/native-ultrawide-upscaler-{}-sdr", mode.name())
+        }
+        other => {
+            if let Some((_, Err(e))) = other {
+                println!("upscaling      the title's FidelityFX path was not patched in: {e}");
+            }
+            let scale = scale_values(render_scale);
+            match rebar_loader::patch_groups::apply_prepared(
+                profile,
+                &group_refs(&groups(&[("scene_scale", &scale)])),
+                prepared,
+            ) {
+                Ok(_) => {
+                    println!("display        {width}x{height} SDR, scene {scene_w}x{scene_h}");
+                    "images/native-ultrawide-sdr".to_string()
+                }
+                Err(e) => {
+                    println!(
+                        "display        3440x1440 was not patched in, the program's own output instead: {e}. {}",
+                        changed_copy(exe)
+                    );
+                    return Ok(None);
+                }
+            }
+        }
+    };
+    // SAFETY: nothing else runs yet; the title and the display mode list read these later.
+    // The wide request is replaced by ULTRAWIDE only after the groups were written.
+    unsafe {
+        std::env::set_var("REBAR_DISPLAY_MODE", format!("{width}x{height}"));
+        std::env::set_var("REBAR_OUTPUT_SIZE", format!("{width}x{height}"));
+        std::env::set_var("REBAR_NATIVE_1440P", "1");
+        std::env::set_var("REBAR_NATIVE_ULTRAWIDE", "1");
+        std::env::remove_var("REBAR_NATIVE_WIDE");
+        if std::env::var("REBAR_INTERFACE_CANVAS").as_deref() == Ok("1") {
+            std::env::remove_var("REBAR_INTERFACE_CANVAS");
+        }
+    }
+    println!(
+        "interface      laid out at the {width}x{height} output (wider than 16:9, so the 4K canvas is not kept)"
+    );
+    Ok(Some(sub))
+}
+
 pub(crate) fn title_executable(given: &Path) -> Result<std::path::PathBuf> {
     if !given.is_dir() {
         anyhow::ensure!(
@@ -424,7 +571,15 @@ pub fn run(
     let output_1440p = ["REBAR_RENDER_1080P", "REBAR_NATIVE_1440P"]
         .iter()
         .any(|v| std::env::var(v).as_deref() == Ok("1"));
-    let full_size_fits = matches!(console, Console::SeriesX) && output_1440p;
+    // A 3440-wide scene (DLAA at the ultrawide output, or any output wider
+    // than 2560) does not fit the console's 2560x1440 budget. Quality's
+    // scale does. The request itself is applied later, only if the profile
+    // groups prepare.
+    let wide_output = display::ultrawide_requested(
+        std::env::var("REBAR_NATIVE_ULTRAWIDE").ok().as_deref(),
+        std::env::var("REBAR_NATIVE_WIDE").ok().as_deref(),
+    ) || native_1440p::width() > display::WIDTH;
+    let full_size_fits = matches!(console, Console::SeriesX) && output_1440p && !wide_output;
     let mode = asked.mode.for_scene(full_size_fits);
     if mode != asked.mode {
         println!(
@@ -608,7 +763,23 @@ pub fn run(
     // patched image goes to a folder of its own, beside the stock one.
     let render_1080p = std::env::var("REBAR_RENDER_1080P").as_deref() == Ok("1");
     let native_1440p = render_1080p || std::env::var("REBAR_NATIVE_1440P").as_deref() == Ok("1");
-    let images = if native_1440p {
+    let ultrawide_dir = if display::ultrawide_requested(
+        std::env::var("REBAR_NATIVE_ULTRAWIDE").ok().as_deref(),
+        std::env::var("REBAR_NATIVE_WIDE").ok().as_deref(),
+    ) {
+        match prepare_ultrawide(&mut prepared, console, upscaler, exe)? {
+            Some(sub) => Some(sub),
+            None => {
+                clear_ultrawide_request();
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let images = if let Some(sub) = ultrawide_dir {
+        cfg.cache_subdir(&sub)?
+    } else if native_1440p {
         anyhow::ensure!(
             matches!(console, Console::SeriesX),
             "1440p output needs the Series X profile"
@@ -626,6 +797,14 @@ pub fn run(
                     e.context(changed_copy(exe))
                 }
             })?;
+        if native_1440p::width() > display::WIDTH {
+            println!(
+                "display        output {}x{} is wider than 2560 on the retail patches. Without an upscaler the scene is {:.1} of it, inside the 2560x1440 budget. The window and scanout stay 2560, so the picture can still seam. 3440x1440 is REBAR_NATIVE_ULTRAWIDE after a title profile's native_output group applies",
+                native_1440p::width(),
+                native_1440p::height(),
+                display::WIDE_SCENE_SCALE
+            );
+        }
         // The display mode reported to the title stays the 3840x2160 default
         // (`dxgi::display_size`), as on Series S: the output is 1440p from the
         // title's own settings (`native_1440p::prepare`), and the legacy UI

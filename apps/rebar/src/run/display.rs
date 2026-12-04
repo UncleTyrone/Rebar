@@ -1,0 +1,168 @@
+//! Native output sizes, for a title profile's `native_output` group
+//! (`docs/title-profile-format.md`): the display mode (`output_width` x
+//! `output_height`), the scanout reservation for it (`scanout_bytes`), and
+//! the scene's scale of the output (`scene_scale`). The numbers here are the
+//! console's: what a 1440p-tall output is, and how its tiled scanout surfaces
+//! lay out.
+//!
+//! Ported from foxhound `apps/victory/src/run/display.rs` @ `5e44415`
+//! (H7.5). `REBAR_NATIVE_WIDE` is not an output by itself: a 3440-wide
+//! picture through the retail settings cave leaves the title window and
+//! upscaler at 2560 and the picture seams. 3440x1440 is applied only when
+//! `native_output` and `scene_scale` prepare succeeds (`REBAR_NATIVE_ULTRAWIDE`).
+
+use anyhow::Result;
+use rebar_formats::texture::{Dimension, Swizzle, Texture, TextureDesc};
+
+pub(super) const WIDTH: u32 = 2560;
+pub(super) const HEIGHT: u32 = 1440;
+/// The 3440x1440 ultrawide output, the same height a step wider.
+pub(super) const ULTRAWIDE_WIDTH: u32 = 3440;
+
+/// The console's 3840x2160 display mode: the canvas a program made for it
+/// lays its interface out on. With a title profile's `interface_canvas`
+/// group, a smaller 16:9 output keeps this canvas and the program scales its
+/// interface to the output; without it the interface is laid out at the
+/// output's size, larger than on the console. Wider outputs keep their own
+/// layout.
+pub(super) const CANVAS: (u32, u32) = (3840, 2160);
+
+/// Whether an output keeps the interface's [`CANVAS`] when the profile can:
+/// a 16:9 output smaller than it. (Wider outputs keep their own layout.)
+pub(super) fn keeps_canvas(width: u32, height: u32) -> bool {
+    u64::from(width) * 9 == u64::from(height) * 16 && width < CANVAS.0
+}
+
+/// The scene's scale of an output wider than [`WIDTH`] when no upscaler draws
+/// the scene: whole on both sides of the ultrawide output and inside the
+/// [`WIDTH`] x [`HEIGHT`] scene the console profile is built for; the title's
+/// own temporal pass scales it up. Drawn at the full ultrawide size without an
+/// upscaler, starts ended a few seconds in; with an upscaler the output ran
+/// (foxhound PR 422).
+pub(super) const WIDE_SCENE_SCALE: f32 = 0.7;
+
+/// The scene drawn for an output `width` x `height` when no upscaler sets
+/// it (with one, the upscaler's mode sets the scale instead): 1920x1080 with
+/// `render_1080p`; an output wider than [`WIDTH`] at [`WIDE_SCENE_SCALE`], so
+/// the scene is kept inside the console profile's budget; otherwise the full
+/// output. Returns the scene's size and its scale of the output.
+pub(super) fn scene_for(width: u32, height: u32, render_1080p: bool) -> (u32, u32, f32) {
+    if render_1080p {
+        (1920, 1080, 1920.0 / width as f32)
+    } else if width > WIDTH {
+        let s = WIDE_SCENE_SCALE;
+        (
+            (width as f32 * s).round() as u32,
+            (height as f32 * s).round() as u32,
+            s,
+        )
+    } else {
+        (width, height, 1.0)
+    }
+}
+
+/// `REBAR_NATIVE_ULTRAWIDE=1` or `REBAR_NATIVE_WIDE=1`. The second name is the
+/// same request: it does not select a monitor-shaped output on its own.
+pub(super) fn ultrawide_requested(ultrawide: Option<&str>, wide: Option<&str>) -> bool {
+    ultrawide == Some("1") || wide == Some("1")
+}
+
+/// The scanout reservation for a `width` x `height` mode: two 64 KiB-aligned,
+/// tiled RGBA8 surfaces, rounded to 2 MiB. `width` need not be a multiple of
+/// 64: the tiled layout rounds the pitch up to the 64 KiB block's 128-texel
+/// width (3440 lays out as 3456). A surface the layout refuses is an error,
+/// not a guess.
+pub(super) fn scanout_bytes(width: u32, height: u32) -> Result<u32> {
+    Ok(u32::try_from(
+        (surface_bytes(width, height)? * 2).next_multiple_of(2 << 20),
+    )?)
+}
+
+/// The scanout reservation when the interface keeps its [`CANVAS`]: two
+/// surfaces of the output and two of the canvas, rounded to 2 MiB.
+/// Ultrawide does not keep the canvas; the 16:9 path still sizes this.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn canvas_scanout_bytes(width: u32, height: u32) -> Result<u32> {
+    let both = (surface_bytes(width, height)? + surface_bytes(CANVAS.0, CANVAS.1)?) * 2;
+    Ok(u32::try_from(both.next_multiple_of(2 << 20))?)
+}
+
+/// One 64 KiB-aligned, tiled RGBA8 surface of `width` x `height`.
+fn surface_bytes(width: u32, height: u32) -> Result<u64> {
+    let texture = Texture::new(&TextureDesc {
+        dimension: Dimension::Tex2d,
+        width,
+        height,
+        depth_or_array: 1,
+        mips: 1,
+        format: 28,
+        samples: 1,
+        swizzle: Swizzle::SW_64KB_D_X,
+    })
+    .map_err(|error| anyhow::anyhow!("scanout layout for a {width}x{height} output: {error:?}"))?;
+    Ok(texture.size.next_multiple_of(64 * 1024))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scene_and_scale_follow_the_width() {
+        assert_eq!(scene_for(WIDTH, HEIGHT, false), (2560, 1440, 1.0));
+        assert_eq!(scene_for(WIDTH, HEIGHT, true), (1920, 1080, 0.75));
+        assert_eq!(
+            scene_for(ULTRAWIDE_WIDTH, HEIGHT, false),
+            (2408, 1008, WIDE_SCENE_SCALE)
+        );
+        let (w, h, scale) = scene_for(ULTRAWIDE_WIDTH, HEIGHT, true);
+        assert_eq!((w, h), (1920, 1080));
+        assert!((scale - 1920.0 / 3440.0).abs() < 1e-6, "scale {scale}");
+    }
+
+    #[test]
+    fn a_wide_scene_without_an_upscaler_stays_inside_the_profile_budget() {
+        let (w, h, scale) = scene_for(ULTRAWIDE_WIDTH, HEIGHT, false);
+        assert!(w <= WIDTH && h <= HEIGHT, "{w}x{h}");
+        // Whole on both sides: the scale gives the size exactly.
+        assert_eq!(ULTRAWIDE_WIDTH as f32 * scale, w as f32);
+        assert_eq!(HEIGHT as f32 * scale, h as f32);
+        // The 2560-wide output is not touched.
+        assert_eq!(scene_for(WIDTH, HEIGHT, false), (WIDTH, HEIGHT, 1.0));
+    }
+
+    #[test]
+    fn the_wide_env_names_only_ask() {
+        assert!(ultrawide_requested(Some("1"), None));
+        assert!(ultrawide_requested(None, Some("1")));
+        assert!(!ultrawide_requested(None, None));
+        assert!(!ultrawide_requested(Some("0"), Some("0")));
+    }
+
+    #[test]
+    fn scanouts_are_whole_2_mib() {
+        for (width, height) in [(WIDTH, HEIGHT), (ULTRAWIDE_WIDTH, HEIGHT)] {
+            let bytes = scanout_bytes(width, height).unwrap();
+            assert_eq!(bytes % (2 << 20), 0);
+            assert!(u64::from(bytes) >= 2 * u64::from(width) * u64::from(height) * 4);
+        }
+    }
+
+    #[test]
+    fn the_canvas_is_kept_by_smaller_16_by_9_outputs_only() {
+        assert!(keeps_canvas(WIDTH, HEIGHT));
+        assert!(keeps_canvas(1920, 1080));
+        assert!(!keeps_canvas(CANVAS.0, CANVAS.1));
+        assert!(!keeps_canvas(ULTRAWIDE_WIDTH, HEIGHT));
+    }
+
+    #[test]
+    fn the_canvas_reservation_holds_both_surfaces() {
+        // The size measured for a 2560x1440 output beside the 4K canvas.
+        assert_eq!(canvas_scanout_bytes(WIDTH, HEIGHT).unwrap(), 0x05e0_0000);
+        let alone = u64::from(scanout_bytes(WIDTH, HEIGHT).unwrap())
+            + u64::from(scanout_bytes(CANVAS.0, CANVAS.1).unwrap());
+        assert!(u64::from(canvas_scanout_bytes(WIDTH, HEIGHT).unwrap()) <= alone);
+        assert_eq!(canvas_scanout_bytes(WIDTH, HEIGHT).unwrap() % (2 << 20), 0);
+    }
+}

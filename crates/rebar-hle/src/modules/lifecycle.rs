@@ -307,14 +307,22 @@ fn spawn_backdrop(hwnd: HWND, screen_w: i32, screen_h: i32) {
 
 /// The same predicate as the present path's monitor-sized buffer
 /// (`rebar_gpu::fullscreen_fit_wanted`): fullscreen `1`, bars not turned off,
-/// not ultrawide, not FSR frame generation, and no forced `REBAR_FULLSCREEN_RES`.
+/// not ultrawide (`REBAR_NATIVE_ULTRAWIDE`, set only after the profile
+/// patches apply; `REBAR_NATIVE_WIDE` is the same request), not FSR frame
+/// generation, and no forced `REBAR_FULLSCREEN_RES`.
 fn fit_bars_enabled() -> bool {
     let trim = |name| std::env::var(name).ok().map(|v| v.trim().to_owned());
+    let wide = trim("REBAR_NATIVE_ULTRAWIDE");
+    let wide = if wide.as_deref() == Some("1") {
+        wide
+    } else {
+        trim("REBAR_NATIVE_WIDE")
+    };
     rebar_gpu::fullscreen_fit_wanted(
         trim("REBAR_FULLSCREEN").as_deref(),
         trim("REBAR_FIT_BARS").as_deref(),
         trim("REBAR_FULLSCREEN_BARS").as_deref(),
-        trim("REBAR_NATIVE_WIDE").as_deref(),
+        wide.as_deref(),
         trim("REBAR_FSR_FRAMEGEN").as_deref(),
         std::env::var_os("REBAR_FULLSCREEN_RES").is_some(),
     )

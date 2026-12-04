@@ -22625,11 +22625,17 @@ fn bars_failed<T>() -> Option<T> {
 
 fn fullscreen_fit_on() -> bool {
     let trim = |name| std::env::var(name).ok().map(|v| v.trim().to_owned());
+    let wide = trim("REBAR_NATIVE_ULTRAWIDE");
+    let wide = if wide.as_deref() == Some("1") {
+        wide
+    } else {
+        trim("REBAR_NATIVE_WIDE")
+    };
     crate::fullscreen_fit_wanted(
         trim("REBAR_FULLSCREEN").as_deref(),
         trim("REBAR_FIT_BARS").as_deref(),
         trim("REBAR_FULLSCREEN_BARS").as_deref(),
-        trim("REBAR_NATIVE_WIDE").as_deref(),
+        wide.as_deref(),
         trim("REBAR_FSR_FRAMEGEN").as_deref(),
         std::env::var_os("REBAR_FULLSCREEN_RES").is_some(),
     )

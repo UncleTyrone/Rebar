@@ -42,12 +42,16 @@ fn allow_modded() -> bool {
 }
 
 /// The output size. `REBAR_NATIVE_SIZE=WxH` asks for one (1280..=7680 by
-/// 720..=4320, multiples of 8). Otherwise it follows the shape of the main
-/// monitor: 2560x1440 on a 16:9 one (as before), and on a wider one with
-/// at least 1440 lines 1440 lines with the width of that shape, so the title
-/// draws a picture of the monitor's shape and nothing is stretched or boxed:
-/// 3440x1440 on 21:9, 5120x1440 on 32:9. Any other monitor (fewer lines,
-/// or taller than 16:9) gets 2560x1440 (see [`for_monitor`]).
+/// 720..=4320, multiples of 8). Otherwise 2560x1440.
+///
+/// `REBAR_NATIVE_WIDE=1` does not change this. Following the monitor to
+/// 3440x1440 wrote that width into the settings cave while the title's
+/// upscaler and window stayed 2560, and the picture seamed at 74.4% (issues
+/// 4015, 4044, 4058, 3735, 3707, 3246). 3440x1440 is `REBAR_NATIVE_ULTRAWIDE`
+/// (the same request under the old name) after `native_output` and
+/// `scene_scale` prepare succeeds. A size wider than 2560 asked here still
+/// gets the scene budget in [`prepare`] when no upscaler is drawing it; the
+/// window sites are not in these retail patches.
 pub(super) fn size() -> (u32, u32) {
     static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
     *SIZE.get_or_init(|| {
@@ -57,13 +61,6 @@ pub(super) fn size() -> (u32, u32) {
         });
         match asked {
             Some(size) if usable(size) => size,
-            // The monitor's shape only with REBAR_NATIVE_WIDE=1: a wider
-            // output (3440x1440) breaks the picture past 2560 columns (the
-            // title's upscaler and window stay 2560 wide: a seam at 74.4%,
-            // a ghosted half-head; issues 4015 4044 4058 3735 3707 3246).
-            _ if std::env::var("REBAR_NATIVE_WIDE").as_deref() == Ok("1") => {
-                monitor_size().map_or(DEFAULT, for_monitor)
-            }
             _ => DEFAULT,
         }
     })
@@ -76,7 +73,10 @@ fn usable((w, h): (u32, u32)) -> bool {
     (1280..=7680).contains(&w) && (720..=4320).contains(&h) && w % 8 == 0 && h % 8 == 0
 }
 
-/// The output size for a monitor of `w` by `h` pixels (see [`size`]).
+/// What a monitor-shaped output would have been. Not the output: a 3440-wide
+/// settings size with the window still 2560 seams. Kept so the old map stays
+/// tested and is not turned back on by `REBAR_NATIVE_WIDE`.
+#[cfg(test)]
 fn for_monitor((w, h): (u32, u32)) -> (u32, u32) {
     if w == 0 || h == 0 {
         return DEFAULT;
@@ -98,21 +98,6 @@ fn for_monitor((w, h): (u32, u32)) -> (u32, u32) {
     let width = (u64::from(height) * u64::from(w) / u64::from(h)) as u32 / 8 * 8;
     let size = (width.min(7680), height);
     if usable(size) { size } else { DEFAULT }
-}
-
-/// The main monitor's size in pixels.
-#[cfg(windows)]
-fn monitor_size() -> Option<(u32, u32)> {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
-    // SAFETY: plain queries. (The process is not DPI aware yet, so a scaled
-    // desktop reports its scaled size; the shape is what counts here.)
-    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    Some((u32::try_from(w).ok()?, u32::try_from(h).ok()?))
-}
-
-#[cfg(not(windows))]
-fn monitor_size() -> Option<(u32, u32)> {
-    None
 }
 
 pub(super) fn width() -> u32 {
@@ -256,12 +241,13 @@ pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool) -> Result<(
         *scale == (2.0f32 / 3.0).to_le_bytes(),
         "unexpected Series X temporal scene scale"
     );
-    let (render_width, render_height) = if render_1080p {
-        (1920, 1080)
-    } else {
-        (width(), height())
-    };
-    *scale = (render_width as f32 / width() as f32).to_le_bytes();
+    // Wider than 2560 with no upscaler: the scene is 0.7 of the output
+    // (3440x1440 → 2408x1008), inside the 2560x1440 console budget. The
+    // upscaler, when it is patched in after this, replaces the scale with
+    // its mode's scale of the full output width.
+    let (render_width, render_height, render_scale) =
+        super::display::scene_for(width(), height(), render_1080p);
+    *scale = render_scale.to_le_bytes();
     // The Settings preview panels' viewport (`0x58048D4`) loads the legacy
     // UI size, which is right with the legacy flag set: left stock.
     Ok((render_width, render_height))
@@ -356,8 +342,8 @@ pub(super) fn prepare_upscaler(image: &mut PreparedImage, mode: Mode) -> Result<
     );
     let temporal = f32::from_le_bytes(*field::<4>(image, TEMPORAL_SCALE)?);
     ensure!(
-        temporal == 2.0 / 3.0 || temporal == 1.0,
-        "unexpected temporal scene scale {temporal} (stock 2/3, or 1 with the 1440p output)"
+        temporal == 2.0 / 3.0 || temporal == 1.0 || temporal == super::display::WIDE_SCENE_SCALE,
+        "unexpected temporal scene scale {temporal} (stock 2/3, 1 with the 1440p output, or 0.7 for a wide scene)"
     );
     // Renderer 7 every time it is asked (the console check has run).
     *field::<8>(image, RENDERER_SELECTION)? = [0xb8, 7, 0, 0, 0, 0x90, 0x90, 0x90];
@@ -431,7 +417,8 @@ mod tests {
     /// (not part of the repository): the four fields hold what a 1440p
     /// output needs, for both scene sizes; without it, nothing is checked.
     #[test]
-    fn the_output_follows_the_monitor_shape() {
+    /// The old monitor map. `size` does not use it.
+    fn the_old_monitor_map_is_not_the_output() {
         assert_eq!(for_monitor((1920, 1080)), (2560, 1440));
         assert_eq!(for_monitor((3840, 2160)), (2560, 1440));
         assert_eq!(for_monitor((3440, 1440)), (3440, 1440));

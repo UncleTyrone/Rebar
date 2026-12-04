@@ -124,8 +124,10 @@ pub(crate) fn fit_decision(
 
 /// Whether fullscreen fit is on. `fullscreen` is `REBAR_FULLSCREEN` (`1`
 /// letterboxes; `stretch` fills). `fit_bars` / `fullscreen_bars` of `0` turn
-/// the bars off. Ultrawide and FSR frame generation stretch, and a forced
-/// `REBAR_FULLSCREEN_RES` keeps the window path. The window module
+/// the bars off. Ultrawide (`REBAR_NATIVE_ULTRAWIDE=1` after the profile
+/// patches apply, or the same request as `REBAR_NATIVE_WIDE`) and FSR frame
+/// generation stretch, and a forced `REBAR_FULLSCREEN_RES` keeps the window
+/// path. The window module
 /// ([`crate::fullscreen_fit_wanted`]) uses this same predicate so the
 /// fullscreen window fills the monitor the swap chain is sized to.
 pub fn fullscreen_fit_wanted(
