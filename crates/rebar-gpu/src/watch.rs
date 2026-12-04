@@ -3724,7 +3724,7 @@ fn unlocked() -> bool {
     if UNLOCKED_IN_TEST.get() {
         return true;
     }
-    crate::toggled!("REBAR_FAULT_UNLOCKED")
+    crate::switch::toggled_stem("FAULT_UNLOCKED")
 }
 
 #[cfg(test)]
@@ -5225,8 +5225,7 @@ fn hot() -> Option<std::time::Duration> {
         static HOT: std::sync::OnceLock<(std::time::Duration, Option<u32>)> =
             std::sync::OnceLock::new();
         let &(keep, _bit) = HOT.get_or_init(|| {
-            let ms = std::env::var("REBAR_GUARD_HOT")
-                .ok()
+            let ms = crate::switch::stem_var("GUARD_HOT")
                 .and_then(|v| v.trim().parse::<f64>().ok())
                 .filter(|ms| *ms > 0.0);
             #[cfg(any(feature = "diagnostics", feature = "ab"))]

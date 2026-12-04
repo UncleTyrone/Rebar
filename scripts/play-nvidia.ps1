@@ -23,6 +23,13 @@
 # Build first (README). Run from a normal window, not as administrator. Each run writes a log to
 # the logs folder under REBAR_HOME (default %LOCALAPPDATA%\rebar).
 # Every REBAR_... switch is described in a comment where the code reads it.
+#
+# Optional Foxhound-parity presets (off here; does not enable HEAP_SYNC / CARD_AWAKE / SUBMIT_SPLIT):
+#   .\scripts\play-foxhound-presets.ps1 -Exe ...   sets FAULT_UNLOCKED, STORE_BESIDE, GUARD_HOT
+# Or one-off:  -More @{REBAR_STORE_BESIDE='1'; REBAR_GUARD_HOT='50'}
+#   REBAR_FAULT_UNLOCKED | VICTORY_FAULT_UNLOCKED   on unless 0 (default on in rebar-gpu)
+#   REBAR_STORE_BESIDE   | VICTORY_STORE_BESIDE       on when 1
+#   REBAR_GUARD_HOT      | VICTORY_GUARD_HOT          milliseconds; off unless set
 param(
     [Parameter(Mandatory)][string]$Exe,
     [ValidateSet('diag', 'release')][string]$Build = 'release',

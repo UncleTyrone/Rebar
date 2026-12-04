@@ -39,6 +39,30 @@ pub(crate) fn on_unless_zero(stem: &str) -> bool {
     stem_os(stem).is_none_or(|v| v != "0")
 }
 
+/// Like [`toggled!`](`crate::toggled!`) for `REBAR_{stem}` / `VICTORY_{stem}` (on unless `0`).
+pub(crate) fn toggled_stem(stem: &str) -> bool {
+    #[cfg(any(feature = "diagnostics", feature = "ab"))]
+    {
+        let rebar = format!("REBAR_{stem}");
+        if let Some(bit) = crate::ab::bit(&rebar) {
+            return crate::ab::on(bit);
+        }
+    }
+    stem_os(stem).is_none_or(|v| v != "0")
+}
+
+/// Like [`asked_for!`](`crate::asked_for!`) for `REBAR_{stem}` / `VICTORY_{stem}` (on only if `1`).
+pub(crate) fn asked_for_stem(stem: &str) -> bool {
+    #[cfg(any(feature = "diagnostics", feature = "ab"))]
+    {
+        let rebar = format!("REBAR_{stem}");
+        if let Some(bit) = crate::ab::bit(&rebar) {
+            return crate::ab::on(bit);
+        }
+    }
+    stem_os(stem).is_some_and(|v| v == "1")
+}
+
 /// A switch that is on unless its variable is `0`, read once; with
 /// `REBAR_AB` naming it (diagnostics builds, `crate::ab`), on and off while
 /// the title runs.

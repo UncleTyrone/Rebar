@@ -53,7 +53,7 @@ fn stores_on() -> bool {
     if ON_IN_TEST.get() {
         return true;
     }
-    crate::asked_for!("REBAR_STORE_BESIDE")
+    crate::switch::asked_for_stem("STORE_BESIDE")
 }
 
 #[cfg(test)]
