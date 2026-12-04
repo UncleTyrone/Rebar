@@ -104,7 +104,7 @@ float4 ps_single(V v) : SV_Target {
 
 /// Moved unchanged from `ambient.rs` (used there under its old name).
 pub(crate) const AMBIENT: &str = r#"
-#define RS "RootConstants(num32BitConstants=18, b0), DescriptorTable(SRV(t0, flags=DESCRIPTORS_VOLATILE)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), UAV(u3), UAV(u4)"
+#define RS "RootConstants(num32BitConstants=19, b0), DescriptorTable(SRV(t0, flags=DESCRIPTORS_VOLATILE)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2), UAV(u3), UAV(u4)"
 #define CX 64
 #define CY 36
 #define CELLS (CX * CY)
@@ -117,6 +117,7 @@ cbuffer Set : register(b0) {
     uint garbage;
     uint chroma_scrub;
     float least;
+    float cell_follow;
     // 1: reflections read the depth the diffuse pass kept (`keep_depth`).
     uint kept;
     // The room's floor (`REBAR_AMBIENT_FLOOR=<share>[,<least>]`): the least light in a close
@@ -184,7 +185,9 @@ void keep(uint3 at : SV_DispatchThreadID) {
         float4 share = cells[SHARES + (at.y * CX + at.x) * 25 + y * 5 + x];
         sum += once > 0.0 && share.y > 0.0 ? c * saturate(share.x) : c;
     }
-    cells[at.y * CX + at.x] = float4(sum / 25.0, 1.0);
+    float4 was = cells[at.y * CX + at.x];
+    float3 now = sum / 25.0;
+    cells[at.y * CX + at.x] = float4(was.a > 0.0 && all(isfinite(was.rgb)) ? lerp(was.rgb, now, cell_follow) : now, 1.0);
 }
 [RootSignature(RS)]
 [numthreads(1, 1, 1)]

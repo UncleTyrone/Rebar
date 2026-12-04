@@ -862,7 +862,7 @@ const SOURCE: &str = crate::shader_sources::AMBIENT;
 
 /// The passes' root constants (the `Set` cbuffer of [`SOURCE`]), and the
 /// places in them of the band's top and floor (`most`, `least`).
-const WORDS: usize = 18;
+const WORDS: usize = 19;
 const MOST: usize = 9;
 const GARBAGE_WORD: usize = 12;
 const CHROMA_WORD: usize = 13;
@@ -872,6 +872,21 @@ const KEPT_WORD: usize = 15;
 /// [`Floor::least`] and [`Floor::share`].
 const FLOOR_LEAST: usize = 16;
 const FLOOR_SHARE: usize = 17;
+/// Per-cell smoothing at each keep ([`cell_follow`]).
+const CELL_FOLLOW: usize = 18;
+
+/// `REBAR_AMBIENT_CELL_FOLLOW=<share>`: how far each cell moves toward what
+/// it sees at each keep (0.15 unset; 1: at once).
+fn cell_follow() -> f32 {
+    static SET: OnceLock<f32> = OnceLock::new();
+    *SET.get_or_init(|| {
+        std::env::var("REBAR_AMBIENT_CELL_FOLLOW")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map_or(0.15, |v| v.min(1.0))
+    })
+}
 
 /// Bytes of the cells' buffer and of the points'.
 const CELLS: u64 = 64 * 36;
@@ -1548,6 +1563,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     };
     words[FLOOR_LEAST] = floor_least.to_bits();
     words[FLOOR_SHARE] = floor.to_bits();
+    words[CELL_FOLLOW] = cell_follow().to_bits();
     let l = &list.list;
     // SAFETY: an open list with the heap of the views set; the title's
     // program has just used both views, so their textures are in the states
