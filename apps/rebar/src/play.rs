@@ -3155,38 +3155,125 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
 /// from 15 GB to 2 GB at once and the game ran at half speed for minutes
 /// while it read its memory back from disk. Other programs are paged out
 /// instead. Too large a number for the PC, and Windows refuses it (logged).
+/// `=auto` (opt-in): the minimum follows the game in RAM up to a PC-safe cap
+/// ([`keep_ram_auto`]); not set by `rebar play` defaults.
 fn keep_ram() {
-    let Some(gb) = std::env::var("REBAR_KEEP_RAM_GB")
-        .ok()
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|gb| *gb > 0)
-    else {
+    let asked = std::env::var("REBAR_KEEP_RAM_GB").ok();
+    let asked = asked.as_deref().map(str::trim);
+    if asked.is_some_and(|v| v.eq_ignore_ascii_case("auto")) {
+        keep_ram_auto();
         return;
-    };
+    }
+    match asked.map(str::parse::<usize>) {
+        Some(Ok(0)) | None | Some(Err(_)) => {}
+        Some(Ok(gb)) => match set_working_set_min(gb << 30) {
+            Ok(()) => println!(
+                "Memory: at least {gb} GB of the game's memory is kept in RAM (REBAR_KEEP_RAM_GB)."
+            ),
+            Err(error) => println!(
+                "Memory: Windows refused to keep {gb} GB in RAM (error {error}); running without it."
+            ),
+        },
+    }
+}
+
+/// The working set's hard minimum set to `min` bytes; `Err(GetLastError())` when Windows refuses it.
+fn set_working_set_min(min: usize) -> std::result::Result<(), u32> {
     unsafe extern "system" {
         fn GetCurrentProcess() -> isize;
         fn SetProcessWorkingSetSizeEx(process: isize, min: usize, max: usize, flags: u32) -> i32;
         fn GetLastError() -> u32;
     }
-    // QUOTA_LIMITS_HARDWS_MIN_ENABLE: the minimum is kept even under
-    // pressure; QUOTA_LIMITS_HARDWS_MAX_DISABLE: the maximum is only a hint.
     const FLAGS: u32 = 0x1 | 0x8;
-    let min = gb << 30;
     // SAFETY: our own process's pseudo handle and plain sizes.
-    let (ok, error) = unsafe {
-        let ok =
-            SetProcessWorkingSetSizeEx(GetCurrentProcess(), min, min.saturating_mul(2), FLAGS) != 0;
-        (ok, if ok { 0 } else { GetLastError() })
-    };
-    if ok {
-        println!(
-            "Memory: at least {gb} GB of the game's memory is kept in RAM (REBAR_KEEP_RAM_GB)."
-        );
-    } else {
-        println!(
-            "Memory: Windows refused to keep {gb} GB in RAM (error {error}); running without it."
-        );
+    unsafe {
+        if SetProcessWorkingSetSizeEx(GetCurrentProcess(), min, min.saturating_mul(2), FLAGS) != 0 {
+            Ok(())
+        } else {
+            Err(GetLastError())
+        }
     }
+}
+
+fn ram_now() -> Option<(u64, u64)> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        length: u32,
+        load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+    #[repr(C)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set: usize,
+        working_set: usize,
+        quota_peak_paged_pool: usize,
+        quota_paged_pool: usize,
+        quota_peak_non_paged_pool: usize,
+        quota_non_paged_pool: usize,
+        pagefile: usize,
+        peak_pagefile: usize,
+    }
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> i32;
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(process: isize, counters: *mut ProcessMemoryCounters, cb: u32) -> i32;
+    }
+    // SAFETY: plain out structures; our own process.
+    unsafe {
+        let mut status: MemoryStatusEx = std::mem::zeroed();
+        status.length = std::mem::size_of::<MemoryStatusEx>() as u32;
+        let mut counters: ProcessMemoryCounters = std::mem::zeroed();
+        counters.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+        (GlobalMemoryStatusEx(&mut status) != 0
+            && K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) != 0)
+            .then_some((status.total_phys, counters.working_set as u64))
+    }
+}
+
+fn keep_ram_target(total: u64, held: u64) -> u64 {
+    const STEP: u64 = 256 << 20;
+    let left = (total / 8).max(4 << 30);
+    held.min(total.saturating_sub(left)) / STEP * STEP
+}
+
+fn keep_ram_auto() {
+    let Some((total, _)) = ram_now() else { return };
+    const GIB: f64 = (1u64 << 30) as f64;
+    println!(
+        "Memory: the game's memory is kept in RAM as it grows, up to {:.1} of the PC's {:.1} GB (REBAR_KEEP_RAM_GB=auto; =<n>: a fixed amount; unset or 0: none).",
+        keep_ram_target(total, u64::MAX) as f64 / GIB,
+        total as f64 / GIB,
+    );
+    let _ = std::thread::Builder::new().name("keep ram".into()).spawn(|| {
+        let mut kept = 0u64;
+        let mut lower = 0u64;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let Some((total, held)) = ram_now() else { continue };
+            let want = keep_ram_target(total, held).saturating_sub(lower);
+            if want.abs_diff(kept) < 512 << 20 {
+                continue;
+            }
+            match set_working_set_min(want as usize) {
+                Ok(()) => kept = want,
+                Err(error) => {
+                    lower += 1 << 30;
+                    println!(
+                        "Memory: Windows refused to keep {} MB in RAM (error {error}); 1 GB lower from now on.",
+                        want >> 20
+                    );
+                }
+            }
+        }
+    });
 }
 
 /// What a plain `rebar play` puts into the environment, for `shaders`, `warm` and
