@@ -58,9 +58,33 @@ pub const INTERFACES: &[Interface] = &[
 
 type This = *const Object;
 
-/// 1: enabled, with the host display's luminance (`REBAR_HDR=1`); else 2:
+/// 1: enabled, with the host display's luminance (`REBAR_HDR=1`), or when
+/// `REBAR_HDR_ENABLED=1` (tests only: we still present SDR); else 2:
 /// disabled, as we present in SDR and the title must render SDR.
+///
+/// `info` is left as the title had it unless `REBAR_HDR_INFO` is set (`1`:
+/// documented HDR defaults 0.01, 1000, 1000; or `<min>,<max>,<full>` in nits).
 extern "system" fn try_enable_hdr(_: This, preference: u32, info: *mut HdrModeInfo) -> u32 {
+    let before = (!info.is_null()).then(|| unsafe {
+        // SAFETY: the title passes room for the structure or null.
+        let f = info;
+        [
+            f.read().min_tone_map_luminance,
+            f.read().max_tone_map_luminance,
+            f.read().max_full_frame_tone_map_luminance,
+        ]
+    });
+    let wanted = hdr_info_override();
+    if let (Some([min, max, max_full]), false) = (wanted, info.is_null()) {
+        // SAFETY: the title passes room for the structure or null.
+        unsafe {
+            info.write(HdrModeInfo {
+                min_tone_map_luminance: min,
+                max_tone_map_luminance: max,
+                max_full_frame_tone_map_luminance: max_full,
+            });
+        }
+    }
     if let Some([min, max, max_full]) = rebar_gpu::hdr_display_info() {
         if !info.is_null() {
             // SAFETY: the title passes room for the structure or null.
@@ -78,7 +102,17 @@ extern "system" fn try_enable_hdr(_: This, preference: u32, info: *mut HdrModeIn
         }
         return 1;
     }
-    tracing::info!(preference, "HDR mode: disabled (SDR presentation)");
+    let enabled_test = hdr_enabled_test();
+    tracing::info!(
+        preference,
+        ?before,
+        written = ?wanted,
+        enabled_test,
+        "HDR mode asked for (SDR presentation)"
+    );
+    if enabled_test {
+        return 1;
+    }
     if !info.is_null() {
         // An SDR display's range, chosen rather than measured: 0 to 100 nits
         // (zeros would leave a title's tone mapping dividing by zero).
@@ -92,6 +126,20 @@ extern "system" fn try_enable_hdr(_: This, preference: u32, info: *mut HdrModeIn
         }
     }
     2
+}
+
+fn hdr_info_override() -> Option<[f32; 3]> {
+    crate::switch::stem_var("HDR_INFO").and_then(|v| {
+        if v.trim() == "1" {
+            return Some([0.01, 1000.0, 1000.0]);
+        }
+        let all: Vec<f32> = v.split(',').filter_map(|w| w.trim().parse().ok()).collect();
+        <[f32; 3]>::try_from(all).ok()
+    })
+}
+
+fn hdr_enabled_test() -> bool {
+    crate::switch::stem_var("HDR_ENABLED").is_some_and(|v| v.trim() == "1")
 }
 
 /// `XDisplayHdrModeInfo`, in nits.
