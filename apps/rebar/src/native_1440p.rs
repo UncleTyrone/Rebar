@@ -56,10 +56,10 @@ fn allow_modded() -> bool {
 pub(super) fn size() -> (u32, u32) {
     static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
     *SIZE.get_or_init(|| {
-        let asked = std::env::var("REBAR_NATIVE_SIZE").ok().and_then(|v| {
-            let (w, h) = v.trim().split_once(['x', 'X'])?;
-            Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))
-        });
+        let asked = std::env::var("REBAR_NATIVE_SIZE")
+            .ok()
+            .and_then(|v| super::display::named_output(&v))
+            .or_else(native_output_env);
         match asked {
             Some(size) if size_usable(size) => size,
             _ => DEFAULT,
@@ -69,6 +69,18 @@ pub(super) fn size() -> (u32, u32) {
 
 /// The output size before this was settable, and still the one for 16:9.
 const DEFAULT: (u32, u32) = (2560, 1440);
+
+/// `REBAR_NATIVE_OUTPUT` or `VICTORY_NATIVE_OUTPUT` when it names a usable size.
+pub(super) fn native_output_env() -> Option<(u32, u32)> {
+    for key in ["REBAR_NATIVE_OUTPUT", "VICTORY_NATIVE_OUTPUT"] {
+        let Ok(value) = std::env::var(key) else { continue };
+        let size = super::display::named_output(&value)?;
+        if size_usable(size) {
+            return Some(size);
+        }
+    }
+    None
+}
 
 /// 1280..=7680 by 720..=4320, both multiples of 8. 3440x1440 passes; a size
 /// outside this is not written into the settings cave.

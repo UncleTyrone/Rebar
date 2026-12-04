@@ -654,7 +654,8 @@ pub fn run(
     // Series X with the 1440p output (below), not its 2160p one nor Series S.
     let output_1440p = ["REBAR_RENDER_1080P", "REBAR_NATIVE_1440P"]
         .iter()
-        .any(|v| std::env::var(v).as_deref() == Ok("1"));
+        .any(|v| std::env::var(v).as_deref() == Ok("1"))
+        || native_1440p::native_output_env().is_some();
     // A 3440-wide scene (DLAA at the ultrawide output, or any output wider
     // than 2560) does not fit the console's 2560x1440 budget. Quality's
     // scale does. The request is applied later: profile groups when they
@@ -865,7 +866,9 @@ pub fn run(
     // A 1440p output instead of the Series X's 4K one (`native_1440p`): the
     // patched image goes to a folder of its own, beside the stock one.
     let render_1080p = std::env::var("REBAR_RENDER_1080P").as_deref() == Ok("1");
-    let native_1440p = render_1080p || std::env::var("REBAR_NATIVE_1440P").as_deref() == Ok("1");
+    let native_1440p = render_1080p
+        || std::env::var("REBAR_NATIVE_1440P").as_deref() == Ok("1")
+        || native_1440p::native_output_env().is_some();
     let ultrawide_dir = if display::ultrawide_requested(
         std::env::var("REBAR_NATIVE_ULTRAWIDE").ok().as_deref(),
         std::env::var("REBAR_NATIVE_WIDE").ok().as_deref(),

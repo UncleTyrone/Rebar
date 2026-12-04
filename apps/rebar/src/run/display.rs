@@ -20,6 +20,15 @@ pub(super) const WIDTH: u32 = 2560;
 pub(super) const HEIGHT: u32 = 1440;
 /// The 3440x1440 ultrawide output, the same height a step wider.
 pub(super) const ULTRAWIDE_WIDTH: u32 = 3440;
+/// The 16:10 output (`REBAR_NATIVE_OUTPUT=1920x1200`): fewer pixels than
+/// [`WIDTH`] x [`HEIGHT`], inside the console profile's budget.
+pub(super) const WIDE_1610: (u32, u32) = (1920, 1200);
+
+/// Parses `REBAR_NATIVE_OUTPUT` / `VICTORY_NATIVE_OUTPUT` (`<w>x<h>`).
+pub(super) fn named_output(value: &str) -> Option<(u32, u32)> {
+    let (w, h) = value.trim().split_once(['x', 'X'])?;
+    Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+}
 
 /// The console's 3840x2160 display mode: the canvas a program made for it
 /// lays its interface out on. With a title profile's `interface_canvas`
@@ -120,6 +129,7 @@ mod tests {
     fn scene_and_scale_follow_the_width() {
         assert_eq!(scene_for(WIDTH, HEIGHT, false), (2560, 1440, 1.0));
         assert_eq!(scene_for(WIDTH, HEIGHT, true), (1920, 1080, 0.75));
+        assert_eq!(scene_for(WIDE_1610.0, WIDE_1610.1, false), (1920, 1200, 1.0));
         assert_eq!(
             scene_for(ULTRAWIDE_WIDTH, HEIGHT, false),
             (2408, 1008, WIDE_SCENE_SCALE)
@@ -146,6 +156,13 @@ mod tests {
         assert!(ultrawide_requested(None, Some("1")));
         assert!(!ultrawide_requested(None, None));
         assert!(!ultrawide_requested(Some("0"), Some("0")));
+    }
+
+    #[test]
+    fn named_output_parses_wxh() {
+        assert_eq!(named_output("1920x1200"), Some(WIDE_1610));
+        assert_eq!(named_output(" 2560 x 1440 "), Some((WIDTH, HEIGHT)));
+        assert_eq!(named_output("junk"), None);
     }
 
     #[test]
