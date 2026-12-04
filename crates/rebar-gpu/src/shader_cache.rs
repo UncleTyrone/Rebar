@@ -403,13 +403,6 @@ fn variant_key(base: [u8; 32], link: Option<&MeshLink<'_>>, masked: bool) -> [u8
     key
 }
 
-/// Whether the title profile's `lds_unbounded` programs translate without the shared-memory
-/// bound (on; `REBAR_LDS_UNBOUNDED=0`: bounded as every other). Part of the translation.
-fn lds_unbounded() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("REBAR_LDS_UNBOUNDED").is_none_or(|v| v != "0"))
-}
-
 fn shader_variant_as(
     container: &[u8],
     link: Option<MeshLink<'_>>,
@@ -422,7 +415,7 @@ fn shader_variant_as(
     static ANY_LDS: OnceLock<bool> = OnceLock::new();
     let any_lds = *ANY_LDS.get_or_init(|| !crate::title::hashes("lds_unbounded").is_empty());
     let unbounded = |c: &[u8]| {
-        lds_unbounded() && any_lds && {
+        emit::lds_unbounded() && any_lds && {
             let hash = blake3::hash(c);
             let id = u64::from_be_bytes(hash.as_bytes()[..8].try_into().expect("eight bytes"));
             crate::title::plays(&format!("{id:016x}"), "lds_unbounded")

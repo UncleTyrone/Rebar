@@ -1748,6 +1748,14 @@ fn meet_lowering() -> bool {
     *ON.get_or_init(|| std::env::var_os("REBAR_MEET_LOWERING").is_some_and(|v| v == "1"))
 }
 
+/// Whether programs the profile names as `lds_unbounded` translate without the shared-memory
+/// bound (on; `REBAR_LDS_UNBOUNDED=0`: bounded as every other). Part of the translation: the
+/// shader cache keys on it; [`with_lds_unbounded`] applies it for one translation.
+pub fn lds_unbounded() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("REBAR_LDS_UNBOUNDED").is_none_or(|v| v != "0"))
+}
+
 /// Whether a console wave64 compute program with container digest `digest` and `threads`
 /// threads to a group has its per-lane branches taken wave-wide ([`widen`]) when no other form
 /// translates it, with `REBAR_WAVE_WIDE` unset. Off for every other program: that form puts
