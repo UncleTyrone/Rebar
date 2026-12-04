@@ -361,11 +361,11 @@ fn load() -> Option<Bindings> {
                 match parse_foxhound_hex(&text) {
                     Ok(b) => {
                         let ini = path.with_extension("ini");
-                        if ini != path {
-                            if let Ok(imported) = bindings_to_ini(&b) {
-                                let _ = std::fs::write(&ini, imported);
-                                tracing::info!(path = %ini.display(), "hex controls imported to bindings.ini");
-                            }
+                        if ini != path
+                            && let Ok(imported) = bindings_to_ini(&b)
+                        {
+                            let _ = std::fs::write(&ini, imported);
+                            tracing::info!(path = %ini.display(), "hex controls imported to bindings.ini");
                         }
                         Some(b)
                     }
