@@ -35,6 +35,15 @@ impl Source<'_> {
     }
 }
 
+/// The container at the start of `bytes` cut to the size its header gives
+/// (a container stored as is runs on to the end of its file); `None` when the
+/// header gives none that fits.
+pub(crate) fn exact(bytes: &[u8]) -> Option<&[u8]> {
+    let size = bytes.get(0x18..0x1c)?;
+    let size = u32::from_le_bytes([size[0], size[1], size[2], size[3]]) as usize;
+    (bytes.starts_with(b"DXBC") && (0x20..=bytes.len()).contains(&size)).then(|| &bytes[..size])
+}
+
 /// The packed records of SGD5 data, and every container stored as is (the
 /// executable keeps some records uncompressed), found by its magic.
 pub(crate) fn sources(data: &[u8]) -> Vec<Source<'_>> {
@@ -72,6 +81,16 @@ mod tests {
             assert_eq!(entries[0].label(), label);
             assert_eq!(blake3::hash(&entries[0].bytes().unwrap()), runtime_hash);
         }
+    }
+
+    #[test]
+    fn exact_cuts_a_container_to_its_header() {
+        let shader = b"DXBC\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\0\0\0\x20\0\0\0\0\0\0\0";
+        let mut with_tail = shader.to_vec();
+        with_tail.extend(b"tail");
+        assert_eq!(super::exact(&with_tail), Some(shader.as_slice()));
+        assert!(super::exact(b"not a container").is_none());
+        assert!(super::exact(&shader[..0x1f]).is_none());
     }
 }
 

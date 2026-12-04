@@ -55,6 +55,113 @@ fn folder() -> Result<PathBuf> {
     Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
 }
 
+/// The folders the game's files are in: `REBAR_TITLE_EXE`'s (the launcher
+/// sets it), else the configured game folder.
+fn game_folders() -> Vec<PathBuf> {
+    if let Some(exe) = std::env::var_os("REBAR_TITLE_EXE").map(PathBuf::from) {
+        return vec![if exe.is_dir() {
+            exe
+        } else {
+            exe.parent().map(Path::to_path_buf).unwrap_or(exe)
+        }];
+    }
+    crate::default_paths(Vec::new()).unwrap_or_default()
+}
+
+/// Containers in `data` the seed still wants, written into the record.
+fn consider_containers(seed: &mut known::Seed, data: &[u8]) -> Result<()> {
+    for source in crate::shader::sources(data) {
+        let Some(bytes) = source.bytes() else {
+            continue;
+        };
+        // A packed record as unpacked, or cut to its header's size;
+        // one stored as is runs on to the end of its file.
+        let whole = matches!(source, crate::shader::Source::Packed(_)).then_some(&bytes[..]);
+        for container in whole.into_iter().chain(crate::shader::exact(&bytes)) {
+            let hash = *blake3::hash(container).as_bytes();
+            if seed.wants(&hash) {
+                seed.add_shader(&hash, container)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The title profile's list of pipelines (its `pipelines` table; the file
+/// `REBAR_PIPELINE_LIST` names in its place): the entries the record lacks
+/// are added, their shaders' containers read from the game's own files, so
+/// that a first start finds them made as those of earlier runs are (see
+/// `known::Seed`). One line says what came of it.
+fn seed(dir: &Path) -> Result<()> {
+    let list = match std::env::var_os("REBAR_PIPELINE_LIST") {
+        Some(file) => std::fs::read(&file)
+            .with_context(|| format!("REBAR_PIPELINE_LIST {}", Path::new(&file).display()))?,
+        None => {
+            let Some(profile) = rebar_profile::get() else {
+                return Ok(());
+            };
+            if !profile.table_names().contains(&"pipelines") {
+                return Ok(());
+            }
+            profile
+                .table("pipelines")
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+        }
+    };
+    let began = Instant::now();
+    std::fs::create_dir_all(dir)?;
+    let mut seed = known::Seed::open(dir, &list);
+    let mut folders = Vec::new();
+    if seed.shaders().0 > 0 {
+        folders = game_folders();
+        'walk: for root in &folders {
+            for entry in walkdir::WalkDir::new(root)
+                .into_iter()
+                .filter_map(Result::ok)
+            {
+                if !entry.file_type().is_file()
+                    || !crate::translate::may_hold_shaders(entry.path())
+                    || entry.metadata().map_or(0, |m| m.len()) > crate::shader::MAX_FILE
+                {
+                    continue;
+                }
+                let Ok(data) = std::fs::read(entry.path()) else {
+                    continue;
+                };
+                consider_containers(&mut seed, &data)?;
+                let (wanted, found) = seed.shaders();
+                if found == wanted {
+                    break 'walk;
+                }
+            }
+        }
+    }
+    let (wanted, found) = seed.shaders();
+    let s = seed.finish()?;
+    let looked = if wanted == 0 {
+        String::new()
+    } else if folders.is_empty() {
+        format!(" (no game folder to read their {wanted} shaders from)")
+    } else {
+        format!(" ({found} of {wanted} shaders found)")
+    };
+    let malformed = if s.malformed > 0 {
+        format!(", {} that do not read", s.malformed)
+    } else {
+        String::new()
+    };
+    println!(
+        "title profile pipelines: {} listed, {} in the record already, {} added, \
+         {} without their shaders in the game's files{looked}{malformed}, {:.1} s",
+        s.listed,
+        s.there,
+        s.added,
+        s.without_shaders,
+        began.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
 /// What the pipelines made here are made for (`known::fingerprint`'s translator
 /// and driver, this program's path and the card), as 16 hex digits, and the
 /// card's name. The driver keeps what is made here by program path and card:
@@ -194,11 +301,15 @@ pub fn run(
     threads: Option<usize>,
 ) -> Result<()> {
     let dir = folder()?;
+    // The same title profile as the run (see `title_profile`). Children take
+    // the hash handed down (`REBAR_EXE_BLAKE3`) instead of hashing again.
+    crate::title_profile::load_configured(&[]);
     if let Some(these) = these {
         return make(&dir, &these, threads.unwrap_or(1));
     }
-    // The same title profile as the run (see `title_profile`).
-    crate::title_profile::load_configured(&[]);
+    if let Err(e) = seed(&dir) {
+        println!("title profile pipelines: not added ({e:#})");
+    }
     let began = Instant::now();
     // (A first preload on a PC no run has written pipelines down on yet: none known.)
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -696,6 +807,8 @@ fn child(
         const IDLE_PRIORITY_CLASS: u32 = 0x40;
         Command::new(exe)
             .args(["warm", "--threads", &threads_arg, "--these", &listed])
+            // The title's executable and its hash: each child would hash it again.
+            .envs(crate::title_profile::child_env())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -811,6 +924,31 @@ mod tests {
         assert_eq!(processes_and_threads(4, 0, None), (4, 1));
         assert_eq!(processes_and_threads(21, 0, Some(21)), (21, 1));
         assert_eq!(processes_and_threads(0, 0, None), (1, 1));
+    }
+
+    /// A container in a game file fills a shader the profile list asks for.
+    #[test]
+    fn a_game_file_supplies_a_shader_the_list_asks_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let shader = b"DXBC\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\0\0\0\x20\0\0\0\0\0\0\0";
+        let hash = *blake3::hash(shader).as_bytes();
+        let mut entry = vec![2u8; 16];
+        entry.push(1);
+        entry.push(5);
+        entry.extend(hash);
+        entry.push(0);
+        let mut list = (entry.len() as u32).to_le_bytes().to_vec();
+        list.extend(&entry);
+        let mut seed = known::Seed::open(dir.path(), &list);
+        assert_eq!(seed.shaders(), (1, 0));
+        let mut file = shader.to_vec();
+        file.extend(b"carrier");
+        consider_containers(&mut seed, &file).unwrap();
+        assert_eq!(seed.shaders(), (1, 1));
+        let done = seed.finish().unwrap();
+        assert_eq!(done.added, 1);
+        assert_eq!(done.without_shaders, 0);
+        assert_eq!(done.listed, 1);
     }
 
     /// A pipeline that ended a process stays out under the fingerprint it did

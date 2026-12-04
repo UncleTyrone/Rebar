@@ -433,6 +433,12 @@ enum ProfileAction {
     Status { exe: PathBuf },
     /// Install a chosen profile for the executable.
     Install { profile: PathBuf, exe: PathBuf },
+    /// Write the pipelines of the record in the cache folder (runs with
+    /// `REBAR_PIPELINE_BOOK=1` write it) to `out` as a profile's `pipelines`
+    /// table, without their shaders: those runs drew with first. Prints the
+    /// `[[table]]` lines that name it.
+    #[cfg(windows)]
+    Pipelines { out: PathBuf },
 }
 
 // Parsed once at start: the size of its largest variant does not matter.
@@ -519,6 +525,8 @@ enum Command {
     /// of the translator or the driver. Goes on where it was stopped. One that
     /// ended a process is left out (`warm-bad.txt`) until the translator, the
     /// driver or the card changes; `REBAR_WARM_BAD=0` tries those again too.
+    /// Before compiling, adds pipelines the loaded profile's `pipelines` table
+    /// lists (or the file `REBAR_PIPELINE_LIST` names) when the record lacks them.
     #[cfg(windows)]
     Warm {
         /// Pipelines made at once (default: two thirds of the logical cores).
@@ -689,6 +697,8 @@ enum Command {
     /// chosen profile and copies it and its tables to
     /// %LOCALAPPDATA%\rebar\profiles\<hash> (docs/title-profile-format.md).
     /// A `pipelines` table that is missing or does not hash is left out.
+    /// `pipelines <out>` writes the cache record as that table and prints the
+    /// `[[table]]` stanza.
     TitleProfile {
         #[command(subcommand)]
         action: ProfileAction,

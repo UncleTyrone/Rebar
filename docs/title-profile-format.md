@@ -18,7 +18,7 @@ In order (`REBAR_TITLE_PROFILE=off` looks nowhere):
 
 In each folder the engine reads `profile.toml`, then any other `profile*.toml` (a browser's renamed copy such as `profile (1).toml`). Table files are read the same way (`bcpack-tables (1).bin` when the hash matches). The first profile for this executable is used. If there is none, the first profile for another copy is used for its shaders' roles and its tables only; its patch groups and places are not (`exe=differs` on the status line). `REBAR_PROFILE_ANY_EXE=0` refuses that profile whole instead (`other-version`).
 
-The launcher's **Load title profile…** button runs `rebar title-profile install <profile.toml> <executable>`: the chosen profile is checked, then it and its table files are copied into place 2 under the names the profile gives. A `pipelines` table that is missing or does not hash is left out, with a warning; any other table that fails refuses the install and nothing is copied. `rebar title-profile status <executable>` prints one line (`loaded`, `loaded … exe=differs`, `other-version`, `refused`, `not-loaded`), which the launcher shows. The shader commands take the executable from `REBAR_TITLE_EXE` (the launcher sets it), else the folder they are given.
+The launcher's **Load title profile…** button runs `rebar title-profile install <profile.toml> <executable>`: the chosen profile is checked, then it and its table files are copied into place 2 under the names the profile gives. A `pipelines` table that is missing or does not hash is left out, with a warning; any other table that fails refuses the install and nothing is copied. `rebar title-profile status <executable>` prints one line (`loaded`, `loaded … exe=differs`, `other-version`, `refused`, `not-loaded`), which the launcher shows. `rebar title-profile pipelines <out>` writes the cache record as a `pipelines` table and prints the `[[table]]` stanza to paste into the profile. The shader commands take the executable from `REBAR_TITLE_EXE` (the launcher sets it), else the folder they are given. Warm's child processes are given `REBAR_EXE_BLAKE3` and `REBAR_EXE_STAMP` with that path, and they reuse the hash while the file's size and write time still match.
 
 ## The file
 
@@ -62,9 +62,22 @@ replace = "…hex…"               # as many bytes as `expect`
 name = "bcpack"
 file = "bcpack-tables.dat"     # beside profile.toml
 blake3 = "…64 hex…"
+
+[[table]]
+name = "pipelines"              # optional: the pipeline list (see below)
+file = "pipelines.bin"
+blake3 = "…64 hex…"
 ```
 
 Unknown keys refuse the file (a misspelling is not silently ignored).
+
+## The pipeline list
+
+A run with `REBAR_PIPELINE_BOOK=1` (play sets it) writes down every pipeline the title creates. `rebar warm` compiles them ahead. Before a first run the record is empty, so each pipeline is compiled when it is first drawn. A profile's `pipelines` table lists them instead: entries as the record in the cache folder has them (a key, the stage and BLAKE3 hash of each shader, and the Direct3D 12 state), without the shader containers.
+
+`rebar warm` adds the listed entries the record lacks before it compiles. It reads each shader they need from the title's own files, found by its hash (the folder of `REBAR_TITLE_EXE`, else the configured game folder), and prints one line: `title profile pipelines: <n> listed, <n> in the record already, <n> added, <n> without their shaders in the game's files`. An entry whose shaders are not all found is not added. `REBAR_PIPELINE_LIST=<file>` names a list file in place of the table.
+
+`rebar title-profile pipelines <out>` writes that list from the record, the pipelines earlier runs drew with first, and prints the `[[table]]` lines that name the file (name, file, blake3). Warm still marks pipelines done by what is in them, under this program's fingerprint, and still retries a pass that ended early.
 
 ## Patch templates and the values the engine fills in
 
