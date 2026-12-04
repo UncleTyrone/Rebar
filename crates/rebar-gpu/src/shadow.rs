@@ -14514,6 +14514,7 @@ pub(crate) fn watched_lengths() -> Vec<String> {
     static SEEN: Mutex<Option<std::collections::HashMap<u64, (Vec<u8>, Vec<u8>)>>> =
         Mutex::new(None);
     let mut all: Vec<Arc<Shadow>> = buffers_read()
+        .map
         .values()
         .filter_map(|e| e.shadow.clone())
         .collect();
