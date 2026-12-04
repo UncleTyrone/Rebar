@@ -11,6 +11,8 @@ mod caches;
 mod census;
 mod inspect;
 #[cfg(windows)]
+mod launcher_catalog;
+#[cfg(windows)]
 mod launcher_ui;
 #[cfg(windows)]
 mod nvprofile;
@@ -583,6 +585,11 @@ enum Command {
     #[cfg(windows)]
     #[command(hide = true)]
     PlayDefaults,
+    /// JSON catalog for the embedded launcher: play args/defaults, kept env, F1 rows,
+    /// tool commands, curated stems.
+    #[cfg(windows)]
+    #[command(hide = true)]
+    LauncherCatalog,
     /// Print whether the card the game runs on runs DXR 1.1, as hardware ray tracing needs
     /// (`play` asks it in a process of its own, as for the shader model).
     #[cfg(windows)]
@@ -1001,6 +1008,11 @@ fn main() -> Result<()> {
         #[cfg(windows)]
         Command::PlayDefaults => {
             play::print_defaults();
+            Ok(())
+        }
+        #[cfg(windows)]
+        Command::LauncherCatalog => {
+            launcher_catalog::print();
             Ok(())
         }
         #[cfg(windows)]

@@ -722,6 +722,36 @@ pub(crate) fn print_defaults() {
     }
 }
 
+/// Play default switches for [`crate::launcher_catalog`].
+pub(crate) fn play_defaults() -> &'static [(&'static str, &'static str)] {
+    SETTINGS
+}
+
+/// Env names that survive `play`'s clear, for [`crate::launcher_catalog`].
+pub(crate) fn kept_env() -> &'static [&'static str] {
+    KEPT
+}
+
+/// Allowed `--res` values.
+pub(crate) fn play_resolutions() -> &'static [&'static str] {
+    &RESOLUTIONS
+}
+
+/// Allowed `--dlss` values.
+pub(crate) fn play_dlss_modes() -> &'static [&'static str] {
+    &DLSS_MODES
+}
+
+/// Allowed `--fg-type` values.
+pub(crate) fn play_fg_types() -> &'static [&'static str] {
+    &FG_TYPES
+}
+
+/// Allowed `--reflex` values.
+pub(crate) fn play_reflex_modes() -> &'static [&'static str] {
+    &REFLEX_MODES
+}
+
 /// What a preload is, said before it begins.
 pub(crate) fn explain_preload() {
     println!();

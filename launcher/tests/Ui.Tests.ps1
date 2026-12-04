@@ -16,11 +16,17 @@ Add-RebarAssemblies
 $appRoot = $RebarAppRoot
 $theme = [IO.Path]::Combine($appRoot, "ui\Theme.xaml")
 
+# Isolate F1 rebar-settings.txt from this PC so MENU_RT sync cannot flip the default Ray tracing checkbox.
+$script:PrevRebarHome = $env:REBAR_HOME
+$env:REBAR_HOME = Join-Path $env:TEMP ("rebar-ui-menu-home-" + [guid]::NewGuid().ToString("n"))
+[void][IO.Directory]::CreateDirectory($env:REBAR_HOME)
+try {
+
 # ---------------------------------------------------------------- every XAML file loads
 
 $main = ConvertFrom-RebarXaml -Path ([IO.Path]::Combine($appRoot, "ui\Main.xaml")) -ThemePath $theme
 Assert-True ($main.Root -is [System.Windows.Window]) "Main.xaml loads as a Window"
-foreach ($name in "Root", "PlayBgLayer", "PlayBgRect", "Launch", "Stop", "BuildPicker", "ContainPill", "RayTracing", "ResolutionPicker", "ResolutionNote", "BorderlessFullscreen", "PresetPicker", "CheckRows", "RunsList", "SwitchGrid", "Folder_Root", "DisclaimerHost", "D3d12Status", "D3d12Dot", "D3d12Text", "PlayKeepLogs", "CheckBrowseGame", "PreloadBrowseGame", "AdvancedFoldersExpander", "ShaderStatus", "ShaderDot", "ShaderText", "WarmupHost", "WarmupBuild", "WarmupStep", "WarmupBar", "WarmupDetail", "WarmupElapsed", "WarmupCancel", "LogsDirBox", "LogsDirBrowse", "LogsDirSave", "LogsDirStatus") {
+foreach ($name in "Root", "PlayBgLayer", "PlayBgRect", "Launch", "Stop", "BuildPicker", "ContainPill", "RayTracing", "ResolutionPicker", "ResolutionNote", "RayTracingNote", "BorderlessFullscreen", "PresetPicker", "CheckRows", "RunsList", "SwitchGrid", "Folder_Root", "DisclaimerHost", "D3d12Status", "D3d12Dot", "D3d12Text", "PlayKeepLogs", "CheckBrowseGame", "PreloadBrowseGame", "AdvancedFoldersExpander", "ShaderStatus", "ShaderDot", "ShaderText", "WarmupHost", "WarmupBuild", "WarmupStep", "WarmupBar", "WarmupDetail", "WarmupElapsed", "WarmupCancel", "LogsDirBox", "LogsDirBrowse", "LogsDirSave", "LogsDirStatus") {
     Assert-True ($main.Names.ContainsKey($name)) "Main.xaml has $name"
 }
 Assert-False ($main.Names.ContainsKey("CreditsStrip")) "Main.xaml has no credits strip"
@@ -62,9 +68,13 @@ Assert-True ($themeRaw.Contains("#FF4FA3") -and $themeRaw.Contains("#5CEBFF")) "
 Assert-True ($themeRaw.Contains("RowPick")) "Theme.xaml defines the F1 selected-row wash"
 $mainBrand = [IO.File]::ReadAllText([IO.Path]::Combine($appRoot, "ui\Main.xaml"))
 Assert-True ($mainBrand.Contains("R&#x2009;E&#x2009;B&#x2009;A&#x2009;R")) "Main.xaml brands as REBAR"
+Assert-True ($mainBrand.Contains("L&#x200A;A&#x200A;U&#x200A;N&#x200A;C&#x200A;H&#x200A;E&#x200A;R")) "Main.xaml has stylized LAUNCHER"
+Assert-False ($mainBrand.Contains("TEST BUILD")) "Main.xaml has no TEST BUILD badge"
 Assert-False ($mainBrand.Contains("SANDBAR")) "Main.xaml no longer brands as SANDBAR"
+$disclaimerRaw = [IO.File]::ReadAllText([IO.Path]::Combine($appRoot, "ui\Disclaimer.xaml"))
+Assert-False ($disclaimerRaw.Contains("TEST BUILD")) "Disclaimer.xaml has no TEST BUILD"
 Assert-Equal "Center" ([string]$main.Names.KeepLogs.VerticalAlignment) "KeepLogs toggle is vertically centered"
-Assert-Equal ([TimeSpan]::FromMilliseconds(220)) $main.Names.Root.FindResource("DurMed").TimeSpan "transitions have their length with animations on"
+Assert-Equal ([TimeSpan]::FromMilliseconds(280)) $main.Names.Root.FindResource("DurMed").TimeSpan "transitions have their length with animations on"
 $still = ConvertFrom-RebarXaml -Path ([IO.Path]::Combine($appRoot, "ui\Main.xaml")) -ThemePath $theme -Animate $false
 Assert-Equal ([TimeSpan]::Zero) $still.Names.Root.FindResource("DurMed").TimeSpan "with animations off every transition is zero length"
 $source = [IO.File]::ReadAllText([IO.Path]::Combine($appRoot, "lib\Ui.ps1"))
@@ -178,27 +188,46 @@ Assert-Equal "Game files: not checked" $e.StatusText.Text "Set-Status does not o
 $saved = Read-RebarSettings ([IO.Path]::Combine($root, "rebar-launcher-settings.json"))
 Assert-Equal (Get-RebarVersion) ([string]$saved.Settings.DisclaimerAccepted) "the acceptance is saved for this version"
 Assert-Equal "Build not contained" $e.ReadyText.Text "the Launch card says why it is not ready"
-
-# Recommended settings: once per launcher version, and only if the player agrees (`rebar rig`).
+# Recommended settings: once per launcher version, human summary from Format-RecommendedRigDialog.
 Assert-True ($null -eq (Get-RecommendedSettingsLead (Get-RebarVersion) (Get-RebarVersion))) "the same version does not ask"
-Assert-True ((Get-RecommendedSettingsLead "" (Get-RebarVersion)).Contains("rebar rig")) "the first answer names rig"
+Assert-True ((Get-RecommendedSettingsLead "" (Get-RebarVersion)).Contains("Recommended settings")) "the first answer mentions recommended settings"
 Assert-True ((Get-RecommendedSettingsLead "0.0.1" (Get-RebarVersion)).StartsWith("Rebar was updated.")) "a newer launcher asks again"
 Assert-True (Test-ShouldPromptRecommended $app) "this window has not answered for this version"
-$app.RigText = { "preset LOW" }
+$app.RigText = {
+    @"
+card        NVIDIA GeForce RTX 5080 (NVIDIA, vendor 0x10de)
+video mem   15.6 GB own, budget 14.9 GB
+memory      61.7 GB RAM, commit 71.2 GB of 109.7 GB free
+monitor     2560x1440 at 240 Hz
+
+tier 3 (the budget alone: tier 3), preset HIGH (from HIGH): 14.9 GB
+  REBAR_MENU_CONSOLE=series-x    (CONSOLE SERIES X; now "series-x", yours)
+  REBAR_MENU_DLSS=quality    (DLSS/FSR4 QUALITY; now "dlaa", yours)
+  REBAR_MENU_RT=off    (RAY TRACING OFF; now "off", yours)
+why:
+  RTX 50 series: DLSS
+  expect about 12-30 fps before frame generation
+"@
+}
 $script:rigApplied = $false
 $app.RigApply = { $script:rigApplied = $true; "applied" }
 $app.DialogAnswers.Enqueue("Keep mine")
 Show-RecommendedSettings $app
-Assert-Equal "Recommended settings" $app.DialogLog[$app.DialogLog.Count - 1].Title "the prompt is the recommended settings"
-Assert-True ($app.DialogLog[$app.DialogLog.Count - 1].Message.Contains("preset LOW")) "the prompt shows rig's picks"
+Assert-equal "Recommended settings" $app.DialogLog[$app.DialogLog.Count - 1].Title "the prompt is the recommended settings"
+Assert-True ($app.DialogLog[$app.DialogLog.Count - 1].Message.Contains("Would set:")) "the prompt shows a human summary"
+Assert-False ($app.DialogLog[$app.DialogLog.Count - 1].Message.Contains("REBAR_MENU_")) "the main message does not dump raw stems"
+Assert-True ($app.DialogLog[$app.DialogLog.Count - 1].Details.Contains("RTX 50")) "why notes go in Details"
 Assert-Equal (Get-RebarVersion) ([string]$app.Settings.RecommendedFor) "declining records this version"
 Assert-False $script:rigApplied "declining does not run rig --apply"
 Assert-False (Test-ShouldPromptRecommended $app) "the same version is not asked again"
 $app.Settings.RecommendedFor = "0.0.1"
+$app.Settings.RayTracing = $true
 $app.DialogAnswers.Enqueue("Use recommended")
 Show-RecommendedSettings $app
 Assert-True $script:rigApplied "agreeing runs rig --apply"
-Assert-Equal (Get-RebarVersion) ([string]$app.Settings.RecommendedFor) "agreeing records this version too"
+Assert-False ([bool]$app.Settings.RayTracing) "applying recommended clears RayTracing when MENU_RT=off"
+Assert-False ([bool]$e.RayTracing.IsChecked) "the Play checkbox matches after apply"
+Assert-equal (Get-RebarVersion) ([string]$app.Settings.RecommendedFor) "agreeing records this version too"
 
 Assert-True (Wait-Ui { $null -eq $app.HashJob }) "the builds are hashed in the background"
 Assert-True ($e.BuildSha.Text.StartsWith("SHA-256 ") -and -not $e.BuildSha.Text.Contains("hashing")) "the selected build's hash is shown"
@@ -812,20 +841,20 @@ try {
     Set-CheckView $v2App
     Assert-Equal "Visible" ([string]$v2App.El.CheckEmpty.Visibility) "Set-CheckView shows CheckEmpty when CheckRows is empty"
 
-    # 9. Play-only hero background image brush and page visibility toggle
+    # 9. Play hero art may still load, but stays hidden (Play uses Settings-style cards)
     Assert-True ($v2App.El.PlayBgRect.Fill -is [System.Windows.Media.ImageBrush]) "PlayBgRect.Fill is loaded as an ImageBrush"
     if ($v2App.El.PlayBgRect.Fill -is [System.Windows.Media.ImageBrush]) {
         Assert-Equal ([System.Windows.Media.Stretch]::UniformToFill) $v2App.El.PlayBgRect.Fill.Stretch "PlayBgRect ImageBrush uses UniformToFill"
         Assert-Equal ([System.Windows.Media.AlignmentY]::Top) $v2App.El.PlayBgRect.Fill.AlignmentY "PlayBgRect ImageBrush aligns to Top"
     }
     Show-Page $v2App "Play"
-    Assert-Equal "Visible" ([string]$v2App.El.PlayBgLayer.Visibility) "PlayBgLayer is Visible on Play page"
+    Assert-equal "Collapsed" ([string]$v2App.El.PlayBgLayer.Visibility) "PlayBgLayer stays Collapsed on Play (Settings-style cards)"
     foreach ($other in "GameFiles", "Tools", "Logs", "Settings") {
         Show-Page $v2App $other
         Assert-Equal "Collapsed" ([string]$v2App.El.PlayBgLayer.Visibility) "PlayBgLayer is Collapsed on $other page"
     }
     Show-Page $v2App "Play"
-    Assert-Equal "Visible" ([string]$v2App.El.PlayBgLayer.Visibility) "PlayBgLayer returns to Visible on Play page"
+    Assert-equal "Collapsed" ([string]$v2App.El.PlayBgLayer.Visibility) "PlayBgLayer stays Collapsed when returning to Play"
 
     # 10. Auto hash-check when a game folder is set
     $autoGameDir = [IO.Path]::Combine($v2Work, "AutoCheckGame")
@@ -878,3 +907,9 @@ foreach ($case in @(@("1.0.0", $true), @((Get-RebarVersion), $false))) {
     }
 }
 Assert-Equal $hadAppFolders ([IO.File]::Exists($appFolders)) "the test never wrote the launcher's own folders file"
+} finally {
+    $cleanupHome = $env:REBAR_HOME
+    if ($null -eq $script:PrevRebarHome -or [string]$script:PrevRebarHome -eq "") { Remove-Item Env:REBAR_HOME -ErrorAction SilentlyContinue }
+    else { $env:REBAR_HOME = $script:PrevRebarHome }
+    if ($cleanupHome -and (Test-Path -LiteralPath $cleanupHome)) { Remove-Item -LiteralPath $cleanupHome -Recurse -Force -ErrorAction SilentlyContinue }
+}

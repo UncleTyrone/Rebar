@@ -402,6 +402,8 @@ dependencies = [
  "rebar-pe",
  "rebar-profile",
  "rebar-shader",
+ "serde",
+ "serde_json",
  "tempfile",
  "walkdir",
  "windows-sys",

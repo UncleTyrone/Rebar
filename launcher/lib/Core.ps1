@@ -7,10 +7,213 @@ function Get-RecommendedSettingsLead([string]$SavedFor, [string]$Version) {
     # each later version ask again; the player's settings stay unless they agree.
     if ($SavedFor -eq $Version) { return $null }
     if ([string]$SavedFor -eq "") {
-        "These are the recommended settings for this PC (rebar rig). Your settings stay unless you agree."
+        "Recommended settings for this PC. Nothing changes unless you choose Use recommended."
     } else {
-        "Rebar was updated. These are the recommended settings for this PC now (rebar rig); your settings stay unless you agree."
+        "Rebar was updated. Here are the recommended settings for this PC now. Nothing changes unless you choose Use recommended."
     }
+}
+
+function Format-RecommendedRigDialog([string]$Raw) {
+    # Turn `rebar rig` stdout into a short dialog Message + optional Details (why notes).
+    # Never dumps the full NAME=VALUE wall into the main message.
+    $text = ([string]$Raw).Trim()
+    if ($text -eq "") {
+        return [pscustomobject]@{ Message = "Could not read hardware recommendations."; Details = "" }
+    }
+    if ($text -like "rebar rig could not be read:*" -or $text -like "Could not*") {
+        return [pscustomobject]@{ Message = $text; Details = "" }
+    }
+
+    $pc = New-Object System.Collections.Generic.List[string]
+    $picks = New-Object System.Collections.Generic.List[string]
+    $why = New-Object System.Collections.Generic.List[string]
+    $tierLine = ""
+    $section = "hw"
+    foreach ($line in ($text -split "`r?`n")) {
+        $t = $line.TrimEnd()
+        if ($t -eq "") { continue }
+        if ($t -match '^why:\s*$') { $section = "why"; continue }
+        if ($t -match '^per start') { $section = "skip"; continue }
+        if ($t -match '^\(nothing written') { continue }
+        if ($section -eq "skip") { continue }
+        if ($section -eq "why") {
+            $w = $t.Trim()
+            if ($w -like "note:*") { $w = $w.Substring(5).Trim() }
+            if ($w -ne "") { [void]$why.Add($w) }
+            continue
+        }
+        if ($t -match '^tier\s+(\d+).*preset\s+(\w+)') {
+            $tierLine = "Tier $($Matches[1]), preset $($Matches[2].ToUpperInvariant())"
+            continue
+        }
+        if ($t -match '^\s*(REBAR_[A-Z0-9_]+)=([^\s]*)\s+.*\((.+);\s*(.+)\)$') {
+            $key = $Matches[1]
+            $val = $Matches[2].Trim()
+            $labelShown = $Matches[3].Trim()
+            # Prefer the human label from rig ("CONSOLE SERIES X") over the stem name.
+            $nice = ($labelShown -replace '\s+', ' ').Trim().ToLowerInvariant()
+            if ($nice -ne "") {
+                $parts = $nice -split '([/ ])'
+                $nice = ($(foreach ($p in $parts) {
+                    if ($p -match '^(dlss|fsr4|fps|rt|vram|cpu|gpu|bar)$') { $p.ToUpperInvariant() }
+                    elseif ($p -match '^\d+x$' -or $p -eq 'x') { $p.ToUpperInvariant() }
+                    elseif ($p -match '^[a-z]') { $p.Substring(0, 1).ToUpperInvariant() + $p.Substring(1) }
+                    else { $p }
+                }) -join '')
+            }
+            # RT off is a stability pick (device-removed crashes), not "your GPU is too weak".
+            if ($key -eq "REBAR_MENU_RT" -and $val -eq "off") {
+                $nice = "Ray tracing off for now (still crashy on many cards, high-end included; try Hardware in F1 later)"
+            }
+            if ($nice -eq "") { continue }
+            [void]$picks.Add($nice)
+            continue
+        }
+        if ($t -match '^\s*REBAR_') { continue }
+        if ($t -match '^(card|video mem|resize BAR|GPU upload|GPU sched\.?|memory|monitor)\s+(.*)$') {
+            $kind = $Matches[1]
+            $rest = $Matches[2].Trim()
+            switch -Regex ($kind) {
+                '^card$' {
+                    $card = ($rest -replace '\s+\((NVIDIA|AMD|Intel).*$', '')
+                    if ($card -ne "") { [void]$pc.Add([string]$card) }
+                }
+                '^video mem$' {
+                    if ($rest -match 'budget\s+([\d.]+ GB)') { [void]$pc.Add("$($Matches[1]) VRAM budget") }
+                }
+                '^memory$' {
+                    if ($rest -match '^([\d.]+ GB) RAM') { [void]$pc.Add("$($Matches[1]) RAM") }
+                }
+                '^monitor$' { [void]$pc.Add([string]$rest) }
+                '^resize BAR$' {
+                    if ($rest -match '^(on|off)') { [void]$pc.Add("Resizable BAR $($Matches[1])") }
+                }
+                '^GPU sched' {
+                    if ($rest -match '^(on|off)') { [void]$pc.Add("GPU scheduling $($Matches[1])") }
+                }
+            }
+        }
+    }
+
+    $msg = New-Object System.Collections.Generic.List[string]
+    if ($pc.Count -gt 0) { [void]$msg.Add(($pc -join " | ")) }
+    if ($tierLine -ne "") { [void]$msg.Add($tierLine) }
+    if ($picks.Count -gt 0) {
+        [void]$msg.Add("")
+        [void]$msg.Add("Would set:")
+        $shown = @($picks | Select-Object -First 10)
+        foreach ($p in $shown) { [void]$msg.Add("  - $p") }
+        if ($picks.Count -gt $shown.Count) { [void]$msg.Add("  - and $($picks.Count - $shown.Count) more") }
+    } else {
+        [void]$msg.Add("Apply auto-detect picks for this PC (console, resolution, upscaling, frame gen, and related F1 rows).")
+    }
+
+    $details = ""
+    if ($why.Count -gt 0) {
+        $details = (@($why | Select-Object -First 8 | ForEach-Object { "- $_" })) -join "`r`n"
+    }
+    [pscustomobject]@{ Message = ($msg -join "`r`n"); Details = $details }
+}
+
+function Get-DynamicRigRecommendation([string]$Raw, [string]$HwProbe = "") {
+    # Parse `rebar rig` output into a compact recommendation object the UI can apply.
+    # Values stay conservative when a field is missing.
+    $text = ([string]$Raw)
+    $card = ""
+    $tier = -1
+    $preset = ""
+    $vramBudgetGb = 0.0
+    $menuRt = ""
+    $menuConsole = ""
+    $menuDlss = ""
+    foreach ($line in ($text -split "`r?`n")) {
+        $t = $line.Trim()
+        if ($t -eq "") { continue }
+        if ($t -match '^card\s+(.+?)(\s+\((NVIDIA|AMD|Intel).*)?$') {
+            $card = $Matches[1].Trim()
+            continue
+        }
+        if ($t -match '^video mem\s+.*budget\s+([\d.]+)\s*GB') {
+            try { $vramBudgetGb = [double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture) } catch { }
+            continue
+        }
+        if ($t -match '^tier\s+(\d+).*\bpreset\s+([A-Za-z0-9_]+)\b') {
+            $tier = [int]$Matches[1]
+            $preset = [string]$Matches[2]
+            continue
+        }
+        if ($t -match '^REBAR_MENU_RT=([a-z]+)') { $menuRt = $Matches[1].ToLowerInvariant(); continue }
+        if ($t -match '^REBAR_MENU_CONSOLE=([a-z\-]+)') { $menuConsole = $Matches[1].ToLowerInvariant(); continue }
+        if ($t -match '^REBAR_MENU_DLSS=([a-z0-9\-]+)') { $menuDlss = $Matches[1].ToLowerInvariant(); continue }
+    }
+    $rtCapable = ([string]$HwProbe -match 'HWRT\s+(ok|on|ready|1|true)')
+    $highClass = ($card -match 'RTX\s*(5090|5080|5070|4090|4080|4070)')
+    $lowBudget = ($vramBudgetGb -gt 0.0 -and $vramBudgetGb -lt 10.0) -or ($tier -ge 0 -and $tier -le 1)
+    $preferRt = $false
+    if ($rtCapable -and $highClass -and $vramBudgetGb -ge 12.0 -and $tier -ge 2) { $preferRt = $true }
+    if ($lowBudget) { $preferRt = $false }
+    if ($menuConsole -eq "") { $menuConsole = if ($lowBudget) { "series-s" } else { "series-x" } }
+    if ($menuDlss -eq "") {
+        if ($lowBudget) { $menuDlss = "performance" }
+        elseif ($vramBudgetGb -ge 14.0) { $menuDlss = "quality" }
+        else { $menuDlss = "balanced" }
+    }
+    $profile = "Balanced"
+    if ($preferRt) { $profile = "High RT" }
+    elseif ($lowBudget) { $profile = "Low VRAM" }
+    [pscustomobject]@{
+        Card = $card
+        Tier = $tier
+        Preset = $preset
+        VramBudgetGb = $vramBudgetGb
+        MenuRt = $menuRt
+        MenuConsole = $menuConsole
+        MenuDlss = $menuDlss
+        RtCapable = [bool]$rtCapable
+        PreferRt = [bool]$preferRt
+        Profile = $profile
+    }
+}
+
+function Apply-DynamicRigRecommendation($Settings, $Recommendation) {
+    # Apply dynamic defaults derived from `rebar rig` + probe readiness.
+    if ($null -eq $Settings -or $null -eq $Recommendation) { return "" }
+    $Settings.Console = if ([string]$Recommendation.MenuConsole -eq "series-s") { "series-s" } else { "series-x" }
+    $Settings.Dlss = [string]$Recommendation.MenuDlss
+    $Settings.Preset = Get-DefaultPresetName
+    # Keep the Rebar switch grid stable; dynamic behavior is in launcher/runtime options.
+    $Settings.Switches = ConvertTo-SwitchRows (Get-TeamSwitches)
+    $note = ""
+    if ([bool]$Recommendation.PreferRt) {
+        $Settings.RayTracing = $true
+        $Settings.Reflex = "boost"
+        if ([double]$Recommendation.VramBudgetGb -ge 14.0) {
+            $Settings.Resolution = "default"
+            $Settings.FrameGen = "2"
+            $Settings.FramegenReady = $true
+            $note = "High-end profile: RT on, DLSS quality, FG x2."
+        } else {
+            $Settings.Resolution = "1080to1440"
+            $Settings.FrameGen = ""
+            $Settings.FramegenReady = $false
+            $note = "RT-capable profile: RT on, balanced render budget."
+        }
+    } else {
+        $Settings.RayTracing = $false
+        $Settings.Reflex = "on"
+        if ([string]$Recommendation.MenuConsole -eq "series-s") {
+            $Settings.Resolution = "1080to1440"
+            $Settings.FrameGen = ""
+            $Settings.FramegenReady = $false
+            $note = "Low-VRAM profile: Series S, RT off, leaner resolution."
+        } else {
+            $Settings.Resolution = "default"
+            $Settings.FrameGen = ""
+            $Settings.FramegenReady = $false
+            $note = "Balanced profile: RT off for stability."
+        }
+    }
+    $note
 }
 
 function Get-RebarVersion {
@@ -244,15 +447,22 @@ function Get-ReservedSwitches {
     }
 }
 
-function Get-PlayDefaults {
-    # Same set as apps/rebar/src/play.rs `SETTINGS`: upstream Rebar play defaults
-    # + foxhound (TEXSPK_PASS_MS / PASSES_HOT / HELPER_PRIORITY / KEEP_SHOWN /
-    # TITLE_PRIORITY_MAX) + this fork's cardpool stack. Not Darner's permanent GPU
-    # SKIP paths (PAGE_BUFFERS, HEAP_TWIN, CBV_ALIGN, LEAVE_OUT hashes,
-    # selective EXACT64, HEAP_SYNC at Darner values, TEXTURE_CATCHUP=1, NO_MIRROR).
-    # TEX_PARK=1 is cardpool-safe (block gating only; no PARKED heaps).
-    # REBAR_POOL_MIRROR stays at the Series S size here; `rebar play` raises it
-    # to 2199 on Series X unless overridden with --set.
+# Catalog from `rebar launcher-catalog` for the selected build (null until Sync-LauncherCatalog).
+# Hashtable so StrictMode never treats the holder as "not set" when Catalog is $null.
+Set-Variable -Name RebarCatalogBag -Scope Script -Value (@{ Catalog = $null; Exe = ""; Sha = "" }) -Force
+
+function Get-CatalogBag {
+    $v = Get-Variable -Name RebarCatalogBag -Scope Script -ErrorAction SilentlyContinue
+    if ($null -eq $v) {
+        Set-Variable -Name RebarCatalogBag -Scope Script -Value (@{ Catalog = $null; Exe = ""; Sha = "" }) -Force
+        $v = Get-Variable -Name RebarCatalogBag -Scope Script
+    }
+    $v.Value
+}
+
+function Get-EmbeddedPlayDefaults {
+    # Fallback when the selected build cannot print launcher-catalog (old exe / tests).
+    # Keep aligned with apps/rebar/src/play.rs SETTINGS.
     [ordered]@{
         REBAR_THIN = "1"; REBAR_JOIN_PARTS = "8"; REBAR_RELAY = "2"; REBAR_RELAY_COPY = "1"
         REBAR_WIDE_BACK = "1"; REBAR_CARD_REHASH_RUNS = "1"; REBAR_JOIN_COPIES = "1"; REBAR_CARD_STEPS = "2"
@@ -264,23 +474,17 @@ function Get-PlayDefaults {
         REBAR_WC_NO_BACK = "1"; REBAR_WC_NO_BACK_MIN_KB = "1024"
         REBAR_NONCOHERENT_NO_BACK = "1"; REBAR_SOFT_VIEWS = "copies"; REBAR_WRITE_SITES = "auto"
         REBAR_TEXTURE_POOL = "1"; REBAR_RIPE_BLOCKS = "0"; REBAR_TEXTURE_NO_WAIT = "1"
-        # Darner foliage recipe: POOL_SMALL=0, LEVELS_ON_DEMAND=0, SAMPLED_EVICT=0,
-        # NO_NEUTRAL unset (not their tree fix). Fold-before-wave-wide is in rebar-shader.
         REBAR_TEXTURE_CATCHUP = "0"; REBAR_TEXTURE_STAGE_MS = "32"
         REBAR_AHEAD_CARD_PCT = "95"; REBAR_AHEAD_NORMAL = "1"; REBAR_BUFFERS_KEPT = "2048"
         REBAR_WAIT_RESIDENT = "textures"; REBAR_LEVELS_ON_DEMAND = "0"
         REBAR_TEX_PARK = "1"; REBAR_TEX_COMPACT = "1"; REBAR_POOL_TRIM = "1"
         REBAR_SLOT_EVICT_KEPT = "1"
-        REBAR_PRELUDE_UPLOADS = "1"; REBAR_SHOW_NEW_LATER = "1"; REBAR_POOL_SMALL = "0"
+        REBAR_PRELUDE_UPLOADS = "1"; REBAR_SHOW_NEW_LATER = "1"; REBAR_POOL_SMALL = "auto"
         REBAR_TABLED_REREAD = "1"; REBAR_QUEUE_HOST_TEXTURES = "0"
-        # HEAP_SYNC off here (Darner FIRST/AT_SUBMIT=1); Rebar waits were ~250 ms/frame.
         REBAR_HEAP_SYNC = "0"; REBAR_HEAP_SYNC_FIRST = "0"; REBAR_SYNC_IN_PLACE = "1"
         REBAR_SPANS_QUICK = "1"; REBAR_SYNC_FINE = "1"; REBAR_HEAP_SYNC_AT_SUBMIT = "0"
         REBAR_AMBIENT = "0.8"; REBAR_AMBIENT_AIR = "1"; REBAR_BVH_MISS = "1"; REBAR_NAN_SCRUB = "1"
-        # Match play.rs EXACT64_NO_RT (two reflection CS). play upgrades to "1" when RT is on;
-        # a hard "1" here would fold TemporalResolve1_Alpha with RT off (glass wash-out).
         REBAR_EARLY_DEPTH = "1"; REBAR_EXACT64 = "71883e40620a567a+7168dd781ca7efb9"; REBAR_PIPELINE_BOOK = "1"
-        # Darner: workers not LOWEST-starved; slow list not 1/4-throttled at world entry.
         REBAR_PIPELINE_LOWEST = "0"; REBAR_PIPELINE_SLOW = "0"; REBAR_PIPELINE_WORKERS = "12"
         REBAR_PIPELINE_COMPUTE_WAIT_MS = "3000"
         REBAR_RT_BIG_ASIDE = "40000"
@@ -297,7 +501,107 @@ function Get-PlayDefaults {
         REBAR_SUBMIT_FRAMES = "2"; REBAR_SUBMIT_DEPTH = "128"
         REBAR_WINDOW_KB = "256"; REBAR_WINDOW_TAILS = "1"; REBAR_STREAM_BOUND = "1"
         REBAR_DYNAMIC_CHUNK = "256"; REBAR_DLSS_WINDOW_HOLD = "1"
+        REBAR_HEAP_TEXTURES_ASIDE = "1"; REBAR_TEXTURE_PARTIAL = "1"
+        REBAR_DECOMMIT_NOTED = "1"; REBAR_DSTORAGE_SAME = "1"; REBAR_FILE_PHYSICAL = "1"
+        REBAR_BVH_STUB = "1"
     }
+}
+
+function ConvertFrom-CatalogDefaults($Catalog) {
+    $out = [ordered]@{}
+    if ($null -eq $Catalog -or $null -eq $Catalog.play -or $null -eq $Catalog.play.defaults) {
+        return Get-EmbeddedPlayDefaults
+    }
+    foreach ($row in @($Catalog.play.defaults)) {
+        $n = [string]$row.name
+        if ($n -ne "") { $out[$n] = [string]$row.value }
+    }
+    if ($out.Count -eq 0) { return Get-EmbeddedPlayDefaults }
+    $out
+}
+
+function Sync-LauncherCatalog([string]$Exe, [string]$CacheDir = "") {
+    # Load `rebar launcher-catalog` from $Exe into RebarCatalogBag. Returns $true on success.
+    if (-not [IO.File]::Exists($Exe)) { return $false }
+    $sha = ""
+    try {
+        $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $Exe).Hash
+    } catch { }
+    $bag = Get-CatalogBag
+    if ($sha -ne "" -and $sha -eq [string]$bag.Sha -and [string]$bag.Exe -eq $Exe -and $null -ne $bag.Catalog) {
+        return $true
+    }
+    $cachePath = ""
+    if ($CacheDir -ne "" -and $sha -ne "") {
+        $cachePath = [IO.Path]::Combine($CacheDir, "launcher-catalog-$sha.json")
+        if ([IO.File]::Exists($cachePath)) {
+            try {
+                $bag.Catalog = Get-Content -LiteralPath $cachePath -Raw -Encoding UTF8 | ConvertFrom-Json
+                $bag.Exe = $Exe
+                $bag.Sha = $sha
+                return $true
+            } catch { }
+        }
+    }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $psi.Arguments = "launcher-catalog"
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.WorkingDirectory = [IO.Path]::GetDirectoryName($Exe)
+    try {
+        $p = [Diagnostics.Process]::Start($psi)
+        $out = $p.StandardOutput.ReadToEnd()
+        [void]$p.StandardError.ReadToEnd()
+        if (-not $p.WaitForExit(60000)) { try { $p.Kill() } catch { }; return $false }
+        if ($p.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($out)) {
+            # Older builds: fall back to play-defaults lines.
+            $psi.Arguments = "play-defaults"
+            $p2 = [Diagnostics.Process]::Start($psi)
+            $lines = $p2.StandardOutput.ReadToEnd()
+            [void]$p2.StandardError.ReadToEnd()
+            [void]$p2.WaitForExit(30000)
+            if ($p2.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($lines)) { return $false }
+            $defaults = New-Object System.Collections.ArrayList
+            foreach ($line in ($lines -split "`r?`n")) {
+                if ($line -match '^(REBAR_[A-Z0-9_]+)=(.*)$') {
+                    [void]$defaults.Add([pscustomobject]@{ name = $Matches[1]; value = $Matches[2] })
+                }
+            }
+            $bag.Catalog = [pscustomobject]@{
+                schema = 0
+                play = [pscustomobject]@{ defaults = @($defaults); args = @() }
+                kept_env = @(); f1 = [pscustomobject]@{ rows = @(); presets = @() }
+                commands = @(); stems = @()
+            }
+        } else {
+            $bag.Catalog = $out | ConvertFrom-Json
+        }
+        $bag.Exe = $Exe
+        $bag.Sha = $sha
+        if ($cachePath -ne "") {
+            try {
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($cachePath)) | Out-Null
+                ($bag.Catalog | ConvertTo-Json -Depth 12) | Set-Content -LiteralPath $cachePath -Encoding UTF8
+            } catch { }
+        }
+        $true
+    } catch {
+        $false
+    }
+}
+
+function Get-LauncherCatalog { (Get-CatalogBag).Catalog }
+
+function Get-PlayDefaults {
+    # Prefer catalog synced from the selected build; else embedded fallback.
+    $cat = (Get-CatalogBag).Catalog
+    if ($null -ne $cat) {
+        return (ConvertFrom-CatalogDefaults $cat)
+    }
+    Get-EmbeddedPlayDefaults
 }
 
 function Get-TeamSwitches([switch]$Safe) {
@@ -337,9 +641,8 @@ function ConvertTo-SwitchRows($Table) {
 }
 
 function Get-DefaultLockFiles {
-    # The team's PR tester holds this file while it uses the PC. On a PC without it, it is never
-    # there, so it never blocks.
-    [string[]]@("C:\cgbj\prtest\lock")
+    # Start with no machine locks configured; players can add their own lock files in Settings.
+    [string[]]@()
 }
 
 function Get-MaxLockFiles { 20 }
@@ -362,8 +665,8 @@ function Get-RebarResolutions {
 
 function New-RebarSettings {
     # Defaults: the Rebar play preset, saves kept, run logs off (so evidence too; shots every
-    # 30 s once both are on), guard 0.6 GB, the PR tester's lock watched, saves backed up before
-    # each launch (newest 10 kept).
+    # 30 s once both are on), guard 0.6 GB, no machine locks configured, saves backed up before
+    # each launch (newest 10 kept). Play CLI fields mirror `rebar play` flags.
     $settings = [ordered]@{
         Exe = ""; Preset = ""; Console = ""; RayTracing = $false; Resolution = "default"; BorderlessFullscreen = $false; KeepLogs = $false; AdvancedLogging = $false; LogLevel = "warn"
         # Player 1 keeps Folders.DataDir / %LOCALAPPDATA%\rebar\data; 2-4 get data-profileN + REBAR_GAMERTAG.
@@ -374,6 +677,13 @@ function New-RebarSettings {
         Switches = @(); DisclaimerAccepted = ""; MetricsPrompted = $true; IncludeScreenshots = $false; LogsDir = ""
         # Launcher version the recommended-settings prompt was answered for (empty: not yet).
         RecommendedFor = ""
+        # `rebar play` CLI (not env — play clears non-KEPT REBAR_*).
+        Dlss = "quality"; FrameGen = ""; FramegenReady = $false; FgType = "auto"
+        Reflex = "off"; Fps = 60; Preload = $false
+        # Local-dev: allow launch without firewall containment (warn in UI).
+        ContainmentBypass = $false
+        # Extra play toggles (arrive as --set / post-run UX).
+        ShowPanel = $false; ShowHud = $false; QuietMode = $false; AutoOpenLog = $false
     }
     Set-SettingsPreset -Settings $settings -Preset (Get-DefaultPresetName)
     $settings
@@ -491,6 +801,18 @@ function Get-SettingRules {
         MetricsPrompted    = @{ Kind = "bool" }
         IncludeScreenshots = @{ Kind = "bool" }
         LogsDir            = @{ Kind = "path" }
+        Dlss               = @{ Kind = "choice"; Allowed = (Get-DlssModes) }
+        FrameGen           = @{ Kind = "choice"; Allowed = (Get-FrameGenChoices) }
+        FramegenReady      = @{ Kind = "bool" }
+        FgType             = @{ Kind = "choice"; Allowed = (Get-FgTypes) }
+        Reflex             = @{ Kind = "choice"; Allowed = (Get-ReflexModes) }
+        Fps                = @{ Kind = "int"; Min = 1; Max = 1000 }
+        Preload            = @{ Kind = "bool" }
+        ContainmentBypass  = @{ Kind = "bool" }
+        ShowPanel          = @{ Kind = "bool" }
+        ShowHud            = @{ Kind = "bool" }
+        QuietMode          = @{ Kind = "bool" }
+        AutoOpenLog        = @{ Kind = "bool" }
     }
 }
 
@@ -653,7 +975,35 @@ function Get-LaunchSetOverrides($Settings) {
     if ($Settings.Contains("RecordPipelines") -and $Settings.RecordPipelines) {
         $sets["REBAR_PIPELINE_BOOK"] = "1"
     }
+    if ($Settings.Contains("ShowPanel") -and [bool]$Settings.ShowPanel) { $sets["REBAR_PANEL"] = "1" }
+    if ($Settings.Contains("ShowHud") -and [bool]$Settings.ShowHud) { $sets["REBAR_HUD"] = "1" }
+    if ($Settings.Contains("QuietMode") -and [bool]$Settings.QuietMode) {
+        $sets["REBAR_THIN"] = "0"
+        $sets["REBAR_JOIN_PARTS"] = "0"
+        $sets["REBAR_UPLOAD_AHEAD"] = "0"
+    }
     $sets
+}
+
+function Export-LaunchScript($Settings, $Folders, [string]$Path, [ValidateSet("cmd", "ps1")][string]$Kind = "cmd") {
+    $exe = [string]$Settings.Exe
+    if ($exe -eq "") { $exe = "rebar.exe" }
+    $argv = Get-GameArguments $Settings $Folders
+    if ($Kind -eq "ps1") {
+        $body = @"
+# Generated by Rebar launcher
+`$ErrorActionPreference = 'Stop'
+& $(Format-PlayArg $exe) $argv
+"@
+    } else {
+        $body = @"
+@echo off
+REM Generated by Rebar launcher
+$(Format-PlayArg $exe) $argv
+"@
+    }
+    [IO.File]::WriteAllText($Path, $body)
+    $Path
 }
 
 function Format-PlayArg([string]$Value) {
@@ -673,7 +1023,7 @@ function Test-FpsLogged($Settings) {
 
 function Get-GameArguments($Settings, $Folders) {
     # `rebar play` clears non-KEPT env and applies play.rs SETTINGS, so console / RT /
-    # resolution / grid diffs must arrive as CLI flags and --set (not only in the environment).
+    # resolution / picture flags / grid diffs must arrive as CLI flags and --set.
     $parts = New-Object System.Collections.Generic.List[string]
     [void]$parts.Add("play")
     $gameExe = [IO.Path]::Combine($Folders.GameDir, (Get-GameExeName))
@@ -686,10 +1036,326 @@ function Get-GameArguments($Settings, $Folders) {
         [void]$parts.Add("--res")
         [void]$parts.Add((Format-PlayArg ([string]$resModes[$resKey].PlayRes)))
     }
+    $dlss = "quality"
+    if ($Settings.Contains("Dlss") -and [string]$Settings.Dlss -ne "") { $dlss = [string]$Settings.Dlss }
+    [void]$parts.Add("--dlss"); [void]$parts.Add((Format-PlayArg $dlss))
+    $fgType = "auto"
+    if ($Settings.Contains("FgType") -and [string]$Settings.FgType -ne "") { $fgType = [string]$Settings.FgType }
+    [void]$parts.Add("--fg-type"); [void]$parts.Add((Format-PlayArg $fgType))
+    $reflex = "off"
+    if ($Settings.Contains("Reflex") -and [string]$Settings.Reflex -ne "") { $reflex = [string]$Settings.Reflex }
+    [void]$parts.Add("--reflex"); [void]$parts.Add((Format-PlayArg $reflex))
+    $fps = 60
+    if ($Settings.Contains("Fps")) {
+        try { $fps = [int]$Settings.Fps } catch { $fps = 60 }
+    }
+    if ($fps -lt 1) { $fps = 1 }
+    if ($fps -gt 1000) { $fps = 1000 }
+    [void]$parts.Add("--fps"); [void]$parts.Add("$fps")
+    $frameGen = ""
+    if ($Settings.Contains("FrameGen")) { $frameGen = [string]$Settings.FrameGen }
+    if ($frameGen -match '^[2-6]$') {
+        [void]$parts.Add("--framegen"); [void]$parts.Add($frameGen)
+    }
+    if ($Settings.Contains("FramegenReady") -and [bool]$Settings.FramegenReady) {
+        [void]$parts.Add("--framegen-ready")
+    } else {
+        [void]$parts.Add("--no-framegen-ready")
+    }
+    if ($Settings.Contains("Preload") -and [bool]$Settings.Preload) {
+        [void]$parts.Add("--preload")
+    }
     $overrides = Get-LaunchSetOverrides $Settings
     foreach ($k in @($overrides.Keys)) {
         [void]$parts.Add("--set")
         [void]$parts.Add((Format-PlayArg "$k=$($overrides[$k])"))
     }
     ($parts -join " ")
+}
+
+function Get-SteamLaunchOptions($Settings, $Folders) {
+    # Steam "Launch Options" text: same as Get-GameArguments without a leading rebar.exe.
+    Get-GameArguments $Settings $Folders
+}
+
+function Get-CatalogStems {
+    $cat = (Get-CatalogBag).Catalog
+    if ($null -eq $cat -or $null -eq $cat.stems) { return @() }
+    @($cat.stems)
+}
+
+function Get-CatalogF1Rows {
+    $cat = (Get-CatalogBag).Catalog
+    if ($null -eq $cat -or $null -eq $cat.f1) { return @() }
+    @($cat.f1.rows)
+}
+
+function Get-CatalogCommands {
+    $cat = (Get-CatalogBag).Catalog
+    if ($null -eq $cat -or $null -eq $cat.commands) { return @() }
+    @($cat.commands)
+}
+
+function Get-DlssModes { @("off", "dlaa", "quality", "balanced", "performance", "ultraperformance") }
+function Get-FgTypes { @("auto", "dlss", "fsr", "fsr4") }
+function Get-ReflexModes { @("off", "on", "boost") }
+function Get-FrameGenChoices { @("", "2", "3", "4", "5", "6") }
+function Get-FrameGenLabels { @("off", "2x", "3x", "4x", "5x", "6x") }
+function ConvertTo-FrameGenLabel([string]$Value) {
+    if ($Value -eq "" -or $Value -eq "0" -or $Value -eq "1") { return "off" }
+    if ($Value -match '^[2-6]$') { return "${Value}x" }
+    "off"
+}
+function ConvertFrom-FrameGenLabel([string]$Label) {
+    if ($Label -eq "off" -or $Label -eq "") { return "" }
+    if ($Label -match '^([2-6])x$') { return $Matches[1] }
+    if ($Label -match '^[2-6]$') { return $Label }
+    ""
+}
+
+function Get-StemTiers {
+    @("all", "play", "graphics", "memory", "hwrt", "dev", "lock")
+}
+
+function Get-CatalogProp($Obj, [string]$Name, $Default = $null) {
+    # StrictMode-safe property read: ConvertFrom-Json omits serde skip_serializing_if fields.
+    if ($null -eq $Obj) { return $Default }
+    $p = $Obj.PSObject.Properties[$Name]
+    if ($null -eq $p) { return $Default }
+    $p.Value
+}
+
+function Get-StemInfo([string]$Name) {
+    foreach ($s in @(Get-CatalogStems)) {
+        if ([string]::Equals([string](Get-CatalogProp $s "name" ""), $Name, [StringComparison]::OrdinalIgnoreCase)) { return $s }
+    }
+    $null
+}
+
+function Get-FilteredSwitchRows($Settings, [string]$Filter = "", [string]$Tier = "all") {
+    # Switch rows that match an optional name filter and catalog tier (all = no tier filter).
+    $filter = ([string]$Filter).Trim()
+    $tier = ([string]$Tier).Trim().ToLowerInvariant()
+    if ($tier -eq "") { $tier = "all" }
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($s in @($Settings.Switches)) {
+        $name = ([string]$s.Name).Trim()
+        if ($name -eq "" -and ([string]$s.Value).Trim() -eq "") { continue }
+        if ($filter -ne "" -and $name -notlike "*$filter*") { continue }
+        if ($tier -ne "all") {
+            $info = Get-StemInfo $name
+            $stemTier = if ($null -ne $info) { [string](Get-CatalogProp $info "tier" "dev") } else { "dev" }
+            if ($stemTier -cne $tier) { continue }
+        }
+        $rows.Add($s)
+    }
+    $rows.ToArray()
+}
+
+function Import-SettingsTxt([string]$Path) {
+    # Parse REBAR_NAME=VALUE lines (and optional --set NAME=VALUE) from a rebar-settings.txt.
+    if (-not [IO.File]::Exists($Path)) { throw "File not found: $Path" }
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($line in [IO.File]::ReadAllLines($Path)) {
+        $t = $line.Trim()
+        if ($t -eq "" -or $t.StartsWith("#") -or $t.StartsWith(";")) { continue }
+        if ($t -match '^--set\s+(.+)$') { $t = $Matches[1].Trim() }
+        if ($t -match '^(REBAR_[A-Z0-9_]+)\s*=\s*(.*)$') {
+            $rows.Add((New-SwitchRow $Matches[1] $Matches[2].Trim()))
+        }
+    }
+    $rows.ToArray()
+}
+
+function Get-RebarMenuHome {
+    # Same folder `rebar play` / `rebar rig` use for rebar-settings.txt.
+    $override = [string][Environment]::GetEnvironmentVariable("REBAR_HOME")
+    if ($override -ne "") { return $override.TrimEnd('\', '/') }
+    [IO.Path]::Combine([Environment]::GetFolderPath("LocalApplicationData"), "rebar")
+}
+
+function Get-MenuSettingsPath([string]$MenuHome = "") {
+    if ($MenuHome -eq "") { $MenuHome = Get-RebarMenuHome }
+    [IO.Path]::Combine($MenuHome, "rebar-settings.txt")
+}
+
+function Get-MenuRt([string]$MenuHome = "") {
+    # F1 RAY TRACING row: off | software | hardware | $null when unset / no file.
+    # Play applies this over the launcher Ray tracing checkbox.
+    $path = Get-MenuSettingsPath $MenuHome
+    if (-not [IO.File]::Exists($path)) { return $null }
+    foreach ($line in [IO.File]::ReadAllLines($path)) {
+        $t = $line.Trim()
+        if ($t -match '^REBAR_MENU_RT\s*=\s*(.*)$') {
+            $v = $Matches[1].Trim().ToLowerInvariant()
+            if ($v -in @("off", "software", "hardware")) { return $v }
+            return $null
+        }
+    }
+    $null
+}
+
+function Set-MenuRt([string]$Value, [string]$MenuHome = "") {
+    # Write or clear REBAR_MENU_RT so F1 and the launcher checkbox agree at play time.
+    # $Value: off | software | hardware | "" (remove the line).
+    $path = Get-MenuSettingsPath $MenuHome
+    $dir = [IO.Path]::GetDirectoryName($path)
+    if (-not [IO.Directory]::Exists($dir)) { [void][IO.Directory]::CreateDirectory($dir) }
+    $want = ([string]$Value).Trim().ToLowerInvariant()
+    if ($want -ne "" -and $want -notin @("off", "software", "hardware")) {
+        throw "MENU_RT must be off, software, hardware, or empty (got '$Value')"
+    }
+    $lines = New-Object System.Collections.Generic.List[string]
+    $found = $false
+    if ([IO.File]::Exists($path)) {
+        foreach ($line in [IO.File]::ReadAllLines($path)) {
+            if ($line -match '^\s*REBAR_MENU_RT\s*=') {
+                $found = $true
+                if ($want -ne "") { [void]$lines.Add("REBAR_MENU_RT=$want") }
+                continue
+            }
+            [void]$lines.Add($line)
+        }
+    } else {
+        [void]$lines.Add("# Saved by the F1 menu; applied over the play settings at every start (an empty value: unset).")
+    }
+    if (-not $found -and $want -ne "") { [void]$lines.Add("REBAR_MENU_RT=$want") }
+    [IO.File]::WriteAllLines($path, $lines.ToArray())
+}
+
+function Sync-RayTracingFromMenu($Settings, [string]$MenuHome = "") {
+    # Align launcher RayTracing with F1 REBAR_MENU_RT when the menu file has a say.
+    # Returns $true when Settings.RayTracing changed.
+    $rt = Get-MenuRt $MenuHome
+    if ($null -eq $rt) { return $false }
+    $want = $rt -ne "off"
+    if ([bool]$Settings.RayTracing -eq $want) { return $false }
+    $Settings.RayTracing = $want
+    $true
+}
+
+function Sync-MenuRtFromRayTracing($Settings, [string]$MenuHome = "") {
+    # Push the launcher checkbox into F1 so play does not keep an old MENU_RT=off.
+    if ([bool]$Settings.RayTracing) { Set-MenuRt "software" $MenuHome }
+    else { Set-MenuRt "off" $MenuHome }
+}
+
+function Export-SwitchPresetJson($Settings, [string]$Path) {
+    $payload = [ordered]@{
+        schema = 1
+        preset = [string]$Settings.Preset
+        console = [string]$Settings.Console
+        ray_tracing = [bool]$Settings.RayTracing
+        dlss = [string]$Settings.Dlss
+        framegen = [string]$Settings.FrameGen
+        fg_type = [string]$Settings.FgType
+        reflex = [string]$Settings.Reflex
+        fps = [int]$Settings.Fps
+        switches = @(@($Settings.Switches) | ForEach-Object { [ordered]@{ Name = [string]$_.Name; Value = [string]$_.Value } })
+    }
+    Write-JsonFile $payload $Path
+}
+
+function New-BugReportZip {
+    # Paths-only bug zip: selected run's game.log (+ game.out/result.json if present), crashes.log,
+    # crash.log under data — no game assets. Returns ZipPath.
+    param(
+        [string]$RunDir = "",
+        [Parameter(Mandatory = $true)]$Folders,
+        [string]$DestinationDir = ""
+    )
+    if ($DestinationDir -eq "") { $DestinationDir = [Environment]::GetFolderPath("Desktop") }
+    $stamp = (Get-Date).ToString("yyyyMMdd-HHmmss")
+    $zipPath = [IO.Path]::Combine($DestinationDir, "rebar-bug-$stamp.zip")
+    $stage = [IO.Path]::Combine([IO.Path]::GetTempPath(), "rebar-bug-$stamp-$PID")
+    [void][IO.Directory]::CreateDirectory($stage)
+    try {
+        $copied = 0
+        if ($RunDir -ne "" -and [IO.Directory]::Exists($RunDir)) {
+            foreach ($name in @("game.log", "game.out", "result.json", "env.txt", "evidence-errors.txt")) {
+                $src = [IO.Path]::Combine($RunDir, $name)
+                if ([IO.File]::Exists($src)) {
+                    [IO.File]::Copy($src, [IO.Path]::Combine($stage, $name), $true)
+                    $copied++
+                }
+            }
+        }
+        $data = [string]$Folders.DataDir
+        if ($data -ne "") {
+            foreach ($name in @("crashes.log", "crash.log")) {
+                $src = [IO.Path]::Combine($data, $name)
+                if ([IO.File]::Exists($src)) {
+                    [IO.File]::Copy($src, [IO.Path]::Combine($stage, $name), $true)
+                    $copied++
+                }
+            }
+        }
+        $list = [IO.Path]::Combine($stage, "PATHS.txt")
+        @(
+            "Rebar bug zip (paths / logs only - no game assets)"
+            "created=$stamp"
+            "run=$RunDir"
+            "data=$data"
+            "files=$copied"
+        ) | Set-Content -LiteralPath $list -Encoding UTF8
+        if ([IO.File]::Exists($zipPath)) { Remove-Item -LiteralPath $zipPath -Force }
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipPath)
+        $zipPath
+    } finally {
+        try { if ([IO.Directory]::Exists($stage)) { Remove-Item -LiteralPath $stage -Recurse -Force } } catch { }
+    }
+}
+
+function Get-ToolCommandLine([string]$Exe, [string]$Command, [string]$ExtraArgs = "") {
+    $parts = New-Object System.Collections.Generic.List[string]
+    [void]$parts.Add((Format-PlayArg $Exe))
+    [void]$parts.Add($Command)
+    $extra = ([string]$ExtraArgs).Trim()
+    if ($extra -ne "") { [void]$parts.Add($extra) }
+    ($parts -join " ")
+}
+
+function Invoke-RebarToolCapture([string]$Exe, [string]$Command, [string]$ExtraArgs = "", [int]$TimeoutMs = 120000) {
+    # Run one rebar tool command and capture stdout/stderr + exit code (no new console window).
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $Exe
+    $args = $Command
+    if (([string]$ExtraArgs).Trim() -ne "") { $args = "$Command $(([string]$ExtraArgs).Trim())" }
+    $psi.Arguments = $args
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.WorkingDirectory = [IO.Path]::GetDirectoryName($Exe)
+    $p = [Diagnostics.Process]::Start($psi)
+    $out = $p.StandardOutput.ReadToEnd()
+    $err = $p.StandardError.ReadToEnd()
+    if (-not $p.WaitForExit($TimeoutMs)) {
+        try { $p.Kill() } catch { }
+        return [pscustomobject]@{ ExitCode = -1; StdOut = $out; StdErr = $err; TimedOut = $true; Argv = (Get-ToolCommandLine $Exe $Command $ExtraArgs) }
+    }
+    [pscustomobject]@{ ExitCode = $p.ExitCode; StdOut = $out; StdErr = $err; TimedOut = $false; Argv = (Get-ToolCommandLine $Exe $Command $ExtraArgs) }
+}
+
+function Get-HwProbeText([string]$Exe) {
+    # Short readiness line from hidden rebar probes (best-effort; never throws).
+    if ($Exe -eq "" -or -not [IO.File]::Exists($Exe)) { return "HW: pick a build to probe" }
+    $bits = New-Object System.Collections.Generic.List[string]
+    foreach ($cmd in @("shader-model", "hardware-rt")) {
+        try {
+            $r = Invoke-RebarToolCapture $Exe $cmd "" 8000
+            $line = (@(($r.StdOut -split "`r?`n") | Where-Object { $_.Trim() -ne "" } | Select-Object -First 1) -join "").Trim()
+            if ($line -eq "") { $line = if ($r.ExitCode -eq 0) { "ok" } else { "n/a" } }
+            if ($cmd -eq "shader-model") { [void]$bits.Add("SM $line") }
+            else { [void]$bits.Add("HWRT $line") }
+        } catch {
+            [void]$bits.Add("$cmd ?")
+        }
+    }
+    try {
+        $bar = Get-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" -Name "HwSchMode" -ErrorAction SilentlyContinue
+        if ($null -ne $bar) { [void]$bits.Add("HwSch $($bar.HwSchMode)") }
+    } catch { }
+    "HW: " + ($bits -join " | ")
 }

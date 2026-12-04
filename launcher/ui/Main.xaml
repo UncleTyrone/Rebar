@@ -18,8 +18,9 @@
     <Grid.RenderTransform><TranslateTransform/></Grid.RenderTransform>
     <Grid.Background>
       <LinearGradientBrush StartPoint="0,0" EndPoint="0.4,1">
-        <GradientStop Color="#1A1428" Offset="0"/>
-        <GradientStop Color="#110D1C" Offset="0.45"/>
+        <GradientStop Color="#221833" Offset="0"/>
+        <GradientStop Color="#1A1428" Offset="0.35"/>
+        <GradientStop Color="#110D1C" Offset="0.7"/>
         <GradientStop Color="#0C0914" Offset="1"/>
       </LinearGradientBrush>
     </Grid.Background>
@@ -29,6 +30,45 @@
       <RowDefinition Height="34"/>
     </Grid.RowDefinitions>
 
+    <!-- Smoky ambient washes (drifted from code when animations are on). -->
+    <Canvas x:Name="AmbientLayer" Grid.RowSpan="3" IsHitTestVisible="False" ClipToBounds="True">
+      <Rectangle x:Name="AmbientGlow" Width="900" Height="700" Opacity="0.4">
+        <Rectangle.Fill>
+          <RadialGradientBrush Center="0.5,0.5" RadiusX="0.55" RadiusY="0.5" GradientOrigin="0.45,0.4">
+            <GradientStop Color="#50FF4FA3" Offset="0"/>
+            <GradientStop Color="#185CEBFF" Offset="0.4"/>
+            <GradientStop Color="#00000000" Offset="1"/>
+          </RadialGradientBrush>
+        </Rectangle.Fill>
+        <Rectangle.RenderTransform>
+          <TranslateTransform x:Name="AmbientGlowX" X="-80" Y="-120"/>
+        </Rectangle.RenderTransform>
+      </Rectangle>
+      <Rectangle x:Name="AmbientGlow2" Width="720" Height="560" Opacity="0.28">
+        <Rectangle.Fill>
+          <RadialGradientBrush Center="0.5,0.5" RadiusX="0.6" RadiusY="0.55" GradientOrigin="0.55,0.5">
+            <GradientStop Color="#405CEBFF" Offset="0"/>
+            <GradientStop Color="#22A878FF" Offset="0.45"/>
+            <GradientStop Color="#00000000" Offset="1"/>
+          </RadialGradientBrush>
+        </Rectangle.Fill>
+        <Rectangle.RenderTransform>
+          <TranslateTransform x:Name="AmbientGlow2X" X="420" Y="180"/>
+        </Rectangle.RenderTransform>
+      </Rectangle>
+      <Rectangle x:Name="AmbientGlow3" Width="640" Height="480" Opacity="0.22">
+        <Rectangle.Fill>
+          <RadialGradientBrush Center="0.5,0.5" RadiusX="0.55" RadiusY="0.5" GradientOrigin="0.5,0.55">
+            <GradientStop Color="#38FF4FA3" Offset="0"/>
+            <GradientStop Color="#00000000" Offset="1"/>
+          </RadialGradientBrush>
+        </Rectangle.Fill>
+        <Rectangle.RenderTransform>
+          <TranslateTransform x:Name="AmbientGlow3X" X="160" Y="320"/>
+        </Rectangle.RenderTransform>
+      </Rectangle>
+    </Canvas>
+
     <!-- ============================================================ header band -->
     <Grid x:Name="Header" Grid.Row="0">
       <Grid.ColumnDefinitions>
@@ -36,15 +76,62 @@
         <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
       <Border Grid.Column="0" BorderThickness="0,0,1,0" BorderBrush="{StaticResource Line}">
-        <TextBlock Text="R&#x2009;E&#x2009;B&#x2009;A&#x2009;R" FontFamily="{StaticResource DisplayFont}" FontWeight="Bold"
-                   FontSize="22" Foreground="{StaticResource Sunset}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        <Grid HorizontalAlignment="Center" VerticalAlignment="Center">
+          <!-- Soft glow under the wordmark -->
+          <TextBlock x:Name="BrandGlow" Text="R&#x2009;E&#x2009;B&#x2009;A&#x2009;R" FontFamily="{StaticResource DisplayFont}" FontWeight="Bold"
+                     FontSize="24" Foreground="{StaticResource Pink}" Opacity="0.35" Margin="0,2,0,0" IsHitTestVisible="False">
+            <TextBlock.Effect>
+              <BlurEffect Radius="10" KernelType="Gaussian"/>
+            </TextBlock.Effect>
+          </TextBlock>
+          <TextBlock x:Name="BrandMark" Text="R&#x2009;E&#x2009;B&#x2009;A&#x2009;R" FontFamily="{StaticResource DisplayFont}" FontWeight="Bold"
+                     FontSize="24">
+            <TextBlock.Foreground>
+              <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                <GradientStop Color="#FF4FA3" Offset="0"/>
+                <GradientStop Color="#FF91D6" Offset="0.4"/>
+                <GradientStop Color="#5CEBFF" Offset="1"/>
+              </LinearGradientBrush>
+            </TextBlock.Foreground>
+            <TextBlock.Effect>
+              <DropShadowEffect Color="#FF4FA3" BlurRadius="12" ShadowDepth="0" Opacity="0.55"/>
+            </TextBlock.Effect>
+          </TextBlock>
+        </Grid>
       </Border>
       <Grid Grid.Column="1">
-        <StackPanel Orientation="Horizontal" Margin="18,0,0,0" VerticalAlignment="Center">
-          <TextBlock Text="Launcher" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
-          <Border Style="{StaticResource Pill}" Background="{StaticResource GoldSoft}" BorderBrush="#88FFB85C" Margin="14,0,0,0" Padding="8,3" VerticalAlignment="Center">
-            <TextBlock Text="TEST BUILD" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource Gold}"/>
+        <StackPanel Orientation="Horizontal" Margin="20,0,0,0" VerticalAlignment="Center" HorizontalAlignment="Left">
+          <Border Width="2" Height="16" VerticalAlignment="Center" Margin="0,0,14,0">
+            <Border.Background>
+              <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                <GradientStop Color="{StaticResource PinkColor}" Offset="0"/>
+                <GradientStop Color="{StaticResource TealColor}" Offset="1"/>
+              </LinearGradientBrush>
+            </Border.Background>
           </Border>
+          <Grid VerticalAlignment="Center">
+            <TextBlock x:Name="HeaderSubGlow" Text="L&#x200A;A&#x200A;U&#x200A;N&#x200A;C&#x200A;H&#x200A;E&#x200A;R"
+                       FontFamily="{StaticResource DisplayFont}" FontSize="11" FontWeight="Bold"
+                       Foreground="{StaticResource Pink}" Opacity="0.34" Margin="0,1,0,0" IsHitTestVisible="False">
+              <TextBlock.Effect>
+                <BlurEffect Radius="7" KernelType="Gaussian"/>
+              </TextBlock.Effect>
+            </TextBlock>
+            <TextBlock x:Name="HeaderSub" Text="L&#x200A;A&#x200A;U&#x200A;N&#x200A;C&#x200A;H&#x200A;E&#x200A;R"
+                       FontFamily="{StaticResource DisplayFont}" FontSize="11" FontWeight="Bold"
+                       VerticalAlignment="Center">
+              <TextBlock.Foreground>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                  <GradientStop Color="#FF7EC8" Offset="0"/>
+                  <GradientStop Color="#C28CEB" Offset="0.5"/>
+                  <GradientStop Color="#7EEFFF" Offset="1"/>
+                </LinearGradientBrush>
+              </TextBlock.Foreground>
+              <TextBlock.Effect>
+                <DropShadowEffect Color="#FF4FA3" BlurRadius="8" ShadowDepth="0" Opacity="0.38"/>
+              </TextBlock.Effect>
+            </TextBlock>
+          </Grid>
         </StackPanel>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0">
           <Button x:Name="BtnMin" Style="{StaticResource CaptionButton}" Content="&#xE921;" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="Minimise"/>
@@ -52,7 +139,9 @@
           <Button x:Name="BtnClose" Style="{StaticResource CloseButton}" Content="&#xE8BB;" WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="Close"/>
         </StackPanel>
       </Grid>
-      <Border Grid.ColumnSpan="2" VerticalAlignment="Bottom" Height="3" Background="{StaticResource Sunset}"/>
+      <Border Grid.ColumnSpan="2" VerticalAlignment="Bottom" Height="3">
+        <Rectangle x:Name="HeaderFlow" Tag="FlowBand" Fill="{DynamicResource SunsetLoop}"/>
+      </Border>
     </Grid>
 
     <!-- ============================================================ body -->
@@ -63,7 +152,7 @@
       </Grid.ColumnDefinitions>
 
       <!-- navigation rail -->
-      <Border Grid.Column="0" BorderThickness="0,0,1,0" BorderBrush="{StaticResource Line}">
+      <Border Grid.Column="0" BorderThickness="0,0,1,0" BorderBrush="{StaticResource Line}" Background="{DynamicResource RailWash}">
         <DockPanel Margin="16,18,14,18">
           <StackPanel>
             <RadioButton x:Name="NavPlay" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE768;" Content="Play" IsChecked="True"/>
@@ -76,7 +165,7 @@
       </Border>
 
       <!-- Play-only full-bleed hero artwork behind Pages -->
-      <Grid x:Name="PlayBgLayer" Grid.Column="1" ClipToBounds="True" IsHitTestVisible="False" Visibility="Visible">
+      <Grid x:Name="PlayBgLayer" Grid.Column="1" ClipToBounds="True" IsHitTestVisible="False" Visibility="Collapsed">
         <Rectangle x:Name="PlayBgRect"/>
         <Rectangle>
           <Rectangle.Fill>
@@ -96,32 +185,26 @@
         <Grid x:Name="PagePlay">
           <Grid.RenderTransform><TranslateTransform/></Grid.RenderTransform>
           <Grid.RowDefinitions>
-            <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
           </Grid.RowDefinitions>
-
-          <!-- Minimal top-left page title leaving the hero artwork open -->
-          <Border Grid.Row="0" HorizontalAlignment="Left" VerticalAlignment="Top" Background="#B2110D1C" BorderBrush="#993A2B52" BorderThickness="1" CornerRadius="0" Padding="0">
-            <DockPanel>
-              <Border DockPanel.Dock="Top" Height="3" Background="{StaticResource Sunset}"/>
-              <TextBlock Text="Play" FontFamily="{StaticResource DisplayFont}" FontSize="18" FontWeight="Bold" Foreground="{StaticResource Text}" Margin="12,6,12,8"/>
-            </DockPanel>
-          </Border>
-
-          <!-- Compressed translucent 3-column bottom-third control dock -->
-          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel Margin="2,0,0,16">
+            <TextBlock Style="{StaticResource PageTitle}" Text="Play"/>
+            <TextBlock Style="{StaticResource PageLede}" Text="Pick a build, tune picture and launch options, then Launch. Same card layout as Settings."/>
+          </StackPanel>
+          <ScrollViewer x:Name="PagePlayScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,0,-18,0" Padding="0,0,10,0"
+                        CanContentScroll="False" PanningMode="VerticalOnly">
             <StackPanel>
+
+              <!-- Build | Launch -->
               <Grid>
                 <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="1.0*"/>
-                  <ColumnDefinition Width="10"/>
-                  <ColumnDefinition Width="1.52*"/>
-                  <ColumnDefinition Width="10"/>
-                  <ColumnDefinition Width="0.96*"/>
+                  <ColumnDefinition Width="5*"/>
+                  <ColumnDefinition Width="18"/>
+                  <ColumnDefinition Width="6*"/>
                 </Grid.ColumnDefinitions>
 
-                <!-- Col 0: Build -->
-                <HeaderedContentControl Grid.Column="0" Style="{StaticResource PlayCard}" Header="Build" VerticalAlignment="Stretch">
+                <HeaderedContentControl Style="{StaticResource Card}" Header="Build">
                   <DockPanel>
                     <TextBlock x:Name="BuildSha" DockPanel.Dock="Bottom" Style="{StaticResource Mono}" FontSize="11" Margin="0,8,0,0" Text="" TextTrimming="CharacterEllipsis"/>
                     <StackPanel>
@@ -148,6 +231,32 @@
                           <TextBlock Style="{StaticResource Icon}" Text="&#xE72C;" FontSize="13"/>
                         </Button>
                       </Grid>
+                      <Grid Margin="0,10,0,0">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="74"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="Auto"/>
+                          <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Game" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBox x:Name="PlayFolder_GameDir" Grid.Column="1" MinHeight="30" Height="30" FontSize="11" VerticalContentAlignment="Center"
+                                 ToolTip="Folder holding game_scarlett_master.exe"/>
+                        <Button x:Name="PlayBrowse_GameDir" Grid.Column="2" Content="Browse..." Padding="10,0" Margin="8,0,0,0" Tag="GameDir" MinHeight="30" Height="30"/>
+                        <Button x:Name="PlayOpen_GameDir" Grid.Column="3" Content="Open" Padding="10,0" Margin="6,0,0,0" Tag="GameDir" MinHeight="30" Height="30"/>
+                      </Grid>
+                      <Grid Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="74"/>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="Auto"/>
+                          <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Branch" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBox x:Name="PlayFolder_SourceDir" Grid.Column="1" MinHeight="30" Height="30" FontSize="11" VerticalContentAlignment="Center"
+                                 ToolTip="Rebar source/worktree folder; target\\diag and target\\release builds are discovered here"/>
+                        <Button x:Name="PlayBrowse_SourceDir" Grid.Column="2" Content="Browse..." Padding="10,0" Margin="8,0,0,0" Tag="SourceDir" MinHeight="30" Height="30"/>
+                        <Button x:Name="PlayOpen_SourceDir" Grid.Column="3" Content="Open" Padding="10,0" Margin="6,0,0,0" Tag="SourceDir" MinHeight="30" Height="30"/>
+                      </Grid>
                       <Border x:Name="ContainPill" Style="{StaticResource Pill}" Margin="0,8,0,0" Padding="9,6" HorizontalAlignment="Stretch">
                         <Grid>
                           <Grid.ColumnDefinitions>
@@ -159,6 +268,8 @@
                                      TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                         </Grid>
                       </Border>
+                      <TextBlock x:Name="HwProbe" Style="{StaticResource Caption}" FontSize="10.5" Margin="0,8,0,0" TextWrapping="Wrap"
+                                 Text="HW: probing…" ToolTip="Shader model / hardware RT / ReBAR readiness from the selected build"/>
                       <Grid Margin="0,8,0,0">
                         <Grid.ColumnDefinitions>
                           <ColumnDefinition Width="*"/>
@@ -172,46 +283,273 @@
                   </DockPanel>
                 </HeaderedContentControl>
 
-                <!-- Col 1: Game settings -->
-                <HeaderedContentControl Grid.Column="2" Style="{StaticResource PlayCard}" Header="{x:Null}" VerticalAlignment="Stretch">
+                <HeaderedContentControl Grid.Column="2" Style="{StaticResource Card}" Header="Launch">
                   <StackPanel>
                     <DockPanel Margin="0,0,0,9">
-                      <Border x:Name="PresetModified" DockPanel.Dock="Right" Style="{StaticResource Pill}" Padding="6,1" Background="{StaticResource PinkSoft}" BorderBrush="#66FF4FA3" Visibility="Collapsed">
-                        <TextBlock Text="modified" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource Pink}"/>
-                      </Border>
-                      <TextBlock Text="Game settings" FontFamily="{StaticResource DisplayFont}" FontSize="15" FontWeight="Bold" Foreground="{StaticResource Text}"/>
+                      <Rectangle x:Name="ReadyDot" DockPanel.Dock="Left" Width="8" Height="8" Fill="{StaticResource Dim}" VerticalAlignment="Center"/>
+                      <TextBlock x:Name="ReadyText" Text="Not ready" FontFamily="{StaticResource DisplayFont}" FontSize="14" FontWeight="SemiBold" Margin="8,0,0,0" TextTrimming="CharacterEllipsis"/>
                     </DockPanel>
-                    <!-- Row A: Ray tracing + Resolution -->
+                    <Border x:Name="LockBox" Margin="0,0,0,8" CornerRadius="0" Padding="8,6" Background="{StaticResource GoldSoft}"
+                            BorderBrush="#66FFC857" BorderThickness="1" Visibility="Collapsed">
+                      <StackPanel>
+                        <TextBlock x:Name="LockText" Style="{StaticResource Caption}" Foreground="#FFE9B8" FontSize="10.5"/>
+                        <Button x:Name="LockCheck" Content="Check again" HorizontalAlignment="Left" MinHeight="26" Height="26" Padding="8,0" FontSize="11" Margin="0,6,0,0"/>
+                      </StackPanel>
+                    </Border>
+                    <Grid>
+                      <Button x:Name="Launch" Style="{StaticResource LaunchButton}" Height="48" FontSize="17">
+                        <StackPanel Orientation="Horizontal">
+                          <TextBlock Style="{StaticResource Icon}" Text="&#xE768;" FontSize="15" Margin="0,1,8,0" Foreground="{StaticResource OnSunset}"/>
+                          <TextBlock Text="LAUNCH"/>
+                        </StackPanel>
+                      </Button>
+                      <Button x:Name="Stop" Style="{StaticResource Danger}" Height="48" FontSize="16" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal">
+                          <TextBlock Style="{StaticResource Icon}" Text="&#xE71A;" FontSize="14" Margin="0,1,8,0"/>
+                          <TextBlock Text="STOP" FontFamily="{StaticResource DisplayFont}" FontWeight="Bold"/>
+                        </StackPanel>
+                      </Button>
+                    </Grid>
+                    <Border x:Name="LaunchProblemsBox" Margin="0,8,0,0" CornerRadius="0" Padding="7,5" Background="{StaticResource BadSoft}"
+                            BorderBrush="#66FF4D5E" BorderThickness="1" Visibility="Collapsed">
+                      <ScrollViewer MaxHeight="48" VerticalScrollBarVisibility="Auto">
+                        <TextBlock x:Name="LaunchProblems" Style="{StaticResource Caption}" Foreground="#FFD9DD" FontSize="10.5"/>
+                      </ScrollViewer>
+                    </Border>
+                    <CheckBox x:Name="ContainmentBypass" Margin="0,12,0,0" ToolTip="Allow Launch without the firewall containment block (local development only).">
+                      <TextBlock Text="Skip containment (dev)" FontSize="11" FontWeight="SemiBold"/>
+                    </CheckBox>
+                    <WrapPanel Margin="0,12,0,0">
+                      <Button x:Name="PlayCompileShaders" Content="Compile shaders" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,4" ToolTip="Run shader translation + warm --used for the selected build"/>
+                      <Button x:Name="OpenRunFolder" Content="Run folder" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,4" ToolTip="Open the current or last run folder"/>
+                      <Button x:Name="RevealLog" Content="Reveal log" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,4" ToolTip="Open the current or last game.log"/>
+                      <Button x:Name="RestartSame" Content="Restart" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,4" ToolTip="Stop if running, then launch again with the same settings"/>
+                    </WrapPanel>
+                  </StackPanel>
+                </HeaderedContentControl>
+              </Grid>
+
+              <!-- Logging | This run -->
+              <Grid Margin="0,16,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="18"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <HeaderedContentControl Style="{StaticResource Card}" Header="Logging">
+                  <StackPanel>
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="*"/>
+                      </Grid.ColumnDefinitions>
+                      <CheckBox x:Name="PlayKeepLogs" Grid.Column="0" VerticalAlignment="Center" ToolTip="Save run logs locally; enables Advanced logging and Log level">
+                        <TextBlock Text="Save run logs" FontSize="12" FontWeight="SemiBold"/>
+                      </CheckBox>
+                      <StackPanel x:Name="AdvancedLoggingPanel" Grid.Column="2" VerticalAlignment="Center">
+                        <CheckBox x:Name="AdvancedLogging" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True">
+                          <TextBlock Text="Adv. logging" FontSize="12" FontWeight="SemiBold" ToolTip="Debug log + DRED (diag; lowers FPS, large logs)"/>
+                        </CheckBox>
+                      </StackPanel>
+                    </Grid>
+                    <Grid Margin="0,10,0,0">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="86"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="*"/>
+                      </Grid.ColumnDefinitions>
+                      <ComboBox x:Name="LogLevel" Grid.Column="0" MinHeight="32" Height="32" FontSize="12" ToolTipService.ShowOnDisabled="True"/>
+                      <ComboBox x:Name="SaveChoice" Grid.Column="2" MinHeight="32" Height="32" FontSize="12"/>
+                    </Grid>
+                    <TextBlock x:Name="LoggingNeedsKeepLogs" Style="{StaticResource Caption}" FontSize="11" Margin="0,6,0,0" TextWrapping="Wrap" Visibility="Collapsed"
+                               Text="Requires Save run logs (above or Logs)."/>
+                  </StackPanel>
+                </HeaderedContentControl>
+
+                <HeaderedContentControl Grid.Column="2" Style="{StaticResource Card}" Header="This run">
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="10"/>
+                      <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto"/>
+                      <RowDefinition Height="10"/>
+                      <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Border Style="{StaticResource Well}" Padding="12,10">
+                      <StackPanel>
+                        <TextBlock Style="{StaticResource Label}" Text="RUN TIME" FontSize="10" Margin="0,0,0,2"/>
+                        <TextBlock x:Name="RunTimer" Text="0:00:00" FontFamily="{StaticResource DisplayFont}" FontSize="18" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="RunName" Style="{StaticResource Mono}" FontSize="10.5" Text="no run yet" TextTrimming="CharacterEllipsis"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Grid.Column="2" Style="{StaticResource Well}" Padding="12,10">
+                      <StackPanel>
+                        <TextBlock Style="{StaticResource Label}" Text="MEMORY" FontSize="10" Margin="0,0,0,2"/>
+                        <TextBlock x:Name="MemPrivate" Text="-" FontFamily="{StaticResource DisplayFont}" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource Text}"/>
+                        <StackPanel Orientation="Horizontal">
+                          <TextBlock Style="{StaticResource Caption}" FontSize="10.5" Text="peak "/>
+                          <TextBlock x:Name="PeakMem" Style="{StaticResource Caption}" FontSize="10.5" Text="-" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                      </StackPanel>
+                    </Border>
+                    <Border Grid.Row="2" Style="{StaticResource Well}" Padding="12,10">
+                      <StackPanel>
+                        <TextBlock Style="{StaticResource Label}" Text="FREE RAM" FontSize="10" Margin="0,0,0,2"/>
+                        <TextBlock x:Name="MemFree" Text="-" FontFamily="{StaticResource DisplayFont}" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource Text}"/>
+                        <TextBlock x:Name="GuardNote" Style="{StaticResource Caption}" FontSize="10.5" Text="guard off" TextTrimming="CharacterEllipsis"/>
+                      </StackPanel>
+                    </Border>
+                    <Border Grid.Row="2" Grid.Column="2" Style="{StaticResource Well}" Padding="12,10">
+                      <StackPanel>
+                        <TextBlock Style="{StaticResource Label}" Text="FPS" FontSize="10" Margin="0,0,0,2"/>
+                        <TextBlock x:Name="Fps" Text="-" FontFamily="{StaticResource DisplayFont}" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource Text}"/>
+                        <TextBlock x:Name="FpsNote" Style="{StaticResource Caption}" FontSize="10.5" Text="ms/frame" TextTrimming="CharacterEllipsis"/>
+                      </StackPanel>
+                    </Border>
+                  </Grid>
+                </HeaderedContentControl>
+              </Grid>
+
+              <!-- Display | Upscaling -->
+              <Grid Margin="0,16,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="18"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <HeaderedContentControl Style="{StaticResource Card}" Header="Display">
+                  <StackPanel>
                     <Grid>
                       <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="10"/>
                         <ColumnDefinition Width="*"/>
                       </Grid.ColumnDefinitions>
-                      <CheckBox x:Name="RayTracing" VerticalAlignment="Center" ToolTip="On is the team's target. Sets REBAR_BVH_BUILDER=1.">
+                      <CheckBox x:Name="RayTracing" VerticalAlignment="Center"
+                                ToolTip="Team target is on (software ray tracing via REBAR_BVH_BUILDER=1). Recommended settings often leave F1 RAY TRACING off for stability — that F1 row wins at play time, so this box stays in sync with it.">
                         <TextBlock Text="Ray tracing" FontSize="12.5" FontWeight="SemiBold"/>
                       </CheckBox>
                       <ComboBox x:Name="ResolutionPicker" Grid.Column="2" MinHeight="32" Height="32" FontSize="12" VerticalAlignment="Center" ToolTip="Output resolution and render scale"/>
                     </Grid>
-                    <TextBlock x:Name="ResolutionNote" Style="{StaticResource Caption}" FontSize="11" Foreground="{StaticResource Dim}" Margin="0,4,0,0"
-                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                    <TextBlock x:Name="RayTracingNote" Style="{StaticResource Caption}" FontSize="11" Foreground="{StaticResource Dim}" Margin="0,6,0,0"
+                               TextWrapping="Wrap" Visibility="Collapsed"
+                               Text="F1 left ray tracing off (stability). Turn this on to try software RT."/>
+                    <TextBlock x:Name="ResolutionNote" Style="{StaticResource Caption}" FontSize="11" Foreground="{StaticResource Dim}" Margin="0,6,0,0"
+                               TextWrapping="Wrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                                Text="Series X default (2/3 render scale to 4K)"/>
-                    <CheckBox x:Name="BorderlessFullscreen" Margin="0,8,0,0" VerticalAlignment="Center"
+                    <CheckBox x:Name="BorderlessFullscreen" Margin="0,12,0,0" VerticalAlignment="Center"
                               ToolTip="Fills the monitor with a borderless window (REBAR_FULLSCREEN=1). Same as F1 DISPLAY AND INFO &gt; FULLSCREEN (NO BORDER). Alt+Enter also toggles it while the game runs.">
                       <TextBlock Text="Borderless fullscreen" FontSize="12.5" FontWeight="SemiBold"/>
                     </CheckBox>
-                    <DockPanel Margin="0,8,0,0">
-                      <TextBlock DockPanel.Dock="Left" Text="Player (saves)" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"
+                  </StackPanel>
+                </HeaderedContentControl>
+
+                <HeaderedContentControl Grid.Column="2" Style="{StaticResource Card}" Header="Upscaling &amp; frame gen">
+                  <StackPanel>
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="*"/>
+                      </Grid.ColumnDefinitions>
+                      <DockPanel>
+                        <TextBlock DockPanel.Dock="Left" Text="DLSS" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <ComboBox x:Name="DlssPicker" MinHeight="32" Height="32" FontSize="12" ToolTip="rebar play --dlss"/>
+                      </DockPanel>
+                      <DockPanel Grid.Column="2">
+                        <TextBlock DockPanel.Dock="Left" Text="FG type" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <ComboBox x:Name="FgTypePicker" MinHeight="32" Height="32" FontSize="12" ToolTip="rebar play --fg-type"/>
+                      </DockPanel>
+                    </Grid>
+                    <Grid Margin="0,10,0,0">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" MinWidth="100"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="*" MinWidth="100"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="Auto"/>
+                      </Grid.ColumnDefinitions>
+                      <DockPanel>
+                        <TextBlock DockPanel.Dock="Left" Text="FG" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"
+                                   ToolTip="Frame generation multiplier (rebar play --framegen)"/>
+                        <ComboBox x:Name="FrameGenPicker" MinHeight="32" Height="32" MinWidth="64" FontSize="12" ToolTip="rebar play --framegen (off = empty)"/>
+                      </DockPanel>
+                      <DockPanel Grid.Column="2">
+                        <TextBlock DockPanel.Dock="Left" Text="Reflex" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <ComboBox x:Name="ReflexPicker" MinHeight="32" Height="32" FontSize="12" ToolTip="rebar play --reflex"/>
+                      </DockPanel>
+                      <DockPanel Grid.Column="4">
+                        <TextBlock DockPanel.Dock="Left" Text="FPS" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <TextBox x:Name="FpsBox" MinHeight="32" Height="32" Width="56" FontSize="12" VerticalContentAlignment="Center" ToolTip="rebar play --fps (1–1000)"/>
+                      </DockPanel>
+                    </Grid>
+                    <CheckBox x:Name="FramegenReady" Margin="0,12,0,0" VerticalAlignment="Center" ToolTip="rebar play --framegen-ready">
+                      <TextBlock Text="Frame gen ready" FontSize="12" FontWeight="SemiBold"/>
+                    </CheckBox>
+                  </StackPanel>
+                </HeaderedContentControl>
+              </Grid>
+
+              <!-- During play | Presets -->
+              <Grid Margin="0,16,0,0">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="18"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <HeaderedContentControl Style="{StaticResource Card}" Header="During play">
+                  <UniformGrid Columns="2">
+                    <CheckBox x:Name="PreloadShaders" VerticalAlignment="Center" Margin="0,0,12,10" ToolTip="rebar play --preload">
+                      <TextBlock Text="Preload shaders" FontSize="12" FontWeight="SemiBold"/>
+                    </CheckBox>
+                    <CheckBox x:Name="ShowPanel" VerticalAlignment="Center" Margin="0,0,0,10" ToolTip="Sets REBAR_PANEL=1 (F3 stats panel).">
+                      <TextBlock Text="F3 panel" FontSize="12" FontWeight="SemiBold"/>
+                    </CheckBox>
+                    <CheckBox x:Name="ShowHud" VerticalAlignment="Center" Margin="0,0,12,10" ToolTip="Keep the in-game Rebar HUD / overlays visible (REBAR_HUD=1).">
+                      <TextBlock Text="HUD" FontSize="12" FontWeight="SemiBold"/>
+                    </CheckBox>
+                    <CheckBox x:Name="QuietMode" VerticalAlignment="Center" Margin="0,0,0,10" ToolTip="Safe-adjacent: drop THIN / JOIN_PARTS / UPLOAD_AHEAD for this launch only (same as Safe mode preset).">
+                      <TextBlock Text="Quiet submit" FontSize="12" FontWeight="SemiBold"/>
+                    </CheckBox>
+                    <CheckBox x:Name="AutoOpenLog" VerticalAlignment="Center" Margin="0,0,12,0" ToolTip="After the run ends, open game.log when Save run logs is on.">
+                      <TextBlock Text="Open log after" FontSize="12" FontWeight="SemiBold"/>
+                    </CheckBox>
+                  </UniformGrid>
+                </HeaderedContentControl>
+
+                <HeaderedContentControl Grid.Column="2" Style="{StaticResource Card}" Header="Presets &amp; player">
+                  <StackPanel>
+                    <WrapPanel Margin="0,0,0,10">
+                      <Button x:Name="ApplySafeMode" Content="Safe mode" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,4"
+                              ToolTip="Apply the Rebar safe mode preset (drops THIN / JOIN / UPLOAD_AHEAD)."/>
+                      <Button x:Name="ApplyDynamicProfile" Content="Auto profile" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,4"
+                              ToolTip="Apply hardware-aware defaults from this PC (GPU/VRAM tier + rig recommendations)."/>
+                      <Button x:Name="ResetPlayDefaults" Content="Play defaults" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,4"
+                              ToolTip="Reset switches, console and ray tracing to the default play preset."/>
+                      <Button x:Name="ExportCmd" Content="Export .cmd" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,4"
+                              ToolTip="Write a .cmd that runs the current play argv."/>
+                      <Button x:Name="ExportPs1" Content="Export .ps1" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,4"
+                              ToolTip="Write a .ps1 that runs the current play argv."/>
+                    </WrapPanel>
+                    <DockPanel Margin="0,0,0,10">
+                      <TextBlock DockPanel.Dock="Left" Text="Player" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"
                                  ToolTip="Separate players on one PC: each has its own saves and game settings (a data folder of its own under %LOCALAPPDATA%\rebar) and its own name in the game (Player, Player 2, ...). Player 1 is the folder every earlier version used."/>
                       <ComboBox x:Name="PlayerPicker" MinHeight="32" Height="32" FontSize="12" VerticalAlignment="Center"
                                 ToolTip="Separate players on one PC: each has its own saves and game settings (a data folder of its own under %LOCALAPPDATA%\rebar) and its own name in the game (Player, Player 2, ...). Player 1 is the folder every earlier version used."/>
                     </DockPanel>
-                    <!-- Row B: Console profile + Preset -->
-                    <Grid Margin="0,8,0,0">
+                    <Grid>
                       <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="8"/>
                         <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
                       </Grid.ColumnDefinitions>
                       <Border Style="{StaticResource SegmentTrack}" Padding="2" Height="32" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal">
@@ -220,126 +558,30 @@
                         </StackPanel>
                       </Border>
                       <ComboBox x:Name="PresetPicker" Grid.Column="2" MinHeight="32" Height="32" FontSize="12" VerticalAlignment="Center" ToolTip="Switch preset"/>
+                      <Border x:Name="PresetModified" Grid.Column="3" Style="{StaticResource Pill}" Padding="8,2" Margin="8,0,0,0"
+                              Background="{StaticResource PinkSoft}" BorderBrush="#66FF4FA3" VerticalAlignment="Center" Visibility="Collapsed"
+                              ToolTip="The switch grid differs from this preset; result.json records preset_modified.">
+                        <TextBlock Text="modified" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource Pink}" VerticalAlignment="Center"/>
+                      </Border>
                     </Grid>
-                    <TextBlock x:Name="PresetNote" Style="{StaticResource Caption}" FontSize="11" Margin="0,3,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
-                    <!-- Row C: Save run logs + Advanced logging -->
-                    <Grid Margin="0,9,0,0">
-                      <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="8"/>
-                        <ColumnDefinition Width="*"/>
-                      </Grid.ColumnDefinitions>
-                      <CheckBox x:Name="PlayKeepLogs" Grid.Column="0" VerticalAlignment="Center" ToolTip="Save run logs locally; enables Advanced logging and Log level">
-                        <TextBlock Text="Save run logs" FontSize="12" FontWeight="SemiBold"/>
-                      </CheckBox>
-                      <!-- Its tooltip is set from code: it depends on Save run logs (Logs page). -->
-                      <StackPanel x:Name="AdvancedLoggingPanel" Grid.Column="2" VerticalAlignment="Center">
-                        <CheckBox x:Name="AdvancedLogging" VerticalAlignment="Center" ToolTipService.ShowOnDisabled="True">
-                          <TextBlock Text="Adv. logging" FontSize="12" FontWeight="SemiBold" ToolTip="Debug log + DRED (diag; lowers FPS, large logs)"/>
-                        </CheckBox>
-                      </StackPanel>
-                    </Grid>
-                    <!-- Row D: Log level + Saves -->
-                    <Grid Margin="0,9,0,0">
-                      <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="86"/>
-                        <ColumnDefinition Width="8"/>
-                        <ColumnDefinition Width="*"/>
-                      </Grid.ColumnDefinitions>
-                      <ComboBox x:Name="LogLevel" Grid.Column="0" MinHeight="32" Height="32" FontSize="12" ToolTipService.ShowOnDisabled="True"/>
-                      <ComboBox x:Name="SaveChoice" Grid.Column="2" MinHeight="32" Height="32" FontSize="12"/>
-                    </Grid>
-                    <TextBlock x:Name="LoggingNeedsKeepLogs" Style="{StaticResource Caption}" FontSize="11" Margin="0,5,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Visibility="Collapsed"
-                               Text="Requires Save run logs (above or Logs)."/>
+                    <TextBlock x:Name="PresetNote" Style="{StaticResource Caption}" FontSize="11" Margin="0,6,0,0"
+                               TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxHeight="40" Visibility="Collapsed"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                   </StackPanel>
                 </HeaderedContentControl>
+              </Grid>
 
-                <!-- Col 2: Ready / Launch -->
-                <HeaderedContentControl Grid.Column="4" Style="{StaticResource PlayCard}" Header="{x:Null}" VerticalAlignment="Stretch">
-                  <Grid>
-                    <Grid.RowDefinitions>
-                      <RowDefinition Height="Auto"/>
-                      <RowDefinition Height="*"/>
-                      <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
-                    <StackPanel Grid.Row="0">
-                      <DockPanel Margin="0,0,0,9">
-                        <Rectangle x:Name="ReadyDot" DockPanel.Dock="Left" Width="8" Height="8" Fill="{StaticResource Dim}" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="ReadyText" Text="Not ready" FontFamily="{StaticResource DisplayFont}" FontSize="14" FontWeight="SemiBold" Margin="8,0,0,0" TextTrimming="CharacterEllipsis"/>
-                      </DockPanel>
-                      <!-- shown while a machine lock is held: another job is using the PC -->
-                      <Border x:Name="LockBox" Margin="0,0,0,8" CornerRadius="0" Padding="8,6" Background="{StaticResource GoldSoft}"
-                              BorderBrush="#66FFC857" BorderThickness="1" Visibility="Collapsed">
-                        <StackPanel>
-                          <TextBlock x:Name="LockText" Style="{StaticResource Caption}" Foreground="#FFE9B8" FontSize="10.5"/>
-                          <Button x:Name="LockCheck" Content="Check again" HorizontalAlignment="Left" MinHeight="26" Height="26" Padding="8,0" FontSize="11" Margin="0,6,0,0"/>
-                        </StackPanel>
-                      </Border>
-                      <Grid>
-                        <Button x:Name="Launch" Style="{StaticResource LaunchButton}" Height="42" FontSize="17">
-                          <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource Icon}" Text="&#xE768;" FontSize="15" Margin="0,1,8,0" Foreground="{StaticResource OnSunset}"/>
-                            <TextBlock Text="LAUNCH"/>
-                          </StackPanel>
-                        </Button>
-                        <Button x:Name="Stop" Style="{StaticResource Danger}" Height="42" FontSize="16" Visibility="Collapsed">
-                          <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource Icon}" Text="&#xE71A;" FontSize="14" Margin="0,1,8,0"/>
-                            <TextBlock Text="STOP" FontFamily="{StaticResource DisplayFont}" FontWeight="Bold"/>
-                          </StackPanel>
-                        </Button>
-                      </Grid>
-                    </StackPanel>
-                    <Grid Grid.Row="1" Margin="0,9,0,0">
-                      <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="8"/>
-                        <ColumnDefinition Width="*"/>
-                      </Grid.ColumnDefinitions>
-                      <Grid.RowDefinitions>
-                        <RowDefinition Height="*"/>
-                        <RowDefinition Height="8"/>
-                        <RowDefinition Height="*"/>
-                      </Grid.RowDefinitions>
-                      <Border Style="{StaticResource PlayWell}">
-                        <StackPanel VerticalAlignment="Center">
-                          <TextBlock Style="{StaticResource Label}" Text="RUN TIME" FontSize="10" Margin="0,0,0,1"/>
-                          <TextBlock x:Name="RunTimer" Text="0:00:00" FontFamily="{StaticResource DisplayFont}" FontSize="16" FontWeight="SemiBold"/>
-                          <TextBlock x:Name="RunName" Style="{StaticResource Mono}" FontSize="10.5" Text="no run yet" TextTrimming="CharacterEllipsis"/>
-                        </StackPanel>
-                      </Border>
-                      <Border Grid.Column="2" Style="{StaticResource PlayWell}">
-                        <StackPanel VerticalAlignment="Center">
-                          <TextBlock Style="{StaticResource Label}" Text="MEMORY" FontSize="10" Margin="0,0,0,1"/>
-                          <TextBlock x:Name="MemPrivate" Text="-" FontFamily="{StaticResource DisplayFont}" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource Text}"/>
-                          <StackPanel Orientation="Horizontal">
-                            <TextBlock Style="{StaticResource Caption}" FontSize="10.5" Text="peak "/>
-                            <TextBlock x:Name="PeakMem" Style="{StaticResource Caption}" FontSize="10.5" Text="-" TextTrimming="CharacterEllipsis"/>
-                          </StackPanel>
-                        </StackPanel>
-                      </Border>
-                      <Border Grid.Row="2" Style="{StaticResource PlayWell}">
-                        <StackPanel VerticalAlignment="Center">
-                          <TextBlock Style="{StaticResource Label}" Text="FREE RAM" FontSize="10" Margin="0,0,0,1"/>
-                          <TextBlock x:Name="MemFree" Text="-" FontFamily="{StaticResource DisplayFont}" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource Text}"/>
-                          <TextBlock x:Name="GuardNote" Style="{StaticResource Caption}" FontSize="10.5" Text="guard off" TextTrimming="CharacterEllipsis"/>
-                        </StackPanel>
-                      </Border>
-                      <Border Grid.Row="2" Grid.Column="2" Style="{StaticResource PlayWell}">
-                        <StackPanel VerticalAlignment="Center">
-                          <TextBlock Style="{StaticResource Label}" Text="FPS" FontSize="10" Margin="0,0,0,1"/>
-                          <TextBlock x:Name="Fps" Text="-" FontFamily="{StaticResource DisplayFont}" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource Text}"/>
-                          <TextBlock x:Name="FpsNote" Style="{StaticResource Caption}" FontSize="10.5" Text="ms/frame" TextTrimming="CharacterEllipsis"/>
-                        </StackPanel>
-                      </Border>
-                    </Grid>
-                    <Border x:Name="LaunchProblemsBox" Grid.Row="2" Margin="0,6,0,0" CornerRadius="0" Padding="7,5" Background="{StaticResource BadSoft}"
-                            BorderBrush="#66FF4D5E" BorderThickness="1" Visibility="Collapsed">
-                      <ScrollViewer MaxHeight="34" VerticalScrollBarVisibility="Auto">
-                        <TextBlock x:Name="LaunchProblems" Style="{StaticResource Caption}" Foreground="#FFD9DD" FontSize="10.5"/>
-                      </ScrollViewer>
-                    </Border>
-                  </Grid>
+              <!-- Command -->
+              <Grid Margin="0,16,0,16">
+                <HeaderedContentControl Style="{StaticResource Card}" Header="Command">
+                  <StackPanel>
+                    <TextBlock x:Name="ArgvPreview" Style="{StaticResource Mono}" FontSize="11" TextWrapping="Wrap"
+                               Text="play …" ToolTip="Exact arguments that Launch will pass to rebar.exe"/>
+                    <WrapPanel Margin="0,10,0,0">
+                      <Button x:Name="CopyArgv" Content="Copy argv" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,4" ToolTip="Copy the full play command line"/>
+                      <Button x:Name="CopySteam" Content="Copy Steam options" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,4" ToolTip="Copy Steam Launch Options (same argv)"/>
+                    </WrapPanel>
+                  </StackPanel>
                 </HeaderedContentControl>
               </Grid>
 
@@ -466,10 +708,11 @@
           </Grid.RowDefinitions>
           <StackPanel Margin="2,0,0,16">
             <TextBlock Style="{StaticResource PageTitle}" Text="Build &amp; tools"/>
-            <TextBlock Style="{StaticResource PageLede}" Text="Build rebar.exe from source and precompile shaders."/>
+            <TextBlock Style="{StaticResource PageLede}" Text="Build rebar.exe, fetch runtimes, clear caches, and run every useful rebar command from the selected build's catalog."/>
           </StackPanel>
           <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,0,-10,0" Padding="0,0,10,0">
-          <Grid MinHeight="{Binding ViewportHeight, RelativeSource={RelativeSource AncestorType=ScrollViewer}}">
+          <StackPanel>
+          <Grid MinHeight="320">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*"/>
               <ColumnDefinition Width="18"/>
@@ -591,6 +834,45 @@
               </DockPanel>
             </HeaderedContentControl>
           </Grid>
+
+            <HeaderedContentControl Style="{StaticResource Card}" Header="Command console" Margin="0,18,0,0"
+                                    Tag="Commands from rebar launcher-catalog for the selected build.">
+              <DockPanel>
+                <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+                  <StackPanel Orientation="Horizontal">
+                    <Button x:Name="ToolRun" Style="{StaticResource Primary}" Content="Run" Padding="16,0" Margin="0,0,8,0"/>
+                    <Button x:Name="ToolOpenCache" Content="Open cache" Padding="12,0" Margin="0,0,6,0"/>
+                    <Button x:Name="ToolOpenData" Content="Open data" Padding="12,0" Margin="0,0,6,0"/>
+                    <Button x:Name="ToolOpenLogs" Content="Open logs" Padding="12,0" Margin="0,0,6,0"/>
+                    <Button x:Name="ToolGetDlss" Content="Get DLSS" Padding="12,0" Margin="0,0,6,0"/>
+                    <Button x:Name="ToolGetFsr" Content="Get FSR" Padding="12,0" Margin="0,0,6,0"/>
+                    <Button x:Name="ToolGetD3d12" Content="Get D3D12" Padding="12,0" Margin="0,0,6,0"/>
+                    <Button x:Name="ToolClearShaders" Content="Clear shaders" Padding="12,0"/>
+                  </StackPanel>
+                  <TextBlock x:Name="ToolArgv" Style="{StaticResource Mono}" FontSize="11" Margin="0,10,0,0" TextWrapping="Wrap" Text=""/>
+                  <TextBox x:Name="ToolOutput" MinHeight="120" MaxHeight="220" Margin="0,8,0,0" IsReadOnly="True" TextWrapping="Wrap"
+                           VerticalScrollBarVisibility="Auto" FontFamily="{StaticResource MonoFont}" FontSize="11"/>
+                </StackPanel>
+                <DockPanel>
+                  <StackPanel>
+                    <TextBlock Style="{StaticResource Label}" Text="COMMAND"/>
+                    <ComboBox x:Name="ToolCommandPicker" MinHeight="36" Height="36" FontSize="12"
+                              ToolTip="Catalog commands for the selected build">
+                      <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                          <TextBlock Text="{Binding}" FontSize="12"/>
+                        </DataTemplate>
+                      </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <TextBlock x:Name="ToolAbout" Style="{StaticResource Caption}" Margin="0,8,0,0" TextWrapping="Wrap" Text=""/>
+                    <TextBlock Style="{StaticResource Label}" Text="EXTRA ARGS" Margin="0,14,0,6"/>
+                    <TextBox x:Name="ToolExtraArgs" MinHeight="32" Height="32" FontSize="12" VerticalContentAlignment="Center"
+                             ToolTip="Optional flags after the command, e.g. --status or --used"/>
+                  </StackPanel>
+                </DockPanel>
+              </DockPanel>
+            </HeaderedContentControl>
+          </StackPanel>
           </ScrollViewer>
         </Grid>
 
@@ -653,6 +935,8 @@
                 </WrapPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                   <CheckBox x:Name="DumpShots" Content="Screenshots" FontSize="12" Margin="6,0,8,0" ToolTip="Include screenshots in dumped logs (screenshots show the game: share only where that is fine)"/>
+                  <Button x:Name="ZipBugReport" Content="Bug zip" FontSize="12" Padding="9,0" Margin="0,0,6,0"
+                          ToolTip="Zip play log + crashes.log paths only (no game assets) for a bug report"/>
                   <Button x:Name="DumpLogs" Style="{StaticResource Primary}" FontSize="12" Padding="9,0">
                     <StackPanel Orientation="Horizontal">
                       <TextBlock Style="{StaticResource Icon}" Text="&#xE7B8;" FontSize="13" Margin="0,1,6,0" Foreground="{StaticResource OnSunset}"/>
@@ -857,26 +1141,40 @@
                   </StackPanel>
                 </HeaderedContentControl>
                 <HeaderedContentControl Grid.Column="2" Style="{StaticResource Card}" Header="Switches"
-                                        Tag="REBAR_* overrides passed to rebar.exe.">
+                                        Tag="REBAR_* overrides as --set. Tier filter uses launcher-catalog stems (BAR locks flagged).">
                   <DockPanel>
                     <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+                      <TextBlock x:Name="StemBlurb" Style="{StaticResource Caption}" Margin="0,0,0,8" TextWrapping="Wrap" Text=""/>
                       <DockPanel>
                         <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
                           <Button x:Name="SwitchAdd" Content="Add row"/>
                           <Button x:Name="SwitchRemove" Content="Remove" Margin="8,0,0,0"/>
+                          <Button x:Name="SwitchImportSettings" Content="Import settings.txt" Margin="8,0,0,0" ToolTip="Import REBAR_* lines from rebar-settings.txt"/>
+                          <Button x:Name="SwitchExportPreset" Content="Export preset" Margin="8,0,0,0" ToolTip="Export current switches as JSON"/>
                         </StackPanel>
                         <Button x:Name="SwitchReset" DockPanel.Dock="Right" Content="Reset to preset" Padding="12,0" HorizontalAlignment="Right"/>
                       </DockPanel>
                       <TextBlock x:Name="SwitchProblems" Style="{StaticResource Caption}" Margin="0,10,0,0" Foreground="#FFB3BB" Visibility="Collapsed"/>
                     </StackPanel>
-                    <Border Style="{StaticResource Well}" Padding="4">
-                      <DataGrid x:Name="SwitchGrid" MinHeight="210" MaxHeight="232" CanUserAddRows="False" CanUserDeleteRows="True">
-                        <DataGrid.Columns>
-                          <DataGridTextColumn Header="NAME" Binding="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Width="3*" EditingElementStyle="{StaticResource GridEdit}"/>
-                          <DataGridTextColumn Header="VALUE" Binding="{Binding Value, UpdateSourceTrigger=PropertyChanged}" Width="*" EditingElementStyle="{StaticResource GridEdit}"/>
-                        </DataGrid.Columns>
-                      </DataGrid>
-                    </Border>
+                    <StackPanel>
+                      <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*"/>
+                          <ColumnDefinition Width="8"/>
+                          <ColumnDefinition Width="120"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBox x:Name="StemFilter" MinHeight="30" Height="30" FontSize="12" VerticalContentAlignment="Center" ToolTip="Filter switch names"/>
+                        <ComboBox x:Name="StemTier" Grid.Column="2" MinHeight="30" Height="30" FontSize="12" ToolTip="Catalog tier filter"/>
+                      </Grid>
+                      <Border Style="{StaticResource Well}" Padding="4">
+                        <DataGrid x:Name="SwitchGrid" MinHeight="210" MaxHeight="232" CanUserAddRows="False" CanUserDeleteRows="True">
+                          <DataGrid.Columns>
+                            <DataGridTextColumn Header="NAME" Binding="{Binding Name, UpdateSourceTrigger=PropertyChanged}" Width="3*" EditingElementStyle="{StaticResource GridEdit}"/>
+                            <DataGridTextColumn Header="VALUE" Binding="{Binding Value, UpdateSourceTrigger=PropertyChanged}" Width="*" EditingElementStyle="{StaticResource GridEdit}"/>
+                          </DataGrid.Columns>
+                        </DataGrid>
+                      </Border>
+                    </StackPanel>
                   </DockPanel>
                 </HeaderedContentControl>
               </Grid>
@@ -900,7 +1198,11 @@
                       <TextBox x:Name="BackupKeep" Width="60" Margin="10,0" Padding="6,0" HorizontalContentAlignment="Center"/>
                       <TextBlock Style="{StaticResource Caption}" Text="backups (1 to 50)"/>
                     </StackPanel>
-                    <TextBlock Style="{StaticResource Caption}" FontSize="11" Margin="54,10,0,0" Text="Restore by copying backup files back into the saves folder while closed."/>
+                    <TextBlock Style="{StaticResource Caption}" FontSize="11" Margin="54,10,0,0" Text="Pick a backup below to restore into the saves folder (game must be closed)."/>
+                    <DockPanel Margin="54,10,0,0">
+                      <Button x:Name="BackupRestore" DockPanel.Dock="Right" Content="Restore selected" Padding="12,0" Margin="8,0,0,0"/>
+                      <ComboBox x:Name="BackupPicker" MinHeight="32" Height="32" FontSize="12"/>
+                    </DockPanel>
                   </StackPanel>
                 </HeaderedContentControl>
                 <HeaderedContentControl Grid.Column="2" Style="{StaticResource Card}" Header="Machine locks"
@@ -989,9 +1291,9 @@
     <Grid x:Name="WarmupHost" Grid.Row="1" Grid.RowSpan="2" Visibility="Collapsed">
       <Rectangle Fill="#CC0A0812"/>
       <Border x:Name="WarmupCard" Width="560" MaxWidth="560" Margin="24" HorizontalAlignment="Center" VerticalAlignment="Center"
-              CornerRadius="0" Background="{StaticResource CardFill}" BorderBrush="{StaticResource LineHot}" BorderThickness="1">
+              CornerRadius="0" Background="{DynamicResource CardFill}" BorderBrush="{StaticResource LineHot}" BorderThickness="1">
         <StackPanel>
-          <Border Height="4" Background="{StaticResource Sunset}" CornerRadius="0"/>
+          <Border Height="4" Background="{DynamicResource Sunset}" CornerRadius="0"/>
           <StackPanel Margin="28,24,28,26">
             <TextBlock Text="Warming shaders" FontFamily="{StaticResource DisplayFont}" FontSize="22" FontWeight="Bold" Foreground="{StaticResource Text}"/>
             <TextBlock x:Name="WarmupBuild" Style="{StaticResource Mono}" FontSize="12" Margin="0,6,0,0" Text="" TextTrimming="CharacterEllipsis"/>

@@ -214,7 +214,8 @@ function Get-LaunchCheck($Settings, $Folders) {
     }
     else {
         $containment = Get-ContainmentState $exe
-        if (-not $containment.Contained) {
+        $bypass = $Settings.Contains("ContainmentBypass") -and [bool]$Settings.ContainmentBypass
+        if (-not $containment.Contained -and -not $bypass) {
             $problems.Add("Not launching: this build is not cut off from the network ($((Get-ContainmentProblems $containment) -join ', ')). Press Block network (admin), then check again.")
         }
     }
@@ -239,6 +240,9 @@ function Start-Run($Settings, $Folders, $HashCache = $null) {
     $exe = [string]$Settings.Exe
     $paths = Get-RebarPaths $Folders
     $notes = New-Object System.Collections.Generic.List[string]
+    if ($Settings.Contains("ContainmentBypass") -and [bool]$Settings.ContainmentBypass -and ($null -eq $check.Containment -or -not $check.Containment.Contained)) {
+        $notes.Add("containment bypass (dev)")
+    }
     try { $state.LockLine = Enter-OwnLock $paths.OwnLock "run"; $state.LockPath = $paths.OwnLock }
     catch { $state.Problems = @("Not launching: $($_.Exception.Message)"); return $state }
     try {
@@ -249,7 +253,7 @@ function Start-Run($Settings, $Folders, $HashCache = $null) {
         catch { throw "$($_.Exception.Message) Your saves are untouched. To launch without a backup, turn off Save backups in Settings." }
         $state.Backup = $backup.Record
         $notes.Add($backup.Note)
-        if (-not $check.Containment.Dpi) { Add-DpiOverride $exe; $notes.Add("high-DPI fix added") }
+        if ($null -ne $check.Containment -and -not $check.Containment.Dpi) { Add-DpiOverride $exe; $notes.Add("high-DPI fix added") }
         if ($Settings.SaveChoice -eq "reset") {
             $target = Get-ConvertedSaveTarget $Folders.DataDir (Get-TitleId $Folders.GameDir)
             foreach ($line in @(Reset-ConvertedSave $paths.ConvertedSaveDir $target $paths.SaveAsideDir)) { $notes.Add($line) }

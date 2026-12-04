@@ -78,6 +78,16 @@ after `.\Get-NVIDIA-DLSS.cmd`), but it runs the layer's general settings,
 without the memory model; [docs/memory.md](memory.md#defaults-and-turning-one-off)
 shows how to add it with `-More`.
 
+## Embedded launcher catalog
+
+`rebar launcher-catalog` prints JSON (schema version, play CLI args, play
+SETTINGS defaults, kept env names, F1 rows/presets, tool commands, curated
+expert stems with BAR-lock badges). The PowerShell launcher syncs that from
+the selected build on pick/refresh, caches by SHA under the work folder, and
+builds Launch argv as `play …` flags plus `--set` diffs — never non-KEPT env.
+Copy argv / Steam Launch Options on the Play card matches that string. Older
+builds without the command fall back to `play-defaults` plus an embedded table.
+
 ## Starting it through Steam (controller support)
 
 A game started outside Steam gets neither Steam's overlay nor Steam Input,

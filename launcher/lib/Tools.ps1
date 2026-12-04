@@ -322,7 +322,7 @@ function Get-PreloadProblems($Settings, $Folders, $Containment, [bool]$GameRunni
     elseif ([string]::Equals([IO.Path]::GetFileName($exe), (Get-GameExeName), [StringComparison]::OrdinalIgnoreCase)) {
         $problems.Add("Wrong exe selected: game_scarlett_master.exe belongs in Settings -> Game folder. Pick rebar.exe as the Build.")
     }
-    elseif ($null -eq $Containment -or -not $Containment.Contained) {
+    elseif (-not ($Settings.Contains("ContainmentBypass") -and [bool]$Settings.ContainmentBypass) -and ($null -eq $Containment -or -not $Containment.Contained)) {
         $why = if ($null -eq $Containment) { "not checked" } else { (Get-ContainmentProblems $Containment) -join ", " }
         $problems.Add("Not preloading: this build is not cut off from the network ($why). Press Block network (admin), then check again.")
     }

@@ -16,6 +16,17 @@ wrappers: `Build-Exe.ps1` → `Rebar-Launcher.exe` / `Install-Rebar.exe`
 | `REBAR_GAME_DIR` | Set when `game_scarlett_master.exe` is beside the build |
 | `REBAR_EMBEDDED_LAUNCHER` | `1` when started from the embedded host |
 
+## Catalog sync
+
+On build pick the UI runs `rebar launcher-catalog` (JSON: play args, SETTINGS
+defaults, kept env, F1 rows, tool commands, curated stems) and caches it by
+SHA beside the work folder. `Get-PlayDefaults` prefers that catalog so the
+switch grid cannot drift from `play.rs`. Older builds fall back to
+`play-defaults` plus an embedded table. Play CLI flags (`--dlss`, `--framegen`,
+`--fg-type`, `--reflex`, `--fps`, `--preload`, …) are built into argv with
+`--set` overrides — never wiped env. See also
+[docs/launcher.md](../docs/launcher.md).
+
 ## Dev run
 
 ```powershell

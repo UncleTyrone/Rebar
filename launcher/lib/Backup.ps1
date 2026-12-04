@@ -1,7 +1,7 @@
 # lib/Backup.ps1: the automatic save backup before each launch. Copies <DataDir>\<TITLEID>\saves
 # (the whole tree) to <Root>\save-backups\<yyyyMMdd-HHmmss>\ with a manifest.json, skips the copy
-# when the saves are the same as in the newest backup, and keeps the newest N backups. There is no
-# restore: a backup folder is copied back by hand while the game is closed. Functions only.
+# when the saves are the same as in the newest backup, and keeps the newest N backups.
+# Restore-SaveBackup copies a backup back into the live saves tree while the game is closed.
 
 function Get-BackupNamePattern {
     # <yyyyMMdd-HHmmss>, with -2, -3 ... when two backups share a second. Pruning only ever looks at
@@ -137,4 +137,33 @@ function Invoke-LaunchBackup($Settings, $Folders, [string]$RunName) {
     $record = $b.Status
     if ($b.Status -eq "copied") { $record = $b.Folder }
     [pscustomobject]@{ Record = $record; Note = $b.Message }
+}
+
+function Restore-SaveBackup {
+    # Copies a backup folder's files (everything except manifest.json) back into the live saves
+    # tree. Game must be closed. Returns Message. Throws on failure.
+    param(
+        [Parameter(Mandatory = $true)][string]$BackupDir,
+        [Parameter(Mandatory = $true)][string]$SavesDir
+    )
+    if (-not [IO.Directory]::Exists($BackupDir)) { throw "Backup folder missing: $BackupDir" }
+    if (-not [IO.File]::Exists([IO.Path]::Combine($BackupDir, "manifest.json"))) {
+        throw "Not a Rebar backup (no manifest.json): $BackupDir"
+    }
+    if (@(Get-RunningRuntimeProcesses).Count -gt 0) {
+        throw "Close the game (rebar.exe still running) before restoring saves."
+    }
+    if ([string]$SavesDir -eq "") { throw "Saves folder unknown (no title id / data dir)." }
+    [void][IO.Directory]::CreateDirectory($SavesDir)
+    $prefix = $BackupDir.TrimEnd("\") + "\"
+    $copied = 0
+    foreach ($f in [IO.Directory]::GetFiles($BackupDir, "*", [IO.SearchOption]::AllDirectories)) {
+        $rel = $f.Substring($prefix.Length)
+        if ([string]::Equals($rel, "manifest.json", [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $dest = [IO.Path]::Combine($SavesDir, $rel)
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dest))
+        [IO.File]::Copy($f, $dest, $true)
+        $copied++
+    }
+    "Restored $copied file(s) from $(Split-Path -Leaf $BackupDir) into $SavesDir"
 }

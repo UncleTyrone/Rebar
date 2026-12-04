@@ -30,7 +30,7 @@ Assert-equal "0" $team["REBAR_PIPELINE_LOWEST"] "Darner-parity: pipeline workers
 Assert-equal "0" $team["REBAR_PIPELINE_SLOW"] "Darner-parity: slow list not throttled"
 Assert-equal "12" $team["REBAR_PIPELINE_WORKERS"] "Darner-parity: 12 pipeline workers"
 Assert-equal "3000" $team["REBAR_PIPELINE_COMPUTE_WAIT_MS"] "compute wait budget (cull CS)"
-Assert-equal "0" $team["REBAR_POOL_SMALL"] "Darner foliage: pool small off"
+Assert-equal "auto" $team["REBAR_POOL_SMALL"] "POOL_SMALL=auto (discrete NVIDIA small textures)"
 Assert-equal "0" $team["REBAR_LEVELS_ON_DEMAND"] "Darner foliage: levels on demand off"
 Assert-equal "0" $team["REBAR_SAMPLED_EVICT"] "Darner foliage: sampled evict off"
 Assert-equal "0" $team["REBAR_HEAP_SYNC"] "heap sync off (SyncedHeaps drop wait)"
@@ -93,7 +93,7 @@ Assert-equal "series-x" $d.Console "Series X is the default"
 Assert-True ($d.RayTracing -and -not $d.AdvancedLogging -and $d.LogLevel -eq "warn") "defaults: ray tracing on, advanced logging off, log warn"
 Assert-True ($d.KeepLogs -eq $false -and $d.Evidence -eq $false) "run logs and evidence are off by default"
 Assert-True ($d.SaveChoice -eq "keep" -and $d.ShotEvery -eq 30 -and $d.GuardOn -and $d.GuardGB -eq 0.6 -and $d.DisclaimerAccepted -eq "") "default launcher options"
-Assert-equal @("C:\cgbj\prtest\lock") @($d.LockFiles) "the PR tester's lock is watched by default"
+Assert-equal 0 @($d.LockFiles).Count "no machine lock files are configured by default"
 Assert-True ($d.BackupOn -eq $true -and $d.BackupKeep -eq 10) "saves are backed up by default, the newest 10 kept"
 $e = Get-GameEnvironment $d $folders
 Assert-equal "warn" $e["REBAR_LOG"] "log level reaches REBAR_LOG"
@@ -280,4 +280,132 @@ Assert-False ($plainEnv.Contains("REBAR_THIN")) "play SETTINGS are not in env (p
 
 Assert-True ((Get-RebarVersion) -match '^\d+\.\d+\.\d+') "the launcher version is a version string"
 Assert-equal "0.3.2" (Get-RebarVersion) "launcher version matches workspace Cargo.toml"
+
+# ---------------------------------------------------------------- recommended-settings dialog copy
+
+$rigSample = @"
+card        NVIDIA GeForce RTX 5080 (NVIDIA, vendor 0x10de)
+            RTX 50 series
+video mem   15.6 GB own, budget 14.9 GB
+resize BAR  on: CPU window into video memory 15977 MB
+GPU sched.  on
+memory      61.7 GB RAM, commit 71.2 GB of 109.7 GB free
+monitor     2560x1440 at 240 Hz
+
+tier 3 (the budget alone: tier 3), preset HIGH (from HIGH): 14.9 GB
+  REBAR_MENU_CONSOLE=series-x    (CONSOLE SERIES X; now `"series-x`", yours)
+  REBAR_MENU_DLSS=quality    (DLSS/FSR4 QUALITY; now `"dlaa`", yours)
+  REBAR_MENU_RT=off    (RAY TRACING OFF; now `"off`", yours)
+why:
+  RTX 50 series: DLSS
+  note: expect about 12-30 fps before frame generation
+(nothing written: --write sets these as your base settings once)
+"@
+$rigFmt = Format-RecommendedRigDialog $rigSample
+Assert-True ($rigFmt.Message -match 'RTX 5080') "summary names the card"
+Assert-True ($rigFmt.Message -match 'Would set:') "summary lists picks"
+Assert-True ($rigFmt.Message -match 'Console Series X|DLSS/FSR4 Quality') "summary uses human labels"
+Assert-True ($rigFmt.Message -match 'Ray tracing off for now') "RT off is explained as stability, not a weak GPU"
+Assert-False ($rigFmt.Message.Contains("REBAR_MENU_")) "summary omits raw stem dump"
+Assert-True ($rigFmt.Details -match 'RTX 50 series: DLSS') "details keep why notes"
+Assert-False ($rigFmt.Details.Contains("nothing written")) "details omit CLI footer"
+
+$dynRec = Get-DynamicRigRecommendation $rigSample "HW: SM 6.9 | HWRT ok"
+Assert-True $dynRec.PreferRt "RTX 5080 with budget + HWRT prefers RT"
+Assert-equal "series-x" $dynRec.MenuConsole "high-tier recommendation stays Series X"
+Assert-equal "quality" $dynRec.MenuDlss "high-tier recommendation keeps quality upscaling"
+$dynSettings = New-RebarSettings
+[void](Apply-DynamicRigRecommendation $dynSettings $dynRec)
+Assert-True $dynSettings.RayTracing "dynamic high-tier profile turns RT on"
+Assert-equal "2" $dynSettings.FrameGen "dynamic high-tier profile enables FG x2"
+
+$lowRig = @"
+card        NVIDIA GeForce RTX 2060 (NVIDIA, vendor 0x10de)
+video mem   6.0 GB own, budget 5.8 GB
+tier 1 (the budget alone: tier 1), preset LOW (from LOW): 5.8 GB
+  REBAR_MENU_RT=off    (RAY TRACING OFF; now `"off`", yours)
+"@
+$lowRec = Get-DynamicRigRecommendation $lowRig "HW: SM 6.6 | HWRT n/a"
+Assert-False $lowRec.PreferRt "low-budget recommendation keeps RT off"
+Assert-equal "series-s" $lowRec.MenuConsole "low-budget recommendation uses Series S"
+
+# F1 MENU_RT sync with the launcher Ray tracing checkbox
+$menuHome = Join-Path $env:TEMP ("rebar-menu-rt-" + [guid]::NewGuid().ToString("n"))
+[void][IO.Directory]::CreateDirectory($menuHome)
+try {
+    Assert-True ($null -eq (Get-MenuRt $menuHome)) "no menu file -> no MENU_RT"
+    Set-MenuRt "off" $menuHome
+    Assert-equal "off" (Get-MenuRt $menuHome) "MENU_RT off round-trips"
+    $syncSet = New-RebarSettings
+    Assert-True $syncSet.RayTracing "fresh settings still default RT on"
+    Assert-True (Sync-RayTracingFromMenu $syncSet $menuHome) "MENU_RT=off clears launcher RayTracing"
+    Assert-False $syncSet.RayTracing "launcher RayTracing follows F1 off"
+    $syncSet.RayTracing = $true
+    Sync-MenuRtFromRayTracing $syncSet $menuHome
+    Assert-equal "software" (Get-MenuRt $menuHome) "checking Ray tracing writes F1 software"
+    Assert-False (Sync-RayTracingFromMenu $syncSet $menuHome) "already matched: no change"
+} finally {
+    Remove-Item -LiteralPath $menuHome -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# ---------------------------------------------------------------- play CLI flags + catalog helpers
+
+$cli = New-RebarSettings
+$cli.Dlss = "balanced"
+$cli.FrameGen = "3"
+$cli.FgType = "dlss"
+$cli.Reflex = "boost"
+$cli.Fps = 120
+$cli.FramegenReady = $true
+$cli.Preload = $true
+$cliArgs = Get-GameArguments $cli $folders
+Assert-True ($cliArgs -match '--dlss balanced') "play --dlss"
+Assert-True ($cliArgs -match '--framegen 3') "play --framegen"
+Assert-True ($cliArgs -match '--fg-type dlss') "play --fg-type"
+Assert-True ($cliArgs -match '--reflex boost') "play --reflex"
+Assert-True ($cliArgs -match '--fps 120') "play --fps"
+Assert-True ($cliArgs -match '--framegen-ready') "play --framegen-ready"
+Assert-True ($cliArgs -match '--preload') "play --preload"
+Assert-True ($cliArgs -notmatch '--no-framegen-ready') "framegen-ready omits --no-framegen-ready"
+Assert-equal (Get-SteamLaunchOptions $cli $folders) $cliArgs "Steam options match argv"
+$cli.ShowPanel = $true; $cli.ShowHud = $true; $cli.QuietMode = $true
+$featArgs = Get-GameArguments $cli $folders
+Assert-True ($featArgs -match 'REBAR_PANEL=1') "ShowPanel sets REBAR_PANEL via --set"
+Assert-True ($featArgs -match 'REBAR_HUD=1') "ShowHud sets REBAR_HUD via --set"
+Assert-True ($featArgs -match 'REBAR_THIN=0') "QuietMode forces THIN=0"
+$cliOff = New-RebarSettings
+Assert-True ((Get-GameArguments $cliOff $folders) -match '--no-framegen-ready') "default emits --no-framegen-ready"
+Assert-True ((Get-GameArguments $cliOff $folders) -match '--dlss quality') "default dlss quality"
+Assert-equal '""' (Format-PlayArg "") "empty play arg is quoted"
+Assert-True ((Get-ToolCommandLine "Q:\b\rebar.exe" "get-dlss" "") -match 'get-dlss') "tool argv names the command"
+
+$fakeCatalog = [pscustomobject]@{
+    play = [pscustomobject]@{ defaults = @([pscustomobject]@{ name = "REBAR_THIN"; value = "1" }, [pscustomobject]@{ name = "REBAR_AMBIENT"; value = "0.5" }) }
+}
+Assert-equal "0.5" (ConvertFrom-CatalogDefaults $fakeCatalog)["REBAR_AMBIENT"] "catalog defaults map"
+Assert-equal (Get-EmbeddedPlayDefaults)["REBAR_THIN"] (ConvertFrom-CatalogDefaults $null)["REBAR_THIN"] "null catalog falls back"
+
+$impPath = Join-Path $env:TEMP "rebar-settings-import-$PID.txt"
+try {
+    @"
+# comment
+REBAR_AMBIENT=0.4
+--set REBAR_PANEL=1
+"@ | Set-Content -LiteralPath $impPath -Encoding UTF8
+    $imported = @(Import-SettingsTxt $impPath)
+    Assert-equal 2 $imported.Count "settings.txt import finds two rows"
+    Assert-equal "0.4" ($imported | Where-Object { $_.Name -eq "REBAR_AMBIENT" }).Value "ambient from settings.txt"
+} finally {
+    Remove-Item -LiteralPath $impPath -Force -ErrorAction SilentlyContinue
+}
+
+$expPath = Join-Path $env:TEMP "rebar-preset-export-$PID.json"
+try {
+    Export-SwitchPresetJson $cli $expPath
+    $exp = Get-Content -LiteralPath $expPath -Raw | ConvertFrom-Json
+    Assert-equal "balanced" $exp.dlss "exported preset keeps dlss"
+    Assert-True ($exp.switches.Count -ge 1) "exported preset has switches"
+} finally {
+    Remove-Item -LiteralPath $expPath -Force -ErrorAction SilentlyContinue
+}
 

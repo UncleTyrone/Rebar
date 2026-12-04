@@ -153,3 +153,15 @@ Assert-Equal "unchanged" (Invoke-LaunchBackup $s $folders "r3").Record "an uncha
 $noTitle = [ordered]@{}; foreach ($k in $folders.Keys) { $noTitle[$k] = $folders[$k] }
 $noTitle.GameDir = [IO.Path]::Combine($dir, "no game")
 Assert-Equal "no saves" (Invoke-LaunchBackup $s $noTitle "r4").Record "no saves (or no title id) as 'no saves'"
+
+# ---------------------------------------------------------------- restore
+
+[IO.File]::WriteAllText([IO.Path]::Combine($slot, "data.bin"), "restore-me")
+$restoreSrc = Backup-Saves -SavesDir $saves -BackupsDir $backups -Keep 50 -Now $t0.AddDays(3)
+$restoreBackup = [IO.Path]::Combine($backups, $restoreSrc.Folder)
+$restoreTarget = [IO.Path]::Combine($dir, "data-restore\0000ABCD\saves")
+$msg = Restore-SaveBackup -BackupDir $restoreBackup -SavesDir $restoreTarget
+Assert-True ($msg -match '^Restored \d+ file') "restore reports file count"
+Assert-equal "restore-me" ([IO.File]::ReadAllText([IO.Path]::Combine($restoreTarget, "0009000000000001\00000000-0000-0000-0000-00000000abcd\SARC_A\data.bin"))) "restore copies save bytes"
+Assert-False ([IO.File]::Exists([IO.Path]::Combine($restoreTarget, "manifest.json"))) "manifest is not restored into saves"
+Assert-Throws { Restore-SaveBackup -BackupDir ([IO.Path]::Combine($dir, "missing-backup")) -SavesDir $restoreTarget } "missing backup throws"
