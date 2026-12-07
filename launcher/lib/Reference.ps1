@@ -25,7 +25,7 @@ function Get-ReferenceDirs([string]$AppRoot = "") {
     if ($AppRoot -eq "") { $AppRoot = Get-LauncherDir }
     $has = {
         param($d)
-        [IO.Directory]::Exists($d) -and @(Get-ChildItem -LiteralPath $d -Recurse -File -Include "environment-variables.md", "*.bat" -ErrorAction SilentlyContinue).Count -gt 0
+        [IO.Directory]::Exists($d) -and @(Get-ChildItem -LiteralPath $d -File -Include "environment-variables.md", "*.bat" -ErrorAction SilentlyContinue).Count -gt 0
     }
     $payload = [IO.Path]::Combine($AppRoot, "reference")
     if (& $has $payload) { return @($payload) }
@@ -266,7 +266,7 @@ function Get-Reference([string]$AppRoot = "", [string]$Dir = "") {
     $Dir = $dirs -join "; "
     $files = @()
     foreach ($d in $dirs) {
-        if ([IO.Directory]::Exists($d)) { $files += @(Get-ChildItem -LiteralPath $d -Recurse -File -Include "*.bat", "environment-variables.md" -ErrorAction SilentlyContinue | Sort-Object FullName) }
+        if ([IO.Directory]::Exists($d)) { $files += @(Get-ChildItem -LiteralPath $d -File -Include "*.bat", "environment-variables.md" -ErrorAction SilentlyContinue | Sort-Object FullName) }
     }
     $stamp = ($files | ForEach-Object { "$($_.FullName)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)" }) -join ";"
     $cached = Get-Variable -Name RebarReferenceCache -Scope Global -ValueOnly -ErrorAction SilentlyContinue

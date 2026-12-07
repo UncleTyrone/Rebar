@@ -109,10 +109,18 @@ try {
     $env:REBAR_LAUNCHER_RUNTIMES_SCRIPT = $null
     $root = New-TempDir "runtimes-layout"
     [void][IO.Directory]::CreateDirectory((Join-Path $root "launcher"))
-    [void][IO.Directory]::CreateDirectory((Join-Path $root "scripts"))
+    [void][IO.Directory]::CreateDirectory((Join-Path $root "scripts\get"))
     Assert-Equal "" (Find-RuntimesScript (Join-Path $root "launcher")) "no script in the repository layout: none"
-    [IO.File]::WriteAllText((Join-Path $root "scripts\get-runtimes.ps1"), "# x")
-    Assert-Equal (Join-Path $root "scripts\get-runtimes.ps1") (Find-RuntimesScript (Join-Path $root "launcher")) "scripts\get-runtimes.ps1 above the launcher is found"
+    [IO.File]::WriteAllText((Join-Path $root "scripts\get\get-runtimes.ps1"), "# x")
+    Assert-Equal (Join-Path $root "scripts\get\get-runtimes.ps1") (Find-RuntimesScript (Join-Path $root "launcher")) "scripts\get\get-runtimes.ps1 above the launcher is found"
+    $oldBuild = $env:REBAR_BUILD_EXE
+    try {
+        $pkg = New-TempDir "runtimes-package"
+        [void][IO.Directory]::CreateDirectory((Join-Path $pkg "scripts\get"))
+        [IO.File]::WriteAllText((Join-Path $pkg "scripts\get\get-runtimes.ps1"), "# x")
+        $env:REBAR_BUILD_EXE = Join-Path $pkg "rebar.exe"
+        Assert-Equal (Join-Path $pkg "scripts\get\get-runtimes.ps1") (Find-RuntimesScript (New-TempDir "runtimes-lonely")) "the package of the rebar.exe that started the launcher is searched (scripts\get beside it)"
+    } finally { $env:REBAR_BUILD_EXE = $oldBuild }
 } finally {
     $env:REBAR_LAUNCHER_HOME = $oldHome
     $env:REBAR_LAUNCHER_RUNTIMES_SCRIPT = $oldScript

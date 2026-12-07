@@ -767,13 +767,21 @@ function Get-RuntimeSdkStatus {
 }
 
 function Find-RuntimesScript([string]$AppRoot = "") {
-    # scripts\get-runtimes.ps1 of the repository layout, when it exists next to or above the launcher
-    # (<launcher>\get-runtimes.ps1, <launcher>\..\scripts\, <launcher>\..\). REBAR_LAUNCHER_RUNTIMES_SCRIPT
-    # names another file (for a test). "" when there is none.
+    # scripts\get\get-runtimes.ps1 of the repository layout, when it exists next to or above the launcher
+    # (<launcher>\get-runtimes.ps1, <launcher>\..\scripts\get\, <launcher>\..\), or in the package of the
+    # rebar.exe that started the launcher (<exe folder>\scripts\get\, REBAR_BUILD_EXE).
+    # REBAR_LAUNCHER_RUNTIMES_SCRIPT names another file (for a test). "" when there is none.
     $over = [string]$env:REBAR_LAUNCHER_RUNTIMES_SCRIPT
     if ($over -ne "") { if ([IO.File]::Exists($over)) { return $over } else { return "" } }
     if ($AppRoot -eq "") { $AppRoot = Get-LauncherDir }
-    foreach ($c in @([IO.Path]::Combine($AppRoot, "get-runtimes.ps1"), [IO.Path]::Combine($AppRoot, "..\scripts\get-runtimes.ps1"), [IO.Path]::Combine($AppRoot, "..\get-runtimes.ps1"))) {
+    $cands = New-Object System.Collections.Generic.List[string]
+    foreach ($c in @([IO.Path]::Combine($AppRoot, "get-runtimes.ps1"), [IO.Path]::Combine($AppRoot, "..\scripts\get\get-runtimes.ps1"), [IO.Path]::Combine($AppRoot, "..\get-runtimes.ps1"))) { $cands.Add($c) }
+    $buildExe = [string]$env:REBAR_BUILD_EXE
+    if ($buildExe -ne "") {
+        $exeDir = [IO.Path]::GetDirectoryName($buildExe)
+        if ($exeDir) { foreach ($rel in @("scripts\get\get-runtimes.ps1", "..\scripts\get\get-runtimes.ps1")) { $cands.Add([IO.Path]::Combine($exeDir, $rel)) } }
+    }
+    foreach ($c in $cands) {
         $full = [IO.Path]::GetFullPath($c)
         if ([IO.File]::Exists($full)) { return $full }
     }

@@ -79,7 +79,7 @@ the launcher: no download, no copying of vendor files. The Tools page shows, for
 
 A missing one shows what it costs in the catalog document's own words. A folder found outside
 rebar.exe's search sets its switch **for the launch only** (a switch already set in the grid or the
-process environment is never replaced). When `scripts\get-runtimes.ps1` exists next to or above the
+process environment is never replaced). When `scripts\get\get-runtimes.ps1` exists next to or above the
 launcher, the panel also runs it with `-Status` (nothing else is ever passed) and shows its
 `id <TAB> state <TAB> where <TAB> detail` lines under each runtime (`shaders` = replacement shaders);
 the launcher's own check stays the one that decides.

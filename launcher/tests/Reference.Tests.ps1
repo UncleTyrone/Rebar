@@ -6,7 +6,8 @@
 $repoRoot = Split-Path -Parent $RebarAppRoot
 $realDirs = @(Get-ReferenceDirs $RebarAppRoot)
 Assert-True ($realDirs.Count -ge 1 -and [IO.Directory]::Exists($realDirs[0])) "a reference folder is found (launcher\reference, else ..\docs\launchers and ..\docs)"
-$realFiles = @($realDirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File })
+# ..\docs also contains docs\launchers, so one file can be listed twice: keep one per file name.
+$realFiles = @($realDirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -File } | Group-Object Name | ForEach-Object { $_.Group[0] })
 $realDir = [string]$realDirs[0]
 $ref = Get-Reference -AppRoot $RebarAppRoot
 
@@ -184,7 +185,7 @@ try {
     [IO.File]::WriteAllText([IO.Path]::Combine($app2, "docs", "environment-variables.md"), "# x`r`n")
     Assert-Equal ([IO.Path]::Combine($app2, "docs")) ([string]@(Get-ReferenceDirs $launcherDir)[0]) "without launcher\reference the repository's ..\docs is read"
     [void][IO.Directory]::CreateDirectory([IO.Path]::Combine($app2, "docs", "launchers"))
-    [IO.File]::WriteAllText([IO.Path]::Combine($app2, "bat", "reference", "3-Play-SeriesX-Fixture.bat"), "@echo off`r`n`"%REBAR_ROOT%\bin\rebar.exe`" run `"%REBAR_GAME_DIR%\game_scarlett_master.exe`" --console series-x --execute`r`n")
+    [IO.File]::WriteAllText([IO.Path]::Combine($app2, "docs", "launchers", "3-Play-SeriesX-Fixture.bat"), "@echo off`r`n`"%REBAR_ROOT%\bin\rebar.exe`" run `"%REBAR_GAME_DIR%\game_scarlett_master.exe`" --console series-x --execute`r`n")
     Assert-Equal @([IO.Path]::Combine($app2, "docs", "launchers"), [IO.Path]::Combine($app2, "docs")) @(Get-ReferenceDirs $launcherDir) "in the repository the batch files (docs\launchers) and the documents (docs) are both read"
     Assert-Equal "3-Play-SeriesX-Fixture" (Get-Reference -AppRoot $launcherDir).DefaultProfile "and a profile found there is used"
     $app3 = New-TempDir "app-with-nothing"
