@@ -62,8 +62,9 @@ Two rule tables in `larp-sync.py` are about single larp files, by larp's path:
   on Rebar it is skipped instead of failing at `rad self`.
 - `DROP`: larp files that Rebar does not take at all, replaced by a Rebar file of another name so a later larp
   change can never conflict. `.github/workflows/mirror.yml` (pushes to larp's Codeberg repository with larp's
-  `CODEBERG_TOKEN`) is replaced by Rebar's `.github/workflows/rebar-mirror.yml`, which pushes the branches and tags
-  only to `MIRROR2_URL` with `MIRROR2_TOKEN` (repository secrets; without both it skips).
+  `CODEBERG_TOKEN`) is replaced by Rebar's `.github/workflows/rebar-mirror.yml`, which pushes the branches and tags,
+  and copies each published GitHub release (notes and assets), only to `MIRROR2_URL` with `MIRROR2_TOKEN`
+  (repository secrets; without both it skips).
 
 ## Rebar's touch points in larp-owned files
 
