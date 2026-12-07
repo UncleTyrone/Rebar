@@ -840,12 +840,37 @@ function Invoke-UiIntroMusicToggle($App, $Control, $Info) {
     else { Pause-IntroMusic $App }
 }
 
+function Request-IntroMusicVolumeSave($App) {
+    # The slider's volume goes into the settings file, so the next start plays at it. A drag fires many
+    # changes: the file is written once, 400 ms after the last (and at once when the window closes).
+    if ($null -eq $App -or $null -eq $App.Settings) { return }
+    $App.Settings.IntroMusicVolume = [math]::Round((Get-IntroMusicVolume $App), 2)
+    if ($App.Headless) { Save-AppSettings $App; return }
+    if ($null -eq $App.IntroVolumeSaveTimer) {
+        $App.IntroVolumeSaveTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $App.IntroVolumeSaveTimer.Interval = [TimeSpan]::FromMilliseconds(400)
+        Add-UiHandler $App.IntroVolumeSaveTimer "Tick" "Invoke-UiIntroVolumeSaveTick"
+    }
+    $App.IntroVolumeSaveTimer.Stop()
+    $App.IntroVolumeSaveTimer.Start()
+}
+
+function Invoke-UiIntroVolumeSaveTick($App, $Control, $Info) { Complete-IntroMusicVolumeSave $App }
+
+function Complete-IntroMusicVolumeSave($App) {
+    # Writes a volume change that is still waiting for its timer (no-op otherwise).
+    if ($null -eq $App -or $null -eq $App.IntroVolumeSaveTimer -or -not $App.IntroVolumeSaveTimer.IsEnabled) { return }
+    $App.IntroVolumeSaveTimer.Stop()
+    Save-AppSettings $App
+}
+
 function Invoke-UiIntroMusicVolume($App, $Control, $Info) {
     if ($null -eq $App -or $App.IntroMusicVolumeUi) { return }
     if (-not $App.El.ContainsKey("IntroMusicVolume")) { return }
     try {
         $App.IntroMusicVolumeUi = $true
         Set-IntroMusicVolume $App ([double]$App.El.IntroMusicVolume.Value)
+        Request-IntroMusicVolumeSave $App
     } finally {
         $App.IntroMusicVolumeUi = $false
     }

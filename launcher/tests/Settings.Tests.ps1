@@ -104,6 +104,14 @@ Assert-Equal ((Get-GameEnvironment $s $folders) | ConvertTo-Json) ((Get-GameEnvi
 $s.Console = "series-s"
 Save-RebarSettings $s $path
 Assert-Equal "series-s" ([string](Read-RebarSettings $path).Settings.Console) "a console that is not the profile's is saved and read back"
+Assert-Equal 0.9 ([double](New-RebarSettings).IntroMusicVolume) "the music volume defaults to 90%"
+$s.IntroMusicVolume = 0.35
+Save-RebarSettings $s $path
+Assert-Equal 0.35 ([double](Read-RebarSettings $path).Settings.IntroMusicVolume) "the music volume is saved and read back"
+$s.IntroMusicVolume = 0
+Save-RebarSettings $s $path
+$mute = Read-RebarSettings $path
+Assert-True ([double]$mute.Settings.IntroMusicVolume -eq 0 -and @($mute.FellBack).Count -eq 0) "a volume of 0 (muted) is kept, not refused"
 
 # switching profile gives that profile's recommendation as it is
 Set-SettingsPreset $s "4-Play-SeriesS-Gamepad-Xbox"
@@ -114,15 +122,16 @@ Assert-Throws { Set-SettingsPreset $s "9-Not-A-Profile" } "an unknown profile is
 
 # ---------------------------------------------------------------- reading a bad or old file
 
-[IO.File]::WriteAllText($path, '{ "Preset": "3-Play-SeriesX-KBM", "GuardGB": 99, "LogLevel": "shout", "Player": "9", "ShotEvery": "x", "Overrides": { "bad name": "1", "REBAR_OK_X": "2" }, "DefaultsVersion": 2 }')
+[IO.File]::WriteAllText($path, '{ "Preset": "3-Play-SeriesX-KBM", "GuardGB": 99, "LogLevel": "shout", "Player": "9", "ShotEvery": "x", "IntroMusicVolume": 1.5, "Overrides": { "bad name": "1", "REBAR_OK_X": "2" }, "DefaultsVersion": 2 }')
 $bad = Read-RebarSettings $path
 Assert-Equal 0.6 ([double]$bad.Settings.GuardGB) "an out-of-range guard falls back to the default"
 Assert-Equal "warn" ([string]$bad.Settings.LogLevel) "an unknown log level falls back"
 Assert-Equal "1" ([string]$bad.Settings.Player) "an unknown player falls back"
 Assert-Equal 30 ([int]$bad.Settings.ShotEvery) "a wrong type falls back"
+Assert-Equal 0.9 ([double]$bad.Settings.IntroMusicVolume) "a music volume above 100% falls back to the default"
 Assert-Equal "2" (Get-SwitchValue $bad.Settings "REBAR_OK_X") "a valid override is kept"
 Assert-Equal "" (Get-SwitchValue $bad.Settings "bad name") "an invalid override name is dropped"
-Assert-True (@($bad.FellBack).Count -ge 5) "each fallback is reported ($(@($bad.FellBack).Count))"
+Assert-True (@($bad.FellBack).Count -ge 6) "each fallback is reported ($(@($bad.FellBack).Count))"
 [IO.File]::WriteAllText($path, "{ not json")
 $broken = Read-RebarSettings $path
 Assert-True ($broken.Settings.Preset -eq (Get-DefaultPresetName) -and @($broken.FellBack).Count -eq 1) "an unreadable file gives the defaults and says so"

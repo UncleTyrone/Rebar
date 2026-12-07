@@ -402,6 +402,8 @@ function New-RebarSettings {
         ShowPanel = $false; AutoOpenLog = $false
         ShowIntro = $true
         ShowIntroMusic = $true
+        # The startup music's volume (0 to 1), as last set on the music panel's slider.
+        IntroMusicVolume = 0.9
         # Version of the launcher's own saved-choice layout (see Get-LauncherDefaultsVersion).
         DefaultsVersion = (Get-LauncherDefaultsVersion)
     }
@@ -507,6 +509,7 @@ function Get-SettingRules {
         AutoOpenLog        = @{ Kind = "bool" }
         ShowIntro          = @{ Kind = "bool" }
         ShowIntroMusic     = @{ Kind = "bool" }
+        IntroMusicVolume   = @{ Kind = "number"; Min = 0; Max = 1 }
         DefaultsVersion    = @{ Kind = "int"; Min = 0; Max = 1000000 }
     }
 }

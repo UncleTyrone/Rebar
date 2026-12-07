@@ -1042,7 +1042,7 @@ function New-RebarWindow {
         IntroTickBusy = $false
         IntroMusic = $null; IntroMusicSession = $false; IntroMusicStarted = $null
         IntroMusicKind = $null; IntroMusicPath = ""; IntroMusicRetry = $null; IntroMusicRetryN = 0
-        IntroMusicPaused = $false; IntroMusicVolume = 0.9; IntroMusicVolumeUi = $false
+        IntroMusicPaused = $false; IntroMusicVolume = 0.9; IntroMusicVolumeUi = $false; IntroVolumeSaveTimer = $null
         BrandHeld = $false
         GameF1Page = "picture"; GameF1Controls = @{}; GameF1Built = $false
         DefaultsReset = $false
@@ -1209,6 +1209,8 @@ function Import-AppSettings($App) {
     $paths = Get-RebarPaths $App.Folders
     $s = Read-RebarSettings $paths.SettingsPath $paths.LegacySettingsPath
     $App.Settings = $s.Settings
+    # The music panel starts at the volume last set on it (Request-IntroMusicVolumeSave).
+    if ($App.Settings.Contains("IntroMusicVolume")) { $App.IntroMusicVolume = [double]$App.Settings.IntroMusicVolume }
     foreach ($n in $s.FellBack) { $App.Notes.Add($n) }
     # Saved by another layout of the launcher's choices: the game choices are the recommendation's
     # now (the old file was kept as .bak). Written back at once so the next start keeps them.
@@ -1821,6 +1823,7 @@ function Request-LegacyRoot($App) {
 function Invoke-UiWindowClosing($App, $Control, $Info) {
     if ($null -ne $App.IntroTimer) { $App.IntroTimer.Stop() }
     if ($null -ne $App.IntroHideTimer) { $App.IntroHideTimer.Stop() }
+    Complete-IntroMusicVolumeSave $App
     Stop-IntroMusic $App
     if ($null -ne $App.Run -and $App.Run.Started -and -not $App.Run.Completed) {
         $answer = Show-RebarDialog -Title "The game is still running" -Kind "warn" -Buttons @("End it and close", "Keep it running") `

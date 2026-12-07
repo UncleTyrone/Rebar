@@ -347,6 +347,15 @@ try {
     }
 } finally { $env:REBAR_LAUNCHER_RUNTIMES_SCRIPT = $oldRtScript }
 $confirmDlg.Window.Close()
+# ---------------------------------------------------------------- music volume is remembered
+$e.IntroMusicVolume.Value = 0.42
+Invoke-UiIntroMusicVolume $app $e.IntroMusicVolume $null
+Assert-Equal 0.42 ([double]$app.Settings.IntroMusicVolume) "setting the music volume puts it in the settings"
+$volFile = [IO.File]::ReadAllText((Get-RebarPaths $app.Folders).SettingsPath) | ConvertFrom-Json
+Assert-Equal 0.42 ([double]$volFile.IntroMusicVolume) "and the settings file is written with it"
+$app.IntroMusicVolume = 0.9
+Import-AppSettings $app
+Assert-Equal 0.42 ([double](Get-IntroMusicVolume $app)) "the next start plays the music at the saved volume"
 Show-Page $app "Play"
 Assert-True (Wait-Ui { $null -eq $app.HashJob }) "the builds are hashed in the background"
 Assert-True ($e.BuildSha.Text.StartsWith("SHA-256 ") -and -not $e.BuildSha.Text.Contains("hashing")) "the selected build's hash is shown"
