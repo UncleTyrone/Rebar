@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""larp-sync: turn a larp commit into the same tree under Rebar's names.
+
+    python sync/larp-sync.py <larp-clone> <ref> <dest>
+
+Extracts `git archive <ref>` of the larp clone, renames paths and text with the one fixed rule set
+below, and makes <dest> (a git worktree, usually of the `larp-upstream` branch) match it exactly
+(files that no longer exist in larp are removed; `.git` is never touched).
+
+The rule set is the whole interface between the two projects. Keep it small and mechanical so that
+the renamed tree of any larp commit is a pure function of that commit; then `git merge larp-upstream`
+into `main` merges larp's changes (and a PR's changes, as a snapshot diff) like any other branch.
+Never hand-edit files on `larp-upstream`.
+"""
+import io, os, pathlib, shutil, subprocess, sys, tarfile
+
+# Fixed text rules, applied in order. URLs first so the identifier rule cannot mangle them.
+# Literals whose byte length matters (fixed-size arrays and slices): the replacement has the same
+# length as the original, so the rename cannot break them.
+TEXT_RULES = [
+    ('b"larp dstorage\\0\\0\\0"', 'b"rebar dstorage\\0\\0"'),
+    ('id[..4].copy_from_slice(b"larp")', 'id[..4].copy_from_slice(b"rbar")'),
+    ("https://github.com/larpcity/larp", "https://github.com/UncleTyrone/Rebar"),
+    ("https://github.com/gamingwithhomie/larp", "https://github.com/UncleTyrone/Rebar"),
+    ("larpcity/larp", "UncleTyrone/Rebar"),
+    ("gamingwithhomie/larp", "UncleTyrone/Rebar"),
+    ("larp", "rebar"),
+    ("LARP", "REBAR"),
+    ("Larp", "Rebar"),
+]
+PATH_RULES = [("larp", "rebar"), ("LARP", "REBAR"), ("Larp", "Rebar")]
+# Files that are never rewritten (binary or hashed verbatim by their name elsewhere).
+BINARY_SUFFIXES = {".png", ".ico", ".jpg", ".jpeg", ".gif", ".bin", ".dll", ".exe", ".pdb", ".zip", ".7z",
+                   ".dxil", ".dxbc", ".spv", ".ttf", ".otf", ".woff", ".woff2", ".wav", ".ogg", ".mp3"}
+
+
+# Names that belong to other people or to larp itself, so renaming them would point at things that
+# do not exist or would credit the wrong project. They pass through every text rule untouched.
+# Longest first (a longer name may contain a shorter one).
+KEEP = [
+    "MrStuffnStuff/larp-amd-linux",  # a third-party repository (credits in README.md)
+    "larp-amd-linux",                # third-party forks named in the credits and in code comments
+    "larp-amd",
+    "VIda-LARP",
+    "@larpcity/",                    # GitHub team handles of larp's organisation (.github/CODEOWNERS)
+    "codeberg.org/api/v1/repos/gamingwithhomie/larp",  # larp's Codeberg mirror (the API form, in mirror.yml)
+    "codeberg.org/gamingwithhomie/larp",  # larp's Codeberg mirror: there is none for Rebar
+    "gamingwithhomie/larp #",        # issue numbers in code comments are larp's issue numbers
+    "larpcity/larp #",
+]
+
+
+def rename_text(s: str) -> str:
+    for i, k in enumerate(KEEP):
+        s = s.replace(k, "\x01%d\x02" % i)
+    for a, b in TEXT_RULES:
+        s = s.replace(a, b)
+    for i, k in enumerate(KEEP):
+        s = s.replace("\x01%d\x02" % i, k)
+    return s
+
+
+def rename_path(p: str) -> str:
+    for a, b in PATH_RULES:
+        p = p.replace(a, b)
+    return p
+
+
+def convert(rel: str, data: bytes) -> bytes:
+    if pathlib.PurePosixPath(rel).suffix.lower() in BINARY_SUFFIXES or b"\0" in data[:8192]:
+        return data
+    try:
+        return rename_text(data.decode("utf-8")).encode("utf-8")
+    except UnicodeDecodeError:
+        return data
+
+
+def main() -> int:
+    if len(sys.argv) != 4:
+        print(__doc__)
+        return 2
+    clone, ref, dest = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
+    sha = subprocess.run(["git", "-C", clone, "rev-parse", ref], capture_output=True, text=True, check=True).stdout.strip()
+    tar = subprocess.run(["git", "-C", clone, "archive", "--format=tar", sha], capture_output=True, check=True).stdout
+    wanted = {}
+    with tarfile.open(fileobj=io.BytesIO(tar)) as t:
+        for m in t.getmembers():
+            if m.isfile():
+                wanted[rename_path(m.name)] = convert(m.name, t.extractfile(m).read())
+    # Remove what larp no longer has, then write.
+    for dp, dn, fn in os.walk(dest):
+        dn[:] = [d for d in dn if d != ".git"]
+        for f in fn:
+            full = pathlib.Path(dp) / f
+            rel = full.relative_to(dest).as_posix()
+            if rel == ".git":
+                continue
+            if rel not in wanted:
+                full.unlink()
+    for rel, data in wanted.items():
+        out = dest / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if not out.exists() or out.read_bytes() != data:
+            out.write_bytes(data)
+    for dp, dn, fn in os.walk(dest, topdown=False):
+        if ".git" in pathlib.Path(dp).relative_to(dest).parts:
+            continue
+        if not os.listdir(dp) and pathlib.Path(dp) != dest:
+            os.rmdir(dp)
+    print(f"larp {sha[:8]} -> {dest}: {len(wanted)} files")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
