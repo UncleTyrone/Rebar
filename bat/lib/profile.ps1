@@ -58,7 +58,7 @@ try { $gameDir = Split-Path -Parent $gameExe } catch { }
 $known = @{ 'REBAR_ROOT' = $root; 'REBAR_GAME_EXE' = $gameExe; 'REBAR_GAME_DIR' = $gameDir }
 if ($env:LOCALAPPDATA) { $known['LOCALAPPDATA'] = $env:LOCALAPPDATA }
 
-$computed = @('REBAR_ROOT', 'REBAR_GAME_DIR', 'REBAR_GAME_EXE')
+$computed = @('REBAR_ROOT', 'REBAR_GAME_DIR', 'REBAR_GAME_EXE', 'REBAR_OLD_CP')
 $env_ = New-Object System.Collections.Specialized.OrderedDictionary
 $argText = $null
 $logPrefix = $null
@@ -67,7 +67,7 @@ $logPrefix = $null
 $benign = @(
     '^@?echo(\s|\.|\(|$)', '^setlocal\b', '^endlocal\b', '^title\b', '^pause\b', '^exit\b', '^pushd\b', '^popd\b',
     '^mkdir\b', '^md\b', '^net\s+session\b', '^\)\s*$', '^\)\s*else\s*\(\s*$', '^rem\b', '^::', '^choice\b', '^cls\b',
-    '^set\s+/p\s', '^goto\b.*\bEOF\b'
+    '^set\s+/p\s', '^goto\b.*\bEOF\b', '^chcp\b', '^for\s+/f\b.*\(.chcp.\)', '^if\s+defined\s+REBAR_OLD_CP\s+chcp\b'
 )
 
 $n = 0

@@ -283,7 +283,7 @@ if (Want 'profile') {
         $want = [ordered]@{}
         foreach ($l in [IO.File]::ReadAllLines($ref)) {
             if ($l -match '^set "(REBAR_[A-Z0-9_]+)=(.*)"\s*$') {
-                $n = $Matches[1]; if (@('REBAR_ROOT', 'REBAR_GAME_DIR', 'REBAR_GAME_EXE') -contains $n) { continue }
+                $n = $Matches[1]; if (@('REBAR_ROOT', 'REBAR_GAME_DIR', 'REBAR_GAME_EXE', 'REBAR_OLD_CP') -contains $n) { continue }
                 $want[$n] = $Matches[2].Replace('%REBAR_ROOT%', $pr)
             }
         }
@@ -582,7 +582,7 @@ if (Want 'bat') {
         $d = Get-Dump $a.Dump
         $ref = Join-Path $refDir $c.F
         $want = @{}
-        foreach ($l in [IO.File]::ReadAllLines($ref)) { if ($l -match '^set "(REBAR_[A-Z0-9_]+)=(.*)"\s*$') { $n = $Matches[1]; if (@('REBAR_ROOT', 'REBAR_GAME_DIR', 'REBAR_GAME_EXE') -notcontains $n -and $runtimeVars -notcontains $n) { $want[$n] = $Matches[2].Replace('%REBAR_ROOT%', $a.Root) } } }
+        foreach ($l in [IO.File]::ReadAllLines($ref)) { if ($l -match '^set "(REBAR_[A-Z0-9_]+)=(.*)"\s*$') { $n = $Matches[1]; if (@('REBAR_ROOT', 'REBAR_GAME_DIR', 'REBAR_GAME_EXE', 'REBAR_OLD_CP') -notcontains $n -and $runtimeVars -notcontains $n) { $want[$n] = $Matches[2].Replace('%REBAR_ROOT%', $a.Root) } } }
         $ok = ($null -ne $d)
         if ($ok) { foreach ($k in $want.Keys) { if ($d.Env[$k] -ne $want[$k]) { $ok = $false; Write-Host ('    differs: ' + $k + ' want [' + $want[$k] + '] got [' + $d.Env[$k] + ']') } } }
         Check $ok ($c.F + ': every REBAR_ variable of the file reaches rebar.exe')
