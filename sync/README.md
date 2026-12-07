@@ -58,6 +58,6 @@ its startup flags, so those follow larp after every sync.
   from the rename). Rebar adds ONE unified launcher in `bat/` (`Rebar.bat`, `Runtimes.bat`, `lib/`), which reads
   larp's flags from `docs/launchers/` at run time (from `reference\` in a package), as does the WPF launcher. When
   larp changes one of those files, the next sync updates the flags with no Rebar edit.
-- `scripts/` is Rebar's: `build.ps1`, `verify.ps1` (larp's CI steps) and `get-*.ps1` (fetch D3D12 Agility, DLSS,
-  FSR, MFG only when they are not already supplied). `build.ps1` packages `bat/` and `scripts/get-*.ps1` next to
-  `rebar.exe`.
+- `scripts/` is Rebar's: `scripts/build/` (`build.ps1`, `verify.ps1`: larp's CI steps) and `scripts/get/`
+  (`get-*.ps1`: fetch D3D12 Agility, DLSS, FSR, MFG only when they are not already supplied). `build.ps1` packages
+  `bat/`, `docs/launchers/` (as `reference\`) and `scripts/get/` next to `rebar.exe`.
