@@ -12,6 +12,7 @@ mod hooks;
 mod host_name;
 mod hud_virtual;
 mod inspect;
+mod launcher_ui;
 mod mips;
 mod mods;
 #[cfg(windows)]
@@ -184,6 +185,10 @@ fn parse_budget_mb(value: &str) -> Result<u64, String> {
 }
 
 fn main() -> Result<()> {
+    // Rebar-only: no arguments (a double-click) or `rebar launcher` opens the built-in launcher.
+    if launcher_ui::wanted() {
+        return launcher_ui::run();
+    }
     agility::choose();
     rebar_core::logging::init();
     rebar_tracy::thread_name("rebar-main");

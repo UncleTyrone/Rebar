@@ -1,0 +1,167 @@
+//! Rebar-only build steps for `rebar.exe`, kept out of larp's `build.rs` (which only calls `run`):
+//!
+//! * the Rebar icon and version-info resource linked into the exe (`build_winres.rs`);
+//! * the launcher (`launcher/`, a WPF / PowerShell program) plus larp's own recommendation files
+//!   (`docs/launchers/*.bat`, `docs/environment-variables.md`) packed into `$OUT_DIR/launcher_files.rs`
+//!   as `include_bytes!` entries, so `src/launcher_ui.rs` can extract and start it. The recommendation
+//!   files are larp's, synced with its code, so the launcher's startup flags follow larp's.
+//!
+//! No crate is needed: the table is plain Rust.
+
+#[path = "build_winres.rs"]
+mod winres;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::{env, fs, io};
+
+/// Files the launcher cannot run without.
+const REQUIRED: &[&str] = &["Rebar.ps1", "ui/Rebar.ico"];
+
+/// Larp's recommendation files, packed under `reference/` (path in the repository, name in the pack).
+const REFERENCE: &[(&str, &str)] = &[
+    (
+        "docs/environment-variables.md",
+        "reference/environment-variables.md",
+    ),
+    (
+        "docs/setup-and-quickstart.md",
+        "reference/setup-and-quickstart.md",
+    ),
+];
+/// Whole folders of larp files packed under `reference/`.
+const REFERENCE_DIRS: &[(&str, &str, &[&str])] = &[("docs/launchers", "reference", &["bat", "md"])];
+
+pub fn run() -> io::Result<()> {
+    let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let root = manifest.join("../..");
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    println!("cargo:rerun-if-changed=build_rebar.rs");
+    println!("cargo:rerun-if-changed=build_winres.rs");
+
+    embed_windows_resources(&root, &out)?;
+    pack_launcher(&root, &out)
+}
+
+fn embed_windows_resources(root: &Path, out: &Path) -> io::Result<()> {
+    let icon = root.join("launcher/ui/Rebar.ico");
+    println!("cargo:rerun-if-changed={}", icon.display());
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
+        || env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
+    {
+        return Ok(());
+    }
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0".into());
+    let res = out.join("rebar.res");
+    winres::write_res(
+        &icon,
+        &winres::Identity {
+            product_name: "Rebar",
+            file_description: "Rebar",
+            internal_name: "rebar",
+            original_filename: "rebar.exe",
+            company_name: "Rebar contributors",
+            legal_copyright: "Rebar contributors. GPL-3.0-or-later",
+            version: &version,
+        },
+        &res,
+    )?;
+    println!("cargo:rustc-link-arg-bins={}", res.display());
+    Ok(())
+}
+
+/// Run-time artifacts under launcher/ that are not part of the launcher (everything else is packed:
+/// scripts, UI, intro art, credits, README, tests, license).
+fn skip(rel: &str) -> bool {
+    rel == "launcher-folders.json" || rel.ends_with(".exe")
+}
+
+fn pack_launcher(root: &Path, out: &Path) -> io::Result<()> {
+    let launcher = root.join("launcher");
+    println!("cargo:rerun-if-changed={}", launcher.display());
+    let mut files: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for path in walk(&launcher)? {
+        let rel = path
+            .strip_prefix(&launcher)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !skip(&rel) {
+            println!("cargo:rerun-if-changed={}", path.display());
+            files.insert(rel, path);
+        }
+    }
+    for rel in REQUIRED {
+        if !files.contains_key(*rel) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("launcher pack is missing {rel}"),
+            ));
+        }
+    }
+    for (from, to) in REFERENCE {
+        let path = root.join(from);
+        println!("cargo:rerun-if-changed={}", path.display());
+        if path.is_file() {
+            files.insert((*to).to_owned(), path);
+        }
+    }
+    for (dir, to, exts) in REFERENCE_DIRS {
+        let dir_path = root.join(dir);
+        println!("cargo:rerun-if-changed={}", dir_path.display());
+        if !dir_path.is_dir() {
+            continue;
+        }
+        for path in walk(&dir_path)? {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if exts.contains(&ext) {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                files.insert(format!("{to}/{name}"), path);
+            }
+        }
+    }
+    let license = root.join("LICENSE");
+    if license.is_file() {
+        files.insert("LICENSE".to_owned(), license);
+    }
+
+    // The stamp: the version plus a hash of every packed file, so any change re-extracts.
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0".into());
+    let digest = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        for (rel, path) in &files {
+            rel.hash(&mut h);
+            fs::read(path)?.hash(&mut h);
+        }
+        format!("{:016x}", h.finish())
+    };
+
+    let mut table = String::from(
+        "/// Every file of the launcher pack: its relative path and its bytes.\npub static FILES: &[(&str, &[u8])] = &[\n",
+    );
+    for (rel, path) in &files {
+        let abs = fs::canonicalize(path)?;
+        let abs = abs.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+        table.push_str(&format!("    ({rel:?}, include_bytes!({abs:?})),\n"));
+    }
+    table.push_str("];\n");
+    table.push_str(&format!(
+        "/// `version+hash` of the pack.\npub const STAMP: &str = {:?};\n",
+        format!("{version}+{digest}")
+    ));
+    fs::write(out.join("launcher_files.rs"), table)
+}
+
+fn walk(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            out.extend(walk(&path)?);
+        } else {
+            out.push(path);
+        }
+    }
+    Ok(out)
+}

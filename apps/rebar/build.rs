@@ -28,7 +28,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
+// Rebar-only: the icon and the built-in launcher (`build_rebar.rs`).
+#[path = "build_rebar.rs"]
+mod rebar_build;
+
 fn main() {
+    rebar_build::run().expect("Rebar icon and launcher pack");
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");

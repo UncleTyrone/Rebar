@@ -1,0 +1,216 @@
+//! Opens the Rebar launcher (WPF / PowerShell) on a bare double-click or `rebar launcher`.
+//!
+//! The launcher scripts and UI assets are packed into `rebar.exe` at build time
+//! (`build_rebar.rs`), extracted under `%LOCALAPPDATA%\rebar\launcher` and started with this
+//! executable as the program to launch (`REBAR_LAUNCHER_EXE`). The launcher reads larp's own
+//! recommendation files (packed under `reference\`) for its startup flags.
+//!
+//! No crate is used: the pack is a plain table, the two Win32 calls are declared here.
+
+use std::path::{Path, PathBuf};
+
+include!(concat!(env!("OUT_DIR"), "/launcher_files.rs"));
+
+/// True when the program was started to open the launcher: no arguments, or `launcher` first.
+pub(crate) fn wanted() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    match args.next() {
+        None => true,
+        Some(first) => first
+            .to_str()
+            .is_some_and(|f| f.eq_ignore_ascii_case("launcher")),
+    }
+}
+
+fn home_dir() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("REBAR_HOME") {
+        return Some(PathBuf::from(home));
+    }
+    std::env::var_os("LOCALAPPDATA").map(|base| PathBuf::from(base).join("rebar"))
+}
+
+/// Top-level user files that may sit beside the extract (kept across a re-extract).
+const PRESERVE_ON_EXTRACT: &[&str] = &["rebar-folders.json", "launcher-folders.json"];
+
+/// Extracts the pack when it is missing or its stamp differs.
+fn ensure_extracted(dest: &Path) -> Result<(), String> {
+    let stamp_path = dest.join("EMBED_STAMP.txt");
+    if std::fs::read_to_string(&stamp_path)
+        .ok()
+        .is_some_and(|s| s.trim() == STAMP)
+        && dest.join("Rebar.ps1").is_file()
+    {
+        return Ok(());
+    }
+    let preserved: Vec<(&str, Vec<u8>)> = PRESERVE_ON_EXTRACT
+        .iter()
+        .filter_map(|name| {
+            std::fs::read(dest.join(name))
+                .ok()
+                .map(|bytes| (*name, bytes))
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(dest);
+    std::fs::create_dir_all(dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
+    for (rel, bytes) in FILES {
+        let path = dest.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&path, bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
+    }
+    std::fs::write(&stamp_path, format!("{STAMP}\n"))
+        .map_err(|e| format!("write {}: {e}", stamp_path.display()))?;
+    for (name, bytes) in preserved {
+        let _ = std::fs::write(dest.join(name), bytes);
+    }
+    Ok(())
+}
+
+fn powershell() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("powershell.exe"))
+}
+
+/// Shows the launcher and waits until it closes. Returns the process exit code.
+#[cfg(windows)]
+pub(crate) fn run() -> anyhow::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    // A double-click opens a console of its own; the launcher has a window, so drop it.
+    // SAFETY: plain Win32 calls with valid arguments; the list buffer holds one id.
+    unsafe {
+        let mut id = 0u32;
+        if win32::GetConsoleProcessList(&mut id, 1) == 1 {
+            win32::FreeConsole();
+        }
+    }
+
+    let program = std::env::current_exe()?;
+    let Some(home) = home_dir() else {
+        alert("Rebar: LOCALAPPDATA is not set.");
+        return Ok(());
+    };
+    let extract_root = home.join("launcher");
+    if let Err(e) = ensure_extracted(&extract_root) {
+        alert(&format!(
+            "Rebar: could not unpack the built-in launcher:\n{e}"
+        ));
+        return Ok(());
+    }
+    let script = extract_root.join("Rebar.ps1");
+    let mut cmd = std::process::Command::new(powershell());
+    cmd.args([
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-STA",
+        "-WindowStyle",
+        "Hidden",
+        "-File",
+    ])
+    .arg(&script)
+    .env("REBAR_LAUNCHER_EXE", &program)
+    .env("REBAR_BUILD_EXE", &program)
+    .env("REBAR_EMBEDDED_LAUNCHER", "1")
+    .creation_flags(CREATE_NO_WINDOW);
+    match cmd.status() {
+        Ok(code) if code.success() => {}
+        Ok(code) => alert(&format!("Rebar launcher exited with {code}.")),
+        Err(e) => alert(&format!("Rebar launcher could not start:\n{e}")),
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn run() -> anyhow::Result<()> {
+    Ok(())
+}
+
+#[cfg(windows)]
+mod win32 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
+        pub fn FreeConsole() -> i32;
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        pub fn MessageBoxW(
+            owner: *mut core::ffi::c_void,
+            text: *const u16,
+            caption: *const u16,
+            kind: u32,
+        ) -> i32;
+    }
+}
+
+#[cfg(windows)]
+fn alert(msg: &str) {
+    let body: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
+    let title: Vec<u16> = "Rebar".encode_utf16().chain(std::iter::once(0)).collect();
+    const MB_OK_ICONERROR: u32 = 0x10;
+    // SAFETY: null owner; both strings are NUL-terminated UTF-16 that outlive the call.
+    unsafe {
+        win32::MessageBoxW(
+            std::ptr::null_mut(),
+            body.as_ptr(),
+            title.as_ptr(),
+            MB_OK_ICONERROR,
+        );
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn walk(dir: &Path, base: &Path, out: &mut BTreeSet<String>) {
+        for entry in std::fs::read_dir(dir).expect("read launcher dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                walk(&path, base, out);
+            } else {
+                let rel = path.strip_prefix(base).unwrap().to_string_lossy();
+                out.insert(rel.replace('\\', "/"));
+            }
+        }
+    }
+
+    fn launcher_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launcher")
+    }
+
+    #[test]
+    fn the_pack_holds_every_launcher_file_but_run_time_artifacts() {
+        let mut on_disk = BTreeSet::new();
+        walk(&launcher_dir(), &launcher_dir(), &mut on_disk);
+        let packed: BTreeSet<String> = FILES.iter().map(|(rel, _)| (*rel).to_owned()).collect();
+        for rel in &on_disk {
+            if rel == "launcher-folders.json" || rel.ends_with(".exe") {
+                continue;
+            }
+            assert!(packed.contains(rel), "launcher/{rel} is not in the pack");
+        }
+        for rel in ["Rebar.ps1", "ui/Rebar.ico", "ui/Main.xaml", "credits.md"] {
+            assert!(packed.contains(rel), "{rel} must be packed");
+        }
+    }
+
+    #[test]
+    fn the_pack_extracts_whole_with_the_files_unchanged() {
+        let dest = std::env::temp_dir().join(format!("rebar-launcher-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+        ensure_extracted(&dest).expect("extract");
+        for (rel, bytes) in FILES {
+            let got = std::fs::read(dest.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+            assert_eq!(&got, bytes, "{rel} differs after extraction");
+        }
+        assert!(dest.join("EMBED_STAMP.txt").is_file());
+        let _ = std::fs::remove_dir_all(&dest);
+    }
+}
