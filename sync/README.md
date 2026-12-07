@@ -38,13 +38,14 @@ sync of larp's `main` that contains the same PR merges cleanly.
 ## Rebar's touch points in larp-owned files
 
 Everything Rebar-specific lives in new files (`launcher/`, `sync/`, `apps/rebar/build_rebar.rs`,
-`apps/rebar/build_winres.rs`, `apps/rebar/src/launcher_ui.rs`). Exactly two larp files carry a few Rebar
-lines; a merge conflict can only come from larp editing the same spot:
+`apps/rebar/build_winres.rs`, `apps/rebar/src/launcher_ui.rs`). Exactly three larp files carry Rebar lines;
+a merge conflict can only come from larp editing the same spot:
 
 | File | Rebar lines |
 |---|---|
 | `apps/rebar/build.rs` | `mod rebar_build;` (path `build_rebar.rs`) and one call, `rebar_build::run()`, at the top of `main` |
 | `apps/rebar/src/main.rs` | `mod launcher_ui;` and, first in `main`, `if launcher_ui::wanted() { return launcher_ui::run(); }` |
+| `AGENTS.md` | One section appended at the end ("Rebar: renamed larp, and how larp changes are taken (sync)"): these sync steps for agents |
 
 What they give: `rebar.exe` with no arguments (a double-click) or `rebar.exe launcher` opens the launcher
 that is packed into the exe (extracted to `%LOCALAPPDATA%\rebar\launcher`), and the exe carries the Rebar
