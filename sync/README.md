@@ -2,7 +2,7 @@
 
 Rebar's code is the [larp](https://github.com/larpcity/larp) tree under Rebar's names (`larp` to `rebar`,
 `LARP` to `REBAR`, `Larp` to `Rebar`, and larp's repository URLs to `UncleTyrone/Rebar`). The only things
-that are Rebar's own are `launcher/`, `bat/`, `scripts/` and this `sync/` folder (plus the few lines listed below). Nothing else in the tree may differ from the
+that are Rebar's own are `launcher/`, `bat/`, `scripts/`, this `sync/` folder and `.github/workflows/rebar-mirror.yml` (plus the few lines listed below). Nothing else in the tree may differ from the
 renamed larp, so that larp's changes merge without conflicts.
 
 ## Branches
@@ -52,6 +52,18 @@ of larp's `main` that contains the same PR merges cleanly.
 - Rebar-only code stays out of larp's files. `launcher/` talks to `rebar.exe` through its command line and
   environment only (`REBAR_*`), never by editing larp sources.
 - Credit: larp is GPL-3.0-or-later and a modified VIctory; keep `LICENSE` and its README credits as synced.
+
+## Files kept or left out
+
+Two rule tables in `larp-sync.py` are about single larp files, by larp's path:
+
+- `FILE_KEEP`: names that stay larp's in one file. `.github/workflows/radicle-mirror.yml` keeps
+  `github.repository == 'larpcity/larp'`: the job pushes to larp's Radicle repository with larp's node identity, so
+  on Rebar it is skipped instead of failing at `rad self`.
+- `DROP`: larp files that Rebar does not take at all, replaced by a Rebar file of another name so a later larp
+  change can never conflict. `.github/workflows/mirror.yml` (pushes to larp's Codeberg repository with larp's
+  `CODEBERG_TOKEN`) is replaced by Rebar's `.github/workflows/rebar-mirror.yml`, which pushes the branches and tags
+  only to `MIRROR2_URL` with `MIRROR2_TOKEN` (repository secrets; without both it skips).
 
 ## Rebar's touch points in larp-owned files
 
