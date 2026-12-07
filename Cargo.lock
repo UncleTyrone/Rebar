@@ -206,147 +206,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
-name = "rebar"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "clap",
- "iced-x86",
- "rebar-core",
- "rebar-game",
- "rebar-hle",
- "rebar-loader",
- "rebar-pe",
- "rebar-shader",
- "rebar-tracy",
- "memchr",
- "tracing",
- "walkdir",
- "windows-sys",
-]
-
-[[package]]
-name = "rebar-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "thiserror",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "rebar-formats"
-version = "0.1.0"
-
-[[package]]
-name = "rebar-game"
-version = "0.1.0"
-dependencies = [
- "rebar-core",
- "rebar-formats",
- "rebar-loader",
- "memchr",
- "thiserror",
- "tracing",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "rebar-gpu"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "cc",
- "rebar-core",
- "rebar-formats",
- "rebar-pipeline",
- "rebar-shader",
- "rebar-tracy",
- "tracing",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "rebar-hle"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "rebar-core",
- "rebar-formats",
- "rebar-game",
- "rebar-gpu",
- "rebar-loader",
- "rebar-pe",
- "rebar-tracy",
- "opus-pure",
- "tracing",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "rebar-loader"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "iced-x86",
- "rebar-core",
- "rebar-pe",
- "rebar-tracy",
- "thiserror",
- "tracing",
- "windows-sys",
-]
-
-[[package]]
-name = "rebar-pe"
-version = "0.1.0"
-dependencies = [
- "object",
- "thiserror",
-]
-
-[[package]]
-name = "rebar-pipeline"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "rebar-core",
- "rebar-tracy",
- "tracing",
-]
-
-[[package]]
-name = "rebar-shader"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "rebar-tracy",
- "thiserror",
- "windows",
- "windows-sys",
- "zlib-rs",
-]
-
-[[package]]
-name = "rebar-tracy"
-version = "0.1.0"
-dependencies = [
- "tracy-client",
- "tracy-client-sys",
- "windows-sys",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -450,6 +309,147 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
+]
+
+[[package]]
+name = "rebar"
+version = "1.2.3"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "clap",
+ "iced-x86",
+ "memchr",
+ "rebar-core",
+ "rebar-game",
+ "rebar-hle",
+ "rebar-loader",
+ "rebar-pe",
+ "rebar-shader",
+ "rebar-tracy",
+ "tracing",
+ "walkdir",
+ "windows-sys",
+]
+
+[[package]]
+name = "rebar-core"
+version = "1.2.3"
+dependencies = [
+ "anyhow",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "rebar-formats"
+version = "1.2.3"
+
+[[package]]
+name = "rebar-game"
+version = "1.2.3"
+dependencies = [
+ "memchr",
+ "rebar-core",
+ "rebar-formats",
+ "rebar-loader",
+ "thiserror",
+ "tracing",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "rebar-gpu"
+version = "1.2.3"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "cc",
+ "rebar-core",
+ "rebar-formats",
+ "rebar-pipeline",
+ "rebar-shader",
+ "rebar-tracy",
+ "tracing",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "rebar-hle"
+version = "1.2.3"
+dependencies = [
+ "blake3",
+ "opus-pure",
+ "rebar-core",
+ "rebar-formats",
+ "rebar-game",
+ "rebar-gpu",
+ "rebar-loader",
+ "rebar-pe",
+ "rebar-tracy",
+ "tracing",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "rebar-loader"
+version = "1.2.3"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "iced-x86",
+ "rebar-core",
+ "rebar-pe",
+ "rebar-tracy",
+ "thiserror",
+ "tracing",
+ "windows-sys",
+]
+
+[[package]]
+name = "rebar-pe"
+version = "1.2.3"
+dependencies = [
+ "object",
+ "thiserror",
+]
+
+[[package]]
+name = "rebar-pipeline"
+version = "1.2.3"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "rebar-core",
+ "rebar-tracy",
+ "tracing",
+]
+
+[[package]]
+name = "rebar-shader"
+version = "1.2.3"
+dependencies = [
+ "blake3",
+ "rebar-tracy",
+ "thiserror",
+ "windows",
+ "windows-sys",
+ "zlib-rs",
+]
+
+[[package]]
+name = "rebar-tracy"
+version = "1.2.3"
+dependencies = [
+ "tracy-client",
+ "tracy-client-sys",
+ "windows-sys",
 ]
 
 [[package]]
