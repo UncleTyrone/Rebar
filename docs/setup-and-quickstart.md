@@ -1,6 +1,6 @@
 # Setup, Quick Start & Save Migration Guide
 
-> **Important:** This repository (**RebarCity**, `github.com/UncleTyrone/Rebar`) contains **only** the open-source `rebar.exe` compatibility layer (`GPL-3.0-or-later`). It contains **no** game files, assets, or proprietary SDK DLLs.
+> **Important:** This repository (**Rebar**, `github.com/UncleTyrone/Rebar`) contains **only** the open-source `rebar.exe` compatibility layer (`GPL-3.0-or-later`). It contains **no** game files, assets, or proprietary SDK DLLs.
 
 ---
 
@@ -28,7 +28,7 @@ Rebar\
 ├── mods\                 (optional — drop .dll / .asi trainers here)
 ├── mfg\                  (optional — drop external winmm.dll / MFGUnlocker.dll here; also needs bin\streamline\ and REBAR_MFG_UNLOCKER=1)
 └── bin\
-    ├── rebar.exe          <-- replace this with the RebarCity release binary
+    ├── rebar.exe          <-- replace this with the Rebar release binary
     ├── launch.ps1
     ├── SDL3.dll          (optional — not in the package; for Switch Pro, 8BitDo and generic pads, see docs/controls-and-input.md §3)
     ├── dlss\               (DLSS; can also hold the Streamline DLLs)
@@ -48,7 +48,7 @@ Double-click **`configure.cmd`** inside your `Rebar\` folder and select your unp
 ### Step 2 — Apply the NVIDIA Shader Heap Fix (NVIDIA GPUs only)
 By default, NVIDIA's D3D12 driver limits the shader heap to **512 MiB**, which causes **`exit -2005270523` (`0x887A0005` Device Removed)** right after the loading screen.
 
-With RebarCity's `rebar.exe`, you **do not** need NVIDIA Profile Inspector. Open **Windows PowerShell as Administrator** and run **one** line (replace the path with your actual `Rebar\bin\rebar.exe` path):
+With Rebar's `rebar.exe`, you **do not** need NVIDIA Profile Inspector. Open **Windows PowerShell as Administrator** and run **one** line (replace the path with your actual `Rebar\bin\rebar.exe` path):
 
 - **For 12 GB+ VRAM cards** (RTX 3060 12GB, 3080 12GB, 3090, 4070+, 5070+, 5080, 5090):
   ```powershell
@@ -124,7 +124,7 @@ Saves are **100% compatible** across Darner, VIctory, FoxHound, and Rebar becaus
 
 ## 5. Using `rebar` Inside AmericasLauncher (Optional)
 
-Rebar does not require an external launcher, but if you want to build and launch RebarCity from **AmericasLauncher** (credit to `u/xI_AM_AFRICAx`):
+Rebar does not require an external launcher, but if you want to build and launch Rebar from **AmericasLauncher** (credit to `u/xI_AM_AFRICAx`):
 
 1. Close **AmericasLauncher**.
 2. Open `<AmericasLauncher>\Data\runners.json` in Notepad.
@@ -132,7 +132,7 @@ Rebar does not require an external launcher, but if you want to build and launch
    ```json
    {
      "id": "rebar",
-     "name": "RebarCity",
+     "name": "Rebar",
      "gitUrl": "https://github.com/UncleTyrone/Rebar.git",
      "dependencies": [
        { "name": "Git", "wingetId": "Git.Git", "check": "command:git" },
@@ -144,7 +144,7 @@ Rebar does not require an external launcher, but if you want to build and launch
      ],
      "exe": "target\\release\\rebar.exe",
      "launchArgs": "run \"{gameExe}\" --execute",
-     "notes": "RebarCity build of rebar (github.com/UncleTyrone/Rebar). Not CNF's original rebar or another fork.",
+     "notes": "Rebar build of rebar (github.com/UncleTyrone/Rebar). Not CNF's original rebar or another fork.",
      "recommended": {}
    }
    ```

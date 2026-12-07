@@ -25,7 +25,7 @@ Console titles expect a 16 GB **Unified Memory Architecture (UMA)** where CPU an
 
 ### 3. How do I go Fullscreen?
 - Press **`Alt + Enter`** at any time in-game to toggle Borderless Fullscreen.
-- Or, in RebarCity's `rebar.exe`, add `$env:REBAR_DISPLAY_MODE = 'borderless'` inside `Rebar\bin\launch.ps1` to start in Borderless Fullscreen automatically every time.
+- Or, in Rebar's `rebar.exe`, add `$env:REBAR_DISPLAY_MODE = 'borderless'` inside `Rebar\bin\launch.ps1` to start in Borderless Fullscreen automatically every time.
 
 ---
 
@@ -37,7 +37,7 @@ Two possibilities:
 ---
 
 ### 5. Do I still need NVIDIA Profile Inspector? Why did Profile Inspector not stop my crashes?
-- **With RebarCity's `rebar.exe`:** **No** — just run `& "C:\path\to\Rebar\bin\rebar.exe" nv-profile --mb 2048` (or `1024` on 8 GB GPUs) once from an **Administrator PowerShell**.
+- **With Rebar's `rebar.exe`:** **No** — just run `& "C:\path\to\Rebar\bin\rebar.exe" nv-profile --mb 2048` (or `1024` on 8 GB GPUs) once from an **Administrator PowerShell**.
 - **Why manual Profile Inspector failed for many people:** Early guides copied from older builds told users to add `victory.exe` in step 10 instead of **`rebar.exe`**! Because the executable is named **`rebar.exe`**, adding `victory.exe` leaves `rebar.exe` at the default 512 MiB heap (our startup `[advisor]` warns you if `rebar.exe` is still at 512 MiB).
 - **Manual NVIDIA Profile Inspector steps (if using stock `rebar.exe`):**
   1. Open `nvidiaProfileInspector.exe`, click **Create new profile** (sun/star icon), name it `rebar`.
@@ -78,7 +78,7 @@ Two possibilities:
 ### 9. Where did the source code come from, and what if I don't trust prebuilt `.exe` files?
 - The original `src.zip` (`commit 1c2a608`, `GPL-3.0-or-later`) was published by CNF in Fluxer announcements.
 - The [`stock-original`](https://github.com/UncleTyrone/Rebar/tree/stock-original) branch is the **exact, unmodified** source archive.
-- Every single line added in RebarCity (`main`) is public and auditable via GitHub commit diffs. If you never run prebuilt `.exe` binaries from the internet (good security practice!), simply install Rust + Visual Studio C++ Build Tools + Windows SDK and run `cargo build --release -p rebar` yourself.
+- Every single line added in Rebar (`main`) is public and auditable via GitHub commit diffs. If you never run prebuilt `.exe` binaries from the internet (good security practice!), simply install Rust + Visual Studio C++ Build Tools + Windows SDK and run `cargo build --release -p rebar` yourself.
 
 ---
 
