@@ -24,6 +24,8 @@ TEXT_RULES = [
     ("https://github.com/gamingwithhomie/larp", "https://github.com/UncleTyrone/Rebar"),
     ("larpcity/larp", "UncleTyrone/Rebar"),
     ("gamingwithhomie/larp", "UncleTyrone/Rebar"),
+    # Before the general Larp->Rebar rule: "LarpCity" would otherwise become "RebarCity".
+    ("LarpCity", "Rebar"),
     ("larp", "rebar"),
     ("LARP", "REBAR"),
     ("Larp", "Rebar"),
