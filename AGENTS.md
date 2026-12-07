@@ -41,6 +41,7 @@ Rebar's code is [larp](https://github.com/larpcity/larp) with its names changed 
 ```powershell
 git fetch upstream                                           # or: gh pr checkout <n> -R larpcity/larp
 git worktree add <dir> larp-upstream                         # once; a PR goes on its own branch: git worktree add -b larp-pr-<n> <dir> larp-upstream
+git -C <dir> merge -s ours --no-commit upstream/main     # makes larp's real commit an ancestor (tree stays as is), so GitHub never says "behind"
 python sync\larp-sync.py . upstream/main <dir>               # ref: upstream/main, or a PR head; prints "larp <sha> -> <dir>: N files"
 git -C <dir> add -A
 git -C <dir> commit -m "larp <short sha> renamed"
@@ -48,6 +49,6 @@ git merge larp-upstream -m "Merge larp-upstream: larp <short sha> (<subject>)"  
 git worktree remove <dir>
 ```
 
-- **Check:** `git status` is clean afterwards, the merge touched only the files larp's commit touched, and a conflict can arise only in the few Rebar lines named in `sync/README.md`. Then run `scripts\build\verify.ps1` and `scripts\build\build.ps1`, and `launcher\Rebar.ps1 -SelfTest` if the launcher's reference files (`docs/launchers`, `docs/environment-variables.md`) changed.
+- **Check:** `git rev-list --left-right --count upstream/main...main` prints `0` on the left (nothing "behind" larp), `git status` is clean afterwards, the merge touched only the files larp's commit touched, and a conflict can arise only in the few Rebar lines named in `sync/README.md`. Then run `scripts\build\verify.ps1` and `scripts\build\build.ps1`, and `launcher\Rebar.ps1 -SelfTest` if the launcher's reference files (`docs/launchers`, `docs/environment-variables.md`) changed.
 - **If larp's rename rules need a change** (a new name that must not be renamed, a new URL), change `sync/larp-sync.py` (`TEXT_RULES`, `PATH_RULES`, `KEEP`), re-sync, and commit the script change on its own.
 - **Do not push** to `origin` or post anything without the owner's approval.

@@ -18,11 +18,17 @@ renamed larp, so that larp's changes merge without conflicts.
 ```powershell
 git -C <larp clone> fetch origin                    # or: gh pr checkout <n> in the clone
 git worktree add _temp\wt\up larp-upstream          # once
+git -C _temp\wt\up merge -s ours --no-commit <ref>      # larp's real commit becomes an ancestor (see below)
 python sync\larp-sync.py <larp clone> <ref> _temp\wt\up   # ref: origin/main, or a PR head
 git -C _temp\wt\up add -A
 git -C _temp\wt\up commit -m "larp <short sha> renamed"
 git merge larp-upstream                             # in the main tree
 ```
+
+The `merge -s ours --no-commit` step matters: it makes larp's own commit an ancestor of `larp-upstream` (and so of
+`main`), while the tree stays the renamed one. Without it GitHub shows the fork as "N commits behind larpcity:main"
+(the renamed commit is not larp's commit). Check with `git rev-list --left-right --count <ref>...main`: the left
+number must be 0.
 
 A PR can go onto `larp-upstream` as a side branch first (`git worktree add -b larp-pr-N ...`, sync the PR
 head there) and be merged into `main` alone; because the sync is a pure function of the larp commit, a later
