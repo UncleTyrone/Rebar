@@ -1,4 +1,4 @@
-# lib/Ui.ps1: the Rebar window (WPF). Loads ui\*.xaml, binds the view to the settings, wires
+﻿# lib/Ui.ps1: the Rebar window (WPF). Loads ui\*.xaml, binds the view to the settings, wires
 # every handler and runs the long work (hashing, the game check, the logs bundle, Use this build)
 # in background runspaces that a DispatcherTimer polls, so the window never freezes.
 # Functions only; Rebar.ps1 calls Show-RebarWindow. New-RebarWindow builds everything
@@ -423,12 +423,12 @@ function Update-GameFilesStatus($App) {
     $e.StatusText.Text = $text
 }
 
-function Update-D3d12Status($App) {
+function Update-D3d12Status($App, [switch]$Force) {
     # Probes local Direct3D 12 availability and updates the bottom-bar D3D12 indicator.
     $res = $null
     try {
         if ($null -ne $App.D3d12Probe) { $res = & $App.D3d12Probe }
-        else { $res = Test-Direct3D12 }
+        else { $res = Test-Direct3D12 -Force:$Force }
     } catch {
         $res = [pscustomobject]@{ IsWindows = $true; HasDll = $false; Enabled = $false; HResult = -1; Detail = "Direct3D 12 check failed: $($_.Exception.Message)" }
     }
@@ -479,7 +479,7 @@ function Show-D3d12InstallNotice($App) {
     $answer = Show-RebarDialog -Title "Direct3D 12 not enabled" -Kind "warn" -Buttons @("Check again", "Dismiss") `
         -Message (Get-D3d12NoticeText $App.D3d12)
     if ($answer -eq "Check again") {
-        Update-D3d12Status $App
+        Update-D3d12Status $App -Force
         if ($null -ne $App.D3d12 -and $App.D3d12.Enabled) {
             Set-Status $App "Direct3D 12 is now enabled." "ok"
         } else {
@@ -488,11 +488,13 @@ function Show-D3d12InstallNotice($App) {
     }
 }
 
-function Update-RuntimeSdkStatus($App) {
+function Update-RuntimeSdkStatus($App, [switch]$WithScript) {
     # The Runtimes panel on the Tools page: for the selected rebar.exe, which vendor runtimes are
     # present or missing, what a missing one costs (the document's wording), and which switch the
     # launch will set for a folder found outside rebar.exe's own search. Read only: nothing is
     # downloaded or copied (rebar.exe has no command that fetches them).
+    # -WithScript also runs get-runtimes.ps1 -Status in a child PowerShell (~1s): only for Re-check,
+    # never on every boot (that delayed the window).
     if ($null -eq $App -or $null -eq $App.El) { return }
     $status = Get-RuntimeSdkStatus `
         -ExePath ([string]$App.Settings.Exe) `
@@ -501,7 +503,7 @@ function Update-RuntimeSdkStatus($App) {
         -FidelityFxDir ([string]$App.Folders.FidelityFxDir) `
         -LaunchEnv (Get-GameEnvironment $App.Settings $App.Folders -NoRuntimes) `
         -Root ([string]$App.Folders.Root)
-    $status = Add-RuntimesScriptInfo $status ([string]$App.AppRoot)
+    if ($WithScript) { $status = Add-RuntimesScriptInfo $status ([string]$App.AppRoot) }
     $App.RuntimeSdks = $status
     $e = $App.El
     $missing = @($status.Missing)
@@ -634,7 +636,7 @@ function Show-RecommendedSettings($App) {
     Save-AppSettings $App
 }
 function Invoke-UiD3d12Click($App, $Control, $Info) {
-    Update-D3d12Status $App
+    Update-D3d12Status $App -Force
     if ($null -ne $App.D3d12 -and -not $App.D3d12.Enabled) {
         Show-D3d12InstallNotice $App
     } else {
@@ -906,6 +908,7 @@ function New-RebarWindow {
         Elevated = $null; Jobs = (New-Object System.Collections.Generic.List[object])
         Loading = $false; Page = ""; PageBusy = $false; PagePending = ""; PageNavSync = $false
         DisclaimerOpen = $false; ShowingError = $false; SwitchTable = $null
+        BootStatusPending = $false; StartupUiPending = $false
         SaveKeys = @((Get-SaveChoices).Keys)
         PlayerLabels = @("Player 1 (the saves so far)", "Player 2", "Player 3", "Player 4"); OfferLegacyRoot = ""
         DialogAnswers = (New-Object System.Collections.Generic.Queue[string]); DialogLog = (New-Object System.Collections.Generic.List[object])
@@ -1015,27 +1018,11 @@ function New-RebarWindow {
     Set-PlayView $app
     Set-SettingsView $app
     Set-SwitchGrid $app
-    Update-BuildList $app
-    Set-CheckView $app
-    Update-GameFilesStatus $app
-    Update-D3d12Status $app
-    Update-RuntimeSdkStatus $app
-    Update-ShaderStatus $app
-    Update-ToolsView $app
+    Show-Page $app "Play"
     if ($app.El.ContainsKey("DumpShots")) { $app.El.DumpShots.IsChecked = [bool]$app.Settings.IncludeScreenshots }
     Update-LogsDirBox $app
-    Update-LogsView $app
     Set-SaveButtonState $app (Get-FoldersSaveButton $app) "idle"
     if ($app.El.ContainsKey("LogsDirSave")) { Set-SaveButtonState $app $app.El.LogsDirSave "idle" }
-    Update-Memory $app
-    Update-LockState $app
-    Show-Page $app "Play"
-    Update-ReadyState $app
-
-    if (-not (Show-Intro $app)) {
-        if ([string]$app.Settings.DisclaimerAccepted -ne (Get-RebarVersion)) { Show-Disclaimer $app }
-        elseif (-not $app.Headless -and (Test-ShouldPromptRecommended $app)) { Show-RecommendedSettings $app }
-    }
     if ($app.Notes.Count -gt 0) { Set-Status $app "Some saved settings were invalid; defaults used." "warn" }
     elseif ($app.DefaultsReset) { Set-Status $app "This build has new play defaults: the game settings were reset to them (the old file was kept as a .bak beside it)." "ok" }
     else { Set-Status $app "Ready." "ok" }
@@ -1049,6 +1036,45 @@ function New-RebarWindow {
     $app.Ready = $true
     Update-SegmentPill $app "Console"
     Update-SegmentPill $app "Profile"
+
+    # Heavy work (builds list, game check, D3D12, runtimes, dusk intro) after the first paint.
+    if ($Headless) {
+        Update-BuildList $app
+        Set-CheckView $app
+        Update-GameFilesStatus $app
+        Update-ShaderStatus $app
+        Update-D3d12Status $app
+        Update-RuntimeSdkStatus $app
+        Update-ToolsView $app
+        Update-LogsView $app
+        Update-Memory $app
+        Update-LockState $app
+        Update-ReadyState $app
+        $app.BootStatusPending = $false
+        $app.StartupUiPending = $false
+        if (-not (Show-Intro $app)) {
+            if ([string]$app.Settings.DisclaimerAccepted -ne (Get-RebarVersion)) { Show-Disclaimer $app }
+        }
+    } else {
+        $app.BootStatusPending = $true
+        $app.StartupUiPending = $true
+        if ($app.El.ContainsKey("D3d12Text")) {
+            $app.El.D3d12Text.Text = "Direct3D 12: …"
+            if ($app.El.ContainsKey("D3d12Dot")) { $app.El.D3d12Dot.Fill = Get-UiBrush $app "Muted" }
+        }
+        if ($app.El.ContainsKey("ShaderText")) {
+            $app.El.ShaderText.Text = "Preload: …"
+            if ($app.El.ContainsKey("ShaderDot")) { $app.El.ShaderDot.Fill = Get-UiBrush $app "Muted" }
+        }
+        Update-ReadyState $app
+        try { $app.Window.Show() } catch { }
+        # Finish the Play page fill while the window is already visible (message pump via Show).
+        Update-BuildList $app
+        Set-CheckView $app
+        Update-GameFilesStatus $app
+        Update-ShaderStatus $app
+        Update-ReadyState $app
+    }
     $app
 }
 
@@ -1079,8 +1105,22 @@ function Show-RebarWindow {
     }
     Set-RebarHostBranding $AppRoot
     $app = New-RebarWindow -AppRoot $AppRoot
-    try { [void]$app.Window.ShowDialog() }
-    finally {
+    try {
+        # New-RebarWindow already Show()s so the first paint is not stuck behind ShowDialog's
+        # return; keep the dispatcher running until the window closes.
+        if ($app.Window.IsVisible) {
+            $frame = New-Object System.Windows.Threading.DispatcherFrame
+            $app.WindowFrame = $frame
+            $app.Window.add_Closed({
+                    param($s, $e)
+                    $a = Get-RebarApp
+                    if ($null -ne $a -and $null -ne $a.WindowFrame) { $a.WindowFrame.Continue = $false }
+                })
+            [System.Windows.Threading.Dispatcher]::PushFrame($frame)
+        } else {
+            [void]$app.Window.ShowDialog()
+        }
+    } finally {
         $app.RunTimer.Stop(); $app.PollTimer.Stop()
         Stop-UiJobs $app
         # A preload still open in its console: rebar.lock goes with this window (a run's goes
@@ -1545,9 +1585,72 @@ function Test-ShouldAutoCheckGameFiles($App) {
     Test-GameCheckNeeded $App.CheckCache $App.Reference $gameDir
 }
 
+function Complete-UiBootStatus($App) {
+    # Status work that used to run before ShowDialog, so the window waited on a nested
+    # get-runtimes.ps1 and a D3D12 Add-Type. Runs once after the first paint.
+    if ($null -eq $App -or -not $App.BootStatusPending) { return }
+    $App.BootStatusPending = $false
+    if ($null -eq $App.Builds -or @($App.Builds).Count -eq 0) {
+        Update-BuildList $App
+        Set-CheckView $App
+        Update-GameFilesStatus $App
+        Update-ShaderStatus $App
+    }
+    Update-D3d12Status $App
+    Update-RuntimeSdkStatus $App
+    Update-LogsView $App
+    Update-Memory $App
+    Update-LockState $App
+    Update-ReadyState $App
+}
+
+function Complete-UiStartupUi($App) {
+    # Dusk intro + first-run cards: after the window is on screen so Build-IntroScene is not on the
+    # critical path to the first paint.
+    if ($null -eq $App -or -not $App.StartupUiPending) { return }
+    $App.StartupUiPending = $false
+    if (-not (Show-Intro $App)) {
+        if ([string]$App.Settings.DisclaimerAccepted -ne (Get-RebarVersion)) { Show-Disclaimer $App }
+        elseif (-not $App.Headless -and (Test-ShouldPromptRecommended $App)) { Show-RecommendedSettings $App }
+    }
+}
+
 function Invoke-UiWindowContentRendered($App, $Control, $Info) {
     # Layout sizes are final here - accent strips need ActualWidth for the 2x slide.
     if ($App.Animate) { Start-UiAmbientMotion $App }
+    # Intro first (visible), then status probes on a later tick so they do not stall the dusk scene.
+    if ($App.StartupUiPending -or $App.BootStatusPending) {
+        $kick = New-Object System.Windows.Threading.DispatcherTimer
+        $kick.Interval = [TimeSpan]::FromMilliseconds(1)
+        $kick.add_Tick({
+                param($sender, $e)
+                try { $sender.Stop() } catch { }
+                $a = Get-RebarApp
+                if ($null -eq $a) { return }
+                Complete-UiStartupUi $a
+                if ($a.BootStatusPending) {
+                    $later = New-Object System.Windows.Threading.DispatcherTimer
+                    $later.Interval = [TimeSpan]::FromMilliseconds(1)
+                    $later.add_Tick({
+                            param($s2, $e2)
+                            try { $s2.Stop() } catch { }
+                            $b = Get-RebarApp
+                            if ($null -eq $b) { return }
+                            Complete-UiBootStatus $b
+                            if (-not $b.Headless) {
+                                if (Test-ShouldAutoCheckGameFiles $b) { [void](Start-UiGameCheck $b) }
+                                if ($null -eq $b.Intro -or -not $b.Intro.Running) {
+                                    if (Test-ShouldShowD3d12Notice $b) { Show-D3d12InstallNotice $b }
+                                    if (Test-ShouldShowRuntimeSdkNotice $b) { Show-RuntimeSdkNotice $b }
+                                }
+                            }
+                        })
+                    $later.Start()
+                }
+            })
+        $kick.Start()
+        return
+    }
     if (-not $App.Headless) {
         if (Test-ShouldAutoCheckGameFiles $App) { [void](Start-UiGameCheck $App) }
         # Defer SDK notices until the dusk intro finishes (Complete-IntroFollowUp path).
@@ -3426,7 +3529,7 @@ function Invoke-UiToolQuick($App, [string]$Command) {
     Set-Status $App "Command '$Command' not in catalog for this build." "warn"
 }
 function Invoke-UiRuntimeSdkRefresh($App, $Control, $Info) {
-    Update-RuntimeSdkStatus $App
+    Update-RuntimeSdkStatus $App -WithScript
     $n = @($App.RuntimeSdks.Missing).Count
     if ($n -eq 0) { Set-Status $App "Runtimes: all present." "ok" }
     else { Set-Status $App "Runtimes: $n missing (they come with the full Rebar package)." "warn" }

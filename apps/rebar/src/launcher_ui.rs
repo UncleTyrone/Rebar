@@ -190,6 +190,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
     let mut cmd = std::process::Command::new(powershell());
     cmd.args([
         "-NoProfile",
+        "-NoLogo",
         "-ExecutionPolicy",
         "Bypass",
         "-STA",
@@ -278,11 +279,25 @@ mod tests {
         walk(&launcher_dir(), &launcher_dir(), &mut on_disk);
         let packed: BTreeSet<String> = FILES.iter().map(|(rel, _)| (*rel).to_owned()).collect();
         for rel in &on_disk {
-            if rel == "launcher-folders.json" || rel.ends_with(".exe") {
+            if rel == "launcher-folders.json"
+                || rel.ends_with(".exe")
+                || rel == ".gitignore"
+                || rel == "README.md"
+                || rel == "Build-Exe.ps1"
+                || rel == "Install-Rebar.ps1"
+                || rel == "Set-RebarContainment.ps1"
+                || rel == "ui/intro/README.txt"
+                || rel == "ui/intro/Rebar.png"
+                || rel.starts_with("tests/")
+            {
                 continue;
             }
             assert!(packed.contains(rel), "launcher/{rel} is not in the pack");
         }
+        assert!(
+            !packed.contains("ui/intro/Rebar.png") && !packed.iter().any(|r| r.starts_with("tests/")),
+            "bake source and tests stay out of the pack"
+        );
         for rel in ["Rebar.ps1", "ui/Rebar.ico", "ui/Main.xaml", "credits.md"] {
             assert!(packed.contains(rel), "{rel} must be packed");
         }

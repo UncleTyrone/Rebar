@@ -70,10 +70,18 @@ fn embed_windows_resources(root: &Path, out: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Run-time artifacts under launcher/ that are not part of the launcher (everything else is packed:
-/// scripts, UI, intro art, credits, README, tests, license).
+/// Paths under launcher/ that are not packed into rebar.exe (dev/test/bake-only files).
 fn skip(rel: &str) -> bool {
-    rel == "launcher-folders.json" || rel.ends_with(".exe")
+    rel == "launcher-folders.json"
+        || rel.ends_with(".exe")
+        || rel == ".gitignore"
+        || rel == "README.md"
+        || rel == "Build-Exe.ps1"
+        || rel == "Install-Rebar.ps1"
+        || rel == "Set-RebarContainment.ps1"
+        || rel == "ui/intro/README.txt"
+        || rel == "ui/intro/Rebar.png" // bake source for the wordmark layers; not used at run time
+        || rel.starts_with("tests/")
 }
 
 fn pack_launcher(root: &Path, out: &Path) -> io::Result<()> {

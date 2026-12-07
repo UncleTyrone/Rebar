@@ -336,18 +336,26 @@ function Test-Direct3D12 {
     # Pure local check for Windows Direct3D 12 (feature level 12_0) support.
     # Uses Microsoft's zero-allocation D3D12CreateDevice(NULL, D3D_FEATURE_LEVEL_12_0, IID_ID3D12Device, NULL)
     # probe (returns S_FALSE = 1 >= 0 when supported). Never makes network calls and never throws.
-    param([string]$SystemDir = [Environment]::SystemDirectory)
+    # Cached for the process: the Add-Type + device probe is ~200ms; -Force re-runs it (status click).
+    param([string]$SystemDir = [Environment]::SystemDirectory, [switch]$Force)
+    $cacheKey = [string]$SystemDir
+    if (-not $Force) {
+        $cached = Get-Variable -Name RebarD3d12Cache -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+        if ($null -ne $cached -and [string]$cached.Key -eq $cacheKey) { return $cached.Value }
+    }
     $isWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
     if (-not $isWindows) {
-        return [pscustomobject]@{ IsWindows = $false; HasDll = $false; Enabled = $false; HResult = -1; Detail = "Direct3D 12 requires Windows 10 or 11." }
+        $r = [pscustomobject]@{ IsWindows = $false; HasDll = $false; Enabled = $false; HResult = -1; Detail = "Direct3D 12 requires Windows 10 or 11." }
+        Set-Variable -Name RebarD3d12Cache -Scope Script -Value @{ Key = $cacheKey; Value = $r }
+        return $r
     }
     $dllPath = ""
     if ($SystemDir -ne "") { $dllPath = [IO.Path]::Combine($SystemDir, "d3d12.dll") }
     $hasDll = ($dllPath -ne "" -and [IO.File]::Exists($dllPath))
+    $r = $null
     if (-not $hasDll) {
-        return [pscustomobject]@{ IsWindows = $true; HasDll = $false; Enabled = $false; HResult = -1; Detail = "d3d12.dll not found in System32." }
-    }
-    if (-not ("Rebar.D3d12Native" -as [type])) {
+        $r = [pscustomobject]@{ IsWindows = $true; HasDll = $false; Enabled = $false; HResult = -1; Detail = "d3d12.dll not found in System32." }
+    } elseif (-not ("Rebar.D3d12Native" -as [type])) {
         $code = @'
 using System;
 using System.Runtime.InteropServices;
@@ -367,25 +375,31 @@ namespace Rebar {
     }
 }
 '@
-        try { Add-Type -TypeDefinition $code -ErrorAction Stop }
-        catch {
-            return [pscustomobject]@{ IsWindows = $true; HasDll = $true; Enabled = $false; HResult = -1; Detail = "Could not initialize Direct3D 12 probe: $($_.Exception.Message)" }
+        try {
+            Add-Type -TypeDefinition $code -ErrorAction Stop
+        } catch {
+            $r = [pscustomobject]@{ IsWindows = $true; HasDll = $true; Enabled = $false; HResult = -1; Detail = "Could not initialize Direct3D 12 probe: $($_.Exception.Message)" }
         }
     }
-    try {
-        $hr = [Rebar.D3d12Native]::ProbeFeatureLevel12_0()
-        if ($hr -ge 0) {
-            return [pscustomobject]@{ IsWindows = $true; HasDll = $true; Enabled = $true; HResult = $hr; Detail = "Direct3D 12 (feature level 12_0)" }
+    if ($null -eq $r -and ("Rebar.D3d12Native" -as [type])) {
+        try {
+            $hr = [Rebar.D3d12Native]::ProbeFeatureLevel12_0()
+            if ($hr -ge 0) {
+                $r = [pscustomobject]@{ IsWindows = $true; HasDll = $true; Enabled = $true; HResult = $hr; Detail = "Direct3D 12 (feature level 12_0)" }
+            } else {
+                $hex = "0x{0:X8}" -f ($hr -band 0xFFFFFFFFL)
+                $r = [pscustomobject]@{ IsWindows = $true; HasDll = $true; Enabled = $false; HResult = $hr; Detail = "Direct3D 12 feature level 12_0 not available (HRESULT $hex)." }
+            }
+        } catch [System.DllNotFoundException] {
+            $r = [pscustomobject]@{ IsWindows = $true; HasDll = $false; Enabled = $false; HResult = -1; Detail = "d3d12.dll could not be loaded: $($_.Exception.Message)" }
+        } catch [System.EntryPointNotFoundException] {
+            $r = [pscustomobject]@{ IsWindows = $true; HasDll = $true; Enabled = $false; HResult = -1; Detail = "D3D12CreateDevice entry point not found in d3d12.dll." }
+        } catch {
+            $r = [pscustomobject]@{ IsWindows = $true; HasDll = $true; Enabled = $false; HResult = -1; Detail = "Direct3D 12 check failed: $($_.Exception.Message)" }
         }
-        $hex = "0x{0:X8}" -f ($hr -band 0xFFFFFFFFL)
-        return [pscustomobject]@{ IsWindows = $true; HasDll = $true; Enabled = $false; HResult = $hr; Detail = "Direct3D 12 feature level 12_0 not available (HRESULT $hex)." }
-    } catch [System.DllNotFoundException] {
-        return [pscustomobject]@{ IsWindows = $true; HasDll = $false; Enabled = $false; HResult = -1; Detail = "d3d12.dll could not be loaded: $($_.Exception.Message)" }
-    } catch [System.EntryPointNotFoundException] {
-        return [pscustomobject]@{ IsWindows = $true; HasDll = $true; Enabled = $false; HResult = -1; Detail = "D3D12CreateDevice entry point not found in d3d12.dll." }
-    } catch {
-        return [pscustomobject]@{ IsWindows = $true; HasDll = $true; Enabled = $false; HResult = -1; Detail = "Direct3D 12 check failed: $($_.Exception.Message)" }
     }
+    Set-Variable -Name RebarD3d12Cache -Scope Script -Value @{ Key = $cacheKey; Value = $r }
+    $r
 }
 
 function Get-MemoryNeededGb {
