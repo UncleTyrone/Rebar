@@ -25,12 +25,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File sync\take-larp.ps1          
 powershell -NoProfile -ExecutionPolicy Bypass -File sync\take-larp.ps1 -Ref <ref>      # a PR head or another larp ref
 ```
 
-`take-larp.ps1` needs a clean `main`. It fetches `upstream`, builds the renamed commit in a temporary work tree under
-`%TEMP%` (outside the repository), merges it into `main` and removes the work tree. `-NoFetch` skips the fetch,
-`-NoMerge` stops after the renamed commit and leaves the work tree. Nothing is pushed. By hand, the same steps are:
+`take-larp.ps1` needs a clean `main`. It fetches `upstream`, branches and tags (larp's releases exist only as
+tags; it names the new ones, and leaves alone, with a warning, any larp tag whose name Rebar already uses for
+another commit), builds the renamed commit in a temporary work tree under
+`%TEMP%` (outside the repository), merges it into `main` and removes the work tree. `-NoFetch` skips both fetches,
+`-NoMerge` stops after the renamed commit and leaves the work tree. Nothing is pushed, tags included: push a new tag with `git push origin <tag>`. By hand, the same steps are:
 
 ```powershell
-git fetch upstream                                    # or fetch a PR: git fetch upstream refs/pull/<n>/head:refs/remotes/upstream/pr-<n>
+git fetch upstream; git fetch upstream --tags         # or fetch a PR: git fetch upstream refs/pull/<n>/head:refs/remotes/upstream/pr-<n>
 git worktree add --detach <dir> <last renamed commit> # second parent of the latest "Merge larp-upstream" merge
 git -C <dir> merge -s ours --no-commit <ref>          # larp's real commit becomes an ancestor (see below)
 python sync\larp-sync.py . <ref> <dir>                # prints "larp <sha> -> <dir>: N files"
