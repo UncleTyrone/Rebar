@@ -36,7 +36,6 @@ use std::time::SystemTime;
 mod rebar_build;
 
 fn main() {
-    rebar_build::run().expect("Rebar icon and launcher pack");
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
@@ -51,6 +50,8 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
     replacements();
+    // Rebar-only, last: the pack carries the replacement shaders `replacements()` just compiled.
+    rebar_build::run().expect("Rebar icon, launcher and shader pack");
 }
 
 /// A replacement's stage names and dxc's target profiles.

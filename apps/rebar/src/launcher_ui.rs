@@ -68,6 +68,81 @@ fn ensure_extracted(dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Makes a release of `rebar.exe` alone work: when no replacement-shader folder is named
+/// (`REBAR_SHADER_REPLACE`) or found (`shader-replace` beside the exe or in the two folders above it,
+/// the places `rebar_gpu::shader_replace` looks), the shaders packed into the exe are extracted once to
+/// `%LOCALAPPDATA%\rebar\shader-replace\<stamp>` and `REBAR_SHADER_REPLACE` is pointed there. Called
+/// first thing in `main`, while the process is still single-threaded. A failure only prints a line:
+/// `shader_replace::open` then reports the missing folder as it always did.
+pub(crate) fn use_embedded_shaders() {
+    if SHADERS.is_empty() {
+        return;
+    }
+    if std::env::var("REBAR_SHADER_REPLACE").is_ok_and(|v| !v.trim().is_empty()) {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let at = exe.parent().unwrap_or(Path::new("."));
+    let beside = [Some(at), at.parent(), at.parent().and_then(Path::parent)];
+    if beside
+        .into_iter()
+        .flatten()
+        .any(|d| d.join("shader-replace").is_dir())
+    {
+        return;
+    }
+    let Some(home) = home_dir() else {
+        return;
+    };
+    match extract_shaders(&home.join("shader-replace")) {
+        // SAFETY: called at the top of `main` before any thread is started, so nothing reads the
+        // environment concurrently.
+        Ok(dir) => unsafe { std::env::set_var("REBAR_SHADER_REPLACE", dir) },
+        Err(e) => eprintln!("rebar: could not unpack the built-in replacement shaders: {e}"),
+    }
+}
+
+/// `<base>\<SHADER_STAMP>`, written whole under a temporary name and renamed into place, so the
+/// folder exists only when complete and two processes starting together cannot see half of it.
+/// Folders of other stamps (older builds) are removed.
+fn extract_shaders(base: &Path) -> Result<PathBuf, String> {
+    let dir = base.join(SHADER_STAMP);
+    if !dir.is_dir() {
+        std::fs::create_dir_all(base).map_err(|e| format!("create {}: {e}", base.display()))?;
+        let tmp = base.join(format!("{SHADER_STAMP}.tmp{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
+        for (name, bytes) in SHADERS {
+            let path = tmp.join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("create {}: {e}", parent.display()))?;
+            }
+            std::fs::write(&path, bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
+        }
+        if let Err(e) = std::fs::rename(&tmp, &dir) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            if !dir.is_dir() {
+                return Err(format!("rename to {}: {e}", dir.display()));
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(base) {
+        for entry in entries.flatten() {
+            if !entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(SHADER_STAMP)
+            {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    Ok(dir)
+}
+
 fn powershell() -> PathBuf {
     std::env::var_os("SystemRoot")
         .map(|root| PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
@@ -117,6 +192,12 @@ pub(crate) fn run() -> anyhow::Result<()> {
     .env("REBAR_LAUNCHER_EXE", &program)
     .env("REBAR_BUILD_EXE", &program)
     .env("REBAR_EMBEDDED_LAUNCHER", "1")
+    // A double-click gave this process a console of its own, dropped above with `FreeConsole`, so the
+    // inherited standard handles are invalid and CreateProcess refuses them (os error 6 / 50): give
+    // the child null handles instead.
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
     .creation_flags(CREATE_NO_WINDOW);
     match cmd.status() {
         Ok(code) if code.success() => {}
@@ -212,5 +293,40 @@ mod tests {
         }
         assert!(dest.join("EMBED_STAMP.txt").is_file());
         let _ = std::fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn the_fetch_scripts_ride_in_the_pack_and_the_tests_do_not() {
+        let packed: BTreeSet<&str> = FILES.iter().map(|(rel, _)| *rel).collect();
+        assert!(packed.contains("get-runtimes.ps1") && packed.contains("get-common.ps1"));
+        assert!(
+            !packed
+                .iter()
+                .any(|rel| rel.ends_with(".Tests.ps1") && rel.starts_with("get-"))
+        );
+    }
+
+    #[test]
+    fn the_replacement_shaders_extract_whole_once_and_old_stamps_go() {
+        assert!(!SHADERS.is_empty(), "build.rs packs target/shader-replace");
+        let base = std::env::temp_dir().join(format!("rebar-shader-pack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("0000old")).unwrap();
+        let dir = extract_shaders(&base).expect("extract");
+        assert_eq!(dir, base.join(SHADER_STAMP));
+        for (rel, bytes) in SHADERS {
+            let got = std::fs::read(dir.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+            assert_eq!(&got, bytes, "{rel} differs after extraction");
+        }
+        assert!(
+            !base.join("0000old").exists(),
+            "an older stamp's folder is removed"
+        );
+        assert_eq!(
+            extract_shaders(&base).expect("again"),
+            dir,
+            "a second call reuses the folder"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

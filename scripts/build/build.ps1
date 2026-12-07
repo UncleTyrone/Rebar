@@ -11,12 +11,13 @@ The WPF/PowerShell launcher is **embedded in rebar.exe** at compile time
 %LOCALAPPDATA%\rebar\launcher and opens it. No separate launcher folder is needed.
 
   builds\rebar-<version>-release\
-    rebar.exe
-    shader-replace\     (the compiled replacement shaders rebar.exe loads from its own folder)
-    README.txt
+    rebar.exe           (the whole release)
 
-This is the same flow and the same layout the Rebar build always had. Rebar's code is the
-renamed larp tree (see sync\README.md); this script is Rebar's own.
+The launcher, larp's reference launcher files, the runtime fetch scripts (scripts\get) and the
+compiled replacement shaders are all packed into rebar.exe. rebar.exe unpacks the shaders to
+%LOCALAPPDATA%\rebar\shader-replace\<stamp> on first run when no shader-replace folder sits
+beside it (or REBAR_SHADER_REPLACE names one). The .bat launchers (bat\) stay in the repository.
+Rebar's code is the renamed larp tree (see sync\README.md); this script is Rebar's own.
 
 .PARAMETER Profile
 Cargo profile: release (default) or diag (adds the diagnostics feature).
@@ -122,78 +123,20 @@ try {
     # Copy over existing files so a running rebar.exe does not block the whole package.
     Copy-Item -LiteralPath $exeSrc -Destination (Join-Path $pkg "rebar.exe") -Force
 
-    # The replacement shaders the build compiled; rebar.exe reads them from <its folder>\shader-replace.
-    # (apps/rebar/build.rs writes them to <repo>\target\shader-replace whatever CARGO_TARGET_DIR is.)
-    $replaceSrc = @(
-        (Join-Path $Repo "target\shader-replace"),
-        (Join-Path $TargetRoot "shader-replace"),
-        (Join-Path $TargetRoot "$Profile\shader-replace")
-    ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-    if ($replaceSrc) {
-        $replaceDst = Join-Path $pkg "shader-replace"
-        New-Item -ItemType Directory -Force -Path $replaceDst | Out-Null
-        Copy-Item -Path (Join-Path $replaceSrc "*") -Destination $replaceDst -Recurse -Force
-    } else {
-        Write-Warning "No compiled shader-replace folder under $TargetRoot; the package has none."
+    # A release is the exe alone. The launcher, larp's reference launcher files, the runtime fetch scripts and
+    # the compiled replacement shaders are all packed into rebar.exe (apps/rebar/build_rebar.rs) and unpacked
+    # under %LOCALAPPDATA%\rebar on first use. The .bat launchers (bat\) and docs stay in the repository.
+    # Anything an earlier layout left in the package folder is removed (a locked file only warns).
+    Get-ChildItem -LiteralPath $pkg -Force | Where-Object { $_.Name -ne "rebar.exe" } | ForEach-Object {
+        try { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop }
+        catch { Write-Warning "could not remove $($_.FullName): $($_.Exception.Message)" }
     }
 
-    # The unified .bat launchers (bat\Rebar.bat, bat\Runtimes.bat, lib\, reference\) go to the package
-    # root, and the runtime fetch scripts (scripts\get) to scripts\get\, where the .bat files and the launcher look.
-    $batSrc = Join-Path $Repo "bat"
-    if (Test-Path -LiteralPath $batSrc) {
-        Get-ChildItem -LiteralPath $batSrc -Force | Where-Object { $_.Name -notin @("tests", ".gitignore") } | ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination $pkg -Recurse -Force
-        }
-    }
-    # larp's own launcher files (docs\launchers, left where larp keeps them) are what the .bat launchers
-    # read their flags from at run time: they go to reference\ beside Rebar.bat.
-    $launchersSrc = Join-Path $Repo "docs\launchers"
-    if (Test-Path -LiteralPath $launchersSrc) {
-        $refDst = Join-Path $pkg "reference"
-        New-Item -ItemType Directory -Force -Path $refDst | Out-Null
-        Get-ChildItem -LiteralPath $launchersSrc -File | Where-Object { $_.Extension -in @(".bat", ".md") } | ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination $refDst -Force
-        }
-    }
-    $fetchSrc = Join-Path $Repo "scripts\get"
-    $fetchDst = Join-Path $pkg "scripts\get"
-    $fetchFiles = @(Get-ChildItem -LiteralPath $fetchSrc -Filter "get-*.ps1" -File -ErrorAction SilentlyContinue)
-    if ($fetchFiles.Count -gt 0) {
-        New-Item -ItemType Directory -Force -Path $fetchDst | Out-Null
-        $fetchFiles | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $fetchDst -Force }
-    }
-    $controls = Join-Path $Repo "docs\controls.example.ini"
-    if (Test-Path -LiteralPath $controls) { Copy-Item -LiteralPath $controls -Destination $pkg -Force }
-
-    # Vendor runtimes (DLSS, FSR, D3D12 Agility, MFG) are never packaged: Runtimes.bat (or
-    # scripts\get\get-runtimes.ps1) fetches them on demand, only when they are not already supplied.
-    foreach ($stale in @("D3D12", "dlss", "fsr")) {
-        $gone = Join-Path $pkg $stale
-        if (Test-Path -LiteralPath $gone) { Remove-Item -LiteralPath $gone -Recurse -Force -ErrorAction SilentlyContinue }
-    }
-
-    $note = @"
-Rebar package: $name
-Version: $(Get-RebarVersion $Repo)
-Built: $(Get-Date -Format "yyyy-MM-dd HH:mm:ss")
-Profile: $Profile
-Git: $(Get-GitShortHash $Repo)
-SHA-256 rebar.exe: $sha
-
-Double-click rebar.exe to open the built-in Rebar launcher
-(game_scarlett_master.exe beside rebar.exe is detected automatically).
-
-Prefer a .bat? Rebar.bat is the unified launcher (game folder, NVIDIA fix, Defender exclusion, play with
-keyboard/gamepad). Runtimes.bat shows which runtimes (D3D12 Agility, DLSS, FSR, MFG) are supplied and fetches
-only the missing ones.
-
-CLI: rebar.exe run "D:\path\to\game_scarlett_master.exe" --console series-x --execute
-"@
-    Set-Content -LiteralPath (Join-Path $pkg "README.txt") -Value $note -Encoding UTF8
-
+    $mb = [math]::Round((Get-Item -LiteralPath (Join-Path $pkg "rebar.exe")).Length / 1MB, 1)
     Write-Host ""
     Write-Host "Done: $pkg"
-    Write-Host "  rebar.exe ready (launcher embedded)."
+    Write-Host "  rebar.exe only ($mb MB, launcher, reference files, fetch scripts and shaders embedded)"
+    Write-Host "  version $(Get-RebarVersion $Repo), git $(Get-GitShortHash $Repo), SHA-256 $sha"
 } finally {
     Pop-Location
 }

@@ -56,13 +56,13 @@ of larp's `main` that contains the same PR merges cleanly.
 ## Rebar's touch points in larp-owned files
 
 Everything Rebar-specific lives in new files (`launcher/`, `sync/`, `apps/rebar/build_rebar.rs`,
-`apps/rebar/build_winres.rs`, `apps/rebar/src/launcher_ui.rs`). Exactly three larp files carry Rebar lines;
+`apps/rebar/build_winres.rs`, `apps/rebar/src/launcher_ui.rs`). Exactly three larp files carry Rebar lines (plus the version, below);
 a merge conflict can only come from larp editing the same spot:
 
 | File | Rebar lines |
 |---|---|
-| `apps/rebar/build.rs` | `mod rebar_build;` (path `build_rebar.rs`) and one call, `rebar_build::run()`, at the top of `main` |
-| `apps/rebar/src/main.rs` | `mod launcher_ui;` and, first in `main`, `if launcher_ui::wanted() { return launcher_ui::run(); }` |
+| `apps/rebar/build.rs` | `mod rebar_build;` (path `build_rebar.rs`) and one call, `rebar_build::run()`, as the **last** line of `main` (after `replacements()`, so the pack holds the shaders just compiled) |
+| `apps/rebar/src/main.rs` | `mod launcher_ui;` and, first in `main`, `if launcher_ui::wanted() { return launcher_ui::run(); }` followed by `launcher_ui::use_embedded_shaders();` |
 | `AGENTS.md` | One section inserted before larp's first section ("0. Rebar: renamed larp, and how larp changes are taken (sync)"): these sync steps for agents. Not at the end, because larp appends there |
 
 **Version.** larp's `Cargo.toml` says `version = "0.1.0"` and its releases exist only as git tags, so Rebar sets
@@ -72,6 +72,8 @@ the `builds\rebar-<version>-release` folder and `launcher\tests\Core.Tests.ps1` 
 a new larp release tag (`git fetch upstream --tags`), set the number, run `cargo build --release -p rebar` once so
 `Cargo.lock` follows (`build.ps1` uses `--locked`), then `build.ps1`. A merge can conflict there only if larp edits
 that line.
+
+**A release is `rebar.exe` alone.** `build_rebar.rs` packs into the exe the launcher, larp's `docs/launchers` files (as `reference/`), `scripts/get/get-*.ps1` (flat, where the launcher looks for `get-runtimes.ps1`) and the compiled replacement shaders (`target/shader-replace`, all subfolders). The launcher unpacks to `%LOCALAPPDATA%\rebar\launcher`; `use_embedded_shaders` unpacks the shaders to `%LOCALAPPDATA%\rebar\shader-replace\<stamp>` and sets `REBAR_SHADER_REPLACE`, but only when that variable is unset and no `shader-replace` folder sits beside the exe (or one or two folders above it), so a shipped folder, a dev tree and an explicit setting all win. `build.ps1` leaves only `rebar.exe` in `builds\rebar-<version>-release`. The `.bat` launchers stay in `bat\` of the repository and are not shipped. Two owner-supplied files are packed when present at build time and never committed (`launcher/.gitignore`): `launcher/data/known-good.json` (the game file list for the launcher's Hash Check; a copy is in `sources\key\Whiplash\Whiplash-Launcher\data\`) and `launcher/ui/intro/media/startup-music.mp3`. Without them the launcher says so and goes on. Never run `cargo fmt` on `apps/rebar`: larp's files are not rustfmt-formatted.
 
 What they give: `rebar.exe` with no arguments (a double-click) or `rebar.exe launcher` opens the launcher
 that is packed into the exe (extracted to `%LOCALAPPDATA%\rebar\launcher`), and the exe carries the Rebar

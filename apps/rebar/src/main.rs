@@ -189,6 +189,7 @@ fn main() -> Result<()> {
     if launcher_ui::wanted() {
         return launcher_ui::run();
     }
+    launcher_ui::use_embedded_shaders();
     agility::choose();
     rebar_core::logging::init();
     rebar_tracy::thread_name("rebar-main");
