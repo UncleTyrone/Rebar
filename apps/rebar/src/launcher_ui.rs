@@ -150,21 +150,30 @@ fn powershell() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("powershell.exe"))
 }
 
+/// Attaches to the parent console (a `cmd` / PowerShell that ran `rebar …`), or opens one.
+/// Call only on the CLI path: the binary is linked as a Windows app so a double-click has no console.
+#[cfg(windows)]
+pub(crate) fn attach_console_for_cli() {
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    // SAFETY: plain Win32; attaching or allocating a console before any print.
+    unsafe {
+        if win32::AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+            win32::AllocConsole();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn attach_console_for_cli() {}
+
 /// Shows the launcher and waits until it closes. Returns the process exit code.
 #[cfg(windows)]
 pub(crate) fn run() -> anyhow::Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    // A double-click opens a console of its own; the launcher has a window, so drop it.
-    // SAFETY: plain Win32 calls with valid arguments; the list buffer holds one id.
-    unsafe {
-        let mut id = 0u32;
-        if win32::GetConsoleProcessList(&mut id, 1) == 1 {
-            win32::FreeConsole();
-        }
-    }
-
+    // Linked as a Windows app: no console of our own. PowerShell is started hidden with null
+    // stdio so CreateProcess never inherits a missing console handle (os error 6 / 50).
     let program = std::env::current_exe()?;
     let Some(home) = home_dir() else {
         alert("Rebar: LOCALAPPDATA is not set.");
@@ -192,9 +201,6 @@ pub(crate) fn run() -> anyhow::Result<()> {
     .env("REBAR_LAUNCHER_EXE", &program)
     .env("REBAR_BUILD_EXE", &program)
     .env("REBAR_EMBEDDED_LAUNCHER", "1")
-    // A double-click gave this process a console of its own, dropped above with `FreeConsole`, so the
-    // inherited standard handles are invalid and CreateProcess refuses them (os error 6 / 50): give
-    // the child null handles instead.
     .stdin(std::process::Stdio::null())
     .stdout(std::process::Stdio::null())
     .stderr(std::process::Stdio::null())
@@ -216,8 +222,8 @@ pub(crate) fn run() -> anyhow::Result<()> {
 mod win32 {
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        pub fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
-        pub fn FreeConsole() -> i32;
+        pub fn AttachConsole(process_id: u32) -> i32;
+        pub fn AllocConsole() -> i32;
     }
     #[link(name = "user32")]
     unsafe extern "system" {

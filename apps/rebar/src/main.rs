@@ -3,6 +3,10 @@
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
 
+// Rebar-only: a Windows app, so a double-click never opens a console. CLI use
+// attaches (or allocates) a console in `main` before anything prints.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod advisor;
 mod agility;
 mod census;
@@ -189,6 +193,8 @@ fn main() -> Result<()> {
     if launcher_ui::wanted() {
         return launcher_ui::run();
     }
+    // Rebar-only: the process is a Windows app; put a console under the CLI before clap or logs print.
+    launcher_ui::attach_console_for_cli();
     launcher_ui::use_embedded_shaders();
     agility::choose();
     rebar_core::logging::init();
