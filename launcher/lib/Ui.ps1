@@ -933,6 +933,9 @@ function New-RebarWindow {
     $disc = ConvertFrom-RebarXaml -Path ([IO.Path]::Combine($uiDir, "Disclaimer.xaml")) -ThemePath $themePath -Animate $animate
     $app.Disclaimer = $disc
     [void]$app.El.DisclaimerHost.Children.Add($disc.Root)
+    # The card carries its own copy of Theme.xaml, so "I understand" (Primary, Background={DynamicResource Sunset})
+    # and the top band stay on the static brushes unless flowing copies are minted for its resources, as for dialogs.
+    Start-UiDialogAccentFlows $app $disc.Root
 
     # folders, then the settings that live in the work folder
     $read = Read-RebarFolders $FoldersPath $LegacyFoldersPath

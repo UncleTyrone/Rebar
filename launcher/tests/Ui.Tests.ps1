@@ -290,6 +290,13 @@ Assert-equal "Reset all" ([string]$e.GameSettingsResetAll.Content) "Options row 
 $app.Animate = $true
 $confirmDlg = New-RebarDialogWindow -Title "Reset Memory" -Message "Reset?" -Kind "question" -Buttons @("Reset category", "Cancel")
 Assert-True (Test-UiBrushIsFlowing $confirmDlg.Root.TryFindResource("Sunset")) "dialog Primary Sunset is a flowing brush, not the static Theme copy"
+# The first-run card has its own copy of Theme.xaml too: its "I understand" button must flow like a dialog's.
+Assert-False (Test-UiBrushIsFlowing $app.Disclaimer.Root.TryFindResource("Sunset")) "(headless start) the disclaimer card begins on the static Sunset"
+Start-UiDialogAccentFlows $app $app.Disclaimer.Root
+Assert-True (Test-UiBrushIsFlowing $app.Disclaimer.Root.TryFindResource("Sunset")) "the disclaimer's Primary Sunset becomes a flowing brush"
+Assert-True (Test-UiBrushIsFlowing $app.Disclaimer.Root.TryFindResource("SunsetLoop")) "the disclaimer's top band loop is flowing"
+$startSrc = [IO.File]::ReadAllText([IO.Path]::Combine($appRoot, "lib\Ui.ps1"))
+Assert-True ($startSrc -match 'Children\.Add\(\$disc\.Root\)\s*(#[^\r\n]*\s*)*Start-UiDialogAccentFlows \$app \$disc\.Root') "Initialize wires the disclaimer card into the flowing accents at start"
 # ---------------------------------------------------------------- Tools page: Runtimes (read only) and no fetch commands
 $oldRtScript = $env:REBAR_LAUNCHER_RUNTIMES_SCRIPT
 $env:REBAR_LAUNCHER_RUNTIMES_SCRIPT = [IO.Path]::Combine($root, "no-get-runtimes.ps1")
