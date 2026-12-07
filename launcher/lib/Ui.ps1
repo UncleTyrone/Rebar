@@ -915,7 +915,7 @@ function New-RebarWindow {
         Opened = (New-Object System.Collections.Generic.List[string]); Errors = (New-Object System.Collections.Generic.List[string])
         StatusLog = (New-Object System.Collections.Generic.List[string])
         RunTimer = $null; PollTimer = $null; Ready = $false
-        Intro = $null; IntroTimer = $null; IntroHideTimer = $null; IntroHandlersWired = $false
+        Intro = $null; IntroHeld = $false; IntroTimer = $null; IntroHideTimer = $null; IntroHandlersWired = $false
         IntroTickBusy = $false
         IntroMusic = $null; IntroMusicSession = $false; IntroMusicStarted = $null
         IntroMusicKind = $null; IntroMusicPath = ""; IntroMusicRetry = $null; IntroMusicRetryN = 0
@@ -1067,6 +1067,8 @@ function New-RebarWindow {
             if ($app.El.ContainsKey("ShaderDot")) { $app.El.ShaderDot.Fill = Get-UiBrush $app "Muted" }
         }
         Update-ReadyState $app
+        # The intro's backdrop goes up before the first paint, so the launcher is not seen first.
+        [void](Enter-IntroHold $app)
         try { $app.Window.Show() } catch { }
         # Finish the Play page fill while the window is already visible (message pump via Show).
         Update-BuildList $app
@@ -1274,8 +1276,12 @@ function Connect-RebarHandlers($App) {
 
 function Invoke-UiWindowLoaded($App, $Control, $Info) {
     if ($App.Animate) {
-        Set-UiAnimation -Target $App.Root -Property ([System.Windows.UIElement]::OpacityProperty) -From 0 -To 1 -Ms 480
-        Set-UiAnimation -Target $App.Root.RenderTransform -Property ([System.Windows.Media.TranslateTransform]::YProperty) -From 22 -To 0 -Ms 560 -Ease
+        # With the intro held over the window, the intro is the entrance: the launcher's own
+        # fade and slide would only move the intro's backdrop.
+        if (-not [bool]$App.IntroHeld) {
+            Set-UiAnimation -Target $App.Root -Property ([System.Windows.UIElement]::OpacityProperty) -From 0 -To 1 -Ms 480
+            Set-UiAnimation -Target $App.Root.RenderTransform -Property ([System.Windows.Media.TranslateTransform]::YProperty) -From 22 -To 0 -Ms 560 -Ease
+        }
         Start-UiAmbientMotion $App
     }
     $App.RunTimer.Start()
@@ -1609,7 +1615,14 @@ function Complete-UiStartupUi($App) {
     # critical path to the first paint.
     if ($null -eq $App -or -not $App.StartupUiPending) { return }
     $App.StartupUiPending = $false
-    if (-not (Show-Intro $App)) {
+    $shown = $false
+    try { $shown = [bool](Show-Intro $App) }
+    finally {
+        # Uncover the launcher if the intro did not start (or failed while building its scene).
+        if (-not $shown) { Exit-IntroHold $App }
+    }
+    $App.IntroHeld = $false
+    if (-not $shown) {
         if ([string]$App.Settings.DisclaimerAccepted -ne (Get-RebarVersion)) { Show-Disclaimer $App }
         elseif (-not $App.Headless -and (Test-ShouldPromptRecommended $App)) { Show-RecommendedSettings $App }
     }

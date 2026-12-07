@@ -711,6 +711,29 @@ function Ensure-IntroHandlers($App) {
     $App.IntroHandlersWired = $true
 }
 
+function Enter-IntroHold($App) {
+    # Before the window's first paint: when the intro will play, the intro's own backdrop covers
+    # the launcher from the first frame, so the launcher is never seen before the intro. The scene
+    # itself is built later (Show-Intro, after ContentRendered), into the host already on screen.
+    if (-not (Test-ShouldShowIntro $App)) { return $false }
+    $e = $App.El
+    $e.IntroHost.Visibility = "Visible"
+    $e.IntroHost.Opacity = 1
+    if ($e.ContainsKey("IntroSkipHint")) { $e.IntroSkipHint.Opacity = 0 }
+    Set-BrandMarkVisible $App $false
+    $App.IntroHeld = $true
+    $true
+}
+
+function Exit-IntroHold($App) {
+    # The intro did not start after all: uncover the launcher.
+    if ($null -eq $App -or -not [bool]$App.IntroHeld) { return }
+    $App.IntroHeld = $false
+    if ($null -ne $App.Intro -and $App.Intro.Running) { return }
+    if ($App.El.ContainsKey("IntroHost")) { $App.El.IntroHost.Visibility = "Collapsed" }
+    Set-BrandMarkVisible $App $true
+}
+
 function Show-Intro($App) {
     Ensure-IntroHandlers $App
     if (-not (Test-ShouldShowIntro $App)) {
