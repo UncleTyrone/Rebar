@@ -4,6 +4,14 @@
 
 $fdir = New-TempDir "folders"
 
+# Hermetic for the whole file: the launcher runs as part of a runtime folder of its own (no game-dir.txt), so a
+# game-dir.txt left in C:\Rebar by the launcher or a .bat on this machine cannot change the defaults. Restored at the end.
+$pkgBin = [IO.Path]::Combine($fdir, "pkg [d]", "bin")
+[void][IO.Directory]::CreateDirectory($pkgBin)
+[IO.File]::WriteAllBytes([IO.Path]::Combine($pkgBin, "rebar.exe"), [byte[]]@())
+$prevLauncherExe = $env:REBAR_LAUNCHER_EXE
+$env:REBAR_LAUNCHER_EXE = [IO.Path]::Combine($pkgBin, "rebar.exe")
+
 # ---------------------------------------------------------------- version
 
 Assert-True ((Get-RebarVersion) -match '^\d+\.\d+\.\d+') "the launcher version is a version string"
@@ -160,3 +168,5 @@ Assert-True ((Get-ToolCommandLine "Q:\b\rebar.exe" "zip-logs" "") -match 'zip-lo
 Assert-True ((Get-ToolCommandLine "Q:\b\rebar.exe" "nv-profile" "--mb 2048") -match 'nv-profile --mb 2048') "and carries its arguments"
 Assert-Equal '""' (Format-PlayArg "") "an empty argument is quoted"
 Assert-Equal 'a"b' ((Format-PlayArg 'a"b') -replace '^"|"$', '' -replace '\\"', '"') "an argument with a quote is quoted and escaped"
+
+$env:REBAR_LAUNCHER_EXE = $prevLauncherExe
