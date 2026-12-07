@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   mirror:
-    if: github.repository == 'larpcity/larp'
+    if: github.repository == 'UncleTyrone/Rebar'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -76,10 +76,10 @@ jobs:
 
           if [ -d "$HOME/.radicle/storage/z2nvNqdyYH5xcH1zYiBKDdUS7C2cn" ]; then
             rad checkout "$RAD_RID" --no-confirm || true
-            cd larp
+            cd rebar
           else
-            rad clone "$RAD_RID" larp --seed "$SEED_NODE" --timeout 180sec
-            cd larp
+            rad clone "$RAD_RID" rebar --seed "$SEED_NODE" --timeout 180sec
+            cd rebar
           fi
 
           git remote remove github 2>/dev/null || true

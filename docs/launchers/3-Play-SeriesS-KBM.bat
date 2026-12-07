@@ -1,58 +1,58 @@
 @echo off
 setlocal
-title Larp - Series S (Keyboard + Mouse)
-set "LARP_ROOT=%~dp0"
-if "%LARP_ROOT:~-1%"=="\" set "LARP_ROOT=%LARP_ROOT:~0,-1%"
+title Rebar - Series S (Keyboard + Mouse)
+set "REBAR_ROOT=%~dp0"
+if "%REBAR_ROOT:~-1%"=="\" set "REBAR_ROOT=%REBAR_ROOT:~0,-1%"
 
-if not exist "%LARP_ROOT%\game-dir.txt" (
+if not exist "%REBAR_ROOT%\game-dir.txt" (
     echo ERROR: game-dir.txt not found!
     echo Please run 1-Select-Game-Folder.bat first to choose your game folder.
     pause
     exit /b 1
 )
 
-set /p "LARP_GAME_DIR="<"%LARP_ROOT%\game-dir.txt"
-set "LARP_GAME_DIR=%LARP_GAME_DIR:"=%"
-if "%LARP_GAME_DIR:~-1%"=="\" set "LARP_GAME_DIR=%LARP_GAME_DIR:~0,-1%"
-set "LARP_GAME_EXE=%LARP_GAME_DIR%\game_scarlett_master.exe"
+set /p "REBAR_GAME_DIR="<"%REBAR_ROOT%\game-dir.txt"
+set "REBAR_GAME_DIR=%REBAR_GAME_DIR:"=%"
+if "%REBAR_GAME_DIR:~-1%"=="\" set "REBAR_GAME_DIR=%REBAR_GAME_DIR:~0,-1%"
+set "REBAR_GAME_EXE=%REBAR_GAME_DIR%\game_scarlett_master.exe"
 
-if not exist "%LARP_GAME_EXE%" (
+if not exist "%REBAR_GAME_EXE%" (
     echo ERROR: game_scarlett_master.exe not found at:
-    echo   %LARP_GAME_EXE%
+    echo   %REBAR_GAME_EXE%
     echo Please re-run 1-Select-Game-Folder.bat and pick the correct folder.
     pause
     exit /b 1
 )
 
-if not exist "%LARP_ROOT%\cache" mkdir "%LARP_ROOT%\cache"
-if not exist "%LARP_ROOT%\data" mkdir "%LARP_ROOT%\data"
-if not exist "%LARP_ROOT%\logs" mkdir "%LARP_ROOT%\logs"
-if not exist "%LARP_ROOT%\mods" mkdir "%LARP_ROOT%\mods"
+if not exist "%REBAR_ROOT%\cache" mkdir "%REBAR_ROOT%\cache"
+if not exist "%REBAR_ROOT%\data" mkdir "%REBAR_ROOT%\data"
+if not exist "%REBAR_ROOT%\logs" mkdir "%REBAR_ROOT%\logs"
+if not exist "%REBAR_ROOT%\mods" mkdir "%REBAR_ROOT%\mods"
 
-set "LARP_CACHE_DIR=%LARP_ROOT%\cache"
-set "LARP_DATA_DIR=%LARP_ROOT%\data"
-set "LARP_DLSS_PATH=%LARP_ROOT%\bin\dlss"
-set "LARP_FSR_PATH=%LARP_ROOT%\bin\fsr"
-set "LARP_SHADER_REPLACE=%LARP_ROOT%\bin\shader-replace"
-set "LARP_CONTROLS=mnk"
-set "LARP_CONTROLS_INI=%LARP_ROOT%\controls.ini"
-set "LARP_PROMPTS=keys"
-set "LARP_MOUSE_CAMERA=direct"
-set "LARP_KEYBOARD_DRIVING=1"
-set "LARP_VEHICLE_AUTO_CENTER=0"
-set "LARP_DISPLAY_MODE=borderless"
-set "LARP_PRELOAD_THREADS=high"
+set "REBAR_CACHE_DIR=%REBAR_ROOT%\cache"
+set "REBAR_DATA_DIR=%REBAR_ROOT%\data"
+set "REBAR_DLSS_PATH=%REBAR_ROOT%\bin\dlss"
+set "REBAR_FSR_PATH=%REBAR_ROOT%\bin\fsr"
+set "REBAR_SHADER_REPLACE=%REBAR_ROOT%\bin\shader-replace"
+set "REBAR_CONTROLS=mnk"
+set "REBAR_CONTROLS_INI=%REBAR_ROOT%\controls.ini"
+set "REBAR_PROMPTS=keys"
+set "REBAR_MOUSE_CAMERA=direct"
+set "REBAR_KEYBOARD_DRIVING=1"
+set "REBAR_VEHICLE_AUTO_CENTER=0"
+set "REBAR_DISPLAY_MODE=borderless"
+set "REBAR_PRELOAD_THREADS=high"
 
-echo Starting Larp (Series S, Keyboard + Mouse)...
-echo Game:     %LARP_GAME_DIR%
+echo Starting Rebar (Series S, Keyboard + Mouse)...
+echo Game:     %REBAR_GAME_DIR%
 echo Mode:     Keyboard + Mouse (PC key prompts, direct 1:1 mouse, keyboard driving)
-echo Data:     %LARP_DATA_DIR%
-echo Cache:    %LARP_CACHE_DIR%
+echo Data:     %REBAR_DATA_DIR%
+echo Cache:    %REBAR_CACHE_DIR%
 echo In-game:  F10 = Settings, F9 = Overlay, F7 = 1st-Person, Alt+Enter = Fullscreen
 echo.
 
-pushd "%LARP_ROOT%"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$log = Join-Path (Join-Path $env:LARP_ROOT 'logs') ('larp-seriess-kbm-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)); Write-Host ('Log: ' + $log); & (Join-Path $env:LARP_ROOT 'bin\larp.exe') run $env:LARP_GAME_EXE --console series-s --execute 2>&1 | Tee-Object -FilePath $log; exit $LASTEXITCODE"
+pushd "%REBAR_ROOT%"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$log = Join-Path (Join-Path $env:REBAR_ROOT 'logs') ('rebar-seriess-kbm-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)); Write-Host ('Log: ' + $log); & (Join-Path $env:REBAR_ROOT 'bin\rebar.exe') run $env:REBAR_GAME_EXE --console series-s --execute 2>&1 | Tee-Object -FilePath $log; exit $LASTEXITCODE"
 set "RC=%ERRORLEVEL%"
 popd
 if not "%RC%"=="0" pause
