@@ -48,7 +48,7 @@ const RECORD: usize = 32;
 
 /// Variables of these names change nothing a blob's name follows from:
 /// runtime knobs, logging and this switch itself.
-const RUNTIME_ONLY: [&str; 13] = [
+const RUNTIME_ONLY: [&str; 15] = [
     "REBAR_PRELOAD",
     "REBAR_KEEP_GRAPHICS_PIPELINES",
     "REBAR_KEEP_DRAWN_PIPELINES",
@@ -61,6 +61,8 @@ const RUNTIME_ONLY: [&str; 13] = [
     "REBAR_WORKER_STACK_MB",
     "REBAR_LOG",
     "REBAR_CARD_TIMES",
+    "REBAR_TRACY_FINE",
+    "REBAR_TRACY_WAIT",
     "REBAR_WARM_MANIFEST",
 ];
 /// Nor do those with these prefixes.
@@ -443,7 +445,8 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
 /// the loop limit (`rebar_shader::emit::loop_limit`), the view heap's null
 /// slot (`view_heap_limit`) and the end of the title's slots there
 /// (`view_title_limit`), whether the host runs waves of 32
-/// (`host_uses_wave32`), every switch a translation reads
+/// (`host_uses_wave32`), the host's float lowering mode
+/// (`host_float_bits`), every switch a translation reads
 /// (`rebar_shader::SWITCHES`) and the clean-up passes (`shader_opt`). This
 /// hashes the same settings, by the same accessors, the switches by name
 /// whatever their prefix, so none is left to [`blob_env`]; the sources, that
@@ -451,6 +454,12 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
 /// ([`Parts::exe`]). Not `build`'s hash itself: that file is left as it is.
 /// An input added to `build` is to be added here.
 fn translation_settings() -> [u8; 32] {
+    translation_settings_for(rebar_shader::emit::host_float_bits())
+}
+
+/// [`translation_settings`], with the host's float bits given so a test can
+/// prove they change the identity.
+fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(&rebar_shader::emit::loop_limit().to_le_bytes());
     // The view heap's limits follow from the host's regions, known once
@@ -459,6 +468,9 @@ fn translation_settings() -> [u8; 32] {
     hash.update(&rebar_shader::emit::view_heap_limit().to_le_bytes());
     hash.update(&rebar_shader::emit::view_title_limit().to_le_bytes());
     hash.update(&[u8::from(rebar_shader::emit::host_uses_wave32())]);
+    // `REBAR_HOST_FLOAT`: the shader cache hashes it, so a warm entry made
+    // under another mode must not be reused.
+    hash.update(&float_bits.to_le_bytes());
     hash.update(&rebar_shader::emit::shader_opt().to_le_bytes());
     hash.update(&(rebar_shader::SWITCHES.len() as u64).to_le_bytes());
     for name in rebar_shader::SWITCHES {
@@ -560,6 +572,15 @@ mod tests {
     }
 
     #[test]
+    fn a_host_float_mode_changes_the_translation_identity() {
+        // `shader_cache::build` hashes the same bits; a warm entry made under
+        // one mode must not be reused under another.
+        assert_ne!(translation_settings_for(0), translation_settings_for(1));
+        assert_ne!(translation_settings_for(1), translation_settings_for(0b111));
+        assert_eq!(translation_settings_for(0b101), translation_settings_for(0b101));
+    }
+
+    #[test]
     fn every_part_changes_the_identity() {
         type Flip = fn(&mut Parts);
         let flips: [(&str, Flip); 15] = [
@@ -603,6 +624,19 @@ mod tests {
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
         let names: Vec<&[u8]> = env.iter().map(|(k, _)| k.as_slice()).collect();
         assert_eq!(names, [&b"REBAR_PRELOADX"[..], b"REBAR_SHADER_REPLACE", b"Rebar_Pipeline_Blobs", b"VKD3D_CONFIG"]);
+    }
+
+    #[test]
+    fn changing_tracy_settings_reuses_the_warm_manifest() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for (key, value) in [("REBAR_TRACY_FINE", "1"), ("REBAR_TRACY_WAIT", "10")] {
+            let mut recording = base.clone();
+            recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
+            let entries = decode(&bytes, &recording.identity())
+                .unwrap_or_else(|| panic!("{key} invalidated the manifest"));
+            assert_eq!(entries.get(&name(1)), Some(&name(2)));
+        }
     }
 
     /// No runtime knob, by name or prefix, leaves out of the identity a
