@@ -59,6 +59,13 @@ FILE_KEEP = {
     ".github/workflows/radicle-mirror.yml": ["larpcity/larp"],
 }
 
+# larp files Rebar does not take (by larp's path): replaced by a Rebar file of another name, so a later
+# larp change to them can never conflict. mirror.yml pushes to larp's Codeberg repository with larp's
+# CODEBERG_TOKEN; Rebar's own .github/workflows/rebar-mirror.yml pushes only to MIRROR2_URL.
+DROP = {
+    ".github/workflows/mirror.yml",
+}
+
 
 def rename_text(s: str, rel: str = "") -> str:
     keep = KEEP + FILE_KEEP.get(rel, [])
@@ -96,7 +103,7 @@ def main() -> int:
     wanted = {}
     with tarfile.open(fileobj=io.BytesIO(tar)) as t:
         for m in t.getmembers():
-            if m.isfile():
+            if m.isfile() and m.name not in DROP:
                 wanted[rename_path(m.name)] = convert(m.name, t.extractfile(m).read())
     # Remove what larp no longer has, then write.
     for dp, dn, fn in os.walk(dest):
