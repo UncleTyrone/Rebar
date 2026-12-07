@@ -1,0 +1,207 @@
+# tests/Settings.Tests.ps1: the settings model. A profile (a larp .bat) is the recommendation; the
+# launcher keeps only the user's differences from it (Overrides, Unset) and rebuilds the effective
+# switch list from the profile as it is now. Also the launch environment and arguments, the checks,
+# the Game page rows and the choice of a profile for this PC. Temp files only.
+
+$ref = Get-Reference
+$fdir = New-TempDir "settings [s]"
+$folders = [ordered]@{ Root = (Join-Path $fdir "Rebar"); GameDir = (Join-Path $fdir "Game Files"); SourceDir = ""; FidelityFxDir = ""; DataDir = (Join-Path $fdir "Rebar\data"); CacheDir = (Join-Path $fdir "Rebar\cache") }
+[void][IO.Directory]::CreateDirectory($folders.Root)
+$oldHome = $env:REBAR_LAUNCHER_HOME
+$env:REBAR_LAUNCHER_HOME = Join-Path $fdir "nohome"   # no %LOCALAPPDATA%\rebar\dlss of this PC
+try {
+
+# ---------------------------------------------------------------- defaults
+
+$s = New-RebarSettings
+Assert-Equal (Get-DefaultPresetName) ([string]$s.Preset) "the default profile is chosen"
+Assert-Equal "series-x" ([string]$s.Console) "its console is the profile's own"
+$kbm = Get-ReferenceProfile $ref $s.Preset
+Assert-Equal @($kbm.Env.Keys).Count @($s.Switches).Count "the switch list starts as the profile's set lines"
+Assert-False (Test-PresetModified $s) "an untouched profile is not modified"
+Assert-Equal 0 @(Get-SettingsProblems $s).Count "the defaults are launchable ($(@(Get-SettingsProblems $s) -join ' | '))"
+Assert-False $s.KeepLogs "run logs start off"
+Assert-Equal (Get-LauncherDefaultsVersion) $s.DefaultsVersion "the defaults carry the launcher's defaults version"
+Assert-True ($s.GuardOn -and $s.GuardGB -eq 0.6) "the memory guard is on at 0.6 GB"
+Assert-Equal @("series-x", "series-s") @(Get-Consoles | Sort-Object -Descending) "the consoles come from the profiles' own run lines"
+
+# ---------------------------------------------------------------- environment
+
+$envs = Get-GameEnvironment $s $folders
+Assert-Equal "warn" $envs["REBAR_LOG"] "with run logs off the log stays at warn"
+Assert-Equal $folders.GameDir $envs["REBAR_GAME_DIR"] "REBAR_GAME_DIR is the game folder"
+Assert-Equal $folders.CacheDir $envs["REBAR_CACHE_DIR"] "REBAR_CACHE_DIR is the cache folder"
+Assert-Equal $folders.DataDir $envs["REBAR_DATA_DIR"] "REBAR_DATA_DIR is the data folder"
+foreach ($k in @($kbm.Env.Keys)) {
+    if ([string]$kbm.Env[$k] -match '%REBAR_') { continue }
+    Assert-Equal ([string]$kbm.Env[$k]) ([string]$envs[$k]) "the profile's $k reaches the environment"
+}
+Assert-False $envs.Contains("REBAR_DLSS_PATH") "a profile path under the package that does not exist is left out (rebar.exe finds dlss\ beside itself)"
+$dlss = Join-Path $folders.Root "bin\dlss"
+[void][IO.Directory]::CreateDirectory($dlss)
+Assert-Equal $dlss ([string](Get-GameEnvironment $s $folders)["REBAR_DLSS_PATH"]) "and set, resolved against the Rebar folder, when it exists"
+$s.KeepLogs = $true; $s.LogLevel = "info"
+Assert-Equal "info" ((Get-GameEnvironment $s $folders)["REBAR_LOG"]) "run logs on use the chosen log level"
+$s.AdvancedLogging = $true
+$adv = Get-GameEnvironment $s $folders
+Assert-Equal "info,rebar=debug" $adv["REBAR_LOG"] "advanced logging is the docs' diagnostics filter"
+Assert-Equal "1" $adv["REBAR_D3D12_DRED"] "and DRED on"
+$s.KeepLogs = $false; $s.AdvancedLogging = $false; $s.LogLevel = "warn"
+$s.ShowPanel = $true
+Assert-Equal "1" ((Get-GameEnvironment $s $folders)["REBAR_PERF_OVERLAY"]) "the F9 panel option sets REBAR_PERF_OVERLAY"
+$s.ShowPanel = $false
+$s.Player = "2"
+Assert-Equal "$($folders.DataDir)-profile2" ((Get-GameEnvironment $s $folders)["REBAR_DATA_DIR"]) "player 2 gets its own data folder"
+$s.Player = "1"
+$folders2 = [ordered]@{}; foreach ($k in @($folders.Keys)) { $folders2[$k] = $folders[$k] }; $folders2.FidelityFxDir = "Q:\fsr"
+Assert-Equal "Q:\fsr" ((Get-GameEnvironment $s $folders2)["REBAR_FSR_PATH"]) "the FSR folder of the settings sets REBAR_FSR_PATH"
+Assert-True ((Get-LaunchEnvironmentText $s $folders) -match 'set "REBAR_CONTROLS=mnk"') "the environment can be shown as set lines"
+
+# ---------------------------------------------------------------- arguments
+
+$exe = Join-Path $folders.GameDir "game_scarlett_master.exe"
+Assert-Equal "run ""$exe"" --console series-x --execute" (Get-GameArguments $s $folders) "the arguments are the profile's own run line (run <game exe> --console series-x --execute)"
+$s.Console = "series-s"
+Assert-Equal "run ""$exe"" --console series-s --execute" (Get-GameArguments $s $folders) "only the console is replaced by the user's choice"
+Assert-True (Test-PresetModified $s) "a console different from the profile's is a modification"
+$s.Console = "series-x"
+Assert-Equal 'run "D:\Games\Game Files\game_scarlett_master.exe" --console series-x --execute' (Get-GameArguments $s ([ordered]@{ Root = "C:\R"; GameDir = "D:\Games\Game Files"; SourceDir = ""; FidelityFxDir = ""; DataDir = ""; CacheDir = "" })) "a path with spaces is quoted"
+Set-SwitchValue $s "--stream-budget" "2500"
+Assert-True ((Get-GameArguments $s $folders).EndsWith("--execute --stream-budget 2500")) "a run flag with a value (documented in the CLI table) is added to the command line"
+Assert-False ((Get-GameEnvironment $s $folders).Contains("--stream-budget")) "and is not an environment variable"
+Set-SwitchValue $s "--stream-budget" ""
+Assert-False ((Get-GameArguments $s $folders).Contains("--stream-budget")) "reverting it removes it"
+
+# ---------------------------------------------------------------- the delta model
+
+$s = New-RebarSettings
+Set-SwitchValue $s "REBAR_MOUSE_CAMERA" "smooth"
+Set-SwitchValue $s "REBAR_FIXTURE_ONLY_HERE" "1"
+$d = Get-OverrideDelta $s
+Assert-Equal @("REBAR_MOUSE_CAMERA", "REBAR_FIXTURE_ONLY_HERE") @($d.Overrides.Keys) "a changed and an added switch are the overrides"
+Assert-Equal 0 @($d.Unset).Count "nothing is unset"
+Assert-True (Test-PresetModified $s) "the profile shows as modified"
+Assert-Equal 2 @(Get-CustomSwitchRows $s).Count "and names the rows picking another profile would drop"
+Set-SwitchValue $s "REBAR_VEHICLE_AUTO_CENTER" ""
+Assert-Equal "0" (Get-SwitchValue $s "REBAR_VEHICLE_AUTO_CENTER") "an empty value reverts to the recommendation"
+# removing a recommended row is an Unset
+$s.Switches = @($s.Switches | Where-Object { $_.Name -ne "REBAR_KEYBOARD_DRIVING" })
+$d = Get-OverrideDelta $s
+Assert-Equal @("REBAR_KEYBOARD_DRIVING") @($d.Unset) "removing a recommended row is recorded as unset"
+$path = Join-Path $fdir "launcher-settings.json"
+Save-RebarSettings $s $path
+$json = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+Assert-Equal $s.Preset $json.Preset "the file holds the profile id"
+Assert-Equal "smooth" $json.Overrides.REBAR_MOUSE_CAMERA "and the override"
+Assert-Equal @("REBAR_KEYBOARD_DRIVING") @($json.Unset) "and the unset"
+Assert-True ($null -eq $json.PSObject.Properties["Switches"]) "but not the effective list: that is rebuilt from the profile"
+Assert-Equal "" ([string]$json.Console) "the console is empty when it is the profile's"
+Assert-Equal (Get-LauncherDefaultsVersion) $json.DefaultsVersion "and it is stamped with the defaults version"
+$back = Read-RebarSettings $path
+Assert-True ($back.Source -eq "file" -and -not $back.Reset -and @($back.FellBack).Count -eq 0) "it reads back without a reset or a note"
+Assert-Equal (Get-GameArguments $s $folders) (Get-GameArguments $back.Settings $folders) "the same command line"
+Assert-Equal ((Get-GameEnvironment $s $folders) | ConvertTo-Json) ((Get-GameEnvironment $back.Settings $folders) | ConvertTo-Json) "and the same environment"
+$s.Console = "series-s"
+Save-RebarSettings $s $path
+Assert-Equal "series-s" ([string](Read-RebarSettings $path).Settings.Console) "a console that is not the profile's is saved and read back"
+
+# switching profile gives that profile's recommendation as it is
+Set-SettingsPreset $s "4-Play-SeriesS-Gamepad-Xbox"
+Assert-Equal "series-s" ([string]$s.Console) "another profile brings its console"
+Assert-False (Test-PresetModified $s) "and is not modified"
+Assert-Equal (@((Get-ReferenceProfile $ref "4-Play-SeriesS-Gamepad-Xbox").Env.Keys).Count) @($s.Switches).Count "and its own set lines"
+Assert-Throws { Set-SettingsPreset $s "9-Not-A-Profile" } "an unknown profile is refused"
+
+# ---------------------------------------------------------------- reading a bad or old file
+
+[IO.File]::WriteAllText($path, '{ "Preset": "3-Play-SeriesX-KBM", "GuardGB": 99, "LogLevel": "shout", "Player": "9", "ShotEvery": "x", "Overrides": { "bad name": "1", "REBAR_OK_X": "2" }, "DefaultsVersion": 2 }')
+$bad = Read-RebarSettings $path
+Assert-Equal 0.6 ([double]$bad.Settings.GuardGB) "an out-of-range guard falls back to the default"
+Assert-Equal "warn" ([string]$bad.Settings.LogLevel) "an unknown log level falls back"
+Assert-Equal "1" ([string]$bad.Settings.Player) "an unknown player falls back"
+Assert-Equal 30 ([int]$bad.Settings.ShotEvery) "a wrong type falls back"
+Assert-Equal "2" (Get-SwitchValue $bad.Settings "REBAR_OK_X") "a valid override is kept"
+Assert-Equal "" (Get-SwitchValue $bad.Settings "bad name") "an invalid override name is dropped"
+Assert-True (@($bad.FellBack).Count -ge 5) "each fallback is reported ($(@($bad.FellBack).Count))"
+[IO.File]::WriteAllText($path, "{ not json")
+$broken = Read-RebarSettings $path
+Assert-True ($broken.Settings.Preset -eq (Get-DefaultPresetName) -and @($broken.FellBack).Count -eq 1) "an unreadable file gives the defaults and says so"
+# a file of another defaults version (every file of the old launcher): housekeeping kept, game choices reset, file backed up
+$old = Join-Path $fdir "old-settings.json"
+[IO.File]::WriteAllText($old, '{ "Preset": "Series S (low memory)", "Console": "series-s", "Switches": [ { "Name": "REBAR_OLD", "Value": "1" } ], "GuardGB": 2.5, "KeepLogs": true, "DefaultsVersion": 1 }')
+$res = Read-RebarSettings $old
+Assert-True $res.Reset "a file of an older defaults version is reset"
+Assert-Equal (Get-DefaultPresetName) ([string]$res.Settings.Preset) "to the live default profile"
+Assert-Equal "" (Get-SwitchValue $res.Settings "REBAR_OLD") "the old switch rows are gone"
+Assert-True ($res.Settings.KeepLogs -and [double]$res.Settings.GuardGB -eq 2.5) "the launcher's own choices (run logs, guard) are kept"
+Assert-True ($res.Backup -ne "" -and [IO.File]::Exists($res.Backup)) "the old file is kept as a backup"
+$legacy = Join-Path $fdir "legacy-launcher-settings.json"
+[IO.File]::WriteAllText($legacy, '{ "GuardGB": 3, "DefaultsVersion": 2 }')
+$lg = Read-RebarSettings (Join-Path $fdir "missing.json") $legacy
+Assert-True ($lg.Source -eq "legacy" -and [double]$lg.Settings.GuardGB -eq 3) "the old launcher-settings.json is read once when the new file is missing"
+
+# ---------------------------------------------------------------- checks
+
+function Test-Problem($mutate, [string]$Pattern, [string]$What) {
+    $x = New-RebarSettings
+    & $mutate $x
+    $all = (@(Get-SettingsProblems $x)) -join " | "
+    Assert-True ($all -match $Pattern) "$What ($all)"
+}
+Test-Problem { param($x) Set-SwitchValue $x "REBAR_GAME_DIR" "Q:\x" } 'cannot be set here' "a switch the launcher owns is refused"
+Test-Problem { param($x) Set-SwitchValue $x "rebar_lower" "1" } 'not a switch name' "a bad switch name is refused"
+Test-Problem { param($x) $x.Switches = @($x.Switches) + @(New-SwitchRow "REBAR_MOUSE_CAMERA" "x") } 'already set in row' "a repeated name is refused"
+Test-Problem { param($x) $x.Switches = @($x.Switches) + @(New-SwitchRow "REBAR_NEEDS_VALUE" "") } 'has no value' "a switch without a value is refused"
+Test-Problem { param($x) Set-SwitchValue $x "--no-such-flag" "1" } 'not a run flag' "an undocumented run flag is refused"
+Test-Problem { param($x) Set-SwitchValue $x "--stream-budget" "lots" } 'number of MB' "a run flag with a bad number is refused"
+Test-Problem { param($x) $x.Console = "ps5" } "Console 'ps5'" "a console that is not one of the profiles' is refused"
+Test-Problem { param($x) $x.Preset = "9-None" } 'not one of the reference profiles' "an unknown profile is refused"
+Test-Problem { param($x) $x.GuardGB = 99 } 'Memory guard' "a guard out of range is refused"
+Assert-True (Test-SwitchName "REBAR_ABC_1" -and (Test-SwitchName "--stream-budget") -and -not (Test-SwitchName "REBAR_abc")) "switch names are REBAR_ capitals, or a --flag"
+
+# ---------------------------------------------------------------- exports
+
+$ex = New-RebarSettings
+$ex.Exe = "Q:\Rebar\bin\rebar.exe"
+$cmd = Export-LaunchScript $ex $folders (Join-Path $fdir "go.cmd") "cmd"
+$body = [IO.File]::ReadAllText($cmd)
+Assert-True ($body -match 'set "REBAR_CONTROLS=mnk"' -and $body -match 'rebar\.exe run ' -and $body -match '--console series-x --execute') "the .cmd carries the environment and the run line"
+$ps1 = Export-LaunchScript $ex $folders (Join-Path $fdir "go.ps1") "ps1"
+Assert-True (([IO.File]::ReadAllText($ps1)) -match '\$env:REBAR_CONTROLS = ''mnk''') "the .ps1 sets the environment too"
+$jsonPath = Join-Path $fdir "preset.json"
+Set-SwitchValue $ex "REBAR_MOUSE_CAMERA" "smooth"
+Export-SwitchPresetJson $ex $jsonPath
+$exported = [IO.File]::ReadAllText($jsonPath) | ConvertFrom-Json
+Assert-True ($exported.profile -eq $ex.Preset -and $exported.overrides.REBAR_MOUSE_CAMERA -eq "smooth" -and $null -eq $exported.overrides.PSObject.Properties["REBAR_CONTROLS"]) "an exported preset is the profile id and the differences only"
+
+# ---------------------------------------------------------------- the Game page rows (from the catalog)
+
+$rows = @(Get-GameSettingRows)
+Assert-True ($rows.Count -ge 10) "the catalog gives Game page rows ($($rows.Count))"
+Assert-True (@($rows | Where-Object { $_.values[0].value -ne "" }).Count -eq 0) "every row starts with a 'recommended / default' choice that sends nothing"
+Assert-True (@($rows | Where-Object { (Get-ReservedSwitches).Contains([string]$_.key) }).Count -eq 0) "switches the launcher owns are not rows"
+Assert-True (@($rows | Where-Object { @($_.values).Count -lt 3 }).Count -eq 0) "a row has at least two documented choices"
+$pages = Get-GamePages
+Assert-Equal @($pages.Keys) @(Get-GamePageOrder) "the pages are the document's sections that have rows"
+Assert-True ($pages.Count -ge 3) "the pages are the document's sections that have rows ($(@($pages.Values) -join ', '))"
+Assert-True ((Get-StemTiers)[0] -eq "all" -and (Get-StemTiers)[-1] -eq "other") "the grid's filter is all, the sections, other"
+Assert-True ($null -ne (Get-StemInfo "REBAR_MOUSE_CAMERA") -and $null -eq (Get-StemInfo "REBAR_NOT_DOCUMENTED")) "a switch's catalog row is found, an undocumented one is not"
+Assert-True ((Get-GameSettingsIniPath $folders).EndsWith("settings.ini")) "the in-game menu's file is named for the info box"
+
+# ---------------------------------------------------------------- which profile suits this PC
+
+$big = [pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 5080"; VramGb = 15.9; RamGb = 64.0 }
+$mid = [pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 4060"; VramGb = 8.0; RamGb = 16.0 }
+$none = [pscustomobject]@{ Gpu = ""; VramGb = 0.0; RamGb = 0.0 }
+Assert-Equal "3-Play-SeriesX-KBM" (Get-RecommendedProfile $ref $big "") "a 16 GB card suits Series X (a 16 GB card reports about 15.9)"
+Assert-Equal "3-Play-SeriesS-KBM" (Get-RecommendedProfile $ref $mid "") "an 8 GB card suits Series S"
+Assert-Equal "4-Play-SeriesS-Gamepad-Xbox" (Get-RecommendedProfile $ref $mid "4-Play-SeriesX-Gamepad-Xbox") "the input mode of the current profile is kept"
+Assert-Equal "3-Play-SeriesX-KBM" (Get-RecommendedProfile $ref $none "") "an unknown card keeps Series X"
+Assert-Equal 2048 (Get-RecommendedHeapChoice $ref 15.9).Mb "a 16 GB card gets the larger shader heap the helper .bat offers"
+Assert-Equal 1024 (Get-RecommendedHeapChoice $ref 8).Mb "an 8 GB card the smaller"
+$txt = Get-RecommendationText $ref $big "3-Play-SeriesX-KBM"
+Assert-True ($txt.Message -match 'RTX 5080' -and $txt.Details -match '2048') "the recommendation names the card and, for NVIDIA, the shader heap (from the helper .bat)"
+Assert-True ($null -eq (Get-RecommendedSettingsLead "1.2.3" "1.2.3") -and (Get-RecommendedSettingsLead "" "1.2.3") -match 'ready') "the question is asked once per version"
+Assert-True ((Get-HwProbeText "") -match '^HW: ') "the hardware line is read"
+
+} finally { $env:REBAR_LAUNCHER_HOME = $oldHome }

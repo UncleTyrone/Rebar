@@ -1,0 +1,110 @@
+# Rebar launcher (source)
+
+WPF / Windows PowerShell 5.1 front end for `rebar.exe`. **Players do not need this folder:**
+`rebar.exe` embeds it at build time (`apps/rebar/build_rebar.rs`) and unpacks it under
+`%LOCALAPPDATA%\rebar\launcher` (`apps/rebar/src/launcher_ui.rs`), then starts
+`powershell -STA ... Rebar.ps1 -RebarExe <rebar.exe>`. Keep this tree in the repository so builds can
+embed it.
+
+Every launch is `rebar.exe run <game exe> --console <series-x|series-s> --execute ...` with the
+environment of the chosen profile. There is no `rebar play`, `launcher-catalog`, `rig`, `shaders` or
+`warm` any more, and the launcher does not call them.
+
+## Which rebar.exe
+
+`Resolve-RebarExe` takes the first that exists: `-RebarExe <path>`, the environment variable
+`REBAR_LAUNCHER_EXE` (also `REBAR_BUILD_EXE`), a `rebar.exe` beside the launcher or in its parent
+folders (a repository checkout with `target\release`, or `bin\` of the package). The old "AppRoot is
+the extract tree" rule (`REBAR_EMBEDDED_LAUNCHER=1`, or a folder under `%LOCALAPPDATA%\rebar\launcher`)
+still decides where the launcher keeps its files.
+
+## What larp recommends is read live
+
+Nothing about larp's flags or environment variables is hard-coded in the launcher. At start it parses
+larp's own files (`lib/Reference.ps1`, cached until a file changes):
+
+| File | Used for |
+|---|---|
+| `docs/launchers/<n>-Play-Series{S,X}-*.bat` | **Profiles.** Any batch file with a `rebar.exe run ...` line is a profile, found by name. Each `set "REBAR_X=value"` is that profile's recommended environment (`%REBAR_ROOT%` / `%REBAR_GAME_DIR%` resolved at launch; a path that does not exist is left out). The run line gives the arguments (`run <game exe> --console series-x --execute`, plus any flag with a value such as `--stream-budget N`); `--console` is replaced when the user picks the other console. The `title` line gives the label (the input mode is read from it). |
+| `docs/launchers/2-Fix-NVIDIA-ShaderHeap-RunAsAdmin.bat` | The shader heap choices (`nv-profile --mb 2048` / `1024`) and which RAM they suit. |
+| `docs/environment-variables.md` | The catalog: every switch (values, default, description) under the document's own section headings (these become the Game page's pages), and the CLI command table (the Tools page picker). |
+| `docs/setup-and-quickstart.md` | Only the sentence on running without `shader-replace\` (the Runtimes panel). Optional. |
+
+Where they are looked for: `launcher\reference\` (the payload the build embeds: all `*.bat` and `*.md`
+flat in one folder; `REBAR_LAUNCHER_REFERENCE=<folder>` overrides this for trying a changed copy), else
+the repository layout, `..\docs\launchers` and `..\docs`. The embedded payload comes from
+`docs/launchers/*.bat|md` and `docs/environment-variables.md`; add `docs/setup-and-quickstart.md` to
+`REFERENCE` in `build_rebar.rs` if the quickstart's shader-replace sentence should show in the packaged
+launcher.
+
+A `.bat` line the launcher does not understand (anything other than `set`, the run line, `rem`, `echo`,
+`@echo off`, `setlocal`, `cd`, `pause`, ...) is kept and shown as a warning in the UI; a conditional
+`set` (inside `if`) is reported too. Nothing is dropped silently.
+
+### Settings are deltas
+
+`rebar-launcher-settings.json` stores only the user's differences from the profile: `Preset` (profile
+id = file name without `.bat`), `Console` (empty = the profile's), `Overrides` (name -> value), `Unset`
+(recommended switches removed) and the launcher's own choices (memory guard, run logs, F9 panel, ...).
+`Read-RebarSettings` rebuilds the effective switch list from the profile **as it is now**, so a changed
+`.bat` reaches the next launch with no launcher edit while the user's choices stay. `DefaultsVersion`
+is stamped in the file; a file of another version resets the game choices (a `.bak-<stamp>` copy is
+written, the launcher's own choices are kept). The old `launcher-settings.json` is read once.
+
+## Pages
+
+* **Play**: build, game folder, profile (the .bat files, with a recommendation for this PC from the
+  hardware probe: Series X on a card of 15 GB or more, else Series S, the input mode kept), console,
+  memory guard, run logs. Launch checks the build, containment and locks, then runs the command line.
+* **Game**: the catalog's switches by section; "Recommended / default" sends nothing of its own.
+  The in-game F10 menu has its own file (`<data>\7952987A\settings.ini`); the launcher does not write it.
+* **Tools**: larp's tool commands (`config`, `zip-logs`, `nv-profile --mb N` / `--remove`, ...; the
+  admin ones elevate), the preload (one run with `REBAR_PRELOAD=1`), the **Runtimes** panel, backups,
+  logs and the machine locks.
+* **Settings**, **Logs**: folders, backups of saves, run history.
+
+## Runtimes (read only)
+
+`rebar.exe` fetches nothing (`get-dlss`, `get-d3d12`, `get-fsr`, `get-mfg` are gone) and neither does
+the launcher: no download, no copying of vendor files. The Tools page shows, for the selected
+`rebar.exe`, where each runtime is looked for and whether it is there:
+
+| Runtime | rebar.exe finds it | The launcher also looks in (and then sets) |
+|---|---|---|
+| D3D12 Agility SDK (`D3D12\D3D12Core.dll`, 1.620.x) | only beside `rebar.exe`; `REBAR_AGILITY=0` forces Windows' own D3D12 | nowhere (there is no switch) |
+| DLSS (`nvngx_dlss.dll`, `nvngx_dlssg.dll`, Streamline `sl.*.dll`) | `REBAR_DLSS_PATH`, else `<exe>\dlss`; Streamline also `<exe>\streamline` / `REBAR_STREAMLINE_DIR` | `%LOCALAPPDATA%\rebar\dlss`, `<Rebar folder>\bin\dlss` -> `REBAR_DLSS_PATH` |
+| FSR (`amd_fidelityfx*.dll`) | `REBAR_FSR_PATH`, else `<exe>\fsr` | the FSR folder in Settings, `%LOCALAPPDATA%\rebar\fsr`, `bin\fsr` -> `REBAR_FSR_PATH` |
+| Replacement shaders | `REBAR_SHADER_REPLACE`, else `<exe>\shader-replace` (without them rebar.exe stops at start; `REBAR_SHADER_REPLACE=0` runs without) | `%LOCALAPPDATA%\rebar\shader-replace`, `bin\shader-replace` -> `REBAR_SHADER_REPLACE` |
+| MFG Unlocker | `<exe>\mfg`, `%LOCALAPPDATA%\rebar\{mfg,mfg-unlocker}` | nowhere (`REBAR_MFG_UNLOCKER=1` is the user's choice) |
+
+A missing one shows what it costs in the catalog document's own words. A folder found outside
+rebar.exe's search sets its switch **for the launch only** (a switch already set in the grid or the
+process environment is never replaced). When `scripts\get-runtimes.ps1` exists next to or above the
+launcher, the panel also runs it with `-Status` (nothing else is ever passed) and shows its
+`id <TAB> state <TAB> where <TAB> detail` lines under each runtime (`shaders` = replacement shaders);
+the launcher's own check stays the one that decides.
+
+## Test hooks
+
+| Variable | Effect |
+|---|---|
+| `REBAR_LAUNCHER_EXE`, `-RebarExe` | the rebar.exe |
+| `REBAR_LAUNCHER_REFERENCE` | read the reference files from this folder |
+| `REBAR_LAUNCHER_HOME` | replaces `%LOCALAPPDATA%\rebar` (runtime folders, tests) |
+| `REBAR_LAUNCHER_RUNTIMES_SCRIPT` | another `get-runtimes.ps1` (a missing path means none) |
+| `REBAR_EMBEDDED_LAUNCHER=1` | treat this folder as the extract tree |
+
+## Self-test and dev run
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File launcher\Rebar.ps1 -SelfTest   # headless, never starts the game
+powershell -NoProfile -ExecutionPolicy Bypass -STA -File launcher\Rebar.ps1 -RebarExe target\release\rebar.exe
+```
+
+The self-test writes `launcher-folders.json` into the working directory: it is a test artifact,
+git-ignored, never committed. `tests\Reference.Tests.ps1` parses the real files, checks every
+recommended name against the catalog or the Rust source, and runs a fixture with a modified `.bat`,
+a new switch row, a new profile and an unrecognised line. Scripts here are ASCII only with CRLF line
+ends (`Lib\Intro.ps1` predates that rule).
+
+`Build-Exe.ps1` / `Install-Rebar.ps1` / `Set-RebarContainment.ps1` are unchanged helpers.

@@ -1,0 +1,917 @@
+# lib/Settings.ps1: the launcher's settings model, layered on the live reference (Reference.ps1).
+#
+# A profile (a larp .bat file) is the recommendation. The launcher keeps only what the user changed
+# against it:
+#   Preset     the profile id (the .bat file's name without ".bat")
+#   Console    the console the run uses ("" in the file = the profile's)
+#   Overrides  name -> value: a switch (REBAR_*) or run flag (--name) set or changed by the user
+#   Unset      names the profile recommends that the user removed
+# In memory Settings.Switches is the effective list (recommendation + deltas) and Settings.Console
+# the effective console; Save-RebarSettings writes the deltas and Read-RebarSettings rebuilds the
+# effective list from the profile as it is NOW, so a changed larp recommendation reaches every user
+# who did not override that switch. Functions only; ASCII only.
+
+# ---------------------------------------------------------------- version, exe, folders
+
+function Get-RebarVersion {
+    # The number the disclaimer is keyed to. Preference: EMBED_STAMP.txt or version.txt written
+    # into the launcher payload (rebar.exe's version), else the repository's Cargo.toml (running
+    # from source), else 0.0.0.
+    $roots = New-Object System.Collections.Generic.List[string]
+    $here = $null
+    try {
+        $file = $MyInvocation.MyCommand.ScriptBlock.File
+        if ($file) { $here = Split-Path -Parent $file }
+    } catch { }
+    if ($here) {
+        [void]$roots.Add((Split-Path -Parent $here))   # launcher\
+        [void]$roots.Add($here)                        # launcher\lib
+    }
+    if ($PSScriptRoot) { [void]$roots.Add($PSScriptRoot) }
+    if ((Test-Path variable:script:RebarApp) -and $script:RebarApp -and $script:RebarApp.ContainsKey("AppRoot") -and [string]$script:RebarApp.AppRoot -ne "") {
+        [void]$roots.Add([string]$script:RebarApp.AppRoot)
+    }
+    foreach ($root in $roots) {
+        foreach ($name in @("EMBED_STAMP.txt", "version.txt")) {
+            $stamp = [IO.Path]::Combine($root, $name)
+            if ([IO.File]::Exists($stamp)) {
+                $v = ([IO.File]::ReadAllText($stamp)).Trim()
+                if ($v -match '^\d+\.\d+(\.\d+)?') { return $Matches[0] }
+            }
+        }
+        foreach ($cargo in @([IO.Path]::GetFullPath([IO.Path]::Combine($root, "..\Cargo.toml")), [IO.Path]::Combine($root, "Cargo.toml"))) {
+            if (-not [IO.File]::Exists($cargo)) { continue }
+            $text = [IO.File]::ReadAllText($cargo)
+            $m = [regex]::Match($text, '(?ms)\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"')
+            if (-not $m.Success) { $m = [regex]::Match($text, '(?m)^version\s*=\s*"([^"]+)"') }
+            if ($m.Success) { return $m.Groups[1].Value }
+        }
+    }
+    "0.0.0"
+}
+
+function Get-RebarHomeDir {
+    # %LOCALAPPDATA%\rebar: where the embedded launcher is extracted and where it keeps its folders file.
+    # REBAR_LAUNCHER_HOME overrides it (the self-test points it at a temp folder).
+    if ([string]$env:REBAR_LAUNCHER_HOME -ne "") { return [string]$env:REBAR_LAUNCHER_HOME }
+    [IO.Path]::Combine([Environment]::GetFolderPath("LocalApplicationData"), "rebar")
+}
+
+function Test-EmbeddedLauncherAppRoot([string]$AppRoot) {
+    # True when AppRoot is the extract tree (%LOCALAPPDATA%\rebar\launcher), which rebar.exe
+    # deletes and rewrites whenever the embedded payload changes.
+    if ([string]$env:REBAR_EMBEDDED_LAUNCHER -eq "1") { return $true }
+    if ([string]$AppRoot -eq "") { return $false }
+    try {
+        $homeLaunch = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-RebarHomeDir), "launcher")).TrimEnd('\')
+        $app = [IO.Path]::GetFullPath($AppRoot).TrimEnd('\')
+        return [string]::Equals($homeLaunch, $app, [StringComparison]::OrdinalIgnoreCase)
+    } catch { return $false }
+}
+
+function Get-DefaultFoldersConfigPath([string]$AppRoot) {
+    # Durable rebar-folders.json: never under the extract tree (wiped on every rebuild).
+    if (Test-EmbeddedLauncherAppRoot $AppRoot) { return [IO.Path]::Combine((Get-RebarHomeDir), "rebar-folders.json") }
+    [IO.Path]::Combine($AppRoot, "rebar-folders.json")
+}
+
+function Resolve-RebarExe([string]$AppRoot = "", [string]$Explicit = "") {
+    # The rebar.exe this launcher belongs to: -RebarExe (Explicit), REBAR_LAUNCHER_EXE (set by the
+    # process that started the launcher), the old REBAR_BUILD_EXE, then a rebar.exe beside the
+    # launcher or in its parent folders (also under bin\). "" when there is none.
+    if ($AppRoot -eq "") { $AppRoot = Get-LauncherDir }
+    foreach ($cand in @($Explicit, [string]$env:REBAR_LAUNCHER_EXE, [string]$env:REBAR_BUILD_EXE)) {
+        if ($cand -ne "" -and [IO.File]::Exists($cand)) { return [IO.Path]::GetFullPath($cand) }
+    }
+    $dir = $AppRoot
+    for ($i = 0; $i -lt 4 -and $dir -ne "" -and $null -ne $dir; $i++) {
+        foreach ($rel in @("rebar.exe", "bin\rebar.exe")) {
+            $p = [IO.Path]::Combine($dir, $rel)
+            if ([IO.File]::Exists($p)) { return $p }
+        }
+        $dir = [IO.Path]::GetDirectoryName($dir)
+    }
+    ""
+}
+
+function Get-PackageRootForExe([string]$Exe) {
+    # X for X\bin\rebar.exe (the runtime folder layout), else "".
+    if ($Exe -eq "") { return "" }
+    $dir = [IO.Path]::GetDirectoryName($Exe)
+    if ($null -eq $dir -or -not [string]::Equals([IO.Path]::GetFileName($dir), "bin", [StringComparison]::OrdinalIgnoreCase)) { return "" }
+    $parent = [IO.Path]::GetDirectoryName($dir)
+    if ($null -eq $parent) { "" } else { $parent }
+}
+
+function Get-DefaultFolders {
+    # [IO.Path]::Combine, not Join-Path, for every folder here: Join-Path throws when the drive is
+    # not there, and a missing folder is a normal case.
+    $root = Get-PackageRootForExe (Resolve-RebarExe)
+    if ($root -eq "" -or -not (Test-FullFolderPath $root)) { $root = "C:\Rebar" }
+    $game = [IO.Path]::Combine([Environment]::GetFolderPath("Desktop"), "Game Files")
+    $file = [IO.Path]::Combine($root, "game-dir.txt")   # the runtime folder's own record of the game folder
+    if ([IO.File]::Exists($file)) {
+        try {
+            $line = Format-FolderPath (([IO.File]::ReadAllLines($file) | Select-Object -First 1))
+            if (Test-FullFolderPath $line) { $game = $line }
+        } catch { }
+    }
+    $folders = [ordered]@{ Root = $root; GameDir = $game; SourceDir = ""; FidelityFxDir = ""; DataDir = ""; CacheDir = "" }
+    Resolve-FolderDefaults $folders
+}
+
+function Resolve-FolderDefaults($Folders) {
+    # An empty DataDir or CacheDir is <Root>\data or <Root>\cache, as the larp launchers set them.
+    if ([string]$Folders.DataDir -eq "") { $Folders.DataDir = [IO.Path]::Combine($Folders.Root, "data") }
+    if ([string]$Folders.CacheDir -eq "") { $Folders.CacheDir = [IO.Path]::Combine($Folders.Root, "cache") }
+    $Folders
+}
+
+function Get-FolderProblems($Folders) {
+    # Every reason the folders cannot be used, as plain sentences; empty when they are fine.
+    # SourceDir and FidelityFxDir may be empty (they are optional).
+    $problems = New-Object System.Collections.Generic.List[string]
+    $labels = @{ Root = "Rebar folder"; GameDir = "Game folder"; SourceDir = "Source folder"; FidelityFxDir = "FSR folder"; DataDir = "Data folder"; CacheDir = "Cache folder" }
+    foreach ($key in Get-FolderKeys) {
+        $value = [string]$Folders[$key]
+        if ($value -eq "" -and $key -in "SourceDir", "FidelityFxDir") { continue }
+        if (-not (Test-FullFolderPath $value)) { $problems.Add("$($labels[$key]) '$value' is not a full path on a drive (like C:\Rebar).") }
+    }
+    $problems
+}
+
+function Read-RebarFolders([string]$Path, [string]$LegacyPath = "") {
+    # Never throws. Reads rebar-folders.json, or once an older launcher-folders.json when the new
+    # file is missing. A missing or unusable value keeps its default. Returns Folders, Source
+    # (file | legacy | defaults) and Notes (one sentence per value that fell back).
+    $folders = Get-DefaultFolders
+    $folders.DataDir = ""; $folders.CacheDir = ""
+    $notes = New-Object System.Collections.Generic.List[string]
+    $source = "defaults"
+    $file = ""
+    if ([IO.File]::Exists($Path)) { $file = $Path; $source = "file" }
+    elseif ($LegacyPath -ne "" -and [IO.File]::Exists($LegacyPath)) { $file = $LegacyPath; $source = "legacy" }
+    if ($file -ne "") {
+        $saved = $null
+        try { $saved = Read-JsonFile $file } catch { $notes.Add("Could not read $file ($($_.Exception.Message)); default folders used.") }
+        if ($null -ne $saved) {
+            foreach ($key in Get-FolderKeys) {
+                $prop = $saved.PSObject.Properties[$key]
+                if ($null -eq $prop -or $null -eq $prop.Value -or ([string]$prop.Value).Trim() -eq "") { continue }
+                $value = Format-FolderPath ([string]$prop.Value)
+                if (Test-FullFolderPath $value) { $folders[$key] = $value }
+                else { $notes.Add("$key '$value' in $file is not a full path on a drive; the default is used.") }
+            }
+        }
+    }
+    [pscustomobject]@{ Folders = (Resolve-FolderDefaults $folders); Source = $source; Notes = $notes.ToArray() }
+}
+
+function Get-RebarPaths($Folders) {
+    # The files and folders that follow from the configured folders. Creates nothing.
+    [pscustomobject]@{
+        BuildsDir          = [IO.Path]::Combine($Folders.Root, "builds")
+        PackageExe         = [IO.Path]::Combine($Folders.Root, "bin", "rebar.exe")
+        RunsDir            = [IO.Path]::Combine($Folders.Root, "runs")
+        SettingsPath       = [IO.Path]::Combine($Folders.Root, "rebar-launcher-settings.json")
+        LegacySettingsPath = [IO.Path]::Combine($Folders.Root, "launcher-settings.json")
+        ConvertedSaveDir   = [IO.Path]::Combine($Folders.Root, "cgbj-save")
+        SaveAsideDir       = [IO.Path]::Combine($Folders.Root, "save-aside")
+        BackupsDir         = [IO.Path]::Combine($Folders.Root, "save-backups")
+        OwnLock            = [IO.Path]::Combine($Folders.Root, "rebar.lock")
+        GameExe            = [IO.Path]::Combine($Folders.GameDir, (Get-GameExeName))
+        GameDirFile        = [IO.Path]::Combine($Folders.Root, "game-dir.txt")
+    }
+}
+
+function Get-SuggestedLogsDir($Folders, $Settings = $null) {
+    # Saved custom LogsDir when set, else <GameDir>\logs when GameDir exists, else <Root>\runs.
+    if ($null -ne $Settings -and $Settings.Contains("LogsDir") -and [string]$Settings.LogsDir -ne "") { return [string]$Settings.LogsDir }
+    if ($null -ne $Folders -and [string]$Folders.GameDir -ne "" -and [IO.Directory]::Exists([string]$Folders.GameDir)) {
+        return [IO.Path]::Combine([string]$Folders.GameDir, "logs")
+    }
+    [IO.Path]::Combine([string]$Folders.Root, "runs")
+}
+
+function Get-RunsDir($Folders, $Settings = $null) {
+    # Where run folders/logs are written and read: saved LogsDir when set, else <Root>\runs.
+    if ($null -ne $Settings -and $Settings.Contains("LogsDir") -and [string]$Settings.LogsDir -ne "") { return [string]$Settings.LogsDir }
+    (Get-RebarPaths $Folders).RunsDir
+}
+
+# ---------------------------------------------------------------- small lists
+
+function Get-Consoles {
+    # The --console values larp documents and its profiles use (live). Empty when no reference.
+    @(Get-ConsoleChoices (Get-Reference))
+}
+
+function Get-Players { @("1", "2", "3", "4") }
+
+function Get-LogLevels { @("warn", "info") }
+
+function Get-SaveChoices {
+    [ordered]@{
+        keep  = "Keep current saves"
+        reset = "Continue from the converted save (resets it first)"
+    }
+}
+
+function Get-LauncherDefaultsVersion {
+    # Bump when the launcher's own saved choices must be thrown away (a changed meaning of a field).
+    # The live recommendation needs no bump: deltas follow it.
+    2
+}
+
+function Get-ReservedSwitches {
+    # Names the grid may not set, because the launcher owns them.
+    [ordered]@{
+        REBAR_GAME_DIR     = "is the game folder (set in Settings, Folders)"
+        REBAR_CACHE_DIR    = "is the cache folder (set in Settings, Folders)"
+        REBAR_DATA_DIR     = "is the data folder (set in Settings, Folders or Player)"
+        REBAR_LOG          = "is set by Advanced logging and the Log level list"
+        REBAR_D3D12_DRED   = "is set by Advanced logging"
+        REBAR_PERF_OVERLAY = "is set by the F9 panel option"
+        REBAR_PRELOAD      = "is a preload run: use Preload in Build & Tools"
+    }
+}
+
+function Get-SwitchNamePattern { '^(REBAR_[A-Z0-9_]+|--[a-z][a-z0-9-]*)$' }
+
+function Test-SwitchName([string]$Name) { $Name -cmatch (Get-SwitchNamePattern) }
+
+# ---------------------------------------------------------------- profiles and the effective switch list
+
+function Get-ProfileFlagMap($Reference) {
+    # name -> catalog flag, for the run flags that take a value ([--stream-budget <MB>]).
+    $map = @{}
+    foreach ($f in @($Reference.Catalog.CliFlags)) { $map[[string]$f.name] = $f }
+    $map
+}
+
+function Get-ProfileRows($Profile, $Reference) {
+    # The profile's recommendation as switch rows: its set lines (raw, %REBAR_ROOT% unresolved)
+    # and its run flags that take a value (--stream-budget 2500), in file order.
+    $rows = New-Object System.Collections.Generic.List[object]
+    if ($null -eq $Profile) { return @() }
+    foreach ($k in @($Profile.Env.Keys)) { $rows.Add((New-SwitchRow $k ([string]$Profile.Env[$k]))) }
+    $flags = Get-ProfileFlagMap $Reference
+    $a = @($Profile.Args)
+    for ($i = 0; $i -lt $a.Count; $i++) {
+        $t = [string]$a[$i]
+        if ($t -ne "--console" -and $flags.ContainsKey($t) -and $flags[$t].takesValue -and $i + 1 -lt $a.Count) {
+            $rows.Add((New-SwitchRow $t ([string]$a[$i + 1])))
+            $i++
+        }
+    }
+    $rows.ToArray()
+}
+
+function ConvertTo-RowTable($Rows) {
+    $t = [ordered]@{}
+    foreach ($r in @($Rows)) {
+        $n = ([string]$r.Name).Trim()
+        if ($n -ne "") { $t[$n] = ([string]$r.Value).Trim() }
+    }
+    $t
+}
+
+function Get-RecommendedTable($Settings) {
+    # name -> value the current profile recommends. Empty when the profile is not known.
+    $ref = Get-Reference
+    $profile = Get-ReferenceProfile $ref ([string]$Settings.Preset)
+    ConvertTo-RowTable (Get-ProfileRows $profile $ref)
+}
+
+function Get-OverrideDelta($Settings) {
+    # Overrides (name -> value, in grid order: set or changed) and Unset (recommended names removed).
+    $base = Get-RecommendedTable $Settings
+    $grid = Get-GridTable $Settings
+    $over = [ordered]@{}
+    foreach ($k in @($grid.Keys)) { if (-not $base.Contains($k) -or [string]$base[$k] -cne [string]$grid[$k]) { $over[$k] = [string]$grid[$k] } }
+    $unset = @($base.Keys | Where-Object { -not $grid.Contains($_) })
+    [pscustomobject]@{ Overrides = $over; Unset = $unset }
+}
+
+function Get-DefaultPresetName {
+    # The profile id used when nothing valid is saved.
+    [string](Get-Reference).DefaultProfile
+}
+
+function Get-RebarPresets {
+    # Profile id -> object (Label, Console, Switches (the recommendation as an ordered table), Note, Unrecognised).
+    $ref = Get-Reference
+    $presets = [ordered]@{}
+    foreach ($p in @($ref.Profiles)) {
+        $presets[[string]$p.Id] = [pscustomobject]@{
+            Id = [string]$p.Id; Label = [string]$p.Label; Console = [string]$p.Console
+            Switches = (ConvertTo-RowTable (Get-ProfileRows $p $ref)); Unrecognised = @($p.Unrecognised)
+            Note = "$($p.Label) from $([IO.Path]::GetFileName([string]$p.File)) (larp's own recommendation)"
+        }
+    }
+    $presets
+}
+
+function Get-PresetLabel([string]$Id) {
+    $p = Get-RebarPresets
+    if ($p.Contains($Id)) { return [string]$p[$Id].Label }
+    $Id
+}
+
+function Get-PresetIdForLabel([string]$Label) {
+    $p = Get-RebarPresets
+    foreach ($k in @($p.Keys)) { if ([string]$p[$k].Label -ceq $Label) { return [string]$k } }
+    ""
+}
+
+function Get-ProfileWarnings {
+    # Everything the reference could not understand (batch lines, missing files), one sentence each.
+    @((Get-Reference).Warnings)
+}
+
+function Set-SettingsPreset($Settings, [string]$Preset) {
+    # Replaces the console and the whole grid with the profile's recommendation. Ask first if
+    # Get-CustomSwitchRows is not empty.
+    $presets = Get-RebarPresets
+    if (-not $presets.Contains($Preset)) { throw "unknown preset '$Preset'" }
+    $ref = Get-Reference
+    $Settings.Preset = $Preset
+    $Settings.Console = [string]$presets[$Preset].Console
+    $Settings.Switches = @(Get-ProfileRows (Get-ReferenceProfile $ref $Preset) $ref)
+}
+
+function Get-CustomSwitchRows($Settings) {
+    # The grid rows that are not the profile's recommendation as it is (added names or changed
+    # values): what picking another profile would drop.
+    $d = Get-OverrideDelta $Settings
+    @($d.Overrides.Keys | ForEach-Object { New-SwitchRow $_ $d.Overrides[$_] })
+}
+
+function Test-PresetModified($Settings) {
+    # True when the grid, or the console, differs from the profile's recommendation.
+    $presets = Get-RebarPresets
+    if (-not $presets.Contains([string]$Settings.Preset)) { return $true }
+    $d = Get-OverrideDelta $Settings
+    if ($d.Overrides.Count -gt 0 -or @($d.Unset).Count -gt 0) { return $true }
+    [string]$Settings.Console -cne [string]$presets[[string]$Settings.Preset].Console
+}
+
+function Get-SwitchValue($Settings, [string]$Name) {
+    $g = Get-GridTable $Settings
+    if ($g.Contains($Name)) { return [string]$g[$Name] }
+    ""
+}
+
+function Set-SwitchValue($Settings, [string]$Name, [string]$Value) {
+    # Sets one grid row. "" reverts it to the profile's recommendation (the recommended value, or
+    # no row when the profile has none).
+    $rows = New-Object System.Collections.Generic.List[object]
+    $found = $false
+    $base = Get-RecommendedTable $Settings
+    $want = $Value
+    if ($want -eq "") { if ($base.Contains($Name)) { $want = [string]$base[$Name] } }
+    foreach ($r in @($Settings.Switches)) {
+        if (([string]$r.Name).Trim() -ceq $Name) {
+            if ($want -ne "") { $rows.Add((New-SwitchRow $Name $want)) }
+            $found = $true
+        } else { $rows.Add($r) }
+    }
+    if (-not $found -and $want -ne "") { $rows.Add((New-SwitchRow $Name $want)) }
+    $Settings.Switches = $rows.ToArray()
+}
+
+# ---------------------------------------------------------------- the settings record
+
+function New-RebarSettings {
+    # Defaults: the default profile's recommendation, saves kept, run logs off (so evidence too;
+    # shots every 30 s once both are on), guard 0.6 GB, no machine locks configured, saves backed
+    # up before each launch (newest 10 kept).
+    $settings = [ordered]@{
+        Exe = ""; Preset = ""; Console = ""; KeepLogs = $false; AdvancedLogging = $false; LogLevel = "warn"
+        # Player 1 keeps Folders.DataDir; 2-4 get <DataDir>-profileN.
+        Player = "1"
+        SaveChoice = "keep"; Evidence = $false; ShotEvery = 30; GuardOn = $true; GuardGB = 0.6
+        LockFiles = (Get-DefaultLockFiles); BackupOn = $true; BackupKeep = 10
+        # MetricsPrompted stays true: Rebar never pops a metrics/diagnostics opt-in.
+        Switches = @(); DisclaimerAccepted = ""; MetricsPrompted = $true; IncludeScreenshots = $false; LogsDir = ""
+        # Launcher version the recommended-settings prompt was answered for (empty: not yet).
+        RecommendedFor = ""
+        # Local-dev: allow launch without firewall containment (warn in UI).
+        ContainmentBypass = $false
+        # F9 panel from the start (REBAR_PERF_OVERLAY) and the post-run log open.
+        ShowPanel = $false; AutoOpenLog = $false
+        ShowIntro = $true
+        ShowIntroMusic = $true
+        # Version of the launcher's own saved-choice layout (see Get-LauncherDefaultsVersion).
+        DefaultsVersion = (Get-LauncherDefaultsVersion)
+    }
+    $id = Get-DefaultPresetName
+    if ($id -ne "") { Set-SettingsPreset -Settings $settings -Preset $id }
+    $settings
+}
+
+function Get-GameSettingKeys {
+    # The saved fields that are choices of the game's run (the ones a defaults-version reset clears).
+    @("Preset", "Console", "Switches")
+}
+
+function Reset-SettingsToDefaults($Settings) {
+    $fresh = New-RebarSettings
+    foreach ($key in (Get-GameSettingKeys)) { $Settings[$key] = $fresh[$key] }
+    $Settings.DefaultsVersion = $fresh.DefaultsVersion
+    $Settings
+}
+
+function Get-GridTable($Settings) {
+    # The grid's non-empty rows as name -> value (trimmed). A repeated name keeps its last value,
+    # as the environment would.
+    $table = [ordered]@{}
+    foreach ($s in @($Settings.Switches)) {
+        $name = ([string]$s.Name).Trim()
+        if ($name -ne "") { $table[$name] = ([string]$s.Value).Trim() }
+    }
+    $table
+}
+
+function Get-SettingsProblems($Settings) {
+    # Every reason the settings cannot be launched, as plain sentences; empty when they are fine.
+    $problems = New-Object System.Collections.Generic.List[string]
+    $reserved = Get-ReservedSwitches
+    $pattern = Get-SwitchNamePattern
+    $ref = Get-Reference
+    $flags = Get-ProfileFlagMap $ref
+    $seen = @{}
+    $row = 0
+    foreach ($s in @($Settings.Switches)) {
+        $row++
+        $name = ([string]$s.Name).Trim(); $value = ([string]$s.Value).Trim()
+        if ($name -eq "" -and $value -eq "") { continue }
+        if ($name -eq "") { $problems.Add("Switch row ${row}: it has a value but no switch name."); continue }
+        if (-not (Test-SwitchName $name)) {
+            $problems.Add("Switch row ${row}: '$name' is not a switch name. Names are REBAR_ followed by capital letters, digits or _, or a run flag like --stream-budget (pattern $pattern).")
+            continue
+        }
+        if ($reserved.Contains($name)) { $problems.Add("Switch row ${row}: $name $($reserved[$name]), so it cannot be set here."); continue }
+        if ($seen.ContainsKey($name)) { $problems.Add("Switch row ${row}: $name is already set in row $($seen[$name])."); continue }
+        $seen[$name] = $row
+        if ($name.StartsWith("--")) {
+            if (-not $flags.ContainsKey($name) -or -not $flags[$name].takesValue) { $problems.Add("Switch row ${row}: $name is not a run flag with a value that the reference documents ($((@($flags.Keys) | Sort-Object) -join ', '))."); continue }
+            if ([string]$flags[$name].spec -match '<MB>' -and $value -notmatch '^[1-9][0-9]{0,6}$') { $problems.Add("Switch row ${row}: $name takes a number of MB.") }
+            continue
+        }
+        if ($value -eq "") { $problems.Add("Switch row ${row}: $name has no value (delete the row to leave it unset).") }
+    }
+    if (@($ref.Profiles).Count -eq 0) { $problems.Add("No profile was found in the reference files (docs\launchers\*.bat), so there is no recommended command line.") }
+    elseif (-not (Get-RebarPresets).Contains([string]$Settings.Preset)) { $problems.Add("Profile '$($Settings.Preset)' is not one of the reference profiles.") }
+    $consoles = @(Get-Consoles)
+    if ($consoles.Count -gt 0 -and $consoles -notcontains [string]$Settings.Console) { $problems.Add("Console '$($Settings.Console)' is not one of: $($consoles -join ', ').") }
+    if ((Get-Players) -notcontains [string]$Settings.Player) { $problems.Add("Player '$($Settings.Player)' is not one of: $((Get-Players) -join ', ').") }
+    if ((Get-LogLevels) -notcontains $Settings.LogLevel) { $problems.Add("Log level '$($Settings.LogLevel)' is not one of: $((Get-LogLevels) -join ', ').") }
+    if (-not (Get-SaveChoices).Contains([string]$Settings.SaveChoice)) { $problems.Add("Save choice '$($Settings.SaveChoice)' is unknown.") }
+    if ($Settings.ShotEvery -lt 1 -or $Settings.ShotEvery -gt 600) { $problems.Add("Screenshots every $($Settings.ShotEvery) s: pick 1 to 600 seconds.") }
+    if ($Settings.GuardGB -lt 0.1 -or $Settings.GuardGB -gt 16) { $problems.Add("Memory guard $($Settings.GuardGB) GB: pick 0.1 to 16 GB.") }
+    if ($Settings.BackupKeep -lt 1 -or $Settings.BackupKeep -gt 50) { $problems.Add("Keep $($Settings.BackupKeep) save backups: pick 1 to 50.") }
+    foreach ($lock in @($Settings.LockFiles)) {
+        if (-not (Test-FullFolderPath ([string]$lock))) { $problems.Add("Machine lock '$lock' is not a full path on a drive (like C:\jobs\busy.lock).") }
+    }
+    $problems
+}
+
+# ---------------------------------------------------------------- settings file
+
+function Get-SettingRules {
+    # How each plain loaded field is checked: Kind (bool | int | number | string | choice | path |
+    # pathlist) and its range. A value of the wrong kind or out of range falls back to the default.
+    # Preset, Console, Overrides and Unset have their own handling in Read-RebarSettings.
+    [ordered]@{
+        Exe                = @{ Kind = "path" }
+        KeepLogs           = @{ Kind = "bool" }
+        AdvancedLogging    = @{ Kind = "bool" }
+        LogLevel           = @{ Kind = "choice"; Allowed = (Get-LogLevels) }
+        Player             = @{ Kind = "choice"; Allowed = (Get-Players) }
+        SaveChoice         = @{ Kind = "choice"; Allowed = @((Get-SaveChoices).Keys) }
+        Evidence           = @{ Kind = "bool" }
+        ShotEvery          = @{ Kind = "int"; Min = 1; Max = 600 }
+        GuardOn            = @{ Kind = "bool" }
+        GuardGB            = @{ Kind = "number"; Min = 0.1; Max = 16 }
+        LockFiles          = @{ Kind = "pathlist"; Max = (Get-MaxLockFiles) }
+        BackupOn           = @{ Kind = "bool" }
+        BackupKeep         = @{ Kind = "int"; Min = 1; Max = 50 }
+        DisclaimerAccepted = @{ Kind = "string" }
+        RecommendedFor     = @{ Kind = "string" }
+        MetricsPrompted    = @{ Kind = "bool" }
+        IncludeScreenshots = @{ Kind = "bool" }
+        LogsDir            = @{ Kind = "path" }
+        ContainmentBypass  = @{ Kind = "bool" }
+        ShowPanel          = @{ Kind = "bool" }
+        AutoOpenLog        = @{ Kind = "bool" }
+        ShowIntro          = @{ Kind = "bool" }
+        ShowIntroMusic     = @{ Kind = "bool" }
+        DefaultsVersion    = @{ Kind = "int"; Min = 0; Max = 1000000 }
+    }
+}
+
+function ConvertTo-CheckedSetting($Value, $Rule) {
+    # @(ok, value): the value in the field's own type, or ok = $false when it does not fit.
+    $isNumber = $Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal]
+    switch ($Rule.Kind) {
+        "bool" { if ($Value -is [bool]) { return @($true, $Value) } }
+        "int" {
+            if ($isNumber -and [double]$Value -eq [math]::Floor([double]$Value) -and [double]$Value -ge $Rule.Min -and [double]$Value -le $Rule.Max) { return @($true, [int]$Value) }
+        }
+        "number" {
+            if ($isNumber -and [double]$Value -ge $Rule.Min -and [double]$Value -le $Rule.Max) { return @($true, [double]$Value) }
+        }
+        "choice" { if ($Value -is [string] -and $Rule.Allowed -ccontains $Value) { return @($true, $Value) } }
+        "string" { if ($Value -is [string]) { return @($true, $Value) } }
+        "path" { if ($Value -is [string] -and ($Value -eq "" -or (Test-FullFolderPath $Value))) { return @($true, $Value) } }
+        "pathlist" {
+            # A JSON list of full paths (it may be empty); one bad entry refuses the whole list.
+            if ($Value -isnot [array] -or $Value.Count -gt $Rule.Max) { break }
+            $paths = New-Object System.Collections.Generic.List[string]
+            foreach ($item in $Value) {
+                if ($item -isnot [string] -or -not (Test-FullFolderPath $item)) { return @($false, $null) }
+                $paths.Add($item)
+            }
+            return @($true, $paths.ToArray())
+        }
+    }
+    @($false, $null)
+}
+
+function Read-RebarSettings([string]$Path, [string]$LegacyPath = "") {
+    # Never throws. Reads rebar-launcher-settings.json, or once an old launcher-settings.json when
+    # the new file is missing. Every field is range-checked; a bad one keeps its default. The grid
+    # is rebuilt from the profile as it is now plus the saved deltas. A file of another
+    # DefaultsVersion (every file of the old launcher) keeps the launcher's housekeeping and
+    # gives the game choices back to the recommendation, the file kept as a .bak.
+    # Returns Settings, Source (file | legacy | defaults), FellBack, Reset, Backup.
+    $settings = New-RebarSettings
+    $fellBack = New-Object System.Collections.Generic.List[string]
+    $reset = $false
+    $backup = ""
+    $source = "defaults"
+    $file = ""
+    if ([IO.File]::Exists($Path)) { $file = $Path; $source = "file" }
+    elseif ($LegacyPath -ne "" -and [IO.File]::Exists($LegacyPath)) { $file = $LegacyPath; $source = "legacy" }
+    $saved = $null
+    if ($file -ne "") {
+        try { $saved = Read-JsonFile $file } catch { $fellBack.Add("Could not read $file ($($_.Exception.Message)); default settings used.") }
+    }
+    if ($null -ne $saved) {
+        $props = $saved.PSObject.Properties
+        $rules = Get-SettingRules
+        foreach ($key in $rules.Keys) {
+            $prop = $props[$key]
+            if ($null -eq $prop) { continue }
+            $checked = ConvertTo-CheckedSetting $prop.Value $rules[$key]
+            if ($checked[0]) { $settings[$key] = $checked[1] }
+            else { $fellBack.Add("$key '$($prop.Value)' is not valid; the default '$($settings[$key])' is used.") }
+        }
+        $savedVersion = -1
+        if ($null -ne $props["DefaultsVersion"] -and $settings.DefaultsVersion -is [int]) { $savedVersion = [int]$settings.DefaultsVersion }
+        if ($savedVersion -ne (Get-LauncherDefaultsVersion)) {
+            # Another layout of the saved choices: housekeeping stays, the game choices are the recommendation's.
+            if ($source -eq "file") { $backup = Backup-SettingsFile $Path }
+            [void](Reset-SettingsToDefaults $settings)
+            $reset = $true
+        } else {
+            $presets = Get-RebarPresets
+            $id = ""
+            if ($null -ne $props["Preset"] -and $props["Preset"].Value -is [string]) { $id = [string]$props["Preset"].Value }
+            if ($presets.Contains($id)) {
+                Set-SettingsPreset $settings $id
+                if ($null -ne $props["Console"] -and $props["Console"].Value -is [string] -and [string]$props["Console"].Value -ne "") {
+                    $c = [string]$props["Console"].Value
+                    if ((Get-Consoles) -contains $c) { $settings.Console = $c } else { $fellBack.Add("Console '$c' is not one of: $((Get-Consoles) -join ', '); the profile's is used.") }
+                }
+                $table = ConvertTo-RowTable $settings.Switches
+                if ($null -ne $props["Unset"]) {
+                    foreach ($n in @($props["Unset"].Value)) { if ($n -is [string] -and $table.Contains($n)) { $table.Remove($n) } }
+                }
+                if ($null -ne $props["Overrides"] -and $null -ne $props["Overrides"].Value) {
+                    foreach ($o in @($props["Overrides"].Value.PSObject.Properties)) {
+                        if ((Test-SwitchName ([string]$o.Name)) -and $o.Value -is [string]) { $table[[string]$o.Name] = [string]$o.Value }
+                        else { $fellBack.Add("Override '$($o.Name)' is not valid and was dropped.") }
+                    }
+                }
+                $settings.Switches = @(ConvertTo-SwitchRows $table)
+            } elseif ($id -ne "") {
+                $fellBack.Add("Profile '$id' is not in the reference files any more; '$(Get-DefaultPresetName)' is used, with its recommendation.")
+            }
+        }
+    }
+    [pscustomobject]@{ Settings = $settings; Source = $source; FellBack = $fellBack.ToArray(); Reset = $reset; Backup = $backup }
+}
+
+function Save-RebarSettings($Settings, [string]$Path) {
+    # Writes the plain fields and the deltas against the profile; the effective grid is not written.
+    $out = [ordered]@{}
+    foreach ($key in $Settings.Keys) { if ($key -notin "Switches", "Console") { $out[$key] = $Settings[$key] } }
+    $presets = Get-RebarPresets
+    $profileConsole = ""
+    if ($presets.Contains([string]$Settings.Preset)) { $profileConsole = [string]$presets[[string]$Settings.Preset].Console }
+    $out.Console = if ([string]$Settings.Console -cne $profileConsole) { [string]$Settings.Console } else { "" }
+    $d = Get-OverrideDelta $Settings
+    $out.Overrides = $d.Overrides
+    $out.Unset = [string[]]@($d.Unset)
+    $out.LockFiles = [string[]]@(@($Settings.LockFiles) | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ })
+    Write-JsonFile $out $Path
+}
+
+# ---------------------------------------------------------------- the game process
+
+function Resolve-RowValue([string]$Value, $Folders) {
+    $Value.Replace("%REBAR_ROOT%", [string]$Folders.Root).Replace("%REBAR_GAME_DIR%", [string]$Folders.GameDir)
+}
+
+function Get-GameEnvironment($Settings, $Folders, [switch]$NoRuntimes) {
+    # The child's environment: the launcher's own (paths, log, panel), then the grid's REBAR_* rows
+    # (the profile's recommendation with the user's deltas), %REBAR_ROOT% / %REBAR_GAME_DIR%
+    # resolved. A row naming a path under those tokens is skipped when the path is not there
+    # (rebar.exe finds its own dlss, fsr and shader-replace folders beside itself).
+    $envs = [ordered]@{}
+    if (-not $Settings.KeepLogs) { $envs["REBAR_LOG"] = "warn" }
+    elseif ($Settings.AdvancedLogging) { $envs["REBAR_LOG"] = "info,rebar=debug" }
+    else { $envs["REBAR_LOG"] = [string]$Settings.LogLevel }
+    $envs["REBAR_GAME_DIR"] = [string]$Folders.GameDir
+    $envs["REBAR_CACHE_DIR"] = [string]$Folders.CacheDir
+    $envs["REBAR_DATA_DIR"] = [string]$Folders.DataDir
+    $player = [string]$Settings.Player
+    if ($player -eq "2" -or $player -eq "3" -or $player -eq "4") { $envs["REBAR_DATA_DIR"] = ([string]$Folders.DataDir) + "-profile$player" }
+    if ($Settings.KeepLogs -and $Settings.AdvancedLogging) { $envs["REBAR_D3D12_DRED"] = "1" }
+    if ($Settings.Contains("ShowPanel") -and [bool]$Settings.ShowPanel) { $envs["REBAR_PERF_OVERLAY"] = "1" }
+    $reserved = Get-ReservedSwitches
+    foreach ($r in @($Settings.Switches)) {
+        $name = ([string]$r.Name).Trim(); $value = ([string]$r.Value).Trim()
+        if ($name -eq "" -or $name.StartsWith("--") -or $reserved.Contains($name)) { continue }
+        if ($value -match '%REBAR_(ROOT|GAME_DIR)%') {
+            $path = Resolve-RowValue $value $Folders
+            if (-not ([IO.File]::Exists($path) -or [IO.Directory]::Exists($path))) { continue }
+            $value = $path
+        }
+        $envs[$name] = $value
+    }
+    if ([string]$Folders.FidelityFxDir -ne "") { $envs["REBAR_FSR_PATH"] = [string]$Folders.FidelityFxDir }
+    # A vendor runtime folder that exists where rebar.exe does not look (%LOCALAPPDATA%\rebar\dlss,
+    # <Rebar folder>\bin\fsr, ...) gets its documented switch for this launch; a switch the profile,
+    # the grid or the process already sets is left alone. Nothing is copied or downloaded.
+    if ($NoRuntimes) { return $envs }   # the status panel asks for the switches before this step
+    $status = Get-RuntimeSdkStatus -ExePath ([string]$Settings.Exe) -LaunchEnv $envs -Root ([string]$Folders.Root) -FidelityFxDir ([string]$Folders.FidelityFxDir)
+    $auto = Get-RuntimeAutoEnvironment $status
+    foreach ($k in @($auto.Keys)) { if (-not $envs.Contains($k)) { $envs[$k] = [string]$auto[$k] } }
+    $envs
+}
+
+function Test-FpsLogged($Settings) {
+    # True when the run's log carries the fps lines the Play page reads: run logs on, and the log
+    # at info or above.
+    [bool]$Settings.KeepLogs -and ($Settings.LogLevel -eq "info" -or [bool]$Settings.AdvancedLogging)
+}
+
+function Get-GameArgumentList($Settings, $Folders) {
+    # The argument list after rebar.exe: "run <game exe>" and then the profile's own arguments as
+    # parsed from its .bat line, with the console replaced by the effective one and value flags
+    # (--stream-budget N) taken from the grid. Empty when there is no profile.
+    $ref = Get-Reference
+    $profile = Get-ReferenceProfile $ref ([string]$Settings.Preset)
+    if ($null -eq $profile) { return @() }
+    $flags = Get-ProfileFlagMap $ref
+    $grid = Get-GridTable $Settings
+    $list = New-Object System.Collections.Generic.List[string]
+    [void]$list.Add("run")
+    [void]$list.Add([IO.Path]::Combine($Folders.GameDir, (Get-GameExeName)))
+    $used = @{}
+    $a = @($profile.Args)
+    for ($i = 0; $i -lt $a.Count; $i++) {
+        $t = [string]$a[$i]
+        if ($t -eq "--console" -and $i + 1 -lt $a.Count) {
+            [void]$list.Add($t)
+            $c = [string]$Settings.Console
+            if ($c -eq "") { $c = [string]$a[$i + 1] }
+            [void]$list.Add($c)
+            $i++
+        } elseif ($flags.ContainsKey($t) -and $flags[$t].takesValue -and $i + 1 -lt $a.Count) {
+            $used[$t] = $true
+            if ($grid.Contains($t)) { [void]$list.Add($t); [void]$list.Add([string]$grid[$t]) }
+            $i++
+        } else { [void]$list.Add($t) }
+    }
+    foreach ($k in @($grid.Keys)) {
+        if ($k.StartsWith("--") -and -not $used.ContainsKey($k)) { [void]$list.Add($k); [void]$list.Add([string]$grid[$k]) }
+    }
+    $list.ToArray()
+}
+
+function Format-PlayArg([string]$Value) {
+    # Quote empty values, whitespace, quotes, and bare drive roots (`D:\.`).
+    if ($null -eq $Value) { return '""' }
+    if ($Value -eq "" -or $Value -match '[\s"]' -or $Value -match '^[A-Za-z]:\\\.?$') {
+        return '"' + ($Value -replace '"', '\"') + '"'
+    }
+    $Value
+}
+
+function Get-GameArguments($Settings, $Folders) {
+    # The command line text Launch passes to rebar.exe.
+    (@(Get-GameArgumentList $Settings $Folders) | ForEach-Object { Format-PlayArg ([string]$_) }) -join " "
+}
+
+function Get-LaunchEnvironmentText($Settings, $Folders) {
+    # `set NAME=value` lines of the effective environment, for a batch file or to copy.
+    $envs = Get-GameEnvironment $Settings $Folders
+    (@($envs.Keys | ForEach-Object { 'set "{0}={1}"' -f $_, $envs[$_] }) -join "`r`n")
+}
+
+function Export-LaunchScript($Settings, $Folders, [string]$Path, [ValidateSet("cmd", "ps1")][string]$Kind = "cmd") {
+    $exe = [string]$Settings.Exe
+    if ($exe -eq "") { $exe = "rebar.exe" }
+    $argv = Get-GameArguments $Settings $Folders
+    $envs = Get-GameEnvironment $Settings $Folders
+    if ($Kind -eq "ps1") {
+        $lines = New-Object System.Collections.Generic.List[string]
+        $lines.Add("# Generated by Rebar launcher")
+        $lines.Add("`$ErrorActionPreference = 'Stop'")
+        foreach ($k in $envs.Keys) { $lines.Add(("`$env:{0} = '{1}'" -f $k, ([string]$envs[$k]).Replace("'", "''"))) }
+        $lines.Add("& $(Format-PlayArg $exe) $argv")
+        $body = $lines -join "`r`n"
+    } else {
+        $lines = New-Object System.Collections.Generic.List[string]
+        $lines.Add("@echo off")
+        $lines.Add("REM Generated by Rebar launcher")
+        foreach ($k in $envs.Keys) { $lines.Add(('set "{0}={1}"' -f $k, $envs[$k])) }
+        $lines.Add("$(Format-PlayArg $exe) $argv")
+        $body = $lines -join "`r`n"
+    }
+    [IO.File]::WriteAllText($Path, $body + "`r`n")
+    $Path
+}
+
+function Export-SwitchPresetJson($Settings, [string]$Path) {
+    $d = Get-OverrideDelta $Settings
+    $payload = [ordered]@{
+        schema = 2
+        profile = [string]$Settings.Preset
+        console = [string]$Settings.Console
+        overrides = $d.Overrides
+        unset = [string[]]@($d.Unset)
+    }
+    Write-JsonFile $payload $Path
+}
+
+# ---------------------------------------------------------------- the Game Settings page rows
+
+function Format-SwitchLabel([string]$Key) {
+    # REBAR_DISPLAY_MODE -> "Display mode"
+    $t = ($Key -replace '^REBAR_', '').ToLowerInvariant() -replace '_', ' '
+    if ($t.Length -gt 0) { $t = $t.Substring(0, 1).ToUpperInvariant() + $t.Substring(1) }
+    $t
+}
+
+function Get-GameSettingRows {
+    # The rows of the Game Settings page: every documented switch that lists two or more literal
+    # choices, grouped by the document's own sections. Switches the launcher owns are left out.
+    $ref = Get-Reference
+    $reserved = Get-ReservedSwitches
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($r in @($ref.Catalog.Rows)) {
+        if ($reserved.Contains([string]$r.key) -or @($r.choices).Count -lt 2) { continue }
+        $values = New-Object System.Collections.Generic.List[object]
+        $values.Add([pscustomobject]@{ value = ""; label = "Recommended / default" })
+        foreach ($c in @($r.choices)) { $values.Add([pscustomobject]@{ value = [string]$c; label = [string]$c }) }
+        $rows.Add([pscustomobject]@{ key = [string]$r.key; page = [string]$r.section; label = (Format-SwitchLabel ([string]$r.key)); about = [string]$r.about; values = $values.ToArray(); live = $false; defaultText = [string]$r.default })
+    }
+    $rows.ToArray()
+}
+
+function Get-GamePages {
+    # Section id -> title, only those with rows.
+    $ref = Get-Reference
+    $have = @{}
+    foreach ($r in @(Get-GameSettingRows)) { $have[[string]$r.page] = $true }
+    $pages = [ordered]@{}
+    foreach ($s in @($ref.Catalog.Sections)) { if ($have.ContainsKey([string]$s.id)) { $pages[[string]$s.id] = [string]$s.title } }
+    $pages
+}
+
+function Get-GamePageOrder { @((Get-GamePages).Keys) }
+function Get-GamePageTitle([string]$Page) { $p = Get-GamePages; if ($p.Contains($Page)) { [string]$p[$Page] } else { $Page } }
+function Get-GamePageBlurb([string]$Page) { "Documented in environment-variables.md: $(Get-GamePageTitle $Page). A row on Default sends nothing of its own; the profile's recommendation and the in-game F10 menu apply." }
+
+function Get-CatalogStems {
+    # Every documented switch name (the catalog rows) plus the documented run flags.
+    $ref = Get-Reference
+    @(@($ref.Catalog.Rows | ForEach-Object { [string]$_.key }) + @($ref.Catalog.CliFlags | ForEach-Object { [string]$_.name }))
+}
+
+function Get-StemTiers {
+    # Filter tiers of the switch grid: all, one per document section, then other.
+    @("all") + @((Get-Reference).Catalog.Sections | ForEach-Object { [string]$_.id }) + @("other")
+}
+
+function Get-StemInfo([string]$Name) {
+    # The catalog row of a switch (key, tier = its section id, default, about); $null when undocumented.
+    foreach ($r in @((Get-Reference).Catalog.Rows)) {
+        if ([string]$r.key -ceq $Name) {
+            return [pscustomobject]@{ stem = [string]$r.key; tier = [string]$r.section; default = [string]$r.default; about = [string]$r.about }
+        }
+    }
+    $null
+}
+
+function Get-GameSettingsIniPath($Folders) {
+    # The F10 menu's file: <DataDir>\<title id>\settings.ini.
+    $id = ""
+    try { $id = Get-TitleId ([string]$Folders.GameDir) } catch { }
+    if ($id -eq "") { $id = "7952987A" }
+    [IO.Path]::Combine([string]$Folders.DataDir, $id, "settings.ini")
+}
+
+# ---------------------------------------------------------------- this PC
+
+function Get-HardwareFacts {
+    # GPU name and dedicated memory (the display adapter class keys, which carry a 64-bit size),
+    # RAM and the name of the first adapter. Best effort; never throws.
+    $gpu = ""; $vram = 0.0
+    try {
+        $class = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+        foreach ($k in @(Get-ChildItem -Path $class -ErrorAction SilentlyContinue)) {
+            $p = Get-ItemProperty -Path $k.PSPath -ErrorAction SilentlyContinue
+            if ($null -eq $p -or $null -eq $p.PSObject.Properties["DriverDesc"]) { continue }
+            $desc = [string]$p.DriverDesc
+            if ($desc -match 'Basic|Remote|Virtual') { continue }
+            $bytes = 0.0
+            if ($null -ne $p.PSObject.Properties["HardwareInformation.qwMemorySize"]) { $bytes = [double]$p."HardwareInformation.qwMemorySize" }
+            if ($bytes / 1GB -gt $vram) { $vram = $bytes / 1GB; $gpu = $desc }
+            elseif ($gpu -eq "") { $gpu = $desc }
+        }
+    } catch { }
+    $ram = 0.0
+    try {
+        Add-Type -AssemblyName Microsoft.VisualBasic
+        $ram = (New-Object Microsoft.VisualBasic.Devices.ComputerInfo).TotalPhysicalMemory / 1GB
+    } catch { }
+    [pscustomobject]@{ Gpu = $gpu; VramGb = [Math]::Round($vram, 1); RamGb = [Math]::Round($ram, 1) }
+}
+
+function Get-HwProbeText([string]$Exe) {
+    # One status line about this PC (GPU, memory), no process started.
+    $f = Get-HardwareFacts
+    $gpu = if ($f.Gpu -ne "") { $f.Gpu } else { "GPU unknown" }
+    $v = if ($f.VramGb -gt 0) { "$($f.VramGb) GB VRAM" } else { "VRAM unknown" }
+    "HW: $gpu | $v | $($f.RamGb) GB RAM"
+}
+
+function Get-ProfileMode([string]$Label) {
+    # "Series X (Keyboard + Mouse)" -> "Keyboard + Mouse" (the text in the brackets).
+    $m = [regex]::Match($Label, '\(([^)]*)\)')
+    if ($m.Success) { $m.Groups[1].Value } else { "" }
+}
+
+function Get-RecommendedProfile($Reference, $Facts, [string]$CurrentId = "") {
+    # The profile this PC suits: a Series X profile from 16 GB of VRAM (README: series-x is 16 GB+,
+    # series-s 8-12 GB; a 16 GB card reports about 15.9, so the cut is 15), with the same input mode as the current one.
+    # The console names come from the profiles themselves. "" when there is none to choose from.
+    $profiles = @($Reference.Profiles)
+    if ($profiles.Count -eq 0) { return "" }
+    $wantConsole = if ($Facts.VramGb -ge 15 -or $Facts.VramGb -le 0) { "series-x" } else { "series-s" }
+    $cur = Get-ReferenceProfile $Reference $CurrentId
+    $mode = if ($null -ne $cur) { Get-ProfileMode ([string]$cur.Label) } else { "" }
+    foreach ($p in $profiles) { if ($p.Console -eq $wantConsole -and (Get-ProfileMode ([string]$p.Label)) -eq $mode) { return [string]$p.Id } }
+    foreach ($p in $profiles) { if ($p.Console -eq $wantConsole) { return [string]$p.Id } }
+    [string]$profiles[0].Id
+}
+
+function Get-RecommendedHeapChoice($Reference, [double]$VramGb) {
+    # The shader heap choice (from the helper .bat's own menu) for this much VRAM: the largest
+    # whose minimum VRAM fits, else the smallest. $null when the .bat has none.
+    $choices = @($Reference.HeapChoices | Sort-Object MinVramGb)
+    if ($choices.Count -eq 0) { return $null }
+    $pick = $choices[0]
+    foreach ($c in $choices) { if ($VramGb -ge $c.MinVramGb) { $pick = $c } }
+    $pick
+}
+
+function Get-RecommendedSettingsLead([string]$SavedFor, [string]$Version) {
+    # The opening line of the once-per-version recommended-settings question; $null when it was
+    # already answered for this version.
+    if ($SavedFor -ceq $Version) { return $null }
+    if ($SavedFor -eq "") { return "Recommended settings for this PC are ready." }
+    "Rebar was updated. Recommended settings for this PC are ready again."
+}
+
+function Get-RecommendationText($Reference, $Facts, [string]$CurrentId) {
+    # Message and details for the recommended-settings dialog.
+    $id = Get-RecommendedProfile $Reference $Facts $CurrentId
+    $label = if ($id -ne "") { (Get-ReferenceProfile $Reference $id).Label } else { "(none found)" }
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add("This PC: $($Facts.Gpu), $($Facts.VramGb) GB VRAM, $($Facts.RamGb) GB RAM.")
+    $lines.Add("Profile: $label (larp's own recommendation, read from its batch file).")
+    $heap = Get-RecommendedHeapChoice $Reference $Facts.VramGb
+    $details = New-Object System.Collections.Generic.List[string]
+    if ($null -ne $heap -and $Facts.Gpu -match 'NVIDIA|GeForce|RTX|GTX|Quadro') {
+        $details.Add("NVIDIA: set the driver shader heap to $($heap.Mb) MiB once (Build & Tools, run as administrator): $($heap.Text)")
+    }
+    if ($Facts.RamGb -gt 0 -and $Facts.RamGb -lt 16) { $details.Add("Under 16 GB of RAM: close other programs before the first long start.") }
+    [pscustomobject]@{ ProfileId = $id; Message = ($lines -join "`r`n"); Details = ($details -join "`r`n"); Heap = $heap }
+}
