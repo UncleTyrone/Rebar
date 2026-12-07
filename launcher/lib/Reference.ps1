@@ -151,7 +151,7 @@ function Read-EnvCatalog([string]$Path) {
 
 function Get-BatOwnedNames {
     # Batch variables that only compute paths the launcher sets from its own folders.
-    @("REBAR_ROOT", "REBAR_GAME_DIR", "REBAR_GAME_EXE", "REBAR_CACHE_DIR", "REBAR_DATA_DIR")
+    @("REBAR_ROOT", "REBAR_GAME_DIR", "REBAR_GAME_EXE", "REBAR_CACHE_DIR", "REBAR_DATA_DIR", "REBAR_OLD_CP")
 }
 
 function Split-ArgText([string]$Text) {
@@ -182,7 +182,8 @@ function Read-ProfileBat([string]$Path) {
         if ($t -match '^(@echo\s+off|setlocal\b|endlocal\b|pause\b|popd\b|exit\b|echo\b|echo\.|rem\b|::|goto\b|:\w+)') { continue }
         if ($opens -and $t -match '^(if\b|\)\s*else)') { continue }
         if ($t -match '^title\s+(.+)$') { $title = $Matches[1].Trim(); continue }
-        if ($t -match '^(?i)(pushd|mkdir|md)\b') { continue }
+        if ($t -match '^(?i)(pushd|mkdir|md|chcp)\b') { continue }
+        if ($t -match '^(?i)for\s+/f\b.*\(''chcp''\)' -or $t -match '^(?i)if\s+defined\s+REBAR_OLD_CP\s+chcp\b') { continue }   # the code-page switch around reading game-dir.txt
         if ($t -match '^(?i)net\s+session\b' -or $t -match '^(?i)choice\b') { continue }
         # a rebar.exe command line
         if ($t -match '(?i)rebar\.exe[''"]?\)?\s+run\s+(?<rest>.+)$') {
