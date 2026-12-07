@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Rebar - Series S (Keyboard + Mouse)
+title RebarCity - Series S (Keyboard + Mouse)
 set "REBAR_ROOT=%~dp0"
 if "%REBAR_ROOT:~-1%"=="\" set "REBAR_ROOT=%REBAR_ROOT:~0,-1%"
 

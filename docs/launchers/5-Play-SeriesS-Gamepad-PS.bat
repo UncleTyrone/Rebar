@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Rebar - Series S (PlayStation DualSense/DS4)
+title RebarCity - Series S (PlayStation DualSense/DS4)
 set "REBAR_ROOT=%~dp0"
 if "%REBAR_ROOT:~-1%"=="\" set "REBAR_ROOT=%REBAR_ROOT:~0,-1%"
 
