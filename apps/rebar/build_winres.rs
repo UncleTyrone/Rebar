@@ -151,10 +151,13 @@ fn node(key: &str, value: &[u8], value_len: u16, text: bool, children: &[Vec<u8>
     n
 }
 
+/// The four numbers of `VS_FIXEDFILEINFO`: the numeric parts of the version in order, words skipped,
+/// so `1.2.5-rc.1` is 1.2.5.1 and `1.2.4-amd` is 1.2.4.0.
 fn version_numbers(version: &str) -> [u16; 4] {
     let mut out = [0u16; 4];
-    for (slot, part) in out.iter_mut().zip(version.split(['.', '-', '+'])) {
-        *slot = part.parse().unwrap_or(0);
+    let numbers = version.split(['.', '-', '+']).filter_map(|part| part.parse::<u16>().ok());
+    for (slot, n) in out.iter_mut().zip(numbers) {
+        *slot = n;
     }
     out
 }
