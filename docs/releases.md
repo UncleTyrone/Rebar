@@ -1,6 +1,6 @@
 # Releases — which one do I download?
 
-**RebarCity** releases are on [GitHub](https://github.com/UncleTyrone/Rebar/releases) and mirrored (same files) on the [RebarCity mirror on Codeberg](https://codeberg.org/gamingwithhomie/larp/releases). Current RebarCity builds show `RebarCity vX.Y.Z` after the game's title in the window's title bar (RebarCity releases before v1.2.4 showed `rebar NN fps` with no version; a build you compile yourself shows `RebarCity dev`). Builds of CNF's original `rebar` and of other forks (`larp-amd`, `VIda-LARP`, `larp-amd-linux`, Darner, ...) are published by their own projects, not here.
+**Rebar** releases are on [GitHub](https://github.com/UncleTyrone/Rebar/releases) and mirrored (same files) on the [Rebar mirror on Codeberg](https://codeberg.org/gamingwithhomie/larp/releases). Current Rebar builds show `Rebar vX.Y.Z` after the game's title in the window's title bar (Rebar releases before v1.2.4 showed `rebar NN fps` with no version; a build you compile yourself shows `Rebar dev`). Builds of CNF's original `rebar` and of other forks (`larp-amd`, `VIda-LARP`, `larp-amd-linux`, Darner, ...) are published by their own projects, not here.
 
 ## Channels
 
@@ -23,7 +23,7 @@ Version numbers are `MAJOR.MINOR.PATCH`: patch = fixes, minor = new features, ma
 | `rebar-vX.Y.Z-linux-proton-FULL.zip` / `-UPDATE.zip` | Same, for Linux/Proton |
 | `rebar-vX.Y.Z-windows-amd-FULL.zip` / `-UPDATE.zip` | Same, in the **AMD** release |
 
-The FULL zip is the whole package (`configure.cmd`, `series-x.cmd`, `series-s.cmd`, `bin\rebar.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, `bin\shader-replace\`). **It is RebarCity's own complete package: no CNF base package or files from another fork are needed, and no game files are included** — you supply your own game folder.
+The FULL zip is the whole package (`configure.cmd`, `series-x.cmd`, `series-s.cmd`, `bin\rebar.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, `bin\shader-replace\`). **It is Rebar's own complete package: no CNF base package or files from another fork are needed, and no game files are included** — you supply your own game folder.
 
 ## Updating without recompiling shaders
 

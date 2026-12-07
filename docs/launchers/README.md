@@ -1,8 +1,8 @@
 # Windows Launcher Templates (KB+M, Xbox, PlayStation)
 
-Ready-to-use, pure-ASCII `.bat` launchers for the root of a RebarCity `Rebar\` runtime folder (next to `bin\`, `controls.ini`, `cache\`, and `data\`).
+Ready-to-use, pure-ASCII `.bat` launchers for the root of a Rebar `Rebar\` runtime folder (next to `bin\`, `controls.ini`, `cache\`, and `data\`).
 
-Each launcher pairs the right input mode (`REBAR_CONTROLS`) with matching on-screen button prompts (`REBAR_PROMPTS`) and writes timestamped logs under `logs\`. The console window of each play launcher is titled `RebarCity - Series S/X (...)`; folder, file and `REBAR_*` variable names are unchanged.
+Each launcher pairs the right input mode (`REBAR_CONTROLS`) with matching on-screen button prompts (`REBAR_PROMPTS`) and writes timestamped logs under `logs\`. The console window of each play launcher is titled `Rebar - Series S/X (...)`; folder, file and `REBAR_*` variable names are unchanged.
 
 ## Quick Usage
 
