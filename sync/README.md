@@ -2,38 +2,50 @@
 
 Rebar's code is the [larp](https://github.com/larpcity/larp) tree under Rebar's names (`larp` to `rebar`,
 `LARP` to `REBAR`, `Larp` to `Rebar`, and larp's repository URLs to `UncleTyrone/Rebar`). The only things
-that are Rebar's own are `launcher/` and this `sync/` folder. Nothing else in the tree may differ from the
+that are Rebar's own are `launcher/`, `bat/`, `scripts/` and this `sync/` folder (plus the few lines listed below). Nothing else in the tree may differ from the
 renamed larp, so that larp's changes merge without conflicts.
 
 ## Branches
 
 | Branch | What |
 |---|---|
-| `larp-upstream` | One commit per synced larp commit: the renamed tree, produced only by `sync/larp-sync.py`. Never edit it by hand |
-| `main` | `larp-upstream` merged in, plus `launcher/` and `sync/` |
-| tag `rebar-pre-larp` | The previous Rebar (Darner-based) code, kept for reference |
+| `main` | The renamed larp, with larp's own commits recorded as ancestors, plus Rebar's own files (`launcher/`, `bat/`, `scripts/`, `sync/`) |
+| remote `upstream` | `larpcity/larp` (read only) |
+| remote `origin` | `UncleTyrone/Rebar` |
+
+There is no long-lived sync branch. Each larp commit that is taken becomes two commits on `main`: the renamed tree
+(`larp <sha> renamed`, produced only by `sync/larp-sync.py`, never edited by hand; it also has larp's real commit as
+a second parent) and the merge of it (`Merge larp-upstream: larp <sha> (<subject>)`). The next sync starts from the
+renamed commit of the latest `Merge larp-upstream` merge, which `take-larp.ps1` finds by itself.
 
 ## Taking a larp change (new commits, or a PR)
 
 ```powershell
-git -C <larp clone> fetch origin                    # or: gh pr checkout <n> in the clone
-git worktree add _temp\wt\up larp-upstream          # once
-git -C _temp\wt\up merge -s ours --no-commit <ref>      # larp's real commit becomes an ancestor (see below)
-python sync\larp-sync.py <larp clone> <ref> _temp\wt\up   # ref: origin/main, or a PR head
-git -C _temp\wt\up add -A
-git -C _temp\wt\up commit -m "larp <short sha> renamed"
-git merge larp-upstream                             # in the main tree
+powershell -NoProfile -ExecutionPolicy Bypass -File sync\take-larp.ps1                 # larp's main
+powershell -NoProfile -ExecutionPolicy Bypass -File sync\take-larp.ps1 -Ref <ref>      # a PR head or another larp ref
 ```
 
-The `merge -s ours --no-commit` step matters: it makes larp's own commit an ancestor of `larp-upstream` (and so of
-`main`), while the tree stays the renamed one. Without it GitHub shows the fork as "N commits behind larpcity:main"
-(the renamed commit is not larp's commit). Check with `git rev-list --left-right --count <ref>...main`: the left
-number must be 0.
+`take-larp.ps1` needs a clean `main`. It fetches `upstream`, builds the renamed commit in a temporary work tree under
+`%TEMP%` (outside the repository), merges it into `main` and removes the work tree. `-NoFetch` skips the fetch,
+`-NoMerge` stops after the renamed commit and leaves the work tree. Nothing is pushed. By hand, the same steps are:
 
-A PR can go onto `larp-upstream` as a side branch first (`git worktree add -b larp-pr-N ...`, sync the PR
-head there) and be merged into `main` alone; because the sync is a pure function of the larp commit, a later
-sync of larp's `main` that contains the same PR merges cleanly.
+```powershell
+git fetch upstream                                    # or fetch a PR: git fetch upstream refs/pull/<n>/head:refs/remotes/upstream/pr-<n>
+git worktree add --detach <dir> <last renamed commit> # second parent of the latest "Merge larp-upstream" merge
+git -C <dir> merge -s ours --no-commit <ref>          # larp's real commit becomes an ancestor (see below)
+python sync\larp-sync.py . <ref> <dir>                # prints "larp <sha> -> <dir>: N files"
+git -C <dir> add -A
+git -C <dir> commit -m "larp <short sha> renamed"
+git merge <new commit> -m "Merge larp-upstream: larp <short sha> (<subject>)"   # on main
+git worktree remove <dir>
+```
 
+The `merge -s ours --no-commit` step matters: it makes larp's own commit an ancestor of `main`, while the tree stays the
+renamed one. Without it GitHub shows the fork as "N commits behind larpcity:main" (the renamed commit is not larp's
+commit). Check with `git rev-list --left-right --count upstream/main...main`: the left number must be 0.
+
+A PR can be taken on its own (`-Ref` its head); because the sync is a pure function of the larp commit, a later sync
+of larp's `main` that contains the same PR merges cleanly.
 ## Rules
 
 - Change larp-owned files only by syncing. A fix Rebar needs goes to larp as a PR first, then comes back.

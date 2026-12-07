@@ -35,20 +35,7 @@ Keep work focused, verified, and lightweight. All AI agents (Claude Code, Codex,
 Rebar's code is [larp](https://github.com/larpcity/larp) with its names changed (`larp` to `rebar`, `LARP` to `REBAR`, `Larp` to `Rebar`, larp's repository URLs to `UncleTyrone/Rebar`). The rename is done only by `sync/larp-sync.py`, a pure function of a larp commit, so larp's changes merge into Rebar without conflicts. Full details: `sync/README.md`.
 
 - **Never edit larp-owned files by hand** in `main`. A fix to them goes to larp as a PR first and comes back through the sync. Rebar's own files are `launcher/`, `bat/`, `scripts/build/`, `scripts/get/`, `sync/`, `apps/rebar/build_rebar.rs`, `apps/rebar/build_winres.rs` and `apps/rebar/src/launcher_ui.rs`, plus a few lines in `apps/rebar/build.rs` and `apps/rebar/src/main.rs` (see `sync/README.md`) and this section.
-- **Branches:** `larp-upstream` holds one commit per synced larp commit (the renamed tree; written only by the script, never by hand). `main` is `larp-upstream` merged in, plus Rebar's own files. The tag `rebar-pre-larp` is the old Darner-based Rebar. Remotes: `origin` = `UncleTyrone/Rebar`, `upstream` = `larpcity/larp`.
-- **Take new larp commits (or a larp PR):** the larp clone is the `upstream` remote of this repository, so no second clone is needed.
-
-```powershell
-git fetch upstream                                           # or: gh pr checkout <n> -R larpcity/larp
-git worktree add <dir> larp-upstream                         # once; a PR goes on its own branch: git worktree add -b larp-pr-<n> <dir> larp-upstream
-git -C <dir> merge -s ours --no-commit upstream/main     # makes larp's real commit an ancestor (tree stays as is), so GitHub never says "behind"
-python sync\larp-sync.py . upstream/main <dir>               # ref: upstream/main, or a PR head; prints "larp <sha> -> <dir>: N files"
-git -C <dir> add -A
-git -C <dir> commit -m "larp <short sha> renamed"
-git merge larp-upstream -m "Merge larp-upstream: larp <short sha> (<subject>)"   # from main
-git worktree remove <dir>
-```
-
+- **Branches and remotes:** only `main`, which is larp's tree renamed with larp's own commits recorded as ancestors, plus Rebar's own files. `origin` = `UncleTyrone/Rebar`, `upstream` = `larpcity/larp`. There is no sync branch: each taken larp commit becomes a renamed commit (`larp <sha> renamed`, written only by the script) and its merge (`Merge larp-upstream: larp <sha> (<subject>)`).
+- **Take new larp commits (or a larp PR):** run `powershell -NoProfile -ExecutionPolicy Bypass -File sync\take-larp.ps1` (larp's `main`) or `... -Ref <ref>` (a PR head, fetched with `git fetch upstream refs/pull/<n>/head:refs/remotes/upstream/pr-<n>`). It needs a clean `main`, fetches `upstream`, builds the renamed commit in a temporary work tree under `%TEMP%`, merges it into `main` and removes the work tree. `-NoFetch` and `-NoMerge` exist. Nothing is pushed. The manual steps it performs (`git worktree add --detach`, `git merge -s ours --no-commit <ref>`, `python sync\larp-sync.py . <ref> <dir>`, `git add -A`, commit, merge) are in `sync/README.md`; the `merge -s ours` step is what stops GitHub saying "N commits behind".
 - **Check:** `git rev-list --left-right --count upstream/main...main` prints `0` on the left (nothing "behind" larp), `git status` is clean afterwards, the merge touched only the files larp's commit touched, and a conflict can arise only in the few Rebar lines named in `sync/README.md`. Then run `scripts\build\verify.ps1` and `scripts\build\build.ps1`, and `launcher\Rebar.ps1 -SelfTest` if the launcher's reference files (`docs/launchers`, `docs/environment-variables.md`) changed.
-- **If larp's rename rules need a change** (a new name that must not be renamed, a new URL), change `sync/larp-sync.py` (`TEXT_RULES`, `PATH_RULES`, `KEEP`), re-sync, and commit the script change on its own.
-- **Do not push** to `origin` or post anything without the owner's approval.
+- **If larp's rename rules need a change** (a new name that must not be renamed, a new URL), change `sync/larp-sync.py` (`TEXT_RULES`, `PATH_RULES`, `KEEP`), re-sync, and commit the script change on its own.- **Do not push** to `origin` or post anything without the owner's approval.

@@ -1,0 +1,94 @@
+<#
+.SYNOPSIS
+  Take new larp commits into Rebar: the sync steps of sync/README.md in one command.
+
+.DESCRIPTION
+  1. fetches `upstream` (larpcity/larp);
+  2. finds the last synced larp commit renamed on main (no long-lived sync branch is needed);
+  3. in a temporary work tree outside the repository (%TEMP%) it records larp's real commit as an
+     ancestor (`merge -s ours --no-commit`, so GitHub never says "behind"), renames the larp tree with
+     sync/larp-sync.py and commits it as "larp <sha> renamed";
+  4. merges that commit into the current branch (main) and removes the work tree.
+
+  Nothing is pushed. A fix that Rebar needs in larp's files goes to larp as a PR first and comes back here.
+
+.PARAMETER Ref
+  The larp ref to take: `upstream/main` (default), or a PR head such as `refs/pull/123/head` fetched by hand.
+
+.PARAMETER NoFetch
+  Do not fetch first.
+
+.PARAMETER NoMerge
+  Stop after the renamed commit: print its id and leave the work tree for inspection.
+
+.EXAMPLE
+  powershell -NoProfile -ExecutionPolicy Bypass -File sync\take-larp.ps1
+#>
+param(
+    [string]$Ref = 'upstream/main',
+    [switch]$NoFetch,
+    [switch]$NoMerge
+)
+
+$ErrorActionPreference = 'Continue'   # native git writes progress to stderr; failures are caught by exit code
+$repo = Split-Path -Parent $PSScriptRoot
+
+function G {
+    # git in the repository; returns the output lines, throws on a non-zero exit
+    $out = & git -C $repo @args 2>&1
+    if ($LASTEXITCODE -ne 0) { throw ('git ' + ($args -join ' ') + ' failed: ' + (($out | Out-String).Trim())) }
+    return ,@($out | ForEach-Object { "$_" })
+}
+
+if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'larp-sync.py'))) { throw 'sync\larp-sync.py not found.' }
+if ((G rev-parse --abbrev-ref HEAD)[0] -ne 'main') { throw 'Check out main first.' }
+if ((G status --porcelain --untracked-files=no).Count -gt 0) { throw 'main has uncommitted changes to tracked files; commit or discard them first.' }
+
+if (-not $NoFetch) { Write-Host 'Fetching upstream (larpcity/larp)...'; [void](G fetch upstream) }
+$sha = (G rev-parse --verify ($Ref + '^{commit}'))[0].Trim()
+$short = $sha.Substring(0, 8)
+$subject = (G log -1 --format=%s $sha)[0]
+
+& git -C $repo merge-base --is-ancestor $sha HEAD
+if ($LASTEXITCODE -eq 0) { Write-Host ("Already contained: larp {0} ({1})." -f $short, $subject); exit 0 }
+
+# The last synced larp commit as renamed on main: the second parent of the latest "Merge larp-upstream" merge,
+# or (first sync ever) the initial rename commit.
+$tip = $null
+$m = (G log --first-parent --merges -n 1 --grep '^Merge larp-upstream' --format=%P HEAD)
+if ($m.Count -gt 0 -and $m[0].Trim()) { $p = $m[0].Trim().Split(' '); if ($p.Count -ge 2) { $tip = $p[1] } }
+if (-not $tip) {
+    $r = (G log --first-parent -n 1 --grep '^larp [0-9a-f]* renamed' --format=%H HEAD)
+    if ($r.Count -gt 0 -and $r[0].Trim()) { $tip = $r[0].Trim() }
+}
+if (-not $tip) { throw 'Cannot find the last synced larp commit on main (no "Merge larp-upstream" or "larp <sha> renamed" commit).' }
+
+$dir = Join-Path $env:TEMP ('rebar-sync-' + $PID)
+Write-Host ("Syncing larp {0} ({1}) on top of {2}" -f $short, $subject, $tip.Substring(0, 8))
+[void](G worktree add --detach $dir $tip)
+try {
+    function W { $o = & git -C $dir @args 2>&1; if ($LASTEXITCODE -ne 0) { throw ('git ' + ($args -join ' ') + ' failed: ' + (($o | Out-String).Trim())) }; return ,@($o | ForEach-Object { "$_" }) }
+    & git -C $dir merge-base --is-ancestor $sha $tip
+    if ($LASTEXITCODE -ne 0) { [void](W merge -s ours --no-commit $sha) }
+    $py = (Get-Command python -ErrorAction Stop).Source
+    & $py (Join-Path $PSScriptRoot 'larp-sync.py') $repo $sha $dir
+    if ($LASTEXITCODE -ne 0) { throw 'larp-sync.py failed.' }
+    [void](W add -A)
+    [void](W commit -q -m ("larp {0} renamed" -f $short))
+    $new = (W rev-parse HEAD)[0].Trim()
+    $touched = (W diff --stat $tip $new)
+    Write-Host ("Renamed commit {0}:" -f $new.Substring(0, 8))
+    $touched | Select-Object -Last 12 | ForEach-Object { Write-Host ('  ' + $_) }
+} catch {
+    & git -C $repo worktree remove --force $dir 2>&1 | Out-Null
+    throw
+}
+
+if ($NoMerge) { Write-Host ("Left the work tree at {0}; merge it with: git merge {1}" -f $dir, $new); exit 0 }
+
+& git -C $repo worktree remove --force $dir 2>&1 | Out-Null
+[void](G merge $new -m ("Merge larp-upstream: larp {0} ({1})" -f $short, $subject))
+Write-Host ''
+$c = (G rev-list --left-right --count ($sha + '...HEAD'))[0]
+Write-Host ("Merged. larp-only / Rebar-only commits: {0}" -f ($c -replace '\s+', ' / '))
+Write-Host 'Next: scripts\build\verify.ps1 and scripts\build\build.ps1. Nothing was pushed.'
