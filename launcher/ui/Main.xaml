@@ -807,12 +807,14 @@
           </Grid>
 
             <HeaderedContentControl x:Name="RuntimeSdkCard" Style="{StaticResource Card}" Header="Runtimes" Margin="0,18,0,0"
-                                    Tag="Read only: where rebar.exe looks for the vendor runtimes. Nothing is downloaded.">
+                                    Tag="Where rebar.exe looks for the vendor runtimes, and a fetch of the missing ones from the vendors.">
               <StackPanel>
                 <TextBlock x:Name="RuntimeSdkLede" Style="{StaticResource Caption}" FontSize="11" Margin="0,0,0,10" TextWrapping="Wrap"
                            Text="Checking the runtimes for the selected rebar.exe..."/>
                 <StackPanel x:Name="RuntimeRows"/>
                 <WrapPanel Margin="0,10,0,0">
+                  <Button x:Name="RuntimeSdkFetch" Content="Fetch missing" Style="{StaticResource Primary}" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,0"
+                          ToolTip="Download every missing runtime from its vendor (scripts\get\get-runtimes.ps1 -Fetch, in its own window)"/>
                   <Button x:Name="RuntimeSdkRefresh" Content="Re-check" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,0"
                           ToolTip="Look at the local folders again (nothing is downloaded)"/>
                 </WrapPanel>

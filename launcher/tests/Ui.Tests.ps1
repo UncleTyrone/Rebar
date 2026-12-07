@@ -307,7 +307,44 @@ try {
     Assert-True ([string]$e.RuntimeSdkLede.Text -ne "") "with a line saying what is read and that nothing is downloaded"
     $toolNames = @(Get-ToolCommandRows | ForEach-Object { [string]$_.name })
     Assert-True (@($toolNames | Where-Object { $_ -match '^get-' -or $_ -in @("play", "rig", "launcher-catalog", "shaders", "warm") }).Count -eq 0) "no fetch or removed command is offered as a tool ($($toolNames -join ', '))"
-    Assert-True (@($e.RuntimeSdkRefresh).Count -eq 1 -and [string]$e.RuntimeSdkRefresh.Content -eq "Re-check") "the panel has Re-check and nothing that downloads"
+    Assert-True (@($e.RuntimeSdkRefresh).Count -eq 1 -and [string]$e.RuntimeSdkRefresh.Content -eq "Re-check") "the panel has Re-check"
+    Assert-Equal "Collapsed" ([string]$e.RuntimeSdkFetch.Visibility) "without get-runtimes.ps1 there is no Fetch button"
+} finally { $env:REBAR_LAUNCHER_RUNTIMES_SCRIPT = $oldRtScript }
+# ---------------------------------------------------------------- Tools page: Runtimes fetch
+# The plan: DLSS/FSR/MFG under the launcher's home (build.ps1 empties a build's folder), D3D12 beside rebar.exe.
+$plan = @(Get-RuntimeFetchPlan @("streamline", "d3d12", "shader-replace", "dlss", "fsr", "mfg") "C:\home")
+Assert-Equal "d3d12,dlss,fsr,mfg" (($plan | ForEach-Object { $_.Fetch }) -join ",") "one fetch per runtime, in order; Streamline rides with DLSS; shaders are never fetched"
+Assert-Equal "" ([string]$plan[0].To) "D3D12 goes beside rebar.exe (no switch points elsewhere)"
+Assert-Equal "C:\home\dlss" ([string]$plan[1].To) "DLSS goes under the launcher's home"
+$planSl = @(Get-RuntimeFetchPlan @("streamline") "C:\home")
+Assert-True ($planSl.Count -eq 1 -and $planSl[0].Fetch -eq "streamline" -and $planSl[0].To -eq "C:\home\streamline") "Streamline alone goes to <home>\streamline, which the launcher searches"
+Assert-Equal 0 (@(Get-RuntimeFetchPlan @("shader-replace") "C:\home")).Count "the replacement shaders cannot be fetched"
+$cmd = Get-RuntimeFetchCommand "C:\it's\get-runtimes.ps1" "C:\b\rebar.exe" $plan
+Assert-True ($cmd.Contains("& 'C:\it''s\get-runtimes.ps1' -Fetch dlss -Exe 'C:\b\rebar.exe' -To 'C:\home\dlss'")) "the fetch window calls get-runtimes.ps1 -Fetch with quoted paths"
+Assert-True ($cmd.Contains("-Fetch d3d12 -Exe 'C:\b\rebar.exe'`r`n") -or $cmd.Contains("-Fetch d3d12 -Exe 'C:\b\rebar.exe'`n")) "D3D12 is fetched with no -To"
+Assert-True (-not ($cmd.ToCharArray() | Where-Object { [int]$_ -gt 127 })) "the fetch command is ASCII"
+$rtFake = [IO.Path]::Combine($root, "rt-fake")
+[void][IO.Directory]::CreateDirectory($rtFake)
+$rtFakeScript = [IO.Path]::Combine($rtFake, "get-runtimes.ps1")
+[IO.File]::WriteAllText($rtFakeScript, 'param([switch]$Status, [string[]]$Fetch) if ($Fetch) { exit 3 }' + "`r`n")
+$oldRtScript = $env:REBAR_LAUNCHER_RUNTIMES_SCRIPT
+$env:REBAR_LAUNCHER_RUNTIMES_SCRIPT = $rtFakeScript
+try {
+    Update-RuntimeSdkStatus $app
+    $missingIds = @(Get-RuntimeFetchIds $app.RuntimeSdks)
+    $rowButtons = @($e.RuntimeRows.Children | ForEach-Object { $_.Children } | Where-Object { $_ -is [System.Windows.Controls.Button] })
+    Assert-Equal "Visible" ([string]$e.RuntimeSdkFetch.Visibility) "with get-runtimes.ps1 the panel offers Fetch missing"
+    Assert-Equal $missingIds.Count $rowButtons.Count "each missing runtime that can be fetched has its own Fetch button ($($missingIds -join ', '))"
+    Assert-Equal ($missingIds.Count -gt 0) ([bool]$e.RuntimeSdkFetch.IsEnabled) "Fetch missing is enabled exactly when something can be fetched"
+    if ($missingIds.Count -gt 0) {
+        $app.Opened.Clear()
+        Invoke-UiRuntimeFetchAll $app $null $null
+        Assert-True (@($app.Opened | Where-Object { $_ -like "fetch: *" }).Count -eq 1) "Fetch missing starts one fetch window (headless: recorded, not run)"
+        Assert-True ($app.RuntimeFetchCommand.Contains("& '" + $rtFakeScript.Replace("'", "''") + "' -Fetch ")) "it runs the launcher's get-runtimes.ps1"
+        $app.Opened.Clear()
+        Invoke-UiRuntimeFetchOne $app ([pscustomobject]@{ Tag = $missingIds[0] }) $null
+        Assert-True (@($app.Opened)[0] -eq "fetch: $(@(Get-RuntimeFetchPlan @($missingIds[0]) 'x')[0].Fetch)") "a row's Fetch fetches only that runtime"
+    }
 } finally { $env:REBAR_LAUNCHER_RUNTIMES_SCRIPT = $oldRtScript }
 $confirmDlg.Window.Close()
 Show-Page $app "Play"

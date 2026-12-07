@@ -491,8 +491,8 @@ function Show-D3d12InstallNotice($App) {
 function Update-RuntimeSdkStatus($App, [switch]$WithScript) {
     # The Runtimes panel on the Tools page: for the selected rebar.exe, which vendor runtimes are
     # present or missing, what a missing one costs (the document's wording), and which switch the
-    # launch will set for a folder found outside rebar.exe's own search. Read only: nothing is
-    # downloaded or copied (rebar.exe has no command that fetches them).
+    # launch will set for a folder found outside rebar.exe's own search. The check itself reads only;
+    # the panel's Fetch buttons download through get-runtimes.ps1 -Fetch (Start-RuntimeFetch).
     # -WithScript also runs get-runtimes.ps1 -Status in a child PowerShell (~1s): only for Re-check,
     # never on every boot (that delayed the window).
     if ($null -eq $App -or $null -eq $App.El) { return }
@@ -507,15 +507,25 @@ function Update-RuntimeSdkStatus($App, [switch]$WithScript) {
     $App.RuntimeSdks = $status
     $e = $App.El
     $missing = @($status.Missing)
+    $exe = [string]$App.Settings.Exe
+    $haveExe = $exe -ne "" -and [IO.File]::Exists($exe)
+    $canFetch = $haveExe -and (Find-RuntimesScript ([string]$App.AppRoot)) -ne ""
+    $fetchable = @(Get-RuntimeFetchIds $status)
     if ($e.ContainsKey("RuntimeSdkLede")) {
-        $exe = [string]$App.Settings.Exe
-        if ($exe -eq "" -or -not [IO.File]::Exists($exe)) {
-            $e.RuntimeSdkLede.Text = "No rebar.exe is selected, so only the shared folders are checked. Nothing is downloaded: the runtimes come in the full Rebar package (bin\dlss, bin\fsr, bin\D3D12, bin\shader-replace)."
+        if (-not $haveExe) {
+            $e.RuntimeSdkLede.Text = "No rebar.exe is selected, so only the shared folders are checked. Select a build to fetch what it lacks."
         } elseif ($missing.Count -eq 0) {
-            $e.RuntimeSdkLede.Text = "Everything is present for $exe. Read only: nothing is downloaded or copied."
+            $e.RuntimeSdkLede.Text = "Everything is present for $exe."
+        } elseif ($canFetch -and $fetchable.Count -gt 0) {
+            $e.RuntimeSdkLede.Text = "$($missing.Count) of $(@($status.Items).Count) not found for $exe. Fetch downloads them from the vendors (DLSS, FSR and MFG into $(Get-RebarHomeDir), D3D12 beside rebar.exe); a folder found elsewhere is used for the launch through its switch."
         } else {
-            $e.RuntimeSdkLede.Text = "$($missing.Count) of $(@($status.Items).Count) not found for $exe. Nothing is downloaded: they come in the full Rebar package, and a folder found elsewhere is used for the launch through its switch."
+            $e.RuntimeSdkLede.Text = "$($missing.Count) of $(@($status.Items).Count) not found for $exe. They come in the full Rebar package, and a folder found elsewhere is used for the launch through its switch."
         }
+    }
+    if ($e.ContainsKey("RuntimeSdkFetch")) {
+        $busy = $null -ne $App.RuntimeFetch -and -not $App.RuntimeFetch.HasExited
+        $e.RuntimeSdkFetch.IsEnabled = $canFetch -and $fetchable.Count -gt 0 -and -not $busy
+        $e.RuntimeSdkFetch.Visibility = $(if ($canFetch) { "Visible" } else { "Collapsed" })
     }
     if (-not $e.ContainsKey("RuntimeRows")) { return }
     $panel = $e.RuntimeRows
@@ -523,7 +533,7 @@ function Update-RuntimeSdkStatus($App, [switch]$WithScript) {
     foreach ($item in @($status.Items)) {
         $row = New-Object System.Windows.Controls.Grid
         $row.Margin = New-Object System.Windows.Thickness(0, 0, 0, 8)
-        foreach ($w in @("Auto", "*")) {
+        foreach ($w in @("Auto", "*", "Auto")) {
             $col = New-Object System.Windows.Controls.ColumnDefinition
             $col.Width = if ($w -eq "Auto") { [System.Windows.GridLength]::Auto } else { New-Object System.Windows.GridLength(1, [System.Windows.GridUnitType]::Star) }
             $row.ColumnDefinitions.Add($col)
@@ -554,11 +564,124 @@ function Update-RuntimeSdkStatus($App, [switch]$WithScript) {
             [void]$stack.Children.Add($tb)
         }
         [void]$row.Children.Add($stack)
+        if ($canFetch -and $fetchable -contains [string]$item.Id) {
+            $btn = New-Object System.Windows.Controls.Button
+            $btn.Content = "Fetch"
+            $btn.Tag = [string]$item.Id
+            $btn.FontSize = 11; $btn.MinHeight = 24; $btn.Height = 24
+            $btn.Padding = New-Object System.Windows.Thickness(10, 0, 10, 0)
+            $btn.Margin = New-Object System.Windows.Thickness(10, 0, 0, 0)
+            $btn.VerticalAlignment = "Top"
+            $btn.ToolTip = "Download $($item.Label) from its vendor"
+            $btn.IsEnabled = -not ($null -ne $App.RuntimeFetch -and -not $App.RuntimeFetch.HasExited)
+            [System.Windows.Controls.Grid]::SetColumn($btn, 2)
+            Add-UiHandler $btn "Click" "Invoke-UiRuntimeFetchOne"
+            [void]$row.Children.Add($btn)
+        }
         [void]$panel.Children.Add($row)
     }
 }
+
+function Get-FetchableRuntimeIds {
+    # The runtimes get-runtimes.ps1 can fetch (its ids; the panel's "shader-replace" is built by cargo, never fetched).
+    @("d3d12", "dlss", "streamline", "fsr", "mfg")
+}
+
+function Get-RuntimeFetchIds($Status) {
+    # The panel's missing runtimes that get-runtimes.ps1 -Fetch can download, in the panel's order.
+    $ids = New-Object System.Collections.Generic.List[string]
+    foreach ($i in @($Status.Items)) {
+        if (-not $i.Present -and (Get-FetchableRuntimeIds) -contains [string]$i.Id) { $ids.Add([string]$i.Id) }
+    }
+    $ids.ToArray()
+}
+
+function Get-RuntimeFetchPlan([string[]]$Ids, [string]$HomeDir) {
+    # One get-runtimes.ps1 -Fetch call per runtime: { Fetch = its id; To = the folder, "" for the default }.
+    # DLSS (with Streamline), FSR and MFG go under the launcher's home (%LOCALAPPDATA%\rebar\<name>), which
+    # the launcher searches and hands to the launch through REBAR_DLSS_PATH / REBAR_FSR_PATH: beside a
+    # build's rebar.exe they would be removed by the next scripts\build\build.ps1. D3D12 has no switch
+    # (rebar.exe reads only D3D12\ beside itself), so it goes there. Streamline comes with DLSS; alone
+    # it goes to <home>\streamline, which the launcher also searches.
+    $plan = New-Object System.Collections.Generic.List[object]
+    $want = @($Ids | ForEach-Object { ([string]$_).ToLowerInvariant() } | Where-Object { (Get-FetchableRuntimeIds) -contains $_ })
+    foreach ($id in (Get-FetchableRuntimeIds)) {
+        if ($want -notcontains $id) { continue }
+        if ($id -eq "streamline" -and $want -contains "dlss") { continue }
+        $to = if ($id -eq "d3d12") { "" } else { [IO.Path]::Combine($HomeDir, $id) }
+        $plan.Add([pscustomobject]@{ Fetch = $id; To = $to })
+    }
+    $plan.ToArray()
+}
+
+function Get-RuntimeFetchCommand([string]$Script, [string]$Exe, $Plan) {
+    # The PowerShell text the fetch window runs: each get-runtimes.ps1 -Fetch call in turn, then what
+    # the exit code means (get-runtimes.ps1's codes). ASCII only; every path single-quoted.
+    $q = { param($s) "'" + ([string]$s).Replace("'", "''") + "'" }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.AppendLine("`$host.UI.RawUI.WindowTitle = 'Rebar: fetching runtimes'")
+    [void]$sb.AppendLine("`$rc = 0")
+    foreach ($p in @($Plan)) {
+        $call = "& " + (& $q $Script) + " -Fetch " + $p.Fetch + " -Exe " + (& $q $Exe)
+        if ([string]$p.To -ne "") { $call += " -To " + (& $q $p.To) }
+        [void]$sb.AppendLine("Write-Host ''; Write-Host '== " + $p.Fetch + "' -ForegroundColor Cyan")
+        [void]$sb.AppendLine("`$global:LASTEXITCODE = 0; " + $call)
+        [void]$sb.AppendLine("if (`$LASTEXITCODE -ne 0 -and `$rc -eq 0) { `$rc = `$LASTEXITCODE }")
+    }
+    [void]$sb.AppendLine("Write-Host ''")
+    [void]$sb.AppendLine("switch (`$rc) {")
+    [void]$sb.AppendLine("  0 { Write-Host 'Done. Close this window: Rebar checks the runtimes again.' -ForegroundColor Green }")
+    [void]$sb.AppendLine("  3 { Write-Host 'Could not download (exit 3): offline, blocked, or the vendor did not answer. Check the connection and try again.' -ForegroundColor Yellow }")
+    [void]$sb.AppendLine("  4 { Write-Host 'A download failed verification (exit 4): hash, signature or size. Nothing was installed for it.' -ForegroundColor Yellow }")
+    [void]$sb.AppendLine("  5 { Write-Host 'A target folder is not writable (exit 5). See the message above.' -ForegroundColor Yellow }")
+    [void]$sb.AppendLine("  6 { Write-Host 'Not enough disk space (exit 6).' -ForegroundColor Yellow }")
+    [void]$sb.AppendLine("  default { Write-Host ('Ended with exit code ' + `$rc + '.') -ForegroundColor Yellow }")
+    [void]$sb.AppendLine("}")
+    [void]$sb.AppendLine("Write-Host 'Close this window when you have read it; Rebar checks the runtimes again then.'")
+    $sb.ToString()
+}
+
+function Start-RuntimeFetch($App, [string[]]$Ids) {
+    # get-runtimes.ps1 -Fetch for the named runtimes, in a console window of its own (downloads take a
+    # while and print progress); when that window closes, the poll tick checks the runtimes again.
+    $exe = [string]$App.Settings.Exe
+    if ($exe -eq "" -or -not [IO.File]::Exists($exe)) { Set-Status $App "Select a rebar.exe first: the runtimes are fetched for it." "warn"; return }
+    $script = Find-RuntimesScript ([string]$App.AppRoot)
+    if ($script -eq "") { [void](Show-RebarDialog -Title "Missing script" -Kind "error" -Message "get-runtimes.ps1 was not found next to the launcher ($($App.AppRoot))."); return }
+    if ($null -ne $App.RuntimeFetch -and -not $App.RuntimeFetch.HasExited) { Set-Status $App "A runtime fetch is already running in its own window." "info"; return }
+    $plan = @(Get-RuntimeFetchPlan $Ids (Get-RebarHomeDir))
+    if ($plan.Count -eq 0) { Set-Status $App "Nothing to fetch." "ok"; return }
+    $command = Get-RuntimeFetchCommand $script $exe $plan
+    $App.RuntimeFetchCommand = $command
+    $names = ($plan | ForEach-Object { $_.Fetch }) -join ", "
+    if ($App.Headless) { $App.Opened.Add("fetch: $names"); return }
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $App.RuntimeFetch = Start-Process -FilePath "powershell.exe" -PassThru -WorkingDirectory ([IO.Path]::GetDirectoryName($script)) `
+        -ArgumentList ("-NoProfile -ExecutionPolicy Bypass -NoExit -EncodedCommand " + $encoded)
+    Set-Status $App "Fetching $names in its own window. Close it when it is done; Rebar checks again then." "info"
+    Update-RuntimeSdkStatus $App
+}
+
+function Complete-RuntimeFetch($App) {
+    # Poll tick: the fetch window was closed.
+    if ($null -eq $App.RuntimeFetch -or -not $App.RuntimeFetch.HasExited) { return }
+    $App.RuntimeFetch = $null
+    Update-RuntimeSdkStatus $App -WithScript
+    $n = @($App.RuntimeSdks.Missing).Count
+    if ($n -eq 0) { Set-Status $App "Runtimes: all present." "ok" }
+    else { Set-Status $App "Runtimes: $n still missing after the fetch (its window said why)." "warn" }
+}
+
+function Invoke-UiRuntimeFetchAll($App, $Control, $Info) {
+    Start-RuntimeFetch $App @(Get-RuntimeFetchIds $App.RuntimeSdks)
+}
+
+function Invoke-UiRuntimeFetchOne($App, $Control, $Info) {
+    if ($null -eq $Control -or [string]$Control.Tag -eq "") { return }
+    Start-RuntimeFetch $App @([string]$Control.Tag)
+}
 function Test-ShouldShowRuntimeSdkNotice($App) {
-    # Never on its own: the launcher cannot fetch them, and a missing DLSS/FSR folder is normal
+    # Never on its own: a missing DLSS/FSR folder is normal (Fetch on the Tools page gets them)
     # (the Play island shows it). Kept for callers; Show-RuntimeSdkNotice still explains on request.
     $false
 }
@@ -903,7 +1026,7 @@ function New-RebarWindow {
         Builds = @(); Containment = $null; HeldLocks = @(); LockKey = $null; HashCache = [hashtable]::Synchronized(@{}); HashJob = $null; HashPending = $false
         Reference = $null; ReferenceError = ""; ReferenceDoc = $null; CheckCache = $null; CheckJob = $null; CheckResult = $null; CheckError = ""; PendingLaunch = $false
         D3d12 = $null; D3d12Notified = $false; D3d12Probe = $(if ($null -ne $D3d12Probe) { $D3d12Probe } else { { Test-Direct3D12 } })
-        RuntimeSdks = $null; RuntimeSdksNotified = $false
+        RuntimeSdks = $null; RuntimeSdksNotified = $false; RuntimeFetch = $null; RuntimeFetchCommand = ""
         Run = $null; Memory = $null; Preload = $null; PreloadRunning = $false; PreloadTick = 0; Warmup = $null; LaunchAfterWarmup = $false; Compile = $null; Prereqs = $null
         Elevated = $null; Jobs = (New-Object System.Collections.Generic.List[object])
         Loading = $false; Page = ""; PageBusy = $false; PagePending = ""; PageNavSync = $false
@@ -1239,6 +1362,7 @@ function Connect-RebarHandlers($App) {
     if ($e.ContainsKey("ToolOpenData")) { Add-UiHandler $e.ToolOpenData "Click" "Invoke-UiToolOpenData" }
     if ($e.ContainsKey("ToolOpenLogs")) { Add-UiHandler $e.ToolOpenLogs "Click" "Invoke-UiToolOpenLogs" }
     if ($e.ContainsKey("RuntimeSdkRefresh")) { Add-UiHandler $e.RuntimeSdkRefresh "Click" "Invoke-UiRuntimeSdkRefresh" }
+    if ($e.ContainsKey("RuntimeSdkFetch")) { Add-UiHandler $e.RuntimeSdkFetch "Click" "Invoke-UiRuntimeFetchAll" }
 
     # Settings
     foreach ($key in Get-FolderKeys) {
@@ -3169,6 +3293,7 @@ function Invoke-UiPollTick($App, $Control, $Info) {
             Update-PreloadJob $App
             Update-CompileUse $App
             if ($null -ne $App.Elevated -and $App.Elevated.HasExited) { $App.Elevated = $null; Invoke-UiContainCheck $App $null $null }
+            Complete-RuntimeFetch $App
         }
     } catch {
         Set-Status $App "Background update failed: $($_.Exception.Message)" "bad"
@@ -3545,7 +3670,7 @@ function Invoke-UiRuntimeSdkRefresh($App, $Control, $Info) {
     Update-RuntimeSdkStatus $App -WithScript
     $n = @($App.RuntimeSdks.Missing).Count
     if ($n -eq 0) { Set-Status $App "Runtimes: all present." "ok" }
-    else { Set-Status $App "Runtimes: $n missing (they come with the full Rebar package)." "warn" }
+    else { Set-Status $App "Runtimes: $n missing (Fetch downloads them)." "warn" }
 }
 
 

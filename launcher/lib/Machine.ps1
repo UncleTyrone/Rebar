@@ -817,8 +817,8 @@ function ConvertFrom-RuntimesStatusText([string]$Text) {
 }
 
 function Get-RuntimesScriptStatus([string]$AppRoot = "", [int]$TimeoutMs = 30000) {
-    # Runs `get-runtimes.ps1 -Status` (read only: only -Status is ever passed; the launcher never
-    # fetches) and returns Path and Rows ({Id, State, Where, Detail}); $null when the script is not
+    # Runs `get-runtimes.ps1 -Status` (read only: only -Status is ever passed here; fetching is
+    # Start-RuntimeFetch's, on a click) and returns Path and Rows ({Id, State, Where, Detail}); $null when the script is not
     # there or does not answer. The script's ids are d3d12, dlss, streamline, fsr, mfg, shaders.
     $script = Find-RuntimesScript $AppRoot
     if ($script -eq "") { return $null }

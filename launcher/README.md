@@ -63,11 +63,11 @@ written, the launcher's own choices are kept). The old `launcher-settings.json` 
   logs and the machine locks.
 * **Settings**, **Logs**: folders, backups of saves, run history.
 
-## Runtimes (read only)
+## Runtimes
 
-`rebar.exe` fetches nothing (`get-dlss`, `get-d3d12`, `get-fsr`, `get-mfg` are gone) and neither does
-the launcher: no download, no copying of vendor files. The Tools page shows, for the selected
-`rebar.exe`, where each runtime is looked for and whether it is there:
+`rebar.exe` fetches nothing (`get-dlss`, `get-d3d12`, `get-fsr`, `get-mfg` are gone). The Tools page shows,
+for the selected `rebar.exe`, where each runtime is looked for and whether it is there, and offers to fetch
+the missing ones (below):
 
 | Runtime | rebar.exe finds it | The launcher also looks in (and then sets) |
 |---|---|---|
@@ -80,9 +80,19 @@ the launcher: no download, no copying of vendor files. The Tools page shows, for
 A missing one shows what it costs in the catalog document's own words. A folder found outside
 rebar.exe's search sets its switch **for the launch only** (a switch already set in the grid or the
 process environment is never replaced). When `scripts\get\get-runtimes.ps1` exists next to or above the
-launcher, the panel also runs it with `-Status` (nothing else is ever passed) and shows its
-`id <TAB> state <TAB> where <TAB> detail` lines under each runtime (`shaders` = replacement shaders);
-the launcher's own check stays the one that decides.
+launcher, Re-check also runs it with `-Status` and shows its `id <TAB> state <TAB> where <TAB> detail`
+lines under each runtime (`shaders` = replacement shaders); the launcher's own check stays the one that
+decides. The automatic check never fetches.
+
+**Fetch.** With that script present (it is packed into `rebar.exe`, flat beside `Rebar.ps1`), **Fetch
+missing** and each missing row's **Fetch** run `get-runtimes.ps1 -Fetch <id> -Exe <rebar.exe> [-To <dir>]`
+in a PowerShell window of their own (downloads take a while and print progress, then what the exit code
+means); when that window is closed the panel checks again. Where things go (`Get-RuntimeFetchPlan`):
+DLSS (with Streamline), FSR and MFG into `%LOCALAPPDATA%ebar\{dlss,fsr,mfg}` (Streamline alone:
+`...\streamline`), which the launcher searches and hands to the launch through its switch; beside a
+build's `rebar.exe` they would be deleted by the next `scriptsuilduild.ps1`. D3D12 goes to
+`D3D12\` beside `rebar.exe`, the only place it is read (so a rebuild removes it). The replacement
+shaders cannot be fetched: they are built by cargo and packed into `rebar.exe`.
 
 ## Test hooks
 
