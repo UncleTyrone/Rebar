@@ -52,12 +52,21 @@ KEEP = [
 ]
 
 
-def rename_text(s: str) -> str:
-    for i, k in enumerate(KEEP):
+# Names kept in one larp file only (by larp's path), on top of KEEP. Radicle: the mirror job pushes to
+# larp's own Radicle repository with larp's node identity (secrets only larp has); its guard stays
+# `github.repository == 'larpcity/larp'`, so on Rebar the job is skipped instead of failing at `rad self`.
+FILE_KEEP = {
+    ".github/workflows/radicle-mirror.yml": ["larpcity/larp"],
+}
+
+
+def rename_text(s: str, rel: str = "") -> str:
+    keep = KEEP + FILE_KEEP.get(rel, [])
+    for i, k in enumerate(keep):
         s = s.replace(k, "\x01%d\x02" % i)
     for a, b in TEXT_RULES:
         s = s.replace(a, b)
-    for i, k in enumerate(KEEP):
+    for i, k in enumerate(keep):
         s = s.replace("\x01%d\x02" % i, k)
     return s
 
@@ -72,7 +81,7 @@ def convert(rel: str, data: bytes) -> bytes:
     if pathlib.PurePosixPath(rel).suffix.lower() in BINARY_SUFFIXES or b"\0" in data[:8192]:
         return data
     try:
-        return rename_text(data.decode("utf-8")).encode("utf-8")
+        return rename_text(data.decode("utf-8"), rel).encode("utf-8")
     except UnicodeDecodeError:
         return data
 
