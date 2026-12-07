@@ -71,6 +71,7 @@ fn embed_windows_resources(root: &Path, out: &Path) -> io::Result<()> {
 }
 
 /// Paths under launcher/ that are not packed into rebar.exe (dev/test/bake-only files).
+/// `Set-RebarContainment.ps1` is packed: the launcher's network block runs it from beside Rebar.ps1.
 fn skip(rel: &str) -> bool {
     rel == "launcher-folders.json"
         || rel.ends_with(".exe")
@@ -78,7 +79,6 @@ fn skip(rel: &str) -> bool {
         || rel == "README.md"
         || rel == "Build-Exe.ps1"
         || rel == "Install-Rebar.ps1"
-        || rel == "Set-RebarContainment.ps1"
         || rel == "ui/intro/README.txt"
         || rel == "ui/intro/Rebar.png" // bake source for the wordmark layers; not used at run time
         || rel.starts_with("tests/")

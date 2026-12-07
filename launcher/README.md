@@ -107,4 +107,4 @@ recommended name against the catalog or the Rust source, and runs a fixture with
 a new switch row, a new profile and an unrecognised line. Scripts here are ASCII only with CRLF line
 ends (`Lib\Intro.ps1` predates that rule).
 
-`Build-Exe.ps1` / `Install-Rebar.ps1` / `Set-RebarContainment.ps1` are unchanged helpers.
+`Build-Exe.ps1` / `Install-Rebar.ps1` are unchanged dev helpers and stay out of the pack. `Set-RebarContainment.ps1` is packed: the Tools page's network block runs it, elevated, from beside `Rebar.ps1`.

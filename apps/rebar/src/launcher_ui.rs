@@ -285,7 +285,6 @@ mod tests {
                 || rel == "README.md"
                 || rel == "Build-Exe.ps1"
                 || rel == "Install-Rebar.ps1"
-                || rel == "Set-RebarContainment.ps1"
                 || rel == "ui/intro/README.txt"
                 || rel == "ui/intro/Rebar.png"
                 || rel.starts_with("tests/")
@@ -293,6 +292,10 @@ mod tests {
                 continue;
             }
             assert!(packed.contains(rel), "launcher/{rel} is not in the pack");
+        }
+        // Files the launcher runs from beside Rebar.ps1 at run time must be packed, never skipped.
+        for rel in ["Rebar.ps1", "Set-RebarContainment.ps1"] {
+            assert!(packed.contains(rel), "launcher/{rel} is run from the pack but is not in it");
         }
         assert!(
             !packed.contains("ui/intro/Rebar.png") && !packed.iter().any(|r| r.starts_with("tests/")),
