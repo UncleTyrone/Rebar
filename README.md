@@ -1,12 +1,12 @@
-# rebar (Community Enhanced Fork)
+# RebarCity (`rebar`)
 
 [![CI](https://github.com/UncleTyrone/Rebar/actions/workflows/ci.yml/badge.svg)](https://github.com/UncleTyrone/Rebar/actions/workflows/ci.yml)
 [![Latest Release](https://img.shields.io/github/v/release/UncleTyrone/Rebar?label=latest%20stable)](https://github.com/UncleTyrone/Rebar/releases/latest)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-A modified version of [VIctory](https://github.com/Marvisak/VIctory), a
+**RebarCity** is a modified version of [VIctory](https://github.com/Marvisak/VIctory), a
 compatibility layer that runs an Xbox Series title natively on Windows from
-files the user supplies.
+files the user supplies. RebarCity is its own project: it is not CNF's original `rebar` ("CNF-Rebar", the base it started from, see [Credits](#credits-contributors--license)) and not one of the other forks (`larp-amd`, `VIda-LARP`, `larp-amd-linux`, Darner, ...). A current RebarCity build shows `RebarCity vX.Y.Z` after the game's title in the window's title bar (RebarCity releases before v1.2.4 showed `rebar NN fps` with no version; a build you compile yourself shows `RebarCity dev`) and writes a `RebarCity ... rebar build vX.Y.Z` line to its log at start. The program and its files keep their names: `rebar.exe`, the `Rebar\` folder, `settings.ini` and every `REBAR_*` variable.
 
 **This repository contains no game files, code or assets.** You need your own
 copy of the game. It is not affiliated with or endorsed by the game's
@@ -25,7 +25,7 @@ developer or publisher.
 | Guide | What It Covers |
 |---|---|
 | **[Releases — Which One Do I Download?](docs/releases.md)** | Stable vs AMD channels, FULL vs UPDATE zips, updating without recompiling shaders, verifying SHA-256 |
-| **[Setup, Quick Start & Save Migration](docs/setup-and-quickstart.md)** | Required `Rebar\` folder structure, `nv-profile`, VRAM presets (`series-s` vs `series-x`), laptop iGPU fix, save transfers, AmericasLauncher |
+| **[Setup, Quick Start & Save Migration](docs/setup-and-quickstart.md)** | Required `Rebar\` folder structure, `nv-profile`, VRAM presets (`series-s` vs `series-x`), laptop iGPU fix, save transfers, AmericasLauncher, [MFG Unlocker + Streamline](docs/setup-and-quickstart.md#6-mfg-unlocker-and-streamline-dlss-frame-generation) |
 | **[Troubleshooting, Exit Codes & Crash Offsets](docs/troubleshooting-and-crashes.md)** | Instant fixes for `-2005270523`, `-1073741819` (AMD), `-1073740791` (`WaterTarget`), `-2147483645` (`+0x3e42541`, `+0x247af2d`, etc.) |
 | **[Controls, Mouse & Keyboard, DualSense & Mods](docs/controls-and-input.md)** | Raw Input mouse capture, default PC action-game keys, custom [`controls.example.ini`](docs/controls.example.ini), native DualSense USB/BT, `mods\` loader |
 | **[Community FAQ (Q&A)](docs/faq.md)** | Why RAM/FPS is better (UMA), Ray Tracing & resolution defaults, 5–10 min 8 GB crash fix, Profile Inspector `victory.exe` mistake, building from source |
@@ -33,20 +33,20 @@ developer or publisher.
 
 ---
 
-## Original Stock Source vs. Enhanced Fork
+## <a name="original-stock-source-vs-enhanced-fork"></a>Original Stock Source (CNF) vs. RebarCity
 
-Both the **untouched original `rebar` release (`1c2a608`)** and our **Community Enhanced Fork** are preserved in this repository:
+Both the **untouched original `rebar` release (`1c2a608`)** and **RebarCity** (our enhanced build, the one this README describes) are preserved in this repository:
 
 | Version | Branch / Release | Direct Source ZIP |
 |---|---|---|
-| **Enhanced Fork (Recommended)** | [`main`](https://github.com/UncleTyrone/Rebar/tree/main) / [**Latest Release**](https://github.com/UncleTyrone/Rebar/releases/latest) | [Download Enhanced Source (.zip)](https://github.com/UncleTyrone/Rebar/archive/refs/heads/main.zip) |
-| **Original Stock `rebar` (`1c2a608`)** | [`stock-original`](https://github.com/UncleTyrone/Rebar/tree/stock-original) branch / `v1c2a608-stock-original` git tag (archive — not on the Releases page) | [Download Stock Source (.zip)](https://github.com/UncleTyrone/Rebar/archive/refs/tags/v1c2a608-stock-original.zip) |
+| **RebarCity (Recommended)** | [`main`](https://github.com/UncleTyrone/Rebar/tree/main) / [**Latest Release**](https://github.com/UncleTyrone/Rebar/releases/latest) | [Download RebarCity Source (.zip)](https://github.com/UncleTyrone/Rebar/archive/refs/heads/main.zip) |
+| **Original Stock `rebar` by CNF (`1c2a608`)** | [`stock-original`](https://github.com/UncleTyrone/Rebar/tree/stock-original) branch / `v1c2a608-stock-original` git tag (archive — not on the Releases page) | [Download Stock Source (.zip)](https://github.com/UncleTyrone/Rebar/archive/refs/tags/v1c2a608-stock-original.zip) |
 
 ---
 
 ## 5-Step Quick Start
 
-> **Easiest:** Download the **FULL** zip from [**Releases**](https://github.com/UncleTyrone/Rebar/releases/latest) (e.g. `rebar-v1.1.11-windows-nvidia-FULL.zip`, or `-linux-proton-FULL.zip`; AMD Radeon users use the latest **`-amd`** pre-release such as `v1.1.11-amd`) — it is the complete ready-to-run `Rebar\` folder (`configure.cmd`, `series-s.cmd`, `series-x.cmd`, `bin\rebar.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, `bin\shader-replace\`). No separate base/CNF package needed. Extract it, run `configure.cmd` once (point it at your own game folder), then `series-x.cmd` / `series-s.cmd`. The smaller **UPDATE** zip (`~15.7 MB`) is only for people who already have a working `Rebar\` folder (it replaces `bin\rebar.exe` and keeps saves, settings, and shader cache intact).
+> **Easiest:** Download the **FULL** zip from [**Releases**](https://github.com/UncleTyrone/Rebar/releases/latest) (e.g. `rebar-v1.1.11-windows-nvidia-FULL.zip`, or `-linux-proton-FULL.zip`; AMD Radeon users use the latest **`-amd`** pre-release such as `v1.1.11-amd`) — it is the complete ready-to-run `Rebar\` folder (`configure.cmd`, `series-s.cmd`, `series-x.cmd`, `bin\rebar.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, `bin\shader-replace\`). This is RebarCity's complete package: no CNF base package or files from another fork are needed. Extract it, run `configure.cmd` once (point it at your own game folder), then `series-x.cmd` / `series-s.cmd`. The smaller **UPDATE** zip (`~15.7 MB`) is only for people who already have a working `Rebar\` folder (it replaces `bin\rebar.exe` and keeps saves, settings, and shader cache intact).
 
 1. **Extract the FULL release zip** (or, if updating, extract the UPDATE zip over your existing `Rebar\` folder).
 2. **Run `configure.cmd`** and select your unpacked game folder (containing `game_scarlett_master.exe` and `.rpf` files).
@@ -80,7 +80,7 @@ Both the **untouched original `rebar` release (`1c2a608`)** and our **Community 
 
 ## Reporting Bugs (`rebar zip-logs`)
 
-If you hit an issue not covered above, generate a sanitized log archive (your **Windows username is automatically stripped**):
+If you hit an issue not covered above, generate a log archive. Before sharing, check file names and contents for personal information. The tool masks common Windows and Linux profile paths in text.
 
 ```powershell
 & "C:\path\to\Rebar\bin\rebar.exe" zip-logs
@@ -90,7 +90,7 @@ Attach the generated `Rebar\logs\rebar-logs-*.zip` along with your GPU, driver v
 
 ---
 
-## What's Added in This Fork (Up to v1.1.11 / v1.1.11-amd)
+## What's Added in RebarCity (Up to v1.1.11 / v1.1.11-amd)
 
 ### Recent Release Highlights
 - **v1.1.11 (Current Stable — Windows NVIDIA + Linux/Proton, Cache: NONE from `v1.1.7`–`v1.1.10`):**
@@ -113,10 +113,10 @@ Attach the generated `Rebar\logs\rebar-logs-*.zip` along with your GPU, driver v
 - **v1.0.6 – v1.1.2:** FULL ready-to-run zips, FG UI/HUD exclusion, MVFG any-GPU frame gen, Streamline FG, DittoSR, direct 1:1 mouse camera & world-map mouse, first-person view (`F7`), wave64 stall-guard retry, Wine/Proton fixes, phone-call Opus/XMA2 audio fix, custom resolutions (`1440p`/`1080p`/`936p`/`720p`), water mosaic fix, aspect-ratio pillarbox, and 9-language UI localisation.
 
 ### Core Built-in Features
-- **10-Language UI Localisation (`--lang` / `REBAR_LANGUAGE` / `F10` Language Menu):** English, Deutsch, Français, Español, Polski, Português (Brasil), Русский, Türkçe, 简体中文, and 繁體中文.
+- **11-Language UI Localisation (`--lang` / `REBAR_LANGUAGE` / `F10` Language Menu):** English, Deutsch, Français, Español, Italiano, Polski, Português (Brasil), Русский, Türkçe, 简体中文, and 繁體中文.
 - **Full Mouse & Keyboard + Live `F10 → Controls` Editor (`REBAR_CONTROLS=auto|mnk|pad`):** Raw Input mouse look, direct 1:1 camera, world-map mouse, full mouse-button bindings, keyboard driving toggle, and custom `controls.ini`.
 - **Native DualSense / DualSense Edge / DualShock 4 HID** (USB & Bluetooth) with rumble, lightbar (`REBAR_DS_LIGHTBAR`), adaptive triggers (`REBAR_DS_TRIGGERS=1`), and PlayStation / PC keycap prompts (`REBAR_PROMPTS=auto|playstation|keys|xbox`).
-- **Upscalers & Frame Gen:** DLSS, FSR, DittoSR, MVFG, NVIDIA Streamline FG (`REBAR_FG_BACKEND=streamline`), Reflex, HDR10 (`REBAR_HDR=1`), live Exposure slider, and `REBAR_MFG_UNLOCKER=1`.
+- **Upscalers & Frame Gen:** DLSS, FSR, DittoSR, MVFG, NVIDIA Streamline FG (`REBAR_FG_BACKEND=streamline`, or picked automatically when `REBAR_MFG_UNLOCKER=1` and the Streamline files are present), Reflex, HDR10 (`REBAR_HDR=1`), live Exposure slider, and `REBAR_MFG_UNLOCKER=1`. The multiplier is chosen in the MFG Unlocker menu (Backspace by default), not only in `F10`. Setup: [docs/setup-and-quickstart.md](docs/setup-and-quickstart.md#6-mfg-unlocker-and-streamline-dlss-frame-generation).
 - **Built-in Tools:** `rebar nv-profile` (auto NVIDIA shader heap without Profile Inspector), `rebar zip-logs` (sanitized log packager), startup hardware/driver advisor, `mods\` DLL/ASI loader, and `REBAR_TRAINER=1`.
 
 ---
@@ -145,7 +145,7 @@ See **[CONTRIBUTING.md](CONTRIBUTING.md)** for PR rules, CI checks, and how to j
 - **[XCL](https://github.com/ivall/xcl)** by ivall and contributors (`GPL-2.0-only`) as behavioral reference.
 
 ### Community Contributors & Maintainers
-Huge thanks to everyone whose PRs, debugging, DRED/RGD captures, and hardware testing made this fork possible:
+Huge thanks to everyone whose PRs, debugging, DRED/RGD captures, and hardware testing made RebarCity possible:
 - **Core Reviewers, GPU, Shaders, Memory & Stability:** `@vanya890`, `@ZerefDragnee1l`, `@Kal0s-design`, `@weidana678-star`, `@snakeed`, `@erdtreefaithful`, `@yyc160`, `@kadiratesdev`, `@ambrosia-works`, `@Lakanya`, `@smacket-dev`, `@prikhi`, `@SteamEngineAmur`, `@ExzoTikStyle`, `@unluckiestly`, `@mikakod`, `@az1111mb`, `@HolyRoses`, `@DriifterSelf`, `@Logan1h`, `@iws322112`, `@rtho782`, `@kirksw`, `@talfour`, `@Sans0001010`, `@owsware`, `@Bud-Open`, **Mitto** (`drawn-pipelines.txt` hot-PSO residency design).
 - **AMD RDNA Debugging, Live-Quads Breakthrough & Community Forks:** `@Dyll-Dot`, `@Skilletz-ttv`, `@Spo7ty`, `@iceboerg00` (`larp-amd`), `@Bov3rs` (`larp-amd`), `@Zelbrad` (`VIda-LARP`), `@StormicK` (`larp-amd-linux`), `@MrStuffnStuff` ([`MrStuffnStuff/larp-amd-linux`](https://github.com/MrStuffnStuff/larp-amd-linux)).
 - **Linux / SteamOS / Proton:** `@cadae`, `@r32601366`.

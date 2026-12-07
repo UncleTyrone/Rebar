@@ -14,7 +14,7 @@ Console titles expect a 16 GB **Unified Memory Architecture (UMA)** where CPU an
 ---
 
 ### 2. Is Ray Tracing on by default? What resolution does `series-s` vs `series-x` run at?
-- **Ray Tracing:** **Yes!** Hardware Ray Tracing (DXR `Tier 1.1+` via `bvh.rs` / `rt.rs`) is **enabled automatically** in both `series-s` and `series-x` whenever your GPU supports hardware ray tracing.
+- **Ray Tracing:** **Yes!** Hardware Ray Tracing (DXR `Tier 1.1+` via `bvh.rs` / `rt.rs`) is **enabled automatically** in both `series-s` and `series-x`; it needs DXR tier 1.1. On a tier 1.0 GPU the game runs with host ray tracing off (dark indirect lighting), and on a GPU with no DXR rebar stops at start (exit code 78, see the troubleshooting guide).
 - **Resolution:**
   - **`series-s.cmd`** outputs a `1920x1080` picture (upscaled via DLSS or FSR from internal render scale, e.g. 720p at Quality or 540p at Performance).
   - **`series-x.cmd`** defaults to `3840x2160` (4K) output (upscaled via DLSS or FSR from internal render scale, e.g. 1440p at Quality or 1080p at Performance).
@@ -25,7 +25,7 @@ Console titles expect a 16 GB **Unified Memory Architecture (UMA)** where CPU an
 
 ### 3. How do I go Fullscreen?
 - Press **`Alt + Enter`** at any time in-game to toggle Borderless Fullscreen.
-- Or, in Enhanced `rebar.exe`, add `$env:REBAR_DISPLAY_MODE = 'borderless'` inside `Rebar\bin\launch.ps1` to start in Borderless Fullscreen automatically every time.
+- Or, in RebarCity's `rebar.exe`, add `$env:REBAR_DISPLAY_MODE = 'borderless'` inside `Rebar\bin\launch.ps1` to start in Borderless Fullscreen automatically every time.
 
 ---
 
@@ -37,7 +37,7 @@ Two possibilities:
 ---
 
 ### 5. Do I still need NVIDIA Profile Inspector? Why did Profile Inspector not stop my crashes?
-- **With Enhanced `rebar.exe`:** **No** — just run `& "C:\path\to\Rebar\bin\rebar.exe" nv-profile --mb 2048` (or `1024` on 8 GB GPUs) once from an **Administrator PowerShell**.
+- **With RebarCity's `rebar.exe`:** **No** — just run `& "C:\path\to\Rebar\bin\rebar.exe" nv-profile --mb 2048` (or `1024` on 8 GB GPUs) once from an **Administrator PowerShell**.
 - **Why manual Profile Inspector failed for many people:** Early guides copied from older builds told users to add `victory.exe` in step 10 instead of **`rebar.exe`**! Because the executable is named **`rebar.exe`**, adding `victory.exe` leaves `rebar.exe` at the default 512 MiB heap (our startup `[advisor]` warns you if `rebar.exe` is still at 512 MiB).
 - **Manual NVIDIA Profile Inspector steps (if using stock `rebar.exe`):**
   1. Open `nvidiaProfileInspector.exe`, click **Create new profile** (sun/star icon), name it `rebar`.
@@ -70,7 +70,7 @@ Two possibilities:
 ---
 
 ### 8. Copying saves crashed Rebar or started a new game from scratch!
-- **Started from scratch:** You must copy **both** `saves\` **and** `storage\` into `Rebar\data\7952987A\` (so you have `Rebar\data\7952987A\saves\` and `Rebar\data\7952987A\storage\`), with no extra nested folder.
+- **Started from scratch:** The active profile directory is normally `Rebar\data\7952987A\` when using the bundled `series-s.cmd` / `series-x.cmd` launchers, which set `REBAR_DATA_DIR` to the package's `data` folder. For a custom launcher, check its `REBAR_DATA_DIR`; `rebar.exe config` prints the effective `data_dir` when run in the same environment. If `REBAR_DATA_DIR` is unset, the Windows default is `%LOCALAPPDATA%\rebar\data`. Copy **both** `saves\` **and** `storage\` into that profile directory, with no extra nested folder.
 - **Crashed on launch after copying:** Do **NOT** copy `settings.ini` or `temp\` from Darner/VIctory — only copy the **`saves`** and **`storage`** folders! Delete `Rebar\data\7952987A\settings.ini` if you accidentally copied another port's settings file.
 
 ---
@@ -78,9 +78,14 @@ Two possibilities:
 ### 9. Where did the source code come from, and what if I don't trust prebuilt `.exe` files?
 - The original `src.zip` (`commit 1c2a608`, `GPL-3.0-or-later`) was published by CNF in Fluxer announcements.
 - The [`stock-original`](https://github.com/UncleTyrone/Rebar/tree/stock-original) branch is the **exact, unmodified** source archive.
-- Every single line added in our Enhanced Fork (`main`) is public and auditable via GitHub commit diffs. If you never run prebuilt `.exe` binaries from the internet (good security practice!), simply install Rust + Visual Studio C++ Build Tools + Windows SDK and run `cargo build --release -p rebar` yourself.
+- Every single line added in RebarCity (`main`) is public and auditable via GitHub commit diffs. If you never run prebuilt `.exe` binaries from the internet (good security practice!), simply install Rust + Visual Studio C++ Build Tools + Windows SDK and run `cargo build --release -p rebar` yourself.
 
 ---
 
-### 9. Can I disable lens flares or the vignette effect?
+### 10. Can I disable lens flares or the vignette effect?
 There is currently no confirmed setting that disables the title's vignette or lens-flare effects. The settings menu exposes an **Untested** option named **Lens flare resolution shift** (`lens_flares_screen_res_div_exponent`, values `0`–`4`); its description says it divides the flare resolution by a power of two. This is a resolution control, not an on/off switch, and the project marks it untested, so it is not a verified fix for HDR or frame-generation artifacts. If you experiment with it, change only this value at a time and restore the original value if the image gets worse. For a useful bug report, include the Rebar build, GPU/driver, HDR state, frame-generation mode, and a comparison with HDR or frame generation disabled.
+
+---
+
+### 11. Why does one key trigger two actions (for example, Space both jumps and confirms)?
+On foot, `controls.ini` bindings are independent, not context-sensitive overrides: if the same physical key is assigned to several actions, every matching Xbox button is sent while that key is held. (In a vehicle some keys change role: the handbrake key sends **A**, and Shift and Ctrl lean.) In the reported configuration, `sprint = SPACE` and `confirm = SPACE` both send **A**, while `jump = SPACE` sends **X**, which is melee in this title, not jump; together, Space sends **A + X**. With the **Modern PC** layout (the default), give actions that should stay separate different keys, for example `sprint = SHIFT`, `confirm = ENTER` and `jump = SPACE` (`jump` is Xbox X), as that layout ships. The **Classic PC** layout binds `sprint = SPACE` on purpose, because under the title's Default pad scheme **A** jumps; on Classic, keep `sprint` on Space and move `confirm` and `jump` off it instead. See [Controls & Input](controls-and-input.md) for the default layout and custom binding instructions.
