@@ -927,6 +927,55 @@ function Get-NvHeapText([int]$Mb) {
     "$Mb MiB"
 }
 
+function Get-ShaderHeapPageKey { "shader-heap" }   # the Game Settings category that is not a catalog page
+
+function Get-ShaderHeapOptions($Reference, [double]$VramGb) {
+    # The sizes the Shader heap category offers: each one larp's shader heap .bat lists (the sizes
+    # `nv-profile --mb` takes), largest first, the one for this card marked, then the driver default
+    # (Mb 0: removes Rebar's driver profile). Each: Mb, Label, Recommended.
+    $choices = @($Reference.HeapChoices | Sort-Object Mb -Descending)
+    if ($choices.Count -eq 0) {
+        $choices = @([pscustomobject]@{ Mb = 2048; MinVramGb = 12 }, [pscustomobject]@{ Mb = 1024; MinVramGb = 8 })
+    }
+    $rec = Get-RecommendedHeapChoice ([pscustomobject]@{ HeapChoices = $choices }) $VramGb
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($c in $choices) {
+        $isRec = ($null -ne $rec -and [int]$c.Mb -eq [int]$rec.Mb)
+        $label = "$($c.Mb) MiB (cards of $($c.MinVramGb) GB VRAM or more)"
+        if ($isRec) { $label += " - recommended" }
+        $out.Add([pscustomobject]@{ Mb = [int]$c.Mb; Label = $label; Recommended = $isRec })
+    }
+    $out.Add([pscustomobject]@{ Mb = 0; Label = "512 MiB (the driver's default; removes Rebar's driver profile)"; Recommended = $false })
+    $out.ToArray()
+}
+
+function Get-ShaderHeapView([string]$Gpu, [double]$VramGb, [int]$NowMb, $Recommended, [bool]$HasExe) {
+    # What the Shader heap category shows. NowMb from Get-NvHeapMb (0 default, -1 unknown).
+    # Kind: ok (at least the recommended size), warn (smaller), info (cannot tell / not NVIDIA).
+    $recMb = if ($null -ne $Recommended) { [int]$Recommended.Mb } else { 0 }
+    $recText = if ($recMb -gt 0) { "$recMb MiB for this card ($Gpu, $VramGb GB VRAM)" } else { "-" }
+    if (-not (Test-NvidiaGpu $Gpu)) {
+        $gpuText = if ($Gpu -ne "") { $Gpu } else { "no GPU found" }
+        return [pscustomobject]@{ Now = "Not an NVIDIA card ($gpuText)"; Recommended = "-"; Kind = "info"; CanApply = $false
+            Note = "The shader heap is an NVIDIA driver setting. Nothing to set on this card." }
+    }
+    if (-not $HasExe) {
+        return [pscustomobject]@{ Now = "Unknown"; Recommended = $recText; Kind = "info"; CanApply = $false
+            Note = "Select a rebar.exe build on Play first: the heap is read and set with rebar.exe nv-profile." }
+    }
+    if ($NowMb -lt 0) {
+        return [pscustomobject]@{ Now = "Could not read it"; Recommended = $recText; Kind = "info"; CanApply = $true
+            Note = "rebar.exe nv-profile gave no answer (is the NVIDIA driver installed?). Apply still tries; Windows asks for administrator rights." }
+    }
+    $nowText = Get-NvHeapText $NowMb
+    if ($recMb -gt 0 -and $NowMb -lt $recMb) {
+        return [pscustomobject]@{ Now = "$nowText - too small"; Recommended = $recText; Kind = "warn"; CanApply = $true
+            Note = "Once the game has loaded its ray-tracing pipelines a small heap fills, and the run ends with 0x887A0005 (device removed). Apply sets the size chosen above (Windows asks for administrator rights once); it stays set for later builds." }
+    }
+    [pscustomobject]@{ Now = "$nowText - OK"; Recommended = $recText; Kind = "ok"; CanApply = $true
+        Note = "Set for rebar.exe in the NVIDIA driver; it stays set for later builds. Any other size can be chosen above." }
+}
+
 function Get-RecommendedSettingsLead([string]$SavedFor, [string]$Version) {
     # The opening line of the once-per-version recommended-settings question; $null when it was
     # already answered for this version.

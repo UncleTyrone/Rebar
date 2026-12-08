@@ -728,27 +728,84 @@ function Get-UiNvHeapMb($App, $Facts) {
 }
 
 function Set-UiNvShaderHeap($App, [int]$Mb) {
-    # Raises the NVIDIA driver shader heap for rebar.exe to $Mb MiB (`nv-profile --mb`, elevated:
-    # Windows asks for administrator rights), then reads it back. True when it now has at least $Mb.
+    # Sets the NVIDIA driver shader heap for rebar.exe to $Mb MiB (`nv-profile --mb`), or back to the
+    # driver's default for $Mb 0 (`nv-profile --remove`), elevated: Windows asks for administrator
+    # rights. Then reads it back. True when it now is what was asked.
     $exe = [string]$App.Settings.Exe
     if ($exe -eq "" -or -not [IO.File]::Exists($exe)) { return $false }
-    $line = Get-ToolCommandLine $exe "nv-profile" "--mb $Mb"
+    $argv = if ($Mb -gt 0) { @("nv-profile", "--mb", [string]$Mb) } else { @("nv-profile", "--remove") }
+    $line = Get-ToolCommandLine $exe "nv-profile" (($argv | Select-Object -Skip 1) -join " ")
     $setter = Get-AppOverride $App "NvHeapSetter"
     if ($null -ne $setter) { $App.Opened.Add("elevated: $line"); [void](& $setter $Mb) }
     elseif ($App.Headless) { $App.Opened.Add("elevated: $line"); return $true }
     else {
         try {
-            $p = Start-Process -FilePath $exe -ArgumentList @("nv-profile", "--mb", [string]$Mb) -Verb RunAs -WindowStyle Hidden -Wait -PassThru
+            [void](Start-Process -FilePath $exe -ArgumentList $argv -Verb RunAs -WindowStyle Hidden -Wait -PassThru)
         } catch {
-            Set-Status $App "Shader heap not changed: the administrator prompt was declined. Build & Tools has $line." "warn"
+            Set-Status $App "Shader heap not changed: the administrator prompt was declined." "warn"
             return $false
         }
     }
     $now = Get-UiNvHeapMb $App (Get-HardwareFacts)
-    if ($now -ge $Mb) { Set-Status $App "NVIDIA shader heap set to $now MiB." "ok"; return $true }
+    $done = if ($Mb -gt 0) { $now -ge $Mb } else { $now -eq 0 }
+    if ($done) { Set-Status $App "NVIDIA shader heap is now $(Get-NvHeapText $now)." "ok"; return $true }
     $nowText = if ($now -ge 0) { Get-NvHeapText $now } else { "unknown" }
-    Set-Status $App "Shader heap not changed (it is $nowText). Try Build & Tools: $line" "bad"
+    Set-Status $App "Shader heap not changed (it is $nowText). From an administrator PowerShell: $line" "bad"
     $false
+}
+
+function Update-ShaderHeapPanel($App) {
+    # Fills Game Settings > Shader heap: the heap now, the recommendation, the size choices.
+    if (-not $App.El.ContainsKey("ShaderHeapPanel")) { return }
+    $e = $App.El
+    $facts = Get-HardwareFacts
+    $exe = [string]$App.Settings.Exe
+    $hasExe = $exe -ne "" -and [IO.File]::Exists($exe)
+    $options = @(Get-ShaderHeapOptions (Get-Reference) $facts.VramGb)
+    $rec = $options | Where-Object { $_.Recommended } | Select-Object -First 1
+    $now = if ($hasExe) { Get-UiNvHeapMb $App $facts } else { -1 }
+    $view = Get-ShaderHeapView ([string]$facts.Gpu) ([double]$facts.VramGb) $now $rec $hasExe
+    $App.ShaderHeapView = $view
+    $e.ShaderHeapNow.Text = $view.Now
+    $brush = switch ($view.Kind) { "ok" { "Ok" } "warn" { "Bad" } default { "Text" } }
+    $b = $e.ShaderHeapNow.TryFindResource($brush)
+    if ($null -ne $b) { $e.ShaderHeapNow.Foreground = $b }
+    $e.ShaderHeapRecommended.Text = $view.Recommended
+    $e.ShaderHeapNote.Text = $view.Note
+    $prevLoading = [bool]$App.Loading
+    $App.Loading = $true
+    try {
+        $e.ShaderHeapPicker.Items.Clear()
+        $pick = $null
+        foreach ($o in $options) {
+            $item = New-Object System.Windows.Controls.ComboBoxItem
+            $item.Content = $o.Label
+            $item.Tag = [int]$o.Mb
+            [void]$e.ShaderHeapPicker.Items.Add($item)
+            if ($now -ge 0 -and [int]$o.Mb -eq $now -and $now -ge [int]$(if ($null -ne $rec) { $rec.Mb } else { 0 })) { $pick = $item }
+        }
+        if ($null -eq $pick) {
+            foreach ($item in @($e.ShaderHeapPicker.Items)) { if ($null -ne $rec -and [int]$item.Tag -eq [int]$rec.Mb) { $pick = $item } }
+        }
+        if ($null -ne $pick) { $e.ShaderHeapPicker.SelectedItem = $pick } elseif ($e.ShaderHeapPicker.Items.Count -gt 0) { $e.ShaderHeapPicker.SelectedIndex = 0 }
+    } finally { $App.Loading = $prevLoading }
+    $e.ShaderHeapPicker.IsEnabled = [bool]$view.CanApply
+    $e.ShaderHeapApply.IsEnabled = [bool]$view.CanApply
+}
+
+function Invoke-UiShaderHeapApply($App, $Control, $Info) {
+    $item = $App.El.ShaderHeapPicker.SelectedItem
+    if ($null -eq $item) { Set-Status $App "Pick a shader heap size first." "warn"; return }
+    $mb = [int]$item.Tag
+    $view = $App.ShaderHeapView
+    if ($null -ne $view -and -not [bool]$view.CanApply) { Set-Status $App ([string]$view.Note) "warn"; return }
+    [void](Set-UiNvShaderHeap $App $mb)
+    Update-ShaderHeapPanel $App
+}
+
+function Invoke-UiShaderHeapRefresh($App, $Control, $Info) {
+    Update-ShaderHeapPanel $App
+    Set-Status $App "Shader heap: $($App.ShaderHeapView.Now)." $(if ($App.ShaderHeapView.Kind -eq "warn") { "warn" } else { "info" })
 }
 
 function Confirm-UiShaderHeap($App) {
@@ -761,7 +818,7 @@ function Confirm-UiShaderHeap($App) {
     $now = Get-UiNvHeapMb $App $facts
     if ($now -lt 0 -or $now -ge $heap.Mb) { return $true }
     $answer = Show-RebarDialog -Title "NVIDIA shader heap" -Kind "warn" -Buttons @("Raise it", "Play anyway", "Cancel") `
-        -Message "The NVIDIA driver gives rebar.exe $(Get-NvHeapText $now) of shader heap. Once the game has loaded its ray-tracing pipelines that fills up, and the game ends with 0x887A0005 (device removed).`r`n`r`nRaise it to $($heap.Mb) MiB now? Windows asks for administrator rights once; it stays set for later builds." `
+        -Message "The NVIDIA driver gives rebar.exe $(Get-NvHeapText $now) of shader heap. Once the game has loaded its ray-tracing pipelines that fills up, and the game ends with 0x887A0005 (device removed).`r`n`r`nRaise it to $($heap.Mb) MiB now? Windows asks for administrator rights once; it stays set for later builds. Game Settings > Shader heap shows it and takes another size." `
         -Details $heap.Text
     if ($answer -eq "Raise it") { [void](Set-UiNvShaderHeap $App $heap.Mb); return $true }
     if ($answer -eq "Play anyway") { return $true }
@@ -1098,7 +1155,7 @@ function New-RebarWindow {
         IntroMusicKind = $null; IntroMusicPath = ""; IntroMusicRetry = $null; IntroMusicRetryN = 0
         IntroMusicPaused = $false; IntroMusicVolume = 0.9; IntroMusicVolumeUi = $false; IntroVolumeSaveTimer = $null
         BrandHeld = $false
-        GameF1Page = "picture"; GameF1Controls = @{}; GameF1Built = $false
+        GameF1Page = "picture"; GameF1Controls = @{}; GameF1Built = $false; ShaderHeapView = $null
         DefaultsReset = $false
         HostExe = ""
     }
@@ -1332,6 +1389,9 @@ function Connect-RebarHandlers($App) {
     if ($e.ContainsKey("GameSettingsReload")) { Add-UiHandler $e.GameSettingsReload "Click" "Invoke-UiGameSettingsReload" }
     if ($e.ContainsKey("GameSettingsOpenFile")) { Add-UiHandler $e.GameSettingsOpenFile "Click" "Invoke-UiGameSettingsOpenFile" }
     if ($e.ContainsKey("GameSettingsReset")) { Add-UiHandler $e.GameSettingsReset "Click" "Invoke-UiGameSettingsReset" }
+    if ($e.ContainsKey("GameUseRecommended")) { Add-UiHandler $e.GameUseRecommended "Click" "Invoke-UiApplyDynamicProfile" }
+    if ($e.ContainsKey("ShaderHeapApply")) { Add-UiHandler $e.ShaderHeapApply "Click" "Invoke-UiShaderHeapApply" }
+    if ($e.ContainsKey("ShaderHeapRefresh")) { Add-UiHandler $e.ShaderHeapRefresh "Click" "Invoke-UiShaderHeapRefresh" }
     if ($e.ContainsKey("GameSettingsResetAll")) { Add-UiHandler $e.GameSettingsResetAll "Click" "Invoke-UiGameSettingsResetAll" }
     if ($e.ContainsKey("GamePageSegmentHost")) { Add-UiHandler $e.GamePageSegmentHost "SizeChanged" "Invoke-UiGamePageSegmentSized" }
     Add-UiHandler $App.Disclaimer.Names.DisclaimerAccept "Click" "Invoke-UiDisclaimerAccept"
@@ -2500,6 +2560,19 @@ function Ensure-GameSettingsUi($App) {
         Add-UiHandler $rb "Checked" "Invoke-UiGameF1PageChecked"
         [void]$buttons.Children.Add($rb)
     }
+    if ($App.El.ContainsKey("ShaderHeapPanel")) {
+        # Not a catalog page: the NVIDIA driver shader heap (Update-ShaderHeapPanel).
+        $rb = New-Object System.Windows.Controls.RadioButton
+        $rb.Style = $App.Root.TryFindResource("Segment")
+        $rb.GroupName = "GameF1Page"
+        $rb.Content = "Shader heap"
+        $rb.Tag = Get-ShaderHeapPageKey
+        $rb.FontSize = 12
+        $rb.Padding = New-Object System.Windows.Thickness 10, 5, 10, 5
+        $rb.ToolTip = "The NVIDIA driver shader heap for rebar.exe: what it is now, what this card needs, and a size of your own"
+        Add-UiHandler $rb "Checked" "Invoke-UiGameF1PageChecked"
+        [void]$buttons.Children.Add($rb)
+    }
 
     $hostPanel = $App.El.GameSettingsRows
     $hostPanel.Children.Clear()
@@ -2624,7 +2697,8 @@ function Ensure-GameSettingsUi($App) {
     }
 
     $App.GameF1Built = $true
-    if ([string]$App.GameF1Page -eq "" -or @(Get-GamePageOrder) -notcontains [string]$App.GameF1Page) { $App.GameF1Page = [string](@(Get-GamePageOrder) | Select-Object -First 1) }
+    $validPages = @(Get-GamePageOrder) + @(Get-ShaderHeapPageKey)
+    if ([string]$App.GameF1Page -eq "" -or $validPages -notcontains [string]$App.GameF1Page) { $App.GameF1Page = [string](@(Get-GamePageOrder) | Select-Object -First 1) }
     } finally {
         $App.Loading = $prevLoading
     }
@@ -2637,11 +2711,19 @@ function Set-GameF1PageVisible($App, [string]$Page, [switch]$AnimatePill) {
         $c = $App.GameF1Controls[$key]
         $c.Grid.Visibility = $(if ([string]$c.Page -eq $Page) { "Visible" } else { "Collapsed" })
     }
+    $isHeap = $Page -eq (Get-ShaderHeapPageKey)
     if ($App.El.ContainsKey("GamePageLede")) {
         $blurb = Get-GamePageBlurb $Page
         if ($blurb -eq "") { $blurb = Get-GamePageTitle $Page }
+        if ($isHeap) { $blurb = "The NVIDIA driver's shader heap for rebar.exe (not a game switch: it is set in the driver, once, with administrator rights). Too small, and runs end with 0x887A0005." }
         $App.El.GamePageLede.Text = $blurb
     }
+    $vis = $(if ($isHeap) { "Visible" } else { "Collapsed" })
+    $notVis = $(if ($isHeap) { "Collapsed" } else { "Visible" })
+    if ($App.El.ContainsKey("ShaderHeapPanel")) { $App.El.ShaderHeapPanel.Visibility = $vis }
+    if ($App.El.ContainsKey("GameSettingsActions")) { $App.El.GameSettingsActions.Visibility = $notVis }
+    if ($App.El.ContainsKey("GameSettingsReset")) { $App.El.GameSettingsReset.IsEnabled = -not $isHeap }
+    if ($isHeap) { Update-ShaderHeapPanel $App }
     if ($App.El.ContainsKey("GamePageSegmentButtons")) {
         foreach ($child in @($App.El.GamePageSegmentButtons.Children)) {
             if ($child -is [System.Windows.Controls.RadioButton] -and [string]$child.Tag -eq $Page) {
@@ -2961,16 +3043,21 @@ function Invoke-UiCopyArgv($App, $Control, $Info) {
 }
 
 function Invoke-UiApplyDynamicProfile($App, $Control, $Info) {
-    $answer = Show-RebarDialog -Title "Use the profile for this PC?" -Kind "question" -Buttons @("Apply", "Cancel") `
-        -Message "Picks the larp profile that suits this PC's GPU memory (Series X from 16 GB of VRAM, else Series S) with its recommendation as it is now. Your own switch changes are dropped."
+    # The same as the once-per-version question's Use recommended, any time (Play and Game Settings).
+    $facts = Get-HardwareFacts
+    $rec = Get-RecommendationText (Get-Reference) $facts ([string]$App.Settings.Preset) (Get-UiNvHeapMb $App $facts)
+    $answer = Show-RebarDialog -Title "Use the recommended settings?" -Kind "question" -Buttons @("Apply", "Cancel") `
+        -Message ("Picks the larp profile that suits this PC's GPU memory (Series X from 16 GB of VRAM, else Series S) with its recommendation as it is now: every game setting goes back to it, your own switch changes are dropped.`r`n`r`n" + [string]$rec.Message) `
+        -Details ([string]$rec.Details)
     if ($answer -ne "Apply") { return }
     try {
         $applied = Invoke-UiApplyRecommendedProfile $App
         # When the shader heap was raised, its status stays on the status line.
-        if (-not $applied.NeedsHeap) { Set-Status $App "Applied the profile for this PC: $((Get-PresetLabel ([string]$App.Settings.Preset)))." "ok" }
+        if (-not $applied.NeedsHeap) { Set-Status $App "Applied the recommended settings for this PC: $((Get-PresetLabel ([string]$App.Settings.Preset)))." "ok" }
     } catch {
-        Set-Status $App "Could not apply the profile: $($_.Exception.Message)" "bad"
+        Set-Status $App "Could not apply the recommended settings: $($_.Exception.Message)" "bad"
     }
+    if ([string]$App.GameF1Page -eq (Get-ShaderHeapPageKey)) { try { Update-ShaderHeapPanel $App } catch { } }
 }
 
 function Invoke-UiResetPlayDefaults($App, $Control, $Info) {

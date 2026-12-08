@@ -427,8 +427,8 @@
                 <HeaderedContentControl Grid.Column="2" Style="{StaticResource Card}" Header="Presets &amp; player">
                   <StackPanel>
                     <WrapPanel Margin="0,0,0,10">
-                      <Button x:Name="ApplyDynamicProfile" Content="Auto profile" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,4"
-                              ToolTip="Apply defaults based on this PC's GPU and VRAM."/>
+                      <Button x:Name="ApplyDynamicProfile" Content="Use recommended" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,4"
+                              ToolTip="The recommended settings for this PC: larp's profile for this GPU and VRAM and, on NVIDIA, the shader heap."/>
                       <Button x:Name="ResetPlayDefaults" Content="Play defaults" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,4"
                               ToolTip="Reset switches, console and ray tracing to the default play preset."/>
                       <Button x:Name="ExportCmd" Content="Export .cmd" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,4"
@@ -526,6 +526,8 @@
 
               <HeaderedContentControl Style="{StaticResource Card}" Header="Profile" Margin="0,16,0,0">
                 <DockPanel>
+                  <Button x:Name="GameUseRecommended" DockPanel.Dock="Right" Content="Use recommended" Style="{StaticResource Primary}" Padding="14,0" Margin="8,0,0,0" VerticalAlignment="Center"
+                          ToolTip="The recommended settings for this PC: larp's profile for this GPU (every game setting back to it) and, on NVIDIA, the shader heap"/>
                   <Button x:Name="GameSettingsReset" DockPanel.Dock="Right" Content="Reset this category" Padding="14,0" VerticalAlignment="Center"
                           ToolTip="Put the open category back to what the selected profile recommends"/>
                   <TextBlock x:Name="GamePresetLede" Style="{StaticResource Caption}" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,16,0" TextWrapping="Wrap"
@@ -536,9 +538,36 @@
               <HeaderedContentControl Style="{StaticResource Card}" Header="Options" Margin="0,16,0,0">
                 <StackPanel>
                   <StackPanel x:Name="GameSettingsRows"/>
+                  <StackPanel x:Name="ShaderHeapPanel" Visibility="Collapsed">
+                    <Grid Margin="0,0,0,10">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="220"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                      <TextBlock Text="Now" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"
+                                 ToolTip="What the NVIDIA driver gives rebar.exe, read with rebar.exe nv-profile"/>
+                      <TextBlock x:Name="ShaderHeapNow" Grid.Column="1" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" Text="-"/>
+                    </Grid>
+                    <Grid Margin="0,0,0,10">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="220"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                      <TextBlock Text="Recommended" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"
+                                 ToolTip="From larp's shader heap batch file, by this card's VRAM"/>
+                      <TextBlock x:Name="ShaderHeapRecommended" Grid.Column="1" FontSize="12.5" VerticalAlignment="Center" TextWrapping="Wrap" Text="-"/>
+                    </Grid>
+                    <Grid Margin="0,0,0,10">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="220"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                      <TextBlock Text="Set to" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                      <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <ComboBox x:Name="ShaderHeapPicker" MinHeight="32" Height="32" FontSize="12" MinWidth="260" VerticalAlignment="Center"
+                                  ToolTip="Any size rebar.exe nv-profile offers, past the recommendation if you like"/>
+                        <Button x:Name="ShaderHeapApply" Content="Apply" Style="{StaticResource Primary}" Padding="14,0" Margin="8,0,0,0" VerticalAlignment="Center"
+                                ToolTip="Runs rebar.exe nv-profile with the chosen size, elevated (Windows asks for administrator rights)"/>
+                        <Button x:Name="ShaderHeapRefresh" Content="Re-check" Padding="12,0" Margin="8,0,0,0" VerticalAlignment="Center"
+                                ToolTip="Read the driver setting again"/>
+                      </StackPanel>
+                    </Grid>
+                    <TextBlock x:Name="ShaderHeapNote" Style="{StaticResource Caption}" FontSize="11.5" TextWrapping="Wrap" Text=""/>
+                  </StackPanel>
                   <TextBlock x:Name="GameSettingsEmpty" Style="{StaticResource Caption}" FontSize="12" Visibility="Collapsed"
                              Text="The reference files (environment-variables.md) were not found."/>
-                  <DockPanel Margin="0,16,0,0">
+                  <DockPanel x:Name="GameSettingsActions" Margin="0,16,0,0">
                     <Button x:Name="GameSettingsSave" DockPanel.Dock="Right" Style="{StaticResource SaveButton}" Content="Save" Padding="18,0"/>
                     <Button x:Name="GameSettingsResetAll" DockPanel.Dock="Right" Content="Reset all" Padding="14,0" Margin="0,0,8,0"
                             ToolTip="Reset every Game Settings category to the selected build's catalog defaults"/>

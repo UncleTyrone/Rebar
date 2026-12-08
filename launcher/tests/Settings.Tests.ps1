@@ -223,6 +223,22 @@ Assert-True (-not $set.NeedsHeap -and $set.Details -match 'already 2048 MiB') "a
 Assert-True ($txt.NeedsHeap -and $txt.Details -match 'raises' -and $txt.Details -notmatch '\(now ') "an unknown heap on NVIDIA is still raised, without a 'now' it cannot know"
 $amd = Get-RecommendationText $ref ([pscustomobject]@{ Gpu = "AMD Radeon RX 7900 XTX"; VramGb = 24.0; RamGb = 32.0 }) "3-Play-SeriesX-KBM" 0
 Assert-True (-not $amd.NeedsHeap -and $amd.Details -notmatch 'heap') "no shader heap step off NVIDIA"
+$opts = @(Get-ShaderHeapOptions $ref 15.9)
+Assert-Equal "2048,1024,0" ((@($opts | ForEach-Object { $_.Mb })) -join ",") "the shader heap sizes: the .bat's, largest first, then the driver default"
+Assert-True ($opts[0].Recommended -and $opts[0].Label -match 'recommended' -and -not $opts[1].Recommended) "a 16 GB card: 2048 MiB is marked recommended"
+Assert-True ((@(Get-ShaderHeapOptions $ref 8) | Where-Object { $_.Recommended }).Mb -eq 1024) "an 8 GB card: 1024 MiB"
+Assert-Equal "2048,1024,0" ((@(Get-ShaderHeapOptions ([pscustomobject]@{ HeapChoices = @() }) 16) | ForEach-Object { $_.Mb }) -join ",") "without the .bat the sizes nv-profile takes are still offered"
+$recOpt = $opts[0]
+$v = Get-ShaderHeapView "NVIDIA GeForce RTX 5080" 15.9 0 $recOpt $true
+Assert-True ($v.Kind -eq "warn" -and $v.Now -match "default 512 MiB" -and $v.Now -match 'too small' -and $v.Recommended -match '2048 MiB' -and $v.Note -match '0x887A0005' -and $v.CanApply) "a default heap on a 16 GB NVIDIA card is shown as too small, with the crash it causes"
+$v = Get-ShaderHeapView "NVIDIA GeForce RTX 5080" 15.9 2048 $recOpt $true
+Assert-True ($v.Kind -eq "ok" -and $v.Now -match '^2048 MiB - OK') "a heap at the recommended size is OK"
+$v = Get-ShaderHeapView "NVIDIA GeForce RTX 5080" 15.9 -1 $recOpt $true
+Assert-True ($v.Kind -eq "info" -and $v.Now -match 'Could not read' -and $v.CanApply) "an unreadable heap can still be set"
+$v = Get-ShaderHeapView "NVIDIA GeForce RTX 5080" 15.9 -1 $recOpt $false
+Assert-True (-not $v.CanApply -and $v.Note -match 'Select a rebar.exe build') "without a build nothing can be read or set"
+$v = Get-ShaderHeapView "AMD Radeon RX 7900 XTX" 24 -1 $null $true
+Assert-True (-not $v.CanApply -and $v.Now -match 'Not an NVIDIA card') "off NVIDIA there is nothing to set"
 Assert-True ($null -eq (Get-RecommendedSettingsLead "1.2.3" "1.2.3") -and (Get-RecommendedSettingsLead "" "1.2.3") -match 'ready') "the question is asked once per version"
 Assert-True ((Get-HwProbeText "") -match '^HW: ') "the hardware line is read"
 

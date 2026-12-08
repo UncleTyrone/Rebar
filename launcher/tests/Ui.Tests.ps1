@@ -250,7 +250,7 @@ Assert-True (Test-ShouldPromptRecommended $app) "this window has not answered fo
     Assert-True ($app.DialogLog[$app.DialogLog.Count - 1].Details -match 'raises the driver shader heap to 1024 MiB') "the dialog says Use recommended raises the shader heap"
     Assert-Equal 1 $heapState.Sets "Use recommended runs nv-profile --mb once"
     Assert-True (@($app.Opened | Where-Object { $_ -like "elevated: *nv-profile --mb 1024" }).Count -eq 1) "elevated, with the size for this card"
-    Assert-True ($app.StatusLog[$app.StatusLog.Count - 1] -match 'shader heap set to 1024 MiB') "and says the heap was read back as set"
+    Assert-True ($app.StatusLog[$app.StatusLog.Count - 1] -match 'shader heap is now 1024 MiB') "and says the heap was read back as set"
     $app.Settings.RecommendedFor = "0.0.1"
     $app.DialogAnswers.Enqueue("Use recommended")
     Show-RecommendedSettings $app
@@ -285,6 +285,61 @@ Assert-True (Test-ShouldPromptRecommended $app) "this window has not answered fo
     Assert-True (Confirm-UiShaderHeap $app) "off NVIDIA the launch never asks about the shader heap"
     Assert-Equal $before $app.DialogLog.Count "no question"
 }
+# Game Settings > Shader heap, and Use recommended on Game Settings (for a PC past the first question).
+& {
+    function Get-HardwareFacts { [pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 5080"; VramGb = 15.9; RamGb = 64.0 } }
+    $hs = @{ Mb = 0; Sets = 0 }
+    $app.NvHeapProbe = { $hs.Mb }.GetNewClosure()
+    $app.NvHeapSetter = { param($mb) $hs.Mb = $mb; $hs.Sets++ }.GetNewClosure()
+    foreach ($name in "ShaderHeapPanel", "ShaderHeapNow", "ShaderHeapRecommended", "ShaderHeapPicker", "ShaderHeapApply", "ShaderHeapRefresh", "ShaderHeapNote", "GameSettingsActions", "GameUseRecommended") {
+        Assert-True ($app.El.ContainsKey($name)) "Main.xaml has $name"
+    }
+    Show-Page $app "Game"
+    Ensure-GameSettingsUi $app
+    $chip = @($app.El.GamePageSegmentButtons.Children | Where-Object { [string]$_.Tag -eq (Get-ShaderHeapPageKey) })
+    Assert-True ($chip.Count -eq 1 -and [string]$chip[0].Content -eq "Shader heap") "Game Settings has a Shader heap category"
+    $firstPage = [string](@(Get-GamePageOrder) | Select-Object -First 1)
+    Set-GameF1PageVisible $app (Get-ShaderHeapPageKey)
+    Assert-Equal "Visible" ([string]$app.El.ShaderHeapPanel.Visibility) "the Shader heap category shows its panel"
+    Assert-Equal 0 (@($app.GameF1Controls.Values | Where-Object { [string]$_.Grid.Visibility -eq "Visible" }).Count) "and no catalog rows"
+    Assert-Equal "Collapsed" ([string]$app.El.GameSettingsActions.Visibility) "Save / Reset all are hidden there (Apply sets the heap)"
+    Assert-False ($app.El.GameSettingsReset.IsEnabled) "Reset this category is off there"
+    Assert-True ($app.El.ShaderHeapNow.Text -match 'default 512 MiB' -and $app.El.ShaderHeapNow.Text -match 'too small') "it shows the heap now: the driver default, too small"
+    Assert-True ($app.El.ShaderHeapRecommended.Text -match '2048 MiB' -and $app.El.ShaderHeapRecommended.Text -match 'RTX 5080') "and the recommendation for this card"
+    Assert-Equal 3 $app.El.ShaderHeapPicker.Items.Count "the picker offers 2048, 1024 and the driver default"
+    Assert-Equal 2048 ([int]$app.El.ShaderHeapPicker.SelectedItem.Tag) "it starts on the recommendation"
+    Assert-True ($app.El.ShaderHeapApply.IsEnabled) "Apply is on"
+    $app.Opened.Clear()
+    Invoke-UiShaderHeapApply $app $null $null
+    Assert-True ($hs.Mb -eq 2048 -and @($app.Opened | Where-Object { $_ -like "elevated: *nv-profile --mb 2048" }).Count -eq 1) "Apply runs nv-profile --mb 2048 elevated"
+    Assert-True ($app.El.ShaderHeapNow.Text -match '^2048 MiB - OK') "and the panel reads it back"
+    foreach ($item in @($app.El.ShaderHeapPicker.Items)) { if ([int]$item.Tag -eq 1024) { $app.El.ShaderHeapPicker.SelectedItem = $item } }
+    Invoke-UiShaderHeapApply $app $null $null
+    Assert-True ($hs.Mb -eq 1024 -and $app.El.ShaderHeapNow.Text -match 'too small') "a size of one's own, below the recommendation, is set and shown as too small"
+    foreach ($item in @($app.El.ShaderHeapPicker.Items)) { if ([int]$item.Tag -eq 0) { $app.El.ShaderHeapPicker.SelectedItem = $item } }
+    Invoke-UiShaderHeapApply $app $null $null
+    Assert-True ($hs.Mb -eq 0 -and @($app.Opened | Where-Object { $_ -like "elevated: *nv-profile --remove" }).Count -eq 1) "the driver default removes Rebar's profile"
+    Invoke-UiShaderHeapRefresh $app $null $null
+    Assert-True ($app.StatusLog[$app.StatusLog.Count - 1] -match 'Shader heap: the driver.s default 512 MiB') "Re-check reports it"
+    # Use recommended on Game Settings: the profile and the heap, any time.
+    $app.DialogAnswers.Enqueue("Apply")
+    Invoke-UiApplyDynamicProfile $app $app.El.GameUseRecommended $null
+    $d = $app.DialogLog[$app.DialogLog.Count - 1]
+    Assert-True ($d.Title -eq "Use the recommended settings?" -and $d.Message -match 'every game setting' -and $d.Details -match 'raises the driver shader heap to 2048 MiB') "Use recommended says what it does, the shader heap included"
+    Assert-True ($hs.Mb -eq 2048) "and raises the heap"
+    Assert-True ($app.El.ShaderHeapNow.Text -match '^2048 MiB - OK') "the open Shader heap panel follows"
+    $app.DialogAnswers.Enqueue("Cancel")
+    $sets = $hs.Sets
+    $hs.Mb = 0
+    Invoke-UiApplyDynamicProfile $app $app.El.GameUseRecommended $null
+    Assert-Equal $sets $hs.Sets "Cancel changes nothing"
+    Set-GameF1PageVisible $app $firstPage
+    Assert-True ([string]$app.El.ShaderHeapPanel.Visibility -eq "Collapsed" -and [string]$app.El.GameSettingsActions.Visibility -eq "Visible" -and $app.El.GameSettingsReset.IsEnabled) "a catalog category hides the panel again"
+    $app.Remove("NvHeapProbe"); $app.Remove("NvHeapSetter")
+    Set-SettingsPreset $app.Settings (Get-DefaultPresetName)
+    Set-PlayView $app
+    Set-SwitchGrid $app
+}
 # Game page: one chip per section of environment-variables.md, one row per switch with literal choices.
 Show-Page $app "Game"
 Assert-equal "Game" $app.Page "Nav Game opens the Game page"
@@ -292,7 +347,7 @@ Ensure-GameSettingsUi $app
 $gameRows = @(Get-GameSettingRows)
 Assert-True ($gameRows.Count -ge 10) "the live catalog gives the Game page its rows ($($gameRows.Count))"
 Assert-True ($app.GameF1Built) "the Game UI is built"
-Assert-equal @(Get-GamePageOrder).Count $e.GamePageSegmentButtons.Children.Count "there is a chip for every section that has rows"
+Assert-equal (@(Get-GamePageOrder).Count + 1) $e.GamePageSegmentButtons.Children.Count "there is a chip for every section that has rows, and one for the shader heap"
 Assert-equal $gameRows.Count @($app.GameF1Controls.Keys).Count "every row has a control"
 foreach ($need in @(Get-GamePageOrder)) {
     Assert-True (@($e.GamePageSegmentButtons.Children | Where-Object { [string]$_.Tag -eq $need }).Count -eq 1) "Game page chip for the section '$need'"
@@ -981,7 +1036,7 @@ try {
     # 7. Game page hosts F1 pages (resolution / fullscreen / DLSS live there now).
     Show-Page $v2App "Game"
     Ensure-GameSettingsUi $v2App
-    Assert-Equal @(Get-GamePageOrder).Count $v2App.El.GamePageSegmentButtons.Children.Count "v2 Game page has a chip for every section that has rows"
+    Assert-Equal (@(Get-GamePageOrder).Count + 1) $v2App.El.GamePageSegmentButtons.Children.Count "v2 Game page has a chip for every section that has rows, and one for the shader heap"
     Show-Page $v2App "Play"
 
     # 8. Set-CheckView hides CheckEmpty whenever CheckRows has items (prevents overlap on cached pass)
