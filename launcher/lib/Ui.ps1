@@ -810,8 +810,10 @@ function Invoke-UiShaderHeapRefresh($App, $Control, $Info) {
 
 function Get-UiLaunchWarnings($App) {
     # What a launch should warn of now, in order: the NVIDIA shader heap below the size for this card,
-    # then the missing runtimes this launch would use. Each: Id, Title, Message, Details. Worked out
-    # afresh on every launch, so a cancelled launch shows whatever still holds next time.
+    # the missing runtimes this launch would use (what each costs it, and this PC's recommended frame
+    # generation settings when frame generation is hit), then settings that keep the frame generation
+    # asked for from working. Each: Id, Title, Message, Details. Worked out afresh on every launch, so
+    # a cancelled launch shows whatever still holds next time.
     $out = New-Object System.Collections.Generic.List[object]
     $facts = Get-HardwareFacts
     if (Test-NvidiaGpu ([string]$facts.Gpu)) {
@@ -821,8 +823,11 @@ function Get-UiLaunchWarnings($App) {
     }
     try {
         Update-RuntimeSdkStatus $App
-        $found = @(Get-RuntimeLaunchWarnings $App.RuntimeSdks (Get-GameEnvironment $App.Settings $App.Folders -NoRuntimes))
-        $w = Get-RuntimeWarning $found
+        $launchEnv = Get-GameEnvironment $App.Settings $App.Folders -NoRuntimes
+        $found = @(Get-RuntimeLaunchWarnings $App.RuntimeSdks $launchEnv)
+        $w = Get-RuntimeWarning $found $launchEnv $facts
+        if ($null -ne $w) { $out.Add($w) }
+        $w = Get-FrameGenerationSettingsWarning $launchEnv $facts
         if ($null -ne $w) { $out.Add($w) }
     } catch { }
     $out.ToArray()
@@ -911,7 +916,10 @@ function Get-UiRecommendations($App, [switch]$All) {
     try {
         Update-RuntimeSdkStatus $App
         $used = @{}
-        foreach ($w in @(Get-RuntimeLaunchWarnings $App.RuntimeSdks (Get-GameEnvironment $s $App.Folders -NoRuntimes))) { $used[[string]$w.Item.Id] = [string]$w.Why }
+        $launchEnv = Get-GameEnvironment $s $App.Folders -NoRuntimes
+        foreach ($w in @(Get-RuntimeLaunchWarnings $App.RuntimeSdks $launchEnv)) { $used[[string]$w.Item.Id] = [string]$w.Why }
+        $advice = Get-FrameGenerationAdvice $facts
+        $slRecommended = @(Get-SystemRecommendations $facts | Where-Object { [string]$_.Key -eq "REBAR_FG_BACKEND" -and [string]$_.Value -eq "streamline" }).Count -gt 0
         $nvidia = Test-NvidiaGpu ([string]$facts.Gpu)
         # A runtime sits beside its build: one skipped for one rebar.exe is asked again for another.
         $build = ([string]$s.Exe).Trim().ToLowerInvariant()
@@ -923,6 +931,12 @@ function Get-UiRecommendations($App, [switch]$All) {
                 if (($id -eq "dlss" -or $id -eq "streamline") -and -not $nvidia) { continue }
             }
             $why = if ($used.ContainsKey($id)) { "These settings use it: $($used[$id])." } else { "Not used by these settings now; there for when they change." }
+            $impact = Get-RuntimeImpact $id $launchEnv
+            if ($id -eq "streamline" -and $slRecommended -and -not $used.ContainsKey($id)) {
+                $impact = "The recommended frame generation settings for this PC run DLSS frame generation through Streamline (REBAR_FG_BACKEND=streamline): with them, frame generation will not work until Streamline is downloaded."
+            }
+            if ($impact -ne "") { $why += " $impact" }
+            if ($advice -ne "" -and (@("dlss", "streamline") -contains $id)) { $why += "`r`n`r`nRecommended for frame generation on this PC: $advice." }
             $note = if ($null -ne $item.PSObject.Properties["Note"]) { [string]$item.Note } else { "" }
             $cost = if ($null -ne $item.PSObject.Properties["Cost"]) { [string]$item.Cost } else { "" }
             $out.Add([pscustomobject]@{ Id = "runtime:$id@$build"; Kind = "runtime"; Title = "$($item.Label) is missing"; ApplyText = "Fetch it"
@@ -930,13 +944,30 @@ function Get-UiRecommendations($App, [switch]$All) {
                     Details = (@($note, $(if ($cost -ne "") { "Without it: $cost" } else { "" })) | Where-Object { $_ -ne "" }) -join "`r`n"; Data = $id })
         }
     } catch { }
+    $fgKeys = @("REBAR_UPSCALER", "REBAR_FRAME_GENERATOR", "REBAR_FRAME_GENERATION", "REBAR_FG_BACKEND", "REBAR_SL_BUFFERS")
+    $slItem = @($App.RuntimeSdks.Items | Where-Object { $null -ne $_ -and [string]$_.Id -eq "streamline" }) | Select-Object -First 1
+    $fgAdvice = Get-FrameGenerationAdvice (Get-CachedHardwareFacts)
     foreach ($r in @(Get-SystemRecommendations (Get-CachedHardwareFacts))) {
         $now = Get-SwitchValue $s ([string]$r.Key)
         if (Test-SystemRecommendationMet $r $now) { continue }
         $nowText = if ($now -ne "") { $now } else { "unset (the default)" }
-        $out.Add([pscustomobject]@{ Id = "switch:$($r.Key)=$($r.Value)"; Kind = "switch"; Title = (Format-SwitchLabel ([string]$r.Key)); ApplyText = "Apply"
-                Message = "$($r.Why)`r`n`r`nRecommended for this PC: $($r.Key)=$($r.Value)$(if ($r.AtLeast) { ' or more' }). Yours now: $nowText."
-                Details = ""; Data = $r })
+        $msg = "$($r.Why)`r`n`r`nRecommended for this PC: $($r.Key)=$($r.Value)$(if ($r.AtLeast) { ' or more' }). Yours now: $nowText."
+        $key = [string]$r.Key
+        if ($key -eq "REBAR_FG_BACKEND" -and [string]$r.Value -eq "streamline") {
+            if ($null -ne $slItem -and -not $slItem.Present) {
+                $msg += "`r`n`r`nStreamline is not downloaded for the selected rebar.exe yet: fetch it first (Build & Tools > Runtimes > Fetch missing), or frame generation will not work with this backend."
+            } elseif ($null -ne $slItem) {
+                $msg += "`r`n`r`nStreamline is downloaded for the selected rebar.exe."
+            }
+            $msg += " It needs REBAR_SL_BUFFERS=8 for multi frame generation (3x and more) and REBAR_REFLEX on or boost."
+        } elseif ($key -eq "REBAR_SL_BUFFERS") {
+            $msg += "`r`n`r`nUsed only with REBAR_FG_BACKEND=streamline; the layer's own frame generation path ignores it."
+        }
+        if ($fgAdvice -ne "" -and $fgKeys -contains $key) {
+            $msg += "`r`n`r`nPart of the recommended frame generation settings for this PC: $fgAdvice. Frame generation works fully only with all of them."
+        }
+        $out.Add([pscustomobject]@{ Id = "switch:$($r.Key)=$($r.Value)"; Kind = "switch"; Title = (Format-SwitchLabel $key); ApplyText = "Apply"
+                Message = $msg; Details = ""; Data = $r })
     }
     $out.ToArray()
 }

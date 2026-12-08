@@ -917,7 +917,7 @@ function Get-GameGroups {
         [pscustomobject]@{ id = "upscaling"; title = "Upscaling"; blurb = "DLSS, FSR or DittoSR and the resolution it renders at."; keys = @(
                 "REBAR_UPSCALER", "REBAR_UPSCALER_SCALE", "REBAR_FSR_AUTO_EXPOSURE") },
         [pscustomobject]@{ id = "frame-generation"; title = "Frame gen"; blurb = "Frame generation (DLSS, FSR, MFG), its multiplier, and NVIDIA Reflex latency."; keys = @(
-                "REBAR_FRAME_GENERATION", "REBAR_FRAME_GENERATOR", "REBAR_REFLEX", "REBAR_REFLEX_SLEEP", "REBAR_FG_HUDLESS", "REBAR_FG_BACKEND", "REBAR_MFG_UNLOCKER") },
+                "REBAR_FRAME_GENERATION", "REBAR_FRAME_GENERATOR", "REBAR_REFLEX", "REBAR_REFLEX_SLEEP", "REBAR_FG_HUDLESS", "REBAR_FG_BACKEND", "REBAR_SL_BUFFERS", "REBAR_MFG_UNLOCKER") },
         [pscustomobject]@{ id = "picture"; title = "Picture"; blurb = "Texture detail, HUD placement and size, first-person view."; keys = @(
                 "REBAR_TEXTURE_DETAIL", "REBAR_HUD_PLACEMENT", "REBAR_HUD_SCALE", "REBAR_FIRST_PERSON") },
         [pscustomobject]@{ id = "controls"; title = "Controls"; blurb = "Keyboard and mouse or a pad, button prompts, mouse feel and driving."; keys = @(

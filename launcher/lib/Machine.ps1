@@ -879,35 +879,139 @@ function Get-RuntimeLaunchWarnings($Status, $LaunchEnv) {
         & $add "fsr" "the upscaler (unset: DLSS, else FSR; neither is there)"
     }
     $fg = & $get "REBAR_FRAME_GENERATOR"
-    if ($fg -eq "dlss" -or $fg -eq "1") { & $add "dlss" "REBAR_FRAME_GENERATOR=dlss"; & $add "streamline" "REBAR_FRAME_GENERATOR=dlss" }
+    $fgOn = (Get-FrameGenerationMultiplier (& $get "REBAR_FRAME_GENERATION")) -gt 1
+    if ($fg -eq "dlss" -or $fg -eq "1") { & $add "dlss" "REBAR_FRAME_GENERATOR=dlss" }
     elseif ($fg -eq "fsr" -or $fg -eq "2") { & $add "fsr" "REBAR_FRAME_GENERATOR=fsr" }
-    elseif ($fg -eq "" -and ((& $missing "dlss") -or (& $missing "streamline")) -and (& $missing "fsr")) {
-        foreach ($id in @("dlss", "streamline", "fsr")) { & $add $id "frame generation (unset: DLSS, else FSR; neither can run)" }
+    elseif ($fg -eq "" -and (& $missing "dlss") -and (& $missing "fsr")) {
+        foreach ($id in @("dlss", "fsr")) { & $add $id "frame generation (unset: DLSS, else FSR; neither can run)" }
     }
+    # Streamline only where DLSS frame generation goes through it: REBAR_FG_BACKEND=streamline, or
+    # unset with the MFG unlocker on (rebar.exe then picks Streamline when its files are there).
     $mfg = & $get "REBAR_MFG_UNLOCKER"
-    if ($mfg -eq "1" -or $mfg -eq "true" -or $mfg -eq "on") { & $add "mfg" "REBAR_MFG_UNLOCKER=$mfg" }
+    $mfgOn = $mfg -eq "1" -or $mfg -eq "true" -or $mfg -eq "on"
+    $backend = & $get "REBAR_FG_BACKEND"
+    $dlssFg = $fg -eq "dlss" -or $fg -eq "1" -or $fg -eq ""
+    if ($dlssFg -and ($backend -eq "streamline" -or $backend -eq "sl")) {
+        & $add "streamline" $(if ($fgOn) { "REBAR_FG_BACKEND=$backend (DLSS frame generation goes through Streamline)" } else { "REBAR_FG_BACKEND=$backend (when frame generation is on)" })
+    }
+    if ($mfgOn) { & $add "mfg" "REBAR_MFG_UNLOCKER=$mfg" }
     $out.ToArray()
 }
 
-function Get-RuntimeWarning($Warnings) {
-    # The before-launch warning for the missing runtimes Get-RuntimeLaunchWarnings found; $null for none.
+function Get-FrameGenerationAdvice($Facts) {
+    # The settings Get-SystemRecommendations gives this PC for frame generation, as one line:
+    # "REBAR_UPSCALER=dlss, REBAR_FRAME_GENERATOR=dlss, REBAR_FRAME_GENERATION=4x or more, ...";
+    # "" when it recommends none (no card with DLSS frame generation).
+    $keys = @("REBAR_UPSCALER", "REBAR_FRAME_GENERATOR", "REBAR_FRAME_GENERATION", "REBAR_FG_BACKEND", "REBAR_SL_BUFFERS")
+    $parts = New-Object System.Collections.Generic.List[string]
+    if ($null -eq $Facts) { return "" }
+    $recs = @(Get-SystemRecommendations $Facts)
+    if (@($recs | Where-Object { [string]$_.Key -eq "REBAR_FRAME_GENERATION" }).Count -eq 0) { return "" }
+    foreach ($k in $keys) {
+        foreach ($r in @($recs | Where-Object { [string]$_.Key -eq $k })) {
+            $parts.Add("$($r.Key)=$($r.Value)$(if ($null -ne $r.PSObject.Properties['AtLeast'] -and [bool]$r.AtLeast) { ' or more' })")
+        }
+    }
+    $parts.ToArray() -join ", "
+}
+
+function Get-RuntimeImpact([string]$Id, $LaunchEnv) {
+    # What a missing runtime means for this launch, as one or two sentences for its warning.
+    $get = { param($n) if ($null -ne $LaunchEnv -and $LaunchEnv.Contains($n)) { ([string]$LaunchEnv[$n]).Trim().ToLowerInvariant() } else { "" } }
+    $backend = & $get "REBAR_FG_BACKEND"
+    switch ($Id) {
+        "streamline" {
+            if ($backend -eq "streamline" -or $backend -eq "sl") {
+                return "Frame generation will not work until Streamline is downloaded: REBAR_FG_BACKEND=streamline runs DLSS frame generation through it, and without it the game shows only the frames it renders."
+            }
+            return "Only the Streamline frame generation backend uses it; the layer's own DLSS frame generation runs without it, but judders at 3x and more."
+        }
+        "dlss" { return "DLSS upscaling is off (the title's own upscaler runs instead) and DLSS frame generation cannot run on either backend." }
+        "fsr" { return "FSR upscaling and FSR frame generation are off." }
+        "d3d12" { return "rebar.exe runs on Windows' own D3D12 runtime instead of the Agility SDK it is built for: features the layer uses can be missing, and the picture can be wrong or the game can crash." }
+        "shader-replace" { return "Every shader runs as translated: ray traced shadows and reflections are missing." }
+        "mfg" { return "Frame generation above 2x is not unlocked on RTX 40 cards (REBAR_MFG_UNLOCKER is on, but the unlocker it loads is not there)." }
+    }
+    ""
+}
+
+function Get-FrameGenerationSettingsWarning($LaunchEnv, $Facts) {
+    # Settings that keep frame generation from working although it is asked for (no runtime is
+    # missing): Streamline with fewer than 8 swap chain buffers at 3x and more, Streamline without
+    # Reflex, frame generation without an upscaler of the layer's, DLSS frame generation on a card
+    # without it. One warning (Id, Title, Message, Details) listing each, with this PC's recommended
+    # frame generation settings; $null when nothing stands in the way.
+    $get = { param($n) if ($null -ne $LaunchEnv -and $LaunchEnv.Contains($n)) { ([string]$LaunchEnv[$n]).Trim().ToLowerInvariant() } else { "" } }
+    $times = Get-FrameGenerationMultiplier (& $get "REBAR_FRAME_GENERATION")
+    if ($times -le 1) { return $null }
+    $problems = New-Object System.Collections.Generic.List[string]
+    $fg = & $get "REBAR_FRAME_GENERATOR"
+    $dlssFg = $fg -eq "dlss" -or $fg -eq "1" -or $fg -eq ""
+    $backend = & $get "REBAR_FG_BACKEND"
+    $streamline = $dlssFg -and ($backend -eq "streamline" -or $backend -eq "sl")
+    if ($streamline -and $times -gt 2) {
+        $raw = & $get "REBAR_SL_BUFFERS"
+        $buffers = 4
+        if ($raw -match '^[0-9]+$' -and [int]$raw -ge 2 -and [int]$raw -le 8) { $buffers = [int]$raw }
+        if ($buffers -lt 8) {
+            $problems.Add("Streamline's swap chain has $buffers buffers (REBAR_SL_BUFFERS$(if ($raw -eq '') { ' unset' } else { "=$raw" })): at ${times}x, multi frame generation has no room for its generated frames and shows only the rendered ones. Set REBAR_SL_BUFFERS=8.")
+        }
+    }
+    if ($streamline -and (& $get "REBAR_REFLEX") -eq "off") {
+        $problems.Add("REBAR_REFLEX=off: Streamline's DLSS frame generation needs Reflex and does not turn on without it. Set REBAR_REFLEX=on or boost.")
+    }
+    $up = & $get "REBAR_UPSCALER"
+    if ($up -eq "off" -or $up -eq "0") {
+        $problems.Add("REBAR_UPSCALER=off: frame generation takes its depth and motion vectors from the layer's upscaler (DLSS, FSR or DittoSR), so with it off no frames are generated. Set REBAR_UPSCALER=dlss (NVIDIA) or fsr.")
+    }
+    $gpu = if ($null -ne $Facts) { [string]$Facts.Gpu } else { "" }
+    if (($fg -eq "dlss" -or $fg -eq "1") -and $gpu -ne "" -and $gpu -notmatch 'Test GPU') {
+        if ($gpu -notmatch 'NVIDIA|GeForce|RTX') {
+            $problems.Add("REBAR_FRAME_GENERATOR=dlss on ${gpu}: DLSS frame generation is NVIDIA's (RTX 40 and 50). Use REBAR_FRAME_GENERATOR=fsr (2x) or mvfg (any card).")
+        } elseif ($gpu -match 'RTX\s*[23]0\d\d') {
+            $problems.Add("REBAR_FRAME_GENERATOR=dlss on an $(([regex]::Match($gpu, 'RTX\s*[23]0\d\d')).Value): DLSS frame generation needs an RTX 40 or 50 card, and on RTX 20 and 30 cards the game shows its frames unchanged. Use REBAR_FRAME_GENERATOR=mvfg (up to 4x) or fsr (2x).")
+        }
+    }
+    if ($problems.Count -eq 0) { return $null }
+    $advice = Get-FrameGenerationAdvice $Facts
+    $lines = @($problems | ForEach-Object { "- $_" }) -join "`r`n"
+    $msg = "Frame generation is set to ${times}x, but these settings keep it from working:`r`n$lines"
+    if ($advice -ne "") { $msg += "`r`n`r`nRecommended for frame generation on this PC: $advice." }
+    $msg += "`r`n`r`nTo fix it: change them in Game Settings > Frame gen, or press Use recommended (Game Settings > Profile)."
+    [pscustomobject]@{ Id = "frame-generation"; Title = "Frame generation will not work"; Message = $msg; Details = "" }
+}
+
+function Get-RuntimeWarning($Warnings, $LaunchEnv = $null, $Facts = $null) {
+    # The before-launch warning for the missing runtimes Get-RuntimeLaunchWarnings found; $null for
+    # none. Each runtime says what it is used by and what this launch loses without it
+    # (Get-RuntimeImpact); with frame generation's runtimes missing, this PC's recommended frame
+    # generation settings follow (Get-FrameGenerationAdvice).
     $list = @($Warnings)
     if ($list.Count -eq 0) { return $null }
     $lines = New-Object System.Collections.Generic.List[string]
     $details = New-Object System.Collections.Generic.List[string]
+    $fgLost = $false
     foreach ($w in $list) {
-        $lines.Add("- $($w.Item.Label): missing. Used by $($w.Why).")
+        $line = "- $($w.Item.Label): missing. Used by $($w.Why)."
+        $impact = Get-RuntimeImpact ([string]$w.Item.Id) $LaunchEnv
+        if ($impact -ne "") { $line += " $impact" }
+        $lines.Add($line)
+        if (@("dlss", "streamline", "fsr") -contains [string]$w.Item.Id) { $fgLost = $true }
         $d = "$($w.Item.Label): $($w.Item.Note)"
         if ([string]$w.Item.Cost -ne "") { $d += " Without it: $($w.Item.Cost)" }
         $details.Add($d)
     }
     $what = if ($list.Count -eq 1) { "A runtime this launch uses is missing" } else { "$($list.Count) runtimes this launch uses are missing" }
-    [pscustomobject]@{
-        Id = "runtimes"
-        Title = "Missing runtimes"
-        Message = "$what for the selected rebar.exe:`r`n$($lines -join "`r`n")`r`n`r`nPossible issues: the feature falls back or is off (no DLSS, no frame generation, Windows' own D3D12), the picture can be wrong, and the game can stall or crash.`r`n`r`nTo fix it: Build & Tools > Runtimes > Fetch missing."
-        Details = ($details -join "`r`n")
+    $slBlocks = @($list | Where-Object { [string]$_.Item.Id -eq "streamline" -and [string]$_.Why -like "REBAR_FG_BACKEND=*" }).Count -gt 0
+    $title = if ($slBlocks) { "Missing runtimes: frame generation will not work" } else { "Missing runtimes" }
+    $msg = "$what for the selected rebar.exe:`r`n$($lines -join "`r`n")"
+    $msg += "`r`n`r`nPossible issues: the feature falls back or is off, the picture can be wrong, and the game can stall or crash."
+    if ($fgLost) {
+        $advice = Get-FrameGenerationAdvice $Facts
+        if ($advice -ne "") { $msg += "`r`n`r`nRecommended for frame generation on this PC: $advice. Use recommended (Game Settings > Profile) applies them." }
     }
+    $msg += "`r`n`r`nTo fix it: Build & Tools > Runtimes > Fetch missing (it downloads each from its vendor)."
+    [pscustomobject]@{ Id = "runtimes"; Title = $title; Message = $msg; Details = ($details -join "`r`n") }
 }
 
 function Get-RuntimeAutoEnvironment($Status) {
