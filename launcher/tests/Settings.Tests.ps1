@@ -87,6 +87,7 @@ $s.ShowPanel = $false
 Assert-True (-not (Get-GameEnvironment $s $folders).Contains("REBAR_PERF_OVERLAY")) "no overlay option: no REBAR_PERF_OVERLAY"
 $s.FpsOverlay = $true
 Assert-Equal "mini" ((Get-GameEnvironment $s $folders)["REBAR_PERF_OVERLAY"]) "the FPS overlay option starts the painted FPS line"
+Assert-Equal "0" ((Get-GameEnvironment $s $folders)["REBAR_PANEL_SMALL_DETAIL"]) "with the rates alone (no frame time or 1% low)"
 $s.ShowPanel = $true
 Assert-Equal "1" ((Get-GameEnvironment $s $folders)["REBAR_PERF_OVERLAY"]) "with both on, the full F9 panel"
 $s.ShowPanel = $false; $s.FpsOverlay = $false

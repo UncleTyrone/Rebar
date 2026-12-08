@@ -717,6 +717,8 @@ function Get-GameEnvironment($Settings, $Folders, [switch]$NoRuntimes) {
     # One overlay at a time (F9 goes through them in game): the full panel when both are on.
     if ($Settings.Contains("ShowPanel") -and [bool]$Settings.ShowPanel) { $envs["REBAR_PERF_OVERLAY"] = "1" }
     elseif ($Settings.Contains("FpsOverlay") -and [bool]$Settings.FpsOverlay) { $envs["REBAR_PERF_OVERLAY"] = "mini" }
+    # The FPS overlay is the rates alone, "60 FPS 120 FG": no frame time or 1 % low after them.
+    if ($Settings.Contains("FpsOverlay") -and [bool]$Settings.FpsOverlay) { $envs["REBAR_PANEL_SMALL_DETAIL"] = "0" }
     $reserved = Get-ReservedSwitches
     foreach ($r in @($Settings.Switches)) {
         $name = ([string]$r.Name).Trim(); $value = ([string]$r.Value).Trim()

@@ -409,7 +409,7 @@
 
                 <HeaderedContentControl Style="{StaticResource Card}" Header="During play">
                   <UniformGrid Columns="2">
-                    <CheckBox x:Name="FpsOverlay" VerticalAlignment="Center" Margin="0,0,12,10" ToolTip="An FPS line in the corner from the start: the game's frame rate and, with frame generation on, the frames shown (FG). Sets REBAR_PERF_OVERLAY=mini; F9 in game goes through it, the full panel and off.">
+                    <CheckBox x:Name="FpsOverlay" VerticalAlignment="Center" Margin="0,0,12,10" ToolTip="An FPS line in the corner from the start: the game's frame rate and, with frame generation on, the frames shown, as 60 FPS 120 FG. Sets REBAR_PERF_OVERLAY=mini and REBAR_PANEL_SMALL_DETAIL=0; F9 in game goes through it, the full panel and off.">
                       <TextBlock Text="FPS overlay" FontSize="12" FontWeight="SemiBold"/>
                     </CheckBox>
                     <CheckBox x:Name="ShowPanel" VerticalAlignment="Center" Margin="0,0,0,10" ToolTip="The full F9 performance panel from the start (frame times, lows, card and memory). Sets REBAR_PERF_OVERLAY=1; it takes the FPS overlay's place when both are on.">
