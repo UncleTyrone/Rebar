@@ -17,7 +17,10 @@ $s = New-RebarSettings
 Assert-Equal (Get-DefaultPresetName) ([string]$s.Preset) "the default profile is chosen"
 Assert-Equal "series-x" ([string]$s.Console) "its console is the profile's own"
 $kbm = Get-ReferenceProfile $ref $s.Preset
-Assert-Equal @($kbm.Env.Keys).Count @($s.Switches).Count "the switch list starts as the profile's set lines"
+$ownRec = @(@((Get-LauncherRecommendations).Keys) | Where-Object { -not $kbm.Env.Contains($_) }).Count
+Assert-Equal (@($kbm.Env.Keys).Count + $ownRec) @($s.Switches).Count "the switch list starts as the profile's set lines and the launcher's own recommendations"
+Assert-Equal "1000" (Get-SwitchValue $s "REBAR_FRAME_RATE") "the launcher recommends no frame-rate cap (1000)"
+Assert-False (Test-PresetModified $s) "which is part of the recommendation, not a change"
 Assert-False (Test-PresetModified $s) "an untouched profile is not modified"
 Assert-Equal 0 @(Get-SettingsProblems $s).Count "the defaults are launchable ($(@(Get-SettingsProblems $s) -join ' | '))"
 Assert-False $s.KeepLogs "run logs start off"
@@ -117,7 +120,8 @@ Assert-True ([double]$mute.Settings.IntroMusicVolume -eq 0 -and @($mute.FellBack
 Set-SettingsPreset $s "4-Play-SeriesS-Gamepad-Xbox"
 Assert-Equal "series-s" ([string]$s.Console) "another profile brings its console"
 Assert-False (Test-PresetModified $s) "and is not modified"
-Assert-Equal (@((Get-ReferenceProfile $ref "4-Play-SeriesS-Gamepad-Xbox").Env.Keys).Count) @($s.Switches).Count "and its own set lines"
+$sEnv = (Get-ReferenceProfile $ref "4-Play-SeriesS-Gamepad-Xbox").Env
+Assert-Equal (@($sEnv.Keys).Count + @(@((Get-LauncherRecommendations).Keys) | Where-Object { -not $sEnv.Contains($_) }).Count) @($s.Switches).Count "and its own set lines, with the launcher's own recommendations"
 Assert-Throws { Set-SettingsPreset $s "9-Not-A-Profile" } "an unknown profile is refused"
 
 # ---------------------------------------------------------------- reading a bad or old file

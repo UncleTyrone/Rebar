@@ -27,7 +27,7 @@ larp's own files (`lib/Reference.ps1`, cached until a file changes):
 |---|---|
 | `docs/launchers/<n>-Play-Series{S,X}-*.bat` | **Profiles.** Any batch file with a `rebar.exe run ...` line is a profile, found by name. Each `set "REBAR_X=value"` is that profile's recommended environment (`%REBAR_ROOT%` / `%REBAR_GAME_DIR%` resolved at launch; a path that does not exist is left out). The run line gives the arguments (`run <game exe> --console series-x --execute`, plus any flag with a value such as `--stream-budget N`); `--console` is replaced when the user picks the other console. The `title` line gives the label (the input mode is read from it). |
 | `docs/launchers/2-Fix-NVIDIA-ShaderHeap-RunAsAdmin.bat` | The shader heap choices (`nv-profile --mb 2048` / `1024`) and which RAM they suit. |
-| `docs/environment-variables.md` | The catalog: every switch (values, default, description) under the document's own section headings (these become the Game page's pages), and the CLI command table (the Tools page picker). |
+| `docs/environment-variables.md` | The catalog: every switch (values, default, description) under the document's own section headings, and the CLI command table (the Tools page picker). |
 | `docs/setup-and-quickstart.md` | Only the sentence on running without `shader-replace\` (the Runtimes panel). Optional. |
 
 Where they are looked for: `launcher\reference\` (the payload the build embeds: all `*.bat` and `*.md`
@@ -67,7 +67,12 @@ written, the launcher's own choices are kept). The old `launcher-settings.json` 
   Streamline / FSR / MFG only when the settings use them). Each says what can go wrong and where the fix
   is; Skip (the gradient button) goes on to the next, Cancel (plain) stops the launch and the rest, so the
   next launch shows whatever still holds.
-* **Game**: the catalog's switches by section; "Recommended / default" sends nothing of its own.
+* **Game**: the catalog's switches in the launcher's categories (`Get-GameGroups`: Display, Upscaling,
+  Frame gen, Picture, Controls, DualSense, Startup, Performance, Fixes, Debug; a
+  switch in none goes to Other), each in a fixed order; "Recommended / default" sends nothing of its own.
+  The frame-rate cap also offers 90 to 240 and Unlimited (1000), and the launcher recommends Unlimited
+  on top of every profile (`Get-LauncherRecommendations`; a profile's own value wins). The title still
+  renders at most 60 a second until the engine stops pacing by its 60 Hz display.
   "Use recommended" applies the profile for this PC (every switch back to it) and the shader heap. The
   last category, **Shader heap**, is not a switch: it shows the driver's heap for rebar.exe now, the
   recommendation for this card, and a picker (every size `nv-profile --mb` takes, or the driver default

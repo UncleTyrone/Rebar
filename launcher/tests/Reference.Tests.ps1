@@ -51,6 +51,30 @@ Assert-True ($fr.Count -eq 1) "Game Settings has a frame-rate cap row"
 Assert-Equal ",30,40,60,90,120,144,165,240,1000" (@($fr[0].values | ForEach-Object { [string]$_.value }) -join ",") "the frame-rate cap offers the documented values and the launcher's higher ones, once each"
 Assert-Equal "Unlimited" ([string]@($fr[0].values | Where-Object { $_.value -eq "1000" })[0].label) "1000, the most the switch takes, is labelled Unlimited"
 Assert-True ([string]$fr[0].about -match 'at most 60') "and the row says the title still holds at 60 rendered frames"
+
+# Game Settings categories: small groups of related switches, in a fixed order
+$gRows = @(Get-GameSettingRows)
+$pageOf = @{}; foreach ($r in $gRows) { $pageOf[[string]$r.key] = [string]$r.page }
+Assert-Equal "upscaling" $pageOf["REBAR_UPSCALER"] "the upscaler is under Upscaling"
+Assert-Equal "upscaling" $pageOf["REBAR_UPSCALER_SCALE"] "with its scale"
+foreach ($k in "REBAR_FRAME_GENERATION", "REBAR_FRAME_GENERATOR", "REBAR_REFLEX", "REBAR_MFG_UNLOCKER") { Assert-Equal "frame-generation" $pageOf[$k] "$k is under Frame gen" }
+Assert-Equal "display" $pageOf["REBAR_FRAME_RATE"] "the frame-rate cap is under Display"
+Assert-Equal "diagnostics" $pageOf["REBAR_DLSS_LOG"] "the DLSS log is under Diagnostics, not among the picture settings"
+Assert-Equal "dualsense" $pageOf["REBAR_DS_TRIGGERS"] "DualSense switches have their own category"
+$order = @(Get-GamePageOrder)
+Assert-Equal "display" $order[0] "Display is the first category"
+Assert-True ($order.IndexOf("upscaling") -eq 1 -and $order.IndexOf("frame-generation") -eq 2) "then Upscaling and Frame gen"
+Assert-True ($order.IndexOf("diagnostics") -gt $order.IndexOf("performance")) "Diagnostics after Performance"
+$fgRows = @($gRows | Where-Object { $_.page -eq "frame-generation" } | ForEach-Object { [string]$_.key })
+Assert-Equal "REBAR_FRAME_GENERATION" $fgRows[0] "inside a category the rows keep the category's own order (the multiplier first)"
+$seq = @($gRows | ForEach-Object { [string]$_.page })
+$runs = 1; for ($i = 1; $i -lt $seq.Count; $i++) { if ($seq[$i] -cne $seq[$i - 1]) { $runs++ } }
+Assert-Equal @($order).Count $runs "the rows come category by category, each in one run"
+Assert-Equal "other" (Get-GameGroupOf "REBAR_NOT_IN_A_GROUP") "a switch in no category goes to Other"
+Assert-True ((Get-GamePageBlurb "upscaling") -match 'DLSS') "each category has its own description"
+Assert-Equal "DS trigger strength" (Format-SwitchLabel "REBAR_DS_TRIGGER_STRENGTH") "labels keep acronyms in capitals"
+Assert-Equal "HUD scale" (Format-SwitchLabel "REBAR_HUD_SCALE") "at the start too"
+Assert-Equal "Frame rate" (Format-SwitchLabel "REBAR_FRAME_RATE") "and plain words stay as they were"
 Assert-True (@($ref.HeapChoices).Count -ge 2 -and @($ref.HeapChoices | Where-Object { $_.Mb -eq 2048 }).Count -eq 1) "the NVIDIA shader heap choices come from the helper .bat"
 
 # every switch a profile recommends is documented, or exists in the source

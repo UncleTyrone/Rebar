@@ -2573,7 +2573,7 @@ function Ensure-GameSettingsUi($App) {
         $rb.Content = Get-GamePageTitle $page
         $rb.Tag = $page
         $rb.FontSize = 12
-        $rb.Padding = New-Object System.Windows.Thickness 10, 5, 10, 5
+        $rb.Padding = New-Object System.Windows.Thickness 8, 5, 8, 5
         $rb.ToolTip = "Section: $(Get-GamePageTitle $page)"
         if ($first) { $rb.IsChecked = $true; $first = $false }
         Add-UiHandler $rb "Checked" "Invoke-UiGameF1PageChecked"
@@ -2587,7 +2587,7 @@ function Ensure-GameSettingsUi($App) {
         $rb.Content = "Shader heap"
         $rb.Tag = Get-ShaderHeapPageKey
         $rb.FontSize = 12
-        $rb.Padding = New-Object System.Windows.Thickness 10, 5, 10, 5
+        $rb.Padding = New-Object System.Windows.Thickness 8, 5, 8, 5
         $rb.ToolTip = "The NVIDIA driver shader heap for rebar.exe: what it is now, what this card needs, and a size of your own"
         Add-UiHandler $rb "Checked" "Invoke-UiGameF1PageChecked"
         [void]$buttons.Children.Add($rb)
@@ -2670,7 +2670,7 @@ function Ensure-GameSettingsUi($App) {
                 $rb.Content = $opt.Label
                 $rb.Tag = $opt.Value
                 $rb.FontSize = 12
-                $rb.Padding = New-Object System.Windows.Thickness 10, 5, 10, 5
+                $rb.Padding = New-Object System.Windows.Thickness 8, 5, 8, 5
                 $rb.ToolTip = if ($opt.Value -eq "") { "$key (default / unset)" } else { "$key=$($opt.Value)" }
                 if ($optFirst) { $rb.IsChecked = $true; $optFirst = $false }
                 Add-UiHandler $rb "Checked" "Invoke-UiGameSettingSegmentChecked"

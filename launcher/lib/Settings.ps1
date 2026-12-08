@@ -249,12 +249,22 @@ function Get-ProfileFlagMap($Reference) {
     $map
 }
 
+function Get-LauncherRecommendations {
+    # Switches the launcher recommends on top of every profile (a profile's own value wins):
+    # no frame-rate cap (1000, the switch's most) in place of the title's 30.
+    [ordered]@{ "REBAR_FRAME_RATE" = "1000" }
+}
+
 function Get-ProfileRows($Profile, $Reference) {
     # The profile's recommendation as switch rows: its set lines (raw, %REBAR_ROOT% unresolved)
     # and its run flags that take a value (--stream-budget 2500), in file order.
+    # Then the launcher's own recommendations (Get-LauncherRecommendations) for switches the
+    # profile leaves out.
     $rows = New-Object System.Collections.Generic.List[object]
     if ($null -eq $Profile) { return @() }
     foreach ($k in @($Profile.Env.Keys)) { $rows.Add((New-SwitchRow $k ([string]$Profile.Env[$k]))) }
+    $own = Get-LauncherRecommendations
+    foreach ($k in @($own.Keys)) { if (-not $Profile.Env.Contains($k)) { $rows.Add((New-SwitchRow $k ([string]$own[$k]))) } }
     $flags = Get-ProfileFlagMap $Reference
     $a = @($Profile.Args)
     for ($i = 0; $i -lt $a.Count; $i++) {
@@ -766,7 +776,10 @@ function Export-SwitchPresetJson($Settings, [string]$Path) {
 
 function Format-SwitchLabel([string]$Key) {
     # REBAR_DISPLAY_MODE -> "Display mode"
+    # Acronyms keep their capitals: REBAR_DS_HAPTICS -> "DS haptics".
     $t = ($Key -replace '^REBAR_', '').ToLowerInvariant() -replace '_', ' '
+    $caps = @("hud", "hdr", "dlss", "fsr", "fg", "mfg", "ds", "cvv", "lmb", "ads", "rt", "pix", "gpu", "d3d12", "amd", "nvidia", "cpu", "ui")
+    $t = (@($t -split ' ' | ForEach-Object { if ($caps -contains $_) { $_.ToUpperInvariant() } else { $_ } }) -join ' ')
     if ($t.Length -gt 0) { $t = $t.Substring(0, 1).ToUpperInvariant() + $t.Substring(1) }
     $t
 }
@@ -796,6 +809,8 @@ function Get-GameSettingRows {
     $ref = Get-Reference
     $reserved = Get-ReservedSwitches
     $extras = Get-ExtraSwitchChoices
+    $groupOf = @{}
+    foreach ($g in @(Get-GameGroups)) { foreach ($k in @($g.keys)) { $groupOf[[string]$k] = [string]$g.id } }
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($r in @($ref.Catalog.Rows)) {
         if ($reserved.Contains([string]$r.key) -or @($r.choices).Count -lt 2) { continue }
@@ -809,24 +824,74 @@ function Get-GameSettingRows {
             foreach ($e in @($extra.choices)) { if (-not $seen.ContainsKey([string]$e.value)) { $seen[[string]$e.value] = $true; $values.Add($e) } }
             if ([string]$extra.note -ne "") { $about = ($about + " " + [string]$extra.note).Trim() }
         }
-        $rows.Add([pscustomobject]@{ key = [string]$r.key; page = [string]$r.section; label = (Format-SwitchLabel ([string]$r.key)); about = $about; values = $values.ToArray(); live = $false; defaultText = [string]$r.default })
+        $rows.Add([pscustomobject]@{ key = [string]$r.key; page = $(if ($groupOf.ContainsKey([string]$r.key)) { $groupOf[[string]$r.key] } else { "other" }); label = (Format-SwitchLabel ([string]$r.key)); about = $about; values = $values.ToArray(); live = $false; defaultText = [string]$r.default })
     }
-    $rows.ToArray()
+    # By category, then in the category's own order (what you change most first).
+    $order = @{}; $i = 0
+    foreach ($g in @(Get-GameGroups)) { foreach ($k in @($g.keys)) { $order[[string]$k] = $i; $i++ } }
+    $groupIndex = @{}; $j = 0
+    foreach ($g in @(Get-GameGroups)) { $groupIndex[[string]$g.id] = $j; $j++ }
+    $n = 0
+    $sorted = @($rows.ToArray() | ForEach-Object { $n++; [pscustomobject]@{ row = $_; g = $groupIndex[[string]$_.page]; k = $(if ($order.ContainsKey([string]$_.key)) { $order[[string]$_.key] } else { 100000 + $n }) } } |
+        Sort-Object g, k | ForEach-Object { $_.row })
+    $sorted
+}
+
+function Get-GameGroups {
+    # The Game Settings categories, in the order of their chips, each with its switches in the
+    # order they are shown. A documented switch named in no category goes to "other", last.
+    @(
+        [pscustomobject]@{ id = "display"; title = "Display"; blurb = "Output size, window, frame-rate cap and HDR."; keys = @(
+                "REBAR_RESOLUTION", "REBAR_DISPLAY_MODE", "REBAR_FRAME_RATE", "REBAR_HDR", "REBAR_NO_TEARING", "REBAR_STRETCH", "REBAR_DARK_TITLE") },
+        [pscustomobject]@{ id = "upscaling"; title = "Upscaling"; blurb = "DLSS, FSR or DittoSR and the resolution it renders at."; keys = @(
+                "REBAR_UPSCALER", "REBAR_UPSCALER_SCALE", "REBAR_FSR_AUTO_EXPOSURE") },
+        [pscustomobject]@{ id = "frame-generation"; title = "Frame gen"; blurb = "Frame generation (DLSS, FSR, MFG), its multiplier, and NVIDIA Reflex latency."; keys = @(
+                "REBAR_FRAME_GENERATION", "REBAR_FRAME_GENERATOR", "REBAR_REFLEX", "REBAR_REFLEX_SLEEP", "REBAR_FG_HUDLESS", "REBAR_FG_BACKEND", "REBAR_MFG_UNLOCKER") },
+        [pscustomobject]@{ id = "picture"; title = "Picture"; blurb = "Texture detail, HUD placement and size, first-person view."; keys = @(
+                "REBAR_TEXTURE_DETAIL", "REBAR_HUD_PLACEMENT", "REBAR_HUD_SCALE", "REBAR_FIRST_PERSON") },
+        [pscustomobject]@{ id = "controls"; title = "Controls"; blurb = "Keyboard and mouse or a pad, button prompts, mouse feel and driving."; keys = @(
+                "REBAR_CONTROLS", "REBAR_PROMPTS", "REBAR_MOUSE_SENS", "REBAR_ADS_SENS", "REBAR_MOUSE_INVERT_Y", "REBAR_MOUSE_CAMERA", "REBAR_WALK_SCALE",
+                "REBAR_LMB_MELEE", "REBAR_WHEEL_SCROLL_INVERT", "REBAR_MAP_MOUSE", "REBAR_KEYBOARD_DRIVING", "REBAR_VEHICLE_AUTO_CENTER", "REBAR_STICK_DRAG_RANGE") },
+        [pscustomobject]@{ id = "dualsense"; title = "DualSense"; blurb = "Adaptive triggers, haptics, light bar and touchpad."; keys = @(
+                "REBAR_DS_TRIGGERS", "REBAR_DS_TRIGGER_STRENGTH", "REBAR_DS_HAPTICS", "REBAR_DS_LIGHTBAR", "REBAR_DS_TOUCHPAD") },
+        [pscustomobject]@{ id = "startup"; title = "Startup"; blurb = "Intro and videos, language, mods and trainer."; keys = @(
+                "REBAR_SKIP_INTRO", "REBAR_SKIP_BINK", "REBAR_LANGUAGE", "REBAR_NO_MODS", "REBAR_TRAINER") },
+        [pscustomobject]@{ id = "performance"; title = "Performance"; blurb = "Shader preloading, pipeline caches, memory and copy optimisations."; keys = @(
+                "REBAR_PRELOAD_THREADS", "REBAR_PIPELINE_HOLD_PRIORITY", "REBAR_PIPELINE_BLOBS", "REBAR_WARM_MANIFEST", "REBAR_QUAD_PREWARM",
+                "REBAR_KEEP_WORLD_LOAD", "REBAR_KEEP_DRAWN_PIPELINES", "REBAR_KEEP_GRAPHICS_PIPELINES", "REBAR_TITLE_MEMORY", "REBAR_RESIDENCY_PRIORITY",
+                "REBAR_TEXTURE_AT_CACHE", "REBAR_COPY_MEMO", "REBAR_FAST_HEAP_TABLES", "REBAR_OPT_COPY_BATCH", "REBAR_OPT_VIEW_MIRROR",
+                "REBAR_OPT_LIST_REUSE", "REBAR_OPT_RELEASE_HELD", "REBAR_DESCRIPTOR_STRIPES") },
+        [pscustomobject]@{ id = "workarounds"; title = "Fixes"; blurb = "Fixes for particular cards and systems: NVIDIA, AMD, Wine, memory paging."; keys = @(
+                "REBAR_NVIDIA_SHADOW_REPLACE", "REBAR_CVV", "REBAR_AMD_GLASS_PREPASS", "REBAR_WINE_NO_SPARSE", "REBAR_AUDIO_LOCK") },
+        [pscustomobject]@{ id = "diagnostics"; title = "Debug"; blurb = "Logs, captures and debug layers for reports; leave them off to play."; keys = @(
+                "REBAR_DLSS_LOG", "REBAR_HAPTICS_LOG", "REBAR_PAD_EFFECTS_LOG", "REBAR_NO_ADVISOR", "REBAR_LOOP_REPORT", "REBAR_GPU_TIMING",
+                "REBAR_STACKS_AT_KILL", "REBAR_MEMORY_ORPHANS", "REBAR_D3D12_DEBUG", "REBAR_NAME_OBJECTS", "REBAR_RT_WHOLE", "REBAR_CAPTURE_WORLD",
+                "REBAR_DUMP_TARGETS", "REBAR_PIX", "REBAR_PIX_MARKERS") },
+        [pscustomobject]@{ id = "other"; title = "Other"; blurb = "Documented switches not yet in a category."; keys = @() }
+    )
+}
+
+function Get-GameGroupOf([string]$Key) {
+    foreach ($g in @(Get-GameGroups)) { if (@($g.keys) -contains $Key) { return [string]$g.id } }
+    "other"
 }
 
 function Get-GamePages {
-    # Section id -> title, only those with rows.
-    $ref = Get-Reference
+    # Category id -> title, in chip order, only those with rows.
     $have = @{}
     foreach ($r in @(Get-GameSettingRows)) { $have[[string]$r.page] = $true }
     $pages = [ordered]@{}
-    foreach ($s in @($ref.Catalog.Sections)) { if ($have.ContainsKey([string]$s.id)) { $pages[[string]$s.id] = [string]$s.title } }
+    foreach ($g in @(Get-GameGroups)) { if ($have.ContainsKey([string]$g.id)) { $pages[[string]$g.id] = [string]$g.title } }
     $pages
 }
 
 function Get-GamePageOrder { @((Get-GamePages).Keys) }
 function Get-GamePageTitle([string]$Page) { $p = Get-GamePages; if ($p.Contains($Page)) { [string]$p[$Page] } else { $Page } }
-function Get-GamePageBlurb([string]$Page) { "Documented in environment-variables.md: $(Get-GamePageTitle $Page). A row on Default sends nothing of its own; the profile's recommendation and the in-game F10 menu apply." }
+function Get-GamePageBlurb([string]$Page) {
+    $g = @(Get-GameGroups | Where-Object { [string]$_.id -ceq $Page })
+    $lead = if ($g.Count -eq 1) { [string]$g[0].blurb } else { Get-GamePageTitle $Page }
+    "$lead A row on Default sends nothing of its own; the profile's recommendation and the in-game F10 menu apply."
+}
 
 function Get-CatalogStems {
     # Every documented switch name (the catalog rows) plus the documented run flags.

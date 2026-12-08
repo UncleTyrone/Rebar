@@ -511,14 +511,16 @@
                              TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
                              ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                              Text=""/>
-                  <Border x:Name="GamePageSegmentTrack" Style="{StaticResource SegmentTrack}" Padding="2" MinHeight="34" HorizontalAlignment="Left">
-                    <Grid x:Name="GamePageSegmentHost">
-                      <Border x:Name="GamePageSegmentPill" Style="{StaticResource SegmentPill}" Width="1">
-                        <Border.RenderTransform><TranslateTransform X="0" Y="0"/></Border.RenderTransform>
-                      </Border>
-                      <StackPanel x:Name="GamePageSegmentButtons" Orientation="Horizontal"/>
-                    </Grid>
-                  </Border>
+                  <ScrollViewer x:Name="GamePageSegmentScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Focusable="False">
+                    <Border x:Name="GamePageSegmentTrack" Style="{StaticResource SegmentTrack}" Padding="2" MinHeight="34" HorizontalAlignment="Left">
+                      <Grid x:Name="GamePageSegmentHost">
+                        <Border x:Name="GamePageSegmentPill" Style="{StaticResource SegmentPill}" Width="1">
+                          <Border.RenderTransform><TranslateTransform X="0" Y="0"/></Border.RenderTransform>
+                        </Border>
+                        <StackPanel x:Name="GamePageSegmentButtons" Orientation="Horizontal"/>
+                      </Grid>
+                    </Border>
+                  </ScrollViewer>
                   <TextBlock x:Name="GamePageLede" Style="{StaticResource Caption}" FontSize="11.5" Margin="0,12,0,0"
                              Text="Settings documented in environment-variables.md."/>
                 </StackPanel>
