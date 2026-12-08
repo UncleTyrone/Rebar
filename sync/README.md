@@ -92,11 +92,6 @@ Three rule tables in `larp-sync.py` are about single larp files, by larp's path:
   - `0003-fps-line-fg-after-its-rate.patch`: the painted FPS line (`REBAR_PERF_OVERLAY=mini`) reads
     "60 FPS 120 FG", the rate frame generation shows before its label as the title's rate is, all of it in
     white (larp: "60 FPS FG 120", labels and the shown rate in colour; owner's request, 2026-12-08).
-  - `0004-streamline-rearm-stuck-frame-generation.patch`: larp PR #2014 (open), made on top of 0002. Through
-    Streamline, DLSS-G stuck at one frame a present with status 0 for 90 presents is switched off and on
-    (at most 3 times); `WARN_OUT_OF_VRAM` from `slDLSSGGetState` is taken as a state; the constants reset
-    when frame generation resumes or after a gap of over 100 ms. Seen on an RTX 5080 at 6x (2026-12-08):
-    DLSS-G on, status 0, one frame shown a present. Drop it once larp merges #2014.
 
 ## Rebar's touch points in larp-owned files
 
