@@ -3446,7 +3446,14 @@ function Update-RunView($App) {
     if ($r.AvailableGB -gt 0) { $e.MemFree.Text = "{0:N1} GB" -f $r.AvailableGB }
     if (-not [bool]$r.Settings.KeepLogs) { $e.Fps.Text = "-"; $e.FpsNote.Text = "needs Save run logs" }
     elseif (-not (Test-FpsLogged $r.Settings)) { $e.Fps.Text = "-"; $e.FpsNote.Text = "needs Log level info" }
-    elseif ([string]$r.Fps -match '^([0-9.]+) fps, ([0-9.]+) ms/frame$') { $e.Fps.Text = $Matches[1]; $e.FpsNote.Text = "$($Matches[2]) ms per frame" }
+    elseif ([string]$r.Fps -match '^([0-9.]+) fps, ([0-9.]+) ms/frame$') {
+        # The title's frames; with frame generation, what is shown in brackets (as the F9 panel).
+        $e.Fps.Text = $Matches[1]; $e.FpsNote.Text = "$($Matches[2]) ms per frame"
+        if ([string]$r.ShownFps -match '^([0-9.]+) (.+)$') {
+            $e.Fps.Text = "{0} ({1:N0})" -f $e.Fps.Text, [double]$Matches[1]
+            $e.FpsNote.Text += "; {0:N0} shown with {1} frame generation" -f [double]$Matches[1], $Matches[2]
+        }
+    }
     else { $e.Fps.Text = "-"; $e.FpsNote.Text = "waiting for the log" }
 }
 
