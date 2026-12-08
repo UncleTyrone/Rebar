@@ -281,5 +281,39 @@ Assert-Equal 0 ([int]$off.ExitCode) "run logs off: it ended by itself (exit 0)"
 Assert-Equal "" $off.ResultPath "run logs off: no result.json"
 Assert-Equal 0 @([IO.Directory]::GetFileSystemEntries($offRoot)).Count "run logs off: nothing is written in the work folder"
 Assert-True ($null -eq $off.Process) "run logs off: the process is let go"
+Assert-Equal "" (Open-RunLogs $off $offRoot) "run logs switched on after the run ended: nothing to open"
+Assert-Equal 0 @([IO.Directory]::GetFileSystemEntries($offRoot)).Count "run logs switched on after the run ended: nothing is written"
+
+# ---------------------------------------------------------------- run logs switched on mid-run
+
+$lateRoot = New-TempDir "late [l]"
+$lateRuns = [IO.Path]::Combine($lateRoot, "logs")
+$ls = New-RebarSettings   # KeepLogs off at the start
+$ls.GuardOn = $false; $ls.LockFiles = [string[]]@([IO.Path]::Combine($lateRoot, "prtest\lock"))
+$late = New-RunState $ls (New-TestFolders $lateRoot)
+Start-RunProcess -State $late -FilePath $env:ComSpec -Arguments "/c echo early-err 1>&2 & echo early-out & ping -n 3 127.0.0.1 >nul & echo late-err 1>&2" -Environment ([ordered]@{ REBAR_LOG = "warn" })
+Assert-True ($late.Dir -eq "" -and $late.Logged.ErrFile -is [RebarLogSink]) "run logs off: the output is held in memory"
+Start-Sleep -Milliseconds 700
+$lateName = $late.Name
+$opened = Open-RunLogs $late $lateRuns
+Assert-Equal ([IO.Path]::Combine($lateRuns, $lateName)) $opened "switched on mid-run: the run folder is named as the run"
+Assert-Equal $opened $late.Dir "switched on mid-run: the run has its folder"
+Assert-Equal "" (Open-RunLogs $late $lateRuns) "switched on twice: the second opens nothing"
+Wait-RunEnd $late 60
+$lateLog = [IO.File]::ReadAllText([IO.Path]::Combine($opened, "game.log"))
+Assert-True ($lateLog.Contains("early-err") -and $lateLog.Contains("late-err")) "switched on mid-run: game.log has the output from the start and after"
+Assert-True ([IO.File]::ReadAllText([IO.Path]::Combine($opened, "game.out")).Contains("early-out")) "switched on mid-run: game.out has stdout from the start"
+Assert-True ([IO.File]::ReadAllText([IO.Path]::Combine($opened, "env.txt")).Contains("REBAR_LOG=warn")) "switched on mid-run: env.txt says how the game was started"
+Assert-True ([IO.File]::Exists($late.ResultPath)) "switched on mid-run: result.json is written at the end"
+Assert-True (@(@($late.Notes) -match "switched on during the run").Count -ge 1) "switched on mid-run: result.json notes it"
+
+Add-LogSinkType
+$sink = New-Object RebarLogSink (4096)
+$chunk = [Text.Encoding]::ASCII.GetBytes("x" * 1000)
+for ($i = 0; $i -lt 10; $i++) { $sink.Write($chunk, 0, $chunk.Length) }
+Assert-True ($sink.Held -le 4096 -and $sink.Dropped -gt 0 -and ($sink.Held + $sink.Dropped) -eq 10000) "the memory sink keeps the newest bytes within its limit and counts the rest"
+$ms = New-Object IO.MemoryStream
+$sink.Attach($ms)
+Assert-True ([Text.Encoding]::UTF8.GetString($ms.ToArray()).StartsWith("[launcher: run logs were switched on during the run")) "a sink that let bytes go says so at the top of the file"
 
 Assert-True ($null -eq (Get-RelaunchedProcess $PID "no-such-process.exe" ([datetime]::MinValue))) "no relaunched process gives null"

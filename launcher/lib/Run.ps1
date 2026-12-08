@@ -2,7 +2,9 @@
 # object; Update-Run (once a second) follows relaunches, tracks memory and applies the memory
 # guard; Stop-Run ends the whole process tree; Complete-Run writes result.json (when run logs are
 # kept) and never throws. With KeepLogs off nothing about the run is written to disk: no run
-# folder, logs, evidence or result.json. The UI only renders the state. Functions only.
+# folder, logs, evidence or result.json; the game's output is held in memory, and Open-RunLogs
+# writes it out when run logs are switched on during the run. The UI only renders the state.
+# Functions only.
 
 function Format-Elapsed([TimeSpan]$Span) {
     "{0}:{1:D2}:{2:D2}" -f [int][Math]::Floor($Span.TotalHours), $Span.Minutes, $Span.Seconds
@@ -31,11 +33,82 @@ function Read-LogTail([string]$Path) {
 
 # ---------------------------------------------------------------- processes
 
+function Add-LogSinkType {
+    # RebarLogSink: where a stream the launcher drains goes while run logs are off. It holds the
+    # newest bytes in memory (at most $Limit; older ones are counted and let go), so nothing is
+    # written to disk, and Attach hands what it holds to a file and writes on into it from then on:
+    # run logs switched on while the game runs keep the game's output from its start.
+    if ($null -ne ('RebarLogSink' -as [type])) { return }
+    Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+public sealed class RebarLogSink : Stream {
+    readonly object gate = new object();
+    readonly long limit;
+    MemoryStream held = new MemoryStream();
+    Stream file;
+    long dropped;
+    public RebarLogSink(long limit) { this.limit = limit < 4096 ? 4096 : limit; }
+    public bool Attached { get { lock (gate) { return file != null; } } }
+    public long Dropped { get { lock (gate) { return dropped; } } }
+    public long Held { get { lock (gate) { return held == null ? 0 : held.Length; } } }
+    public void Attach(Stream target) {
+        lock (gate) {
+            if (file != null) { throw new InvalidOperationException("already attached"); }
+            if (dropped > 0) {
+                byte[] note = System.Text.Encoding.UTF8.GetBytes("[launcher: run logs were switched on during the run; the first " + dropped + " bytes the game wrote were not kept]\n");
+                target.Write(note, 0, note.Length);
+            }
+            held.WriteTo(target);
+            target.Flush();
+            held = null;
+            file = target;
+        }
+    }
+    public override void Write(byte[] buffer, int offset, int count) {
+        lock (gate) {
+            if (file != null) { file.Write(buffer, offset, count); return; }
+            if (held == null) { return; }
+            held.Write(buffer, offset, count);
+            if (held.Length > limit) {
+                // Keep the newest half: one copy each time half the limit has come in.
+                long keep = limit / 2;
+                long drop = held.Length - keep;
+                MemoryStream next = new MemoryStream();
+                next.Write(held.GetBuffer(), (int)drop, (int)keep);
+                held = next;
+                dropped += drop;
+            }
+        }
+    }
+    public override void Flush() { lock (gate) { if (file != null) { file.Flush(); } } }
+    public override bool CanRead { get { return false; } }
+    public override bool CanSeek { get { return false; } }
+    public override bool CanWrite { get { return true; } }
+    public override long Length { get { throw new NotSupportedException(); } }
+    public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+    public override int Read(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+    public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+    public override void SetLength(long value) { throw new NotSupportedException(); }
+    protected override void Dispose(bool disposing) {
+        if (disposing) { lock (gate) { if (file != null) { file.Dispose(); file = null; } held = null; } }
+        base.Dispose(disposing);
+    }
+}
+"@
+}
+
+function New-LogFileStream([string]$Path) {
+    # Unbuffered (size 1) and shared, so the status line can read game.log while it grows.
+    New-Object System.IO.FileStream $Path, ([IO.FileMode]::Create), ([IO.FileAccess]::Write), ([IO.FileShare]::ReadWrite), 1
+}
+
 function Start-LoggedProcess([string]$Exe, [string]$Arguments, $Environment, [string]$ErrPath, [string]$OutPath, [string]$WorkingDirectory = "") {
     # Starts $Exe in its own folder with $Environment set for that child only (every REBAR_* the
     # launcher itself has is dropped), stderr and stdout copied to files as they come. An empty
-    # path drains that stream into nothing instead: the pipe must always be read, or the game
-    # blocks once its buffer is full. Close-LoggedProcess after it exits.
+    # path drains that stream into a RebarLogSink in memory instead (the pipe must always be
+    # read, or the game blocks once its buffer is full), which Open-RunLogs can later hand to a
+    # file. Close-LoggedProcess after it exits.
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $Exe
     $psi.Arguments = $Arguments
@@ -46,10 +119,9 @@ function Start-LoggedProcess([string]$Exe, [string]$Arguments, $Environment, [st
     $psi.RedirectStandardError = $true; $psi.RedirectStandardOutput = $true
     foreach ($k in @($psi.EnvironmentVariables.Keys)) { if ($k -like "REBAR_*") { $psi.EnvironmentVariables.Remove($k) } }
     foreach ($k in $Environment.Keys) { $psi.EnvironmentVariables[$k] = $Environment[$k] }
-    # Unbuffered (size 1) and shared, so the status line can read game.log while it grows.
-    $errFile = [IO.Stream]::Null; $outFile = [IO.Stream]::Null
-    if ($ErrPath -ne "") { $errFile = New-Object System.IO.FileStream $ErrPath, ([IO.FileMode]::Create), ([IO.FileAccess]::Write), ([IO.FileShare]::ReadWrite), 1 }
-    if ($OutPath -ne "") { $outFile = New-Object System.IO.FileStream $OutPath, ([IO.FileMode]::Create), ([IO.FileAccess]::Write), ([IO.FileShare]::ReadWrite), 1 }
+    Add-LogSinkType
+    if ($ErrPath -ne "") { $errFile = New-LogFileStream $ErrPath } else { $errFile = New-Object RebarLogSink (32MB) }
+    if ($OutPath -ne "") { $outFile = New-LogFileStream $OutPath } else { $outFile = New-Object RebarLogSink (4MB) }
     $p = New-Object System.Diagnostics.Process
     $p.StartInfo = $psi
     try { [void]$p.Start() } catch { $errFile.Dispose(); $outFile.Dispose(); throw }
@@ -193,7 +265,7 @@ function New-RunState($Settings, $Folders) {
         Clock = $null; StartTime = [datetime]::MinValue; Relaunches = 0; StopReason = "exited"; ExitCode = $null
         PrivateGB = 0.0; AvailableGB = 0.0; PeakPrivate = 0.0; MinAvailable = 999.0; Fps = ""
         PresetModified = (Test-PresetModified $Settings); Memory = $null; ResultPath = ""
-        LockPath = ""; LockLine = ""; Backup = ""; Arguments = ""
+        LockPath = ""; LockLine = ""; Backup = ""; Arguments = ""; Environment = $null
     }
 }
 
@@ -304,6 +376,7 @@ function Start-RunProcess($State, [string]$FilePath, [string]$Arguments, $Enviro
         $State.Name = (Get-Date -Format "yyyyMMdd-HHmmss") + "-play"
     }
     $State.LastLog = $errPath
+    $State.Environment = $Environment
     $logged = Start-LoggedProcess $FilePath $Arguments $Environment $errPath $outPath ([string]$State.Folders.Root)
     $p = $logged.Process
     $State.Logged = $logged
@@ -316,6 +389,36 @@ function Start-RunProcess($State, [string]$FilePath, [string]$Arguments, $Enviro
         try { $State.Evidence = Start-Evidence $dir ([int]$State.Settings.ShotEvery) $p.Id }
         catch { $State.Errors.Add("evidence did not start: $($_.Exception.Message)") }
     }
+}
+
+function Open-RunLogs($State, [string]$RunsDir) {
+    # Run logs switched on while a run that started without them goes on: makes its run folder in
+    # $RunsDir (named as the run is), writes env.txt, and hands the output held in memory since
+    # the start to game.log and game.out, which the game then writes on into. From then on the run
+    # is as one started with logs: Update-Run reads fps from game.log, Complete-Run writes
+    # result.json. The game keeps the REBAR_LOG it started with (env.txt says which). Returns the
+    # run folder, or "" when there is nothing to open: no run, ended, or a folder already.
+    if ($null -eq $State -or -not $State.Started -or $State.Completed -or $State.Dir -ne "" -or $null -eq $State.Logged) { return "" }
+    $logged = $State.Logged
+    if (-not ($logged.ErrFile -is [RebarLogSink]) -or -not ($logged.OutFile -is [RebarLogSink])) { return "" }
+    $dir = [IO.Path]::Combine($RunsDir, $State.Name)
+    if ($State.Name -eq "" -or [IO.Directory]::Exists($dir)) { $dir = Get-FreeRunDir $RunsDir }
+    [void][IO.Directory]::CreateDirectory($dir)
+    $envLines = @()
+    if ($null -ne $State.Environment) { $envLines = @($State.Environment.Keys | ForEach-Object { "$_=$($State.Environment[$_])" }) }
+    [IO.File]::WriteAllLines([IO.Path]::Combine($dir, "env.txt"), [string[]]$envLines)
+    $errPath = [IO.Path]::Combine($dir, "game.log")
+    $logged.ErrFile.Attach((New-LogFileStream $errPath))
+    $logged.OutFile.Attach((New-LogFileStream ([IO.Path]::Combine($dir, "game.out"))))
+    $State.Dir = $dir
+    $State.Name = [IO.Path]::GetFileName($dir)
+    $State.LastLog = $errPath
+    $level = ""
+    if ($null -ne $State.Environment -and $State.Environment.Contains("REBAR_LOG")) { $level = [string]$State.Environment["REBAR_LOG"] }
+    $note = "run logs switched on during the run"
+    if ($level -ne "") { $note += " (the game logs at REBAR_LOG=$level, as it was started)" }
+    $State.Notes = @($State.Notes) + @($note)
+    $dir
 }
 
 function Get-AvailableMemoryGB($State) {

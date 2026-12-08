@@ -4428,10 +4428,25 @@ function Set-KeepLogs($App, [bool]$On) {
         if ($App.El.ContainsKey("PlayKeepLogs")) { $App.El.PlayKeepLogs.IsChecked = $On }
     } finally { $App.Loading = $wasLoading }
     Save-AppSettings $App
+    # A game that runs without logs: its output since the start goes to a run folder now.
+    $opened = ""; $openError = ""
+    if ($On -and $null -ne $App.Run -and $App.Run.Started -and -not $App.Run.Completed -and $App.Run.Dir -eq "") {
+        try { $opened = Open-RunLogs $App.Run (Get-RunsDir $App.Folders $App.Settings) }
+        catch { $openError = $_.Exception.Message }
+        if ($opened -ne "") { $App.El.RunName.Text = $App.Run.Name }
+    }
     Update-PlayDerived $App
     Set-SettingsView $App
     Update-LogsView $App
-    if ($App.Settings.KeepLogs) { Set-Status $App "Run logs on for the next launch." "info" }
+    if ($openError -ne "") { Set-Status $App "Run logs on for the next launch; this run's could not be saved: $openError" "warn" }
+    elseif ($opened -ne "") {
+        $level = ""
+        if ($null -ne $App.Run.Environment -and $App.Run.Environment.Contains("REBAR_LOG")) { $level = [string]$App.Run.Environment["REBAR_LOG"] }
+        $tail = ""
+        if ($level -eq "warn") { $tail = " It started with logs off, so it logs warnings only: relaunch for the full log." }
+        Set-Status $App "Run logs on: this run's log is saved from its start to $opened.$tail" "info"
+    }
+    elseif ($App.Settings.KeepLogs) { Set-Status $App "Run logs on for the next launch." "info" }
     else { Set-Status $App "Run logs off: the next launch saves no logs. Save backups still run from Settings." "info" }
 }
 
