@@ -87,7 +87,8 @@ Three rule tables in `larp-sync.py` are about single larp files, by larp's path:
   - `0002-frame-generation-line-in-release.patch`: frame generation's figures (frames generated and presented a
     second, the title's own frames, what was presented as it is and why) go in every build's log at info, with
     the frame line every five seconds; larp gives them only in a diagnostics build (2026-12-07, to see whether
-    DLSS frame generation shows its frames in a player's log).
+    DLSS frame generation shows its frames in a player's log). Streamline's line too (presents a title frame,
+    frames DLSS-G showed, its status), and a warning once when DLSS-G's state cannot be read after a present.
   - `0003-fps-line-fg-after-its-rate.patch`: the painted FPS line (`REBAR_PERF_OVERLAY=mini`) reads
     "60 FPS 120 FG", the rate frame generation shows before its label as the title's rate is, all of it in
     white (larp: "60 FPS FG 120", labels and the shown rate in colour; owner's request, 2026-12-08).

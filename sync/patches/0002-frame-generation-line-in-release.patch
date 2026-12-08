@@ -20,10 +20,10 @@ index 65a4849..0dcec8b 100644
           it, {:.1} of the title's frames; per frame of the title {:.2} input copies, {:.2} presented as they are \
           for no submitted dispatch, {:.2} for no camera, {:.2} read back at once, {:.2} failed with DLSS and \
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index de35ee3..ed0e646 100644
+index 8836ece..7b2c844 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
-@@ -14833,6 +14833,13 @@ impl Meter {
+@@ -14921,6 +14921,14 @@ impl Meter {
                  tracing::info!("{}", card_memory_line(groups));
              }
              crate::reflex::line();
@@ -33,7 +33,33 @@ index de35ee3..ed0e646 100644
 +            #[cfg(not(feature = "diagnostics"))]
 +            if line_frames > 0.0 {
 +                crate::dlssfg::report(line_frames);
++                crate::slfg::line(line_frames);
 +            }
              crate::cardzones::report();
              crate::shadow::memory_line();
              if let Some(report) = ON_EVERY_REPORT.get() {
+diff --git a/crates/larp-gpu/src/slfg.rs b/crates/larp-gpu/src/slfg.rs
+index 456dd28..6a6c842 100644
+--- a/crates/larp-gpu/src/slfg.rs
++++ b/crates/larp-gpu/src/slfg.rs
+@@ -1039,6 +1039,11 @@ pub(crate) fn after_present() {
+     // SAFETY: a structure to fill, no options.
+     let code = unsafe { get_state(&viewport, &mut state, std::ptr::null()) };
+     if code != 0 {
++        // Said once: without the state, what DLSS-G shows is not known (the panel says 1x).
++        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++        if !SAID.swap(true, Relaxed) {
++            tracing::warn!(code, "Streamline: DLSS Frame Generation's state could not be read after a present (said once)");
++        }
+         return;
+     }
+     FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
+@@ -1112,7 +1117,7 @@ pub(crate) fn line(frames: f64) {
+     if presents == 0 {
+         return;
+     }
+-    tracing::debug!(
++    tracing::info!(
+         "  Streamline frame generation: {presents} presents ({:.2} per title frame), {} tagged, {} without inputs, {} frames shown by DLSS-G, status {:#x}",
+         presents as f64 / frames.max(1.0),
+         TAGGED.swap(0, Relaxed),
