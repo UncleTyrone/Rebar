@@ -26,7 +26,7 @@ Assert-False (Test-PresetModified $s) "which is part of the recommendation, not 
 $recOf = { param($f) $m = @{}; foreach ($r in @(Get-SystemRecommendations $f)) { $m[[string]$r.Key] = [string]$r.Value }; $m }
 $big = & $recOf ([pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 5080"; VramGb = 15.9; RamGb = 61.7; Cores = 16 })
 Assert-Equal "full" $big["REBAR_PRELOAD_THREADS"] "16 threads and 62 GB: shaders compile on every processor (full)"
-Assert-True ($big["REBAR_UPSCALER"] -eq "dlss" -and $big["REBAR_FRAME_GENERATOR"] -eq "dlss" -and $big["REBAR_FRAME_GENERATION"] -eq "3x") "an RTX 50 card: DLSS upscaling and 3x DLSS frame generation"
+Assert-True ($big["REBAR_UPSCALER"] -eq "dlss" -and $big["REBAR_FRAME_GENERATOR"] -eq "dlss" -and $big["REBAR_FRAME_GENERATION"] -eq "4x") "an RTX 50 card: DLSS upscaling and 4x DLSS frame generation"
 Assert-Equal "1000" $big["REBAR_FRAME_RATE"] "and no frame-rate cap"
 $ada = & $recOf ([pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 4070"; VramGb = 12; RamGb = 31.9; Cores = 32 })
 Assert-Equal "2x" $ada["REBAR_FRAME_GENERATION"] "an RTX 40 card: 2x"
@@ -40,12 +40,17 @@ $saved = Get-Variable -Name RebarHardwareFacts -Scope Global -ValueOnly -ErrorAc
 $Global:RebarHardwareFacts = [pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 5080"; VramGb = 15.9; RamGb = 61.7; Cores = 16 }
 $s2 = New-RebarSettings
 Assert-Equal "full" (Get-SwitchValue $s2 "REBAR_PRELOAD_THREADS") "this PC's recommendation replaces the profile's preload threads (high)"
-Assert-Equal "3x" (Get-SwitchValue $s2 "REBAR_FRAME_GENERATION") "and adds what the profile leaves out"
+Assert-Equal "4x" (Get-SwitchValue $s2 "REBAR_FRAME_GENERATION") "and adds what the profile leaves out"
 Assert-False (Test-PresetModified $s2) "without counting as a change of the user's"
 Set-SwitchValue $s2 "REBAR_PRELOAD_THREADS" "low"
 Assert-Equal "low" (Get-SwitchValue $s2 "REBAR_PRELOAD_THREADS") "what the user sets still wins"
 $t = Get-RecommendationText (Get-Reference) $Global:RebarHardwareFacts "" 2048
-Assert-True ($t.Details -match 'REBAR_PRELOAD_THREADS=full' -and $t.Details -match 'REBAR_FRAME_GENERATION=3x') "the recommendation dialog lists them with the reason"
+Assert-True ($t.Details -match 'REBAR_PRELOAD_THREADS=full' -and $t.Details -match 'REBAR_FRAME_GENERATION=4x') "the recommendation dialog lists them with the reason"
+$fgRec = @(Get-SystemRecommendations $Global:RebarHardwareFacts | Where-Object { $_.Key -eq "REBAR_FRAME_GENERATION" })[0]
+Assert-True $fgRec.AtLeast "the frame generation multiplier is a floor"
+foreach ($v in "4x", "5x", "6x", "6") { Assert-True (Test-SystemRecommendationMet $fgRec $v) "a floor of 4x is met by $v" }
+foreach ($v in "", "off", "0", "2x", "3x", "2") { Assert-False (Test-SystemRecommendationMet $fgRec $v) "a floor of 4x is not met by '$v'" }
+Assert-False (Test-SystemRecommendationMet ([pscustomobject]@{ Key = "REBAR_PRELOAD_THREADS"; Value = "full"; AtLeast = $false }) "high") "a plain recommendation is met only by its value"
 $Global:RebarHardwareFacts = $saved
 Assert-False (Test-PresetModified $s) "an untouched profile is not modified"
 Assert-Equal 0 @(Get-SettingsProblems $s).Count "the defaults are launchable ($(@(Get-SettingsProblems $s) -join ' | '))"

@@ -238,7 +238,8 @@ Assert-True (Test-ShouldPromptRecommended $app) "with a build selected, the reco
     $ids = @($recs | ForEach-Object { $_.Id })
     Assert-True ($ids[0] -like "profile:*SeriesS*") "first: an 8 GB card is offered a Series S profile ($($ids -join ', '))"
     Assert-True ($ids -contains "heap:1024") "then the NVIDIA shader heap, below the size for this card"
-    Assert-True ($ids -contains "runtime:fsr" -and $ids -notcontains "runtime:mfg") "then each missing runtime (not the optional MFG Unlocker)"
+    Assert-True (@($ids -like "runtime:fsr@*").Count -eq 1 -and @($ids -like "runtime:mfg@*").Count -eq 0) "then each missing runtime (not the optional MFG Unlocker)"
+    Assert-True (@($ids -like "runtime:fsr@*")[0] -ceq ("runtime:fsr@" + ([string]$app.Settings.Exe).Trim().ToLowerInvariant())) "a runtime's question is the selected build's"
     Assert-True ($ids -contains "switch:REBAR_PRELOAD_THREADS=full") "and a setting held otherwise than this PC's recommendation"
     Assert-False ($ids -contains "switch:REBAR_FRAME_RATE=1000") "a recommendation already in effect is not asked"
     $log = $app.DialogLog.Count
@@ -255,7 +256,8 @@ Assert-True (Test-ShouldPromptRecommended $app) "with a build selected, the reco
     Assert-True ($heapState.Sets -eq 1 -and $heapState.Mb -eq 1024) "Raise it sets the heap"
     Assert-False (Test-ShouldPromptRecommended $app) "shown once a run"
     $seen = @(Get-SeenRecommendations $app)
-    Assert-True ($seen -contains $ids[0] -and $seen -contains "heap:1024" -and $seen -notcontains "runtime:fsr") "Apply and Skip are remembered; Ask later's are not"
+    Assert-True ($seen -contains $ids[0] -and @($seen -like "runtime:fsr@*").Count -eq 0) "Skip is remembered; Ask later's are not"
+    Assert-False ($seen -contains "heap:1024") "a raised heap is not marked: still too small at the next start, it is asked again"
     $log = $app.DialogLog.Count
     $app.DialogAnswers.Enqueue("Fetch it")
     $app.DialogAnswers.Enqueue("Apply")
@@ -281,7 +283,15 @@ Assert-True (Test-ShouldPromptRecommended $app) "with a build selected, the reco
     $app.DialogAnswers.Enqueue("Ask later")
     Show-RecommendedSettings $app
     $shown = @($app.DialogLog | Select-Object -Skip $log)
-    Assert-True ($shown.Count -ge 1 -and $shown[0].Message -match 'REBAR_FRAME_GENERATION=3x') "a new recommendation (other hardware: an RTX 50 card, 3x) is asked"
+    Assert-True ($shown.Count -ge 1 -and $shown[0].Message -match 'REBAR_FRAME_GENERATION=4x or more') "a new recommendation (other hardware: an RTX 50 card, 4x or more) is asked"
+    $fgRecs = { @(Get-UiRecommendations $app -All | Where-Object { $_.Id -like 'switch:REBAR_FRAME_GENERATION=*' }) }
+    Set-SwitchValue $app.Settings "REBAR_FRAME_GENERATION" "6x"
+    Assert-Equal 0 @(& $fgRecs).Count "6x on an RTX 50 card: not asked to turn it down to 4x"
+    Set-SwitchValue $app.Settings "REBAR_FRAME_GENERATION" "3x"
+    $up = @(& $fgRecs)
+    Assert-True ($up.Count -eq 1 -and (Test-RecommendationOpen $app $up[0])) "3x on an RTX 50 card: asked to turn it up"
+    Set-SwitchValue $app.Settings "REBAR_FRAME_GENERATION" "5x"
+    Assert-False (Test-RecommendationOpen $app $up[0]) "and once it is 5x the question is closed"
     Set-SwitchValue $app.Settings "REBAR_FRAME_GENERATION" ""
     $app.DialogAnswers.Clear()
     $Global:RebarHardwareFacts = [pscustomobject]@{ Gpu = "Test GPU"; VramGb = 0.0; RamGb = 0.0; Cores = 0 }

@@ -254,7 +254,8 @@ function Get-SystemRecommendations($Facts) {
     # GPU's name, VRAM, RAM and logical processors (Get-HardwareFacts); a fact it does not know
     # recommends nothing.
     $out = New-Object System.Collections.Generic.List[object]
-    $add = { param($k, $v, $why) $out.Add([pscustomobject]@{ Key = $k; Value = $v; Why = $why }) }
+    # AtLeast: a floor, not a value (a frame generation multiplier at or above it is met).
+    $add = { param($k, $v, $why, $atLeast = $false) $out.Add([pscustomobject]@{ Key = $k; Value = $v; Why = $why; AtLeast = [bool]$atLeast }) }
     & $add "REBAR_FRAME_RATE" "1000" "No frame-rate cap in place of the title's 30."
     $gpu = [string]$Facts.Gpu
     $ram = [double]$Facts.RamGb
@@ -268,12 +269,30 @@ function Get-SystemRecommendations($Facts) {
     if ($gpu -match 'NVIDIA.*RTX|GeForce RTX') {
         & $add "REBAR_UPSCALER" "dlss" "An NVIDIA RTX card: DLSS upscales."
         & $add "REBAR_FRAME_GENERATOR" "dlss" "and DLSS generates frames."
-        if ($gpu -match 'RTX\s*50\d\d') { & $add "REBAR_FRAME_GENERATION" "3x" "An RTX 50 card has DLSS multi frame generation: 3x (two generated for each rendered frame)." }
-        elseif ($gpu -match 'RTX\s*40\d\d') { & $add "REBAR_FRAME_GENERATION" "2x" "An RTX 40 card has DLSS frame generation: 2x." }
+        if ($gpu -match 'RTX\s*50\d\d') { & $add "REBAR_FRAME_GENERATION" "4x" "An RTX 50 card has DLSS multi frame generation: at least 4x (three generated for each rendered frame); more is fine." $true }
+        elseif ($gpu -match 'RTX\s*40\d\d') { & $add "REBAR_FRAME_GENERATION" "2x" "An RTX 40 card has DLSS frame generation: at least 2x." $true }
     } elseif ($gpu -match 'AMD|Radeon') {
         & $add "REBAR_UPSCALER" "fsr" "An AMD card: FSR upscales."
     }
     $out.ToArray()
+}
+
+function Get-FrameGenerationMultiplier([string]$Value) {
+    # REBAR_FRAME_GENERATION as the frames shown for each rendered one: 1 for off or unset, 2 to 6
+    # for 2x..6x; the numbers as the switch reads them (0 off, 1 and 2 2x, n nx).
+    $v = $Value.Trim().ToLowerInvariant()
+    if ($v -match '^([0-9]+)x?$') { $n = [int]$Matches[1]; if ($n -le 0) { return 1 }; return [Math]::Min([Math]::Max($n, 2), 6) }
+    1
+}
+
+function Test-SystemRecommendationMet($Rec, [string]$Now) {
+    # Whether $Now already does what a Get-SystemRecommendations row asks: the same value, or for
+    # a floor (AtLeast, the frame generation multiplier) as much or more.
+    if ($Now -ceq [string]$Rec.Value) { return $true }
+    if ($null -ne $Rec.PSObject.Properties["AtLeast"] -and [bool]$Rec.AtLeast) {
+        return (Get-FrameGenerationMultiplier $Now) -ge (Get-FrameGenerationMultiplier ([string]$Rec.Value))
+    }
+    $false
 }
 
 function Get-CachedHardwareFacts {

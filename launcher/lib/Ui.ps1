@@ -913,6 +913,8 @@ function Get-UiRecommendations($App, [switch]$All) {
         $used = @{}
         foreach ($w in @(Get-RuntimeLaunchWarnings $App.RuntimeSdks (Get-GameEnvironment $s $App.Folders -NoRuntimes))) { $used[[string]$w.Item.Id] = [string]$w.Why }
         $nvidia = Test-NvidiaGpu ([string]$facts.Gpu)
+        # A runtime sits beside its build: one skipped for one rebar.exe is asked again for another.
+        $build = ([string]$s.Exe).Trim().ToLowerInvariant()
         foreach ($item in @($App.RuntimeSdks.Items)) {
             if ($item.Present) { continue }
             $id = [string]$item.Id
@@ -923,17 +925,17 @@ function Get-UiRecommendations($App, [switch]$All) {
             $why = if ($used.ContainsKey($id)) { "These settings use it: $($used[$id])." } else { "Not used by these settings now; there for when they change." }
             $note = if ($null -ne $item.PSObject.Properties["Note"]) { [string]$item.Note } else { "" }
             $cost = if ($null -ne $item.PSObject.Properties["Cost"]) { [string]$item.Cost } else { "" }
-            $out.Add([pscustomobject]@{ Id = "runtime:$id"; Kind = "runtime"; Title = "$($item.Label) is missing"; ApplyText = "Fetch it"
+            $out.Add([pscustomobject]@{ Id = "runtime:$id@$build"; Kind = "runtime"; Title = "$($item.Label) is missing"; ApplyText = "Fetch it"
                     Message = "$($item.Label) was not found for the selected rebar.exe. $why`r`n`r`nFetch it downloads it from its vendor (the Runtimes panel's Fetch), in a window of its own."
                     Details = (@($note, $(if ($cost -ne "") { "Without it: $cost" } else { "" })) | Where-Object { $_ -ne "" }) -join "`r`n"; Data = $id })
         }
     } catch { }
     foreach ($r in @(Get-SystemRecommendations (Get-CachedHardwareFacts))) {
         $now = Get-SwitchValue $s ([string]$r.Key)
-        if ($now -ceq [string]$r.Value) { continue }
+        if (Test-SystemRecommendationMet $r $now) { continue }
         $nowText = if ($now -ne "") { $now } else { "unset (the default)" }
         $out.Add([pscustomobject]@{ Id = "switch:$($r.Key)=$($r.Value)"; Kind = "switch"; Title = (Format-SwitchLabel ([string]$r.Key)); ApplyText = "Apply"
-                Message = "$($r.Why)`r`n`r`nRecommended for this PC: $($r.Key)=$($r.Value). Yours now: $nowText."
+                Message = "$($r.Why)`r`n`r`nRecommended for this PC: $($r.Key)=$($r.Value)$(if ($r.AtLeast) { ' or more' }). Yours now: $nowText."
                 Details = ""; Data = $r })
     }
     $out.ToArray()
@@ -942,7 +944,7 @@ function Get-UiRecommendations($App, [switch]$All) {
 function Test-RecommendationOpen($App, $Rec) {
     # Still worth asking after the ones before it were applied (a reset or a profile settles switches).
     switch ([string]$Rec.Kind) {
-        "switch" { return (Get-SwitchValue $App.Settings ([string]$Rec.Data.Key)) -cne [string]$Rec.Data.Value }
+        "switch" { return -not (Test-SystemRecommendationMet $Rec.Data (Get-SwitchValue $App.Settings ([string]$Rec.Data.Key))) }
         "profile" { return [string]$App.Settings.Preset -cne [string]$Rec.Data }
         "reset" { return @(Get-CustomSwitchRows $App.Settings).Count -gt 0 }
         default { return $true }
@@ -952,7 +954,9 @@ function Test-RecommendationOpen($App, $Rec) {
 function Invoke-UiRecommendationQueue($App, [switch]$All) {
     # The recommendations one dialog each, back to back, as the before-launch warnings are. Apply
     # (the primary button) does it; Skip leaves it; either way it is not asked again, so changing a
-    # setting to one's own liking is never asked about twice. Ask later stops here and asks the rest
+    # setting to one's own liking is never asked about twice. A fetched runtime or a raised heap is
+    # not marked: one still missing or too small at the next start (a fetch that did not finish, a
+    # build moved to a new folder) is asked again. Ask later stops here and asks the rest
     # next time. A recommendation that changes (other hardware, a new launcher) is a new one and is
     # asked. -All: everything still open, answered before or not (the Use recommended buttons).
     # Returns how many were applied.
@@ -970,8 +974,8 @@ function Invoke-UiRecommendationQueue($App, [switch]$All) {
         $answer = Show-RebarDialog -Title $title -Kind "question" -Buttons @([string]$r.ApplyText, "Skip", "Ask later") `
             -Message ([string]$r.Message + "`r`n`r`nSkip keeps it as it is and does not ask again; Ask later stops here until the next start.") -Details ([string]$r.Details)
         if ($answer -ne [string]$r.ApplyText -and $answer -ne "Skip") { Set-Status $App "Recommendations: the rest are asked next time." "info"; break }
-        Add-SeenRecommendation $App ([string]$r.Id)
-        $changed = $true
+        $redo = $answer -eq [string]$r.ApplyText -and @("runtime", "heap") -contains [string]$r.Kind
+        if (-not $redo) { Add-SeenRecommendation $App ([string]$r.Id); $changed = $true }
         if ($answer -ne [string]$r.ApplyText) { continue }
         $applied++
         try {
