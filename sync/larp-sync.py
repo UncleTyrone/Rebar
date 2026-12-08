@@ -66,12 +66,15 @@ FILE_KEEP = {}
 # - radicle-mirror.yml (Radicle P2P Mirror) pushes to larp's Radicle repository with larp's node identity.
 # - pr-guardrails.yml (PR Guardrails) and pr-group-related.yml (Related PR Grouper) police larp's pull
 #   requests; the owner removed them from Rebar (2026-12-07).
+# - README.md: Rebar keeps its own (logo, themed section banners, launcher screenshots in docs/images/;
+#   owner's request, 2026-12-08). larp edits its README almost daily, so a patch would not hold.
 DROP = {
     ".github/workflows/mirror.yml",
     ".github/workflows/radicle-mirror.yml",
     ".github/workflows/pr-guardrails.yml",
     ".github/workflows/pr-group-related.yml",
     ".github/tests/pr-guardrails-cache.test.cjs",   # tests pr-guardrails.yml, which is dropped
+    "README.md",                                    # Rebar's own README
 }
 
 # Exact blocks cut out of one larp file (by larp's path, larp's text, before renaming). Each must be
