@@ -73,6 +73,13 @@ Three rule tables in `larp-sync.py` are about single larp files, by larp's path:
 - `CUT`: exact blocks removed from one larp file, before renaming. Each must occur exactly once, or the sync stops
   with an error naming the block (larp changed it: update the rule). It removes the `ci.yml` step that ran the
   guardrails test.
+- `sync/patches/*.patch`: Rebar's own engine changes, as unified diffs against larp's tree in larp's names (make
+  one with `git diff` in a larp worktree). Applied in name order, before `CUT` and the renaming, so every sync
+  carries them; one that no longer applies stops the sync with git's message (larp changed those lines: redo the
+  patch against the new larp, never edit the renamed files). Kept LF (`sync/patches/.gitattributes`).
+  - `0001-uncapped-frame-rate.patch`: a frame-rate cap above 60 (`REBAR_FRAME_RATE`, up to 1000 = no cap)
+    shortens the frame clock's interval to `1 / cap`. The title is told of one 60 Hz display and never asks
+    for less than 16.7 ms itself (owner's request, 2026-12-07; as Darner's frame-unlocked mode).
 
 ## Rebar's touch points in larp-owned files
 

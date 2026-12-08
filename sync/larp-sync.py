@@ -11,8 +11,12 @@ The rule set is the whole interface between the two projects. Keep it small and 
 the renamed tree of any larp commit is a pure function of that commit; then `git merge larp-upstream`
 into `main` merges larp's changes (and a PR's changes, as a snapshot diff) like any other branch.
 Never hand-edit files on `larp-upstream`.
+
+Rebar's own engine changes are patches in sync/patches/*.patch (unified diffs against larp's tree,
+in larp's names, applied in name order before CUT and the renaming). A patch that does not apply
+stops the sync: update the patch, never the renamed files.
 """
-import io, os, pathlib, shutil, subprocess, sys, tarfile
+import io, os, pathlib, shutil, subprocess, sys, tarfile, tempfile
 
 # Fixed text rules, applied in order. URLs first so the identifier rule cannot mangle them.
 # Literals whose byte length matters (fixed-size arrays and slices): the replacement has the same
@@ -99,6 +103,53 @@ def rename_path(p: str) -> str:
     return p
 
 
+PATCHES = pathlib.Path(__file__).resolve().parent / "patches"
+
+
+def patch_targets(text: str) -> list:
+    """The larp paths a unified diff changes (its `+++ b/...` lines)."""
+    out = []
+    for line in text.splitlines():
+        if line.startswith("+++ "):
+            name = line[4:].split("\t")[0].strip()
+            if name == "/dev/null":
+                continue
+            if name.startswith("b/"):
+                name = name[2:]
+            out.append(name)
+    return out
+
+
+def apply_patches(files: dict) -> list:
+    """Applies every sync/patches/*.patch to `files` (larp path -> bytes) in place; the names applied."""
+    applied = []
+    for patch in sorted(PATCHES.glob("*.patch")):
+        text = patch.read_bytes().decode("utf-8").replace("\r\n", "\n")
+        targets = patch_targets(text)
+        with tempfile.TemporaryDirectory(prefix="larp-sync-") as tmp:
+            root = pathlib.Path(tmp)
+            crlf = {}
+            for t in targets:
+                if t in files:
+                    crlf[t] = b"\r\n" in files[t]
+                    out = root / t
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    out.write_bytes(files[t].replace(b"\r\n", b"\n"))
+            (root / ".patch").write_bytes(text.encode("utf-8"))
+            r = subprocess.run(["git", "apply", "--whitespace=nowarn", "-p1", ".patch"], cwd=root, capture_output=True, text=True)
+            if r.returncode != 0:
+                raise SystemExit(f"larp-sync: {patch.name} does not apply to this larp commit; update it in sync/patches:\n{r.stderr.strip()}")
+            for t in targets:
+                out = root / t
+                if not out.exists():
+                    files.pop(t, None)
+                    continue
+                data = out.read_bytes()
+                files[t] = data.replace(b"\n", b"\r\n") if crlf.get(t) else data
+        applied.append(patch.name)
+    return applied
+
+
 def convert(rel: str, data: bytes) -> bytes:
     if pathlib.PurePosixPath(rel).suffix.lower() in BINARY_SUFFIXES or b"\0" in data[:8192]:
         return data
@@ -124,11 +175,13 @@ def main() -> int:
     clone, ref, dest = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
     sha = subprocess.run(["git", "-C", clone, "rev-parse", ref], capture_output=True, text=True, check=True).stdout.strip()
     tar = subprocess.run(["git", "-C", clone, "archive", "--format=tar", sha], capture_output=True, check=True).stdout
-    wanted = {}
+    raw = {}
     with tarfile.open(fileobj=io.BytesIO(tar)) as t:
         for m in t.getmembers():
             if m.isfile() and m.name not in DROP:
-                wanted[rename_path(m.name)] = convert(m.name, t.extractfile(m).read())
+                raw[m.name] = t.extractfile(m).read()
+    patched = apply_patches(raw)
+    wanted = {rename_path(name): convert(name, data) for name, data in raw.items()}
     # Remove what larp no longer has, then write.
     for dp, dn, fn in os.walk(dest):
         dn[:] = [d for d in dn if d != ".git"]
@@ -149,7 +202,7 @@ def main() -> int:
             continue
         if not os.listdir(dp) and pathlib.Path(dp) != dest:
             os.rmdir(dp)
-    print(f"larp {sha[:8]} -> {dest}: {len(wanted)} files")
+    print(f"larp {sha[:8]} -> {dest}: {len(wanted)} files" + (f", patched: {', '.join(patched)}" if patched else ""))
     return 0
 
 
