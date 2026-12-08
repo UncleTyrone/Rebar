@@ -615,8 +615,9 @@ function Get-RuntimeFetchPlan([string[]]$Ids, [string]$HomeDir) {
 }
 
 function Get-RuntimeFetchCommand([string]$Script, [string]$Exe, $Plan) {
-    # The PowerShell text the fetch window runs: each get-runtimes.ps1 -Fetch call in turn, then what
-    # the exit code means (get-runtimes.ps1's codes). ASCII only; every path single-quoted.
+    # The PowerShell text the fetch runs (hidden, its output in a log): each get-runtimes.ps1 -Fetch
+    # call in turn, then what the exit code means (get-runtimes.ps1's codes), and that code as its
+    # own exit code. ASCII only; every path single-quoted.
     $q = { param($s) "'" + ([string]$s).Replace("'", "''") + "'" }
     $sb = New-Object System.Text.StringBuilder
     [void]$sb.AppendLine("`$host.UI.RawUI.WindowTitle = 'Rebar: fetching runtimes'")
@@ -630,25 +631,36 @@ function Get-RuntimeFetchCommand([string]$Script, [string]$Exe, $Plan) {
     }
     [void]$sb.AppendLine("Write-Host ''")
     [void]$sb.AppendLine("switch (`$rc) {")
-    [void]$sb.AppendLine("  0 { Write-Host 'Done. Close this window: Rebar checks the runtimes again.' -ForegroundColor Green }")
+    [void]$sb.AppendLine("  0 { Write-Host 'Done.' -ForegroundColor Green }")
     [void]$sb.AppendLine("  3 { Write-Host 'Could not download (exit 3): offline, blocked, or the vendor did not answer. Check the connection and try again.' -ForegroundColor Yellow }")
     [void]$sb.AppendLine("  4 { Write-Host 'A download failed verification (exit 4): hash, signature or size. Nothing was installed for it.' -ForegroundColor Yellow }")
     [void]$sb.AppendLine("  5 { Write-Host 'A target folder is not writable (exit 5). See the message above.' -ForegroundColor Yellow }")
     [void]$sb.AppendLine("  6 { Write-Host 'Not enough disk space (exit 6).' -ForegroundColor Yellow }")
     [void]$sb.AppendLine("  default { Write-Host ('Ended with exit code ' + `$rc + '.') -ForegroundColor Yellow }")
     [void]$sb.AppendLine("}")
-    [void]$sb.AppendLine("Write-Host 'Close this window when you have read it; Rebar checks the runtimes again then.'")
+    [void]$sb.AppendLine("exit `$rc")
     $sb.ToString()
 }
 
+function Get-RuntimeFetchText([string[]]$Ids) {
+    # "DLSS and Streamline, D3D12 Agility SDK": what a fetch downloads, in words.
+    $words = @{ dlss = "DLSS and Streamline"; streamline = "Streamline"; d3d12 = "the D3D12 Agility SDK"; fsr = "AMD FSR"; mfg = "the MFG unlocker" }
+    (@($Ids | ForEach-Object { if ($words.ContainsKey([string]$_)) { $words[[string]$_] } else { [string]$_ } }) -join ", ")
+}
+
 function Start-RuntimeFetch($App, [string[]]$Ids) {
-    # get-runtimes.ps1 -Fetch for the named runtimes, in a console window of its own (downloads take a
-    # while and print progress); when that window closes, the poll tick checks the runtimes again.
+    # get-runtimes.ps1 -Fetch for the named runtimes, run by the launcher itself: no window (one of
+    # its own opened behind the launcher or as a terminal tab, and Fetch looked like it did nothing),
+    # its output in <home>\logs\runtime-fetch.log. A dialog says it started; the poll tick
+    # (Complete-RuntimeFetch) says how it ended.
     $exe = [string]$App.Settings.Exe
     if ($exe -eq "" -or -not [IO.File]::Exists($exe)) { Set-Status $App "Select a rebar.exe first: the runtimes are fetched for it." "warn"; return }
     $script = Find-RuntimesScript ([string]$App.AppRoot)
     if ($script -eq "") { [void](Show-RebarDialog -Title "Missing script" -Kind "error" -Message "get-runtimes.ps1 was not found next to the launcher ($($App.AppRoot))."); return }
-    if ($null -ne $App.RuntimeFetch -and -not $App.RuntimeFetch.HasExited) { Set-Status $App "A runtime fetch is already running in its own window." "info"; return }
+    if ($null -ne $App.RuntimeFetch -and -not $App.RuntimeFetch.HasExited) {
+        [void](Show-RebarDialog -Title "Download already running" -Kind "info" -Buttons @("OK") -Message "The launcher is still downloading $($App.RuntimeFetchNames). It tells you when that is done; then fetch again for anything still missing.")
+        return
+    }
     $plan = @(Get-RuntimeFetchPlan $Ids (Get-RebarHomeDir))
     if ($plan.Count -eq 0) { Set-Status $App "Nothing to fetch." "ok"; return }
     $command = Get-RuntimeFetchCommand $script $exe $plan
@@ -656,20 +668,59 @@ function Start-RuntimeFetch($App, [string[]]$Ids) {
     $names = ($plan | ForEach-Object { $_.Fetch }) -join ", "
     if ($App.Headless) { $App.Opened.Add("fetch: $names"); return }
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-    $App.RuntimeFetch = Start-Process -FilePath "powershell.exe" -PassThru -WorkingDirectory ([IO.Path]::GetDirectoryName($script)) `
-        -ArgumentList ("-NoProfile -ExecutionPolicy Bypass -NoExit -EncodedCommand " + $encoded)
-    Set-Status $App "Fetching $names in its own window. Close it when it is done; Rebar checks again then." "info"
+    $logDir = [IO.Path]::Combine((Get-RebarHomeDir), "logs")
+    [void][IO.Directory]::CreateDirectory($logDir)
+    $log = [IO.Path]::Combine($logDir, "runtime-fetch.log")
+    $words = Get-RuntimeFetchText @($plan | ForEach-Object { [string]$_.Fetch })
+    try {
+        $p = Start-Process -FilePath "powershell.exe" -WindowStyle Hidden -PassThru -WorkingDirectory ([IO.Path]::GetDirectoryName($script)) `
+            -RedirectStandardOutput $log -RedirectStandardError ($log + ".err") `
+            -ArgumentList ("-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + $encoded)
+        [void]$p.Handle                                                         # keeps the exit code readable
+    } catch {
+        [void](Show-RebarDialog -Title "Download could not start" -Kind "error" -Buttons @("OK") -Message "The launcher could not start the download of ${words}: $($_.Exception.Message)")
+        return
+    }
+    $App.RuntimeFetch = $p
+    $App.RuntimeFetchNames = $words
+    $App.RuntimeFetchLog = $log
+    Set-Status $App "Downloading $words..." "info"
+    [void](Show-RebarDialog -Title "Downloading $words" -Kind "info" -Buttons @("OK") `
+        -Message "The launcher is downloading $words from the vendor now. You can keep using the launcher; it tells you when the download is done.`r`n`r`nWhat the download prints goes to $log.")
     Update-RuntimeSdkStatus $App
 }
 
 function Complete-RuntimeFetch($App) {
-    # Poll tick: the fetch window was closed.
+    # Poll tick: the download ended. Checks the runtimes again and says how it went, with the end
+    # of its log when it failed.
     if ($null -eq $App.RuntimeFetch -or -not $App.RuntimeFetch.HasExited) { return }
+    $p = $App.RuntimeFetch
     $App.RuntimeFetch = $null
+    $code = -1
+    try { $code = [int]$p.ExitCode } catch { }
+    $words = [string]$App.RuntimeFetchNames
+    $tail = ""
+    foreach ($f in @([string]$App.RuntimeFetchLog, ([string]$App.RuntimeFetchLog + ".err"))) {
+        if ($f -ne "" -and [IO.File]::Exists($f)) { $tail += ((@(Get-Content -LiteralPath $f -ErrorAction SilentlyContinue) | Select-Object -Last 25) -join "`r`n") + "`r`n" }
+    }
     Update-RuntimeSdkStatus $App -WithScript
-    $n = @($App.RuntimeSdks.Missing).Count
-    if ($n -eq 0) { Set-Status $App "Runtimes: all present." "ok" }
-    else { Set-Status $App "Runtimes: $n still missing after the fetch (its window said why)." "warn" }
+    $still = @($App.RuntimeSdks.Items | Where-Object { -not $_.Present -and (Get-FetchableRuntimeIds) -contains [string]$_.Id } | ForEach-Object { [string]$_.Label })
+    if ($code -eq 0) {
+        Set-Status $App "Downloaded $words." "ok"
+        $msg = "$words $(if ($words -match ' and |, ') { 'are' } else { 'is' }) downloaded. The launcher sets them up for the next launch."
+        if ($still.Count -gt 0) { $msg += "`r`n`r`nStill missing: $($still -join ', ')." }
+        [void](Show-RebarDialog -Title "Download finished" -Kind "info" -Buttons @("OK") -Message $msg)
+    } else {
+        $why = switch ($code) {
+            3 { "It could not download: offline, blocked, or the vendor did not answer. Check the connection and try again." }
+            4 { "A download failed verification (hash, signature or size), so nothing was installed for it." }
+            5 { "A target folder is not writable." }
+            6 { "There is not enough disk space." }
+            default { "It ended with exit code $code." }
+        }
+        Set-Status $App "The download of $words failed (exit $code)." "bad"
+        [void](Show-RebarDialog -Title "Download failed" -Kind "error" -Buttons @("OK") -Message "The download of $words did not finish. $why`r`n`r`nIts full output: $([string]$App.RuntimeFetchLog)" -Details $tail.Trim())
+    }
 }
 
 function Invoke-UiRuntimeFetchAll($App, $Control, $Info) {
@@ -945,7 +996,7 @@ function Get-UiRecommendations($App, [switch]$All) {
             if (@("dlss", "streamline") -contains $id -and $null -ne $fgQuestion) {
                 $paras.Add("Frame generation also needs the right settings. Yours differ from what this PC needs, so the launcher recommends them after this question.")
             }
-            $paras.Add("Fetch it downloads $($q.What) from the vendor, in a window of its own. The download starts as soon as the runtime questions are answered.")
+            $paras.Add("Fetch it downloads $($q.What) from the vendor. The launcher does the download itself and tells you when it is done; it starts as soon as the runtime questions are answered.")
             if ($used.ContainsKey($id) -or ($withSl -and $used.ContainsKey("streamline"))) { $paras.Add("Your settings need it, so this is asked at every start until it is there.") }
             $note = if ($null -ne $item.PSObject.Properties["Note"]) { [string]$item.Note } else { "" }
             $cost = if ($null -ne $item.PSObject.Properties["Cost"]) { [string]$item.Cost } else { "" }
@@ -1232,7 +1283,7 @@ function Open-UiFolder($App, [string]$Path, [switch]$Create, [string]$What = "fo
 function Open-UiTextFile($App, [string]$Path) {
     if (-not [IO.File]::Exists($Path)) { [void](Show-RebarDialog -Title "No log" -Message "There is no $Path." -Kind "info"); return }
     if ($App.Headless) { $App.Opened.Add($Path); return }
-    Start-Process -FilePath "notepad.exe" -ArgumentList ('"' + $Path + '"')
+    Start-Process -FilePath "notepad.exe" -WindowStyle Normal -ArgumentList ('"' + $Path + '"')
 }
 
 # ---------------------------------------------------------------- background jobs
@@ -1393,7 +1444,7 @@ function New-RebarWindow {
         Builds = @(); Containment = $null; HeldLocks = @(); LockKey = $null; HashCache = [hashtable]::Synchronized(@{}); HashJob = $null; HashPending = $false
         Reference = $null; ReferenceError = ""; ReferenceDoc = $null; CheckCache = $null; CheckJob = $null; CheckResult = $null; CheckError = ""; PendingLaunch = $false
         D3d12 = $null; D3d12Notified = $false; D3d12Probe = $(if ($null -ne $D3d12Probe) { $D3d12Probe } else { { Test-Direct3D12 } })
-        RuntimeSdks = $null; RuntimeSdksNotified = $false; RuntimeFetch = $null; RuntimeFetchCommand = ""
+        RuntimeSdks = $null; RuntimeSdksNotified = $false; RuntimeFetch = $null; RuntimeFetchCommand = ""; RuntimeFetchNames = ""; RuntimeFetchLog = ""
         Run = $null; Memory = $null; Preload = $null; PreloadRunning = $false; PreloadTick = 0; Warmup = $null; LaunchAfterWarmup = $false; Compile = $null; Prereqs = $null
         Elevated = $null; Jobs = (New-Object System.Collections.Generic.List[object])
         Loading = $false; Page = ""; PageBusy = $false; PagePending = ""; PageNavSync = $false
@@ -2730,7 +2781,7 @@ function Invoke-UiContainBlock($App, $Control, $Info) {
     if (-not [IO.File]::Exists($script)) { [void](Show-RebarDialog -Title "Missing script" -Kind "error" -Message "Set-RebarContainment.ps1 is not next to Rebar.ps1 ($script)."); return }
     if ($App.Headless) { $App.Opened.Add("elevated: $exe"); return }
     try {
-        $App.Elevated = Start-Process -FilePath "powershell.exe" -Verb RunAs -PassThru -ArgumentList ("-NoProfile -ExecutionPolicy Bypass -NoExit -File `"$script`" -Exe `"$exe`"")
+        $App.Elevated = Start-Process -FilePath "powershell.exe" -Verb RunAs -WindowStyle Normal -PassThru -ArgumentList ("-NoProfile -ExecutionPolicy Bypass -NoExit -File `"$script`" -Exe `"$exe`"")
         Set-Status $App "Set-RebarContainment.ps1 runs elevated in its own window. Close it when it has printed the rules; Rebar checks again then." "info"
     } catch [System.InvalidOperationException] {
         Set-Status $App "The elevated start did not happen (cancelled?): $($_.Exception.Message)" "warn"
@@ -4011,7 +4062,7 @@ function Invoke-UiToolRun($App, $Control, $Info) {
             -Message "$($item.Name) needs administrator rights. It runs in its own elevated window:`r`n$line"
         if ($answer -ne "Run elevated") { return }
         try {
-            [void](Start-Process -FilePath "powershell.exe" -Verb RunAs -ArgumentList @("-NoProfile", "-NoExit", "-Command", "& $line"))
+            [void](Start-Process -FilePath "powershell.exe" -Verb RunAs -WindowStyle Normal -ArgumentList @("-NoProfile", "-NoExit", "-Command", "& $line"))
             Set-Status $App "$($item.Name) runs elevated in its own window." "info"
         } catch {
             Set-Status $App "The elevated start did not happen (cancelled?): $($_.Exception.Message)" "warn"

@@ -265,6 +265,8 @@ Assert-True (Test-ShouldPromptRecommended $app) "with a build selected, the reco
     $shown = @($app.DialogLog | Select-Object -Skip $log)
     Assert-True ($shown.Count -ge 2 -and $shown[0].Title -match '^AMD FSR is missing' -and $shown[1].Message -match 'REBAR_PRELOAD_THREADS=full' -and @($shown | Where-Object { $_.Title -match 'shader heap|profile' }).Count -eq 0) "the next start asks only what is left, where it stopped"
     Assert-True (@($app.Opened | Where-Object { $_ -like "fetch: *" }).Count -eq 1) "the runtimes accepted are fetched together, once"
+    Assert-True ((Get-Command Start-RuntimeFetch).Definition -match 'RedirectStandardOutput' -and (Get-RuntimeFetchCommand "C:\s.ps1" "C:\r.exe" @([pscustomobject]@{ Fetch = "dlss"; To = "" })) -match 'exit \$rc') "the launcher runs the download itself, its output in a log, its result as the exit code"
+    Assert-Equal "DLSS and Streamline, the D3D12 Agility SDK" (Get-RuntimeFetchText @("dlss", "d3d12")) "what a fetch downloads, in words"
     Assert-Equal "full" (Get-SwitchValue $app.Settings "REBAR_PRELOAD_THREADS") "Apply sets the recommended value"
     Set-SwitchValue $app.Settings "REBAR_PRELOAD_THREADS" "medium"
     $log = $app.DialogLog.Count
