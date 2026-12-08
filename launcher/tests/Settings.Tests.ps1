@@ -30,8 +30,9 @@ Assert-True ($big["REBAR_UPSCALER"] -eq "dlss" -and $big["REBAR_FRAME_GENERATOR"
 Assert-Equal "1000" $big["REBAR_FRAME_RATE"] "and no frame-rate cap"
 $ada = & $recOf ([pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 4070"; VramGb = 12; RamGb = 31.9; Cores = 32 })
 Assert-Equal "2x" $ada["REBAR_FRAME_GENERATION"] "an RTX 40 card: 2x"
-Assert-True ($big["REBAR_FG_BACKEND"] -eq "streamline" -and $big["REBAR_SL_BUFFERS"] -eq "8") "an RTX 50 card: frame generation through Streamline with 8 buffers"
-Assert-True ($ada["REBAR_FG_BACKEND"] -eq "streamline" -and $ada["REBAR_SL_BUFFERS"] -eq "8") "an RTX 40 card too"
+Assert-True ($big["REBAR_FG_BACKEND"] -eq "streamline" -and -not $big.ContainsKey("REBAR_SL_BUFFERS")) "an RTX 50 card: frame generation through Streamline (8 buffers are a default, not a recommendation)"
+Assert-True ($ada["REBAR_FG_BACKEND"] -eq "streamline") "an RTX 40 card too"
+Assert-Equal "8" ([string](Get-LauncherRecommendations ([pscustomobject]@{ Gpu = "NVIDIA GeForce GTX 1080"; VramGb = 8; RamGb = 12; Cores = 8 }))["REBAR_SL_BUFFERS"]) "REBAR_SL_BUFFERS=8 is in the switches on any PC"
 Assert-False ($ada.ContainsKey("REBAR_PRELOAD_THREADS")) "32 threads under 32 GB: not enough memory for full, the profile's count stays"
 $old = & $recOf ([pscustomobject]@{ Gpu = "NVIDIA GeForce GTX 1080"; VramGb = 8; RamGb = 12; Cores = 8 })
 Assert-True (-not $old.ContainsKey("REBAR_UPSCALER") -and -not $old.ContainsKey("REBAR_FRAME_GENERATION") -and -not $old.ContainsKey("REBAR_FG_BACKEND")) "a GTX card: no DLSS or Streamline recommended"

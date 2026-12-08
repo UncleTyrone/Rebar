@@ -278,7 +278,6 @@ function Get-SystemRecommendations($Facts) {
             # The layer's own pacing judders at 3x and more (larp #1905, #2472); Streamline paces DLSS-G
             # itself, and needs 8 swap chain buffers for multi frame generation (with 4 it shows 1x).
             & $add "REBAR_FG_BACKEND" "streamline" "NVIDIA Streamline spaces the generated frames out evenly. The layer's own path does not, so at 3x and above motion judders and fast camera turns look choppy."
-            & $add "REBAR_SL_BUFFERS" "8" "Streamline needs room in the swap chain for the frames it generates. With the default 4 buffers, multi frame generation falls back to showing only the frames the game renders, so you get no extra frames at all."
         }
     } elseif ($gpu -match 'AMD|Radeon') {
         & $add "REBAR_UPSCALER" "fsr" "An AMD card: FSR upscales."
@@ -317,7 +316,16 @@ function Get-LauncherRecommendations($Facts = $null) {
     if ($null -eq $Facts) { $Facts = Get-CachedHardwareFacts }
     $map = [ordered]@{}
     foreach ($r in @(Get-SystemRecommendations $Facts)) { $map[[string]$r.Key] = [string]$r.Value }
+    foreach ($k in @((Get-LauncherDefaultSwitches).Keys)) { if (-not $map.Contains($k)) { $map[$k] = [string](Get-LauncherDefaultSwitches)[$k] } }
     $map
+}
+
+function Get-LauncherDefaultSwitches {
+    # Switches every profile gets from the launcher on any PC, without a question: they are in the
+    # switch list from the start, and the user can still change or remove them.
+    #   REBAR_SL_BUFFERS=8: Streamline's swap chain with room for multi frame generation's frames
+    #   (with the default 4 it shows only the rendered ones); used only by the Streamline backend.
+    [ordered]@{ REBAR_SL_BUFFERS = "8" }
 }
 
 function Get-ProfileRows($Profile, $Reference) {

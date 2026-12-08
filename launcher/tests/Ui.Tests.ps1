@@ -286,7 +286,7 @@ Assert-True (Test-ShouldPromptRecommended $app) "with a build selected, the reco
     Show-RecommendedSettings $app
     $shown = @($app.DialogLog | Select-Object -Skip $log)
     $fgShown = @($shown | Where-Object { $_.Title -match '^Recommended frame generation settings' })
-    Assert-True ($fgShown.Count -eq 1 -and $fgShown[0].Message -match 'REBAR_FRAME_GENERATION\): off -> 4x or more' -and $fgShown[0].Message -match 'REBAR_SL_BUFFERS' -and $fgShown[0].Message -match 'frame pacing') "a new recommendation (an RTX 50 card): the frame generation settings as one question, with why and what happens without them"
+    Assert-True ($fgShown.Count -eq 1 -and $fgShown[0].Message -match 'REBAR_FRAME_GENERATION\): off -> 4x or more' -and $fgShown[0].Message -match 'REBAR_FG_BACKEND' -and $fgShown[0].Message -notmatch 'REBAR_SL_BUFFERS' -and $fgShown[0].Message -match 'frame pacing') "a new recommendation (an RTX 50 card): the frame generation settings as one question, with why and what happens without them"
     Assert-Equal 0 @(Get-UiRecommendations $app -All | Where-Object { $_.Id -like 'switch:REBAR_FRAME_GENERATION=*' -or $_.Id -like 'switch:REBAR_FG_BACKEND=*' -or $_.Id -like 'switch:REBAR_SL_BUFFERS=*' }).Count "not one question each"
     $fgRecs = { @(Get-UiRecommendations $app -All | Where-Object { $_.Id -like 'switches:frame-generation:*' }) }
     foreach ($kv in @(@("REBAR_UPSCALER", "dlss"), @("REBAR_FRAME_GENERATOR", "dlss"), @("REBAR_FG_BACKEND", "streamline"), @("REBAR_SL_BUFFERS", "8"))) { Set-SwitchValue $app.Settings $kv[0] $kv[1] }
