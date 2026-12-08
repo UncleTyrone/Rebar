@@ -946,9 +946,13 @@ function Get-UiRecommendations($App, [switch]$All) {
                 $paras.Add("Frame generation also needs the right settings. Yours differ from what this PC needs, so the launcher recommends them after this question.")
             }
             $paras.Add("Fetch it downloads $($q.What) from the vendor, in a window of its own. The download starts as soon as the runtime questions are answered.")
+            if ($used.ContainsKey($id) -or ($withSl -and $used.ContainsKey("streamline"))) { $paras.Add("Your settings need it, so this is asked at every start until it is there.") }
             $note = if ($null -ne $item.PSObject.Properties["Note"]) { [string]$item.Note } else { "" }
             $cost = if ($null -ne $item.PSObject.Properties["Cost"]) { [string]$item.Cost } else { "" }
-            $out.Add([pscustomobject]@{ Id = "runtime:$id@$build"; Kind = "runtime"; Title = [string]$q.Title; ApplyText = "Fetch it"
+            # Required: these settings use it (or DLSS, which brings the Streamline they use), so it is
+            # asked at every start while it is missing, even after a Skip.
+            $required = $used.ContainsKey($id) -or ($withSl -and $used.ContainsKey("streamline"))
+            $out.Add([pscustomobject]@{ Id = "runtime:$id@$build"; Kind = "runtime"; Title = [string]$q.Title; ApplyText = "Fetch it"; Required = $required
                     Message = ($paras -join "`r`n`r`n")
                     Details = (@($note, $(if ($cost -ne "") { "Without it: $cost" } else { "" })) | Where-Object { $_ -ne "" }) -join "`r`n"; Data = $id })
         }
@@ -1063,7 +1067,8 @@ function Invoke-UiRecommendationQueue($App, [switch]$All) {
     # asked. -All: everything still open, answered before or not (the Use recommended buttons).
     # Returns how many were applied.
     $seen = @(Get-SeenRecommendations $App)
-    $list = @(Get-UiRecommendations $App -All:$All | Where-Object { $All -or $seen -notcontains [string]$_.Id })
+    $isRequired = { param($r) $null -ne $r.PSObject.Properties["Required"] -and [bool]$r.Required }
+    $list = @(Get-UiRecommendations $App -All:$All | Where-Object { $All -or (& $isRequired $_) -or $seen -notcontains [string]$_.Id })
     $fetch = New-Object System.Collections.Generic.List[string]
     $applied = 0; $asked = 0; $changed = $false; $fetchStarted = $false
     for ($k = 0; $k -lt $list.Count; $k++) {
@@ -1076,7 +1081,7 @@ function Invoke-UiRecommendationQueue($App, [switch]$All) {
         $answer = Show-RebarDialog -Title $title -Kind "question" -Buttons @([string]$r.ApplyText, "Skip", "Ask later") `
             -Message ([string]$r.Message + "`r`n`r`nSkip keeps it as it is and does not ask again; Ask later stops here until the next start.") -Details ([string]$r.Details)
         if ($answer -ne [string]$r.ApplyText -and $answer -ne "Skip") { Set-Status $App "Recommendations: the rest are asked next time." "info"; break }
-        $redo = $answer -eq [string]$r.ApplyText -and @("runtime", "heap") -contains [string]$r.Kind
+        $redo = ($answer -eq [string]$r.ApplyText -and @("runtime", "heap") -contains [string]$r.Kind) -or (& $isRequired $r)
         if (-not $redo) { Add-SeenRecommendation $App ([string]$r.Id); $changed = $true }
         if ($answer -ne [string]$r.ApplyText) { continue }
         $applied++

@@ -305,6 +305,17 @@ Assert-True (Test-ShouldPromptRecommended $app) "with a build selected, the reco
     $app.DialogAnswers.Clear()
     Assert-True ((Get-SwitchValue $app.Settings "REBAR_FRAME_GENERATION") -eq "4x" -and (Get-SwitchValue $app.Settings "REBAR_SL_BUFFERS") -eq "8" -and (Get-SwitchValue $app.Settings "REBAR_FG_BACKEND") -eq "streamline") "Apply sets every frame generation setting that differs"
     foreach ($k in (Get-FrameGenerationKeys)) { Set-SwitchValue $app.Settings $k "" }
+    # A runtime the settings use is asked at every start while it is missing, even after a Skip.
+    Set-SwitchValue $app.Settings "REBAR_UPSCALER" "fsr"
+    $fsrQ = @(Get-UiRecommendations $app | Where-Object { $_.Id -like "runtime:fsr@*" })
+    Assert-True ($fsrQ.Count -eq 1 -and $fsrQ[0].Required -and $fsrQ[0].Message -match 'every start') "a missing runtime the settings use is required"
+    Add-SeenRecommendation $app ([string]$fsrQ[0].Id)
+    $log = $app.DialogLog.Count
+    $app.DialogAnswers.Clear(); $app.DialogAnswers.Enqueue("Ask later")
+    [void](Invoke-UiRecommendationQueue $app)
+    $app.DialogAnswers.Clear()
+    Assert-True (@($app.DialogLog | Select-Object -Skip $log | Where-Object { $_.Title -match 'FSR is missing' }).Count -eq 1) "and asked again although it was skipped before"
+    Set-SwitchValue $app.Settings "REBAR_UPSCALER" ""
     $q = Get-RuntimeQuestionText "dlss" "NVIDIA DLSS" $true $true
     Assert-True ($q.Title -eq "NVIDIA DLSS and Streamline are missing" -and $q.Body -match 'frame generation will not work' -and $q.Body -notmatch 'REBAR_') "DLSS with Streamline missing: one plainly worded question"
     $app.DialogAnswers.Clear()
