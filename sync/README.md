@@ -84,6 +84,10 @@ Three rule tables in `larp-sync.py` are about single larp files, by larp's path:
   - `0001-uncapped-frame-rate.patch`: a frame-rate cap above 60 (`REBAR_FRAME_RATE`, up to 1000 = no cap)
     shortens the frame clock's interval to `1 / cap`. The title is told of one 60 Hz display and never asks
     for less than 16.7 ms itself (owner's request, 2026-12-07; as Darner's frame-unlocked mode).
+  - `0002-frame-generation-line-in-release.patch`: frame generation's figures (frames generated and presented a
+    second, the title's own frames, what was presented as it is and why) go in every build's log at info, with
+    the frame line every five seconds; larp gives them only in a diagnostics build (2026-12-07, to see whether
+    DLSS frame generation shows its frames in a player's log).
 
 ## Rebar's touch points in larp-owned files
 
