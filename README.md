@@ -10,7 +10,7 @@
 
 **Rebar** is a modified version of [VIctory](https://github.com/Marvisak/VIctory), a
 compatibility layer that runs an Xbox Series title natively on Windows from
-files the user supplies. Rebar is its own project: it is not CNF's original `rebar` ("CNF-Rebar", the base it started from, see [Credits](#credits-contributors--license)) and not one of the other forks (`larp-amd`, `VIda-LARP`, `larp-amd-linux`, Darner, ...). A current Rebar build shows `Rebar vX.Y.Z` after the game's title in the window's title bar (Rebar releases before v1.2.4 showed `rebar NN fps` with no version; a build you compile yourself shows `Rebar dev`) and writes a `Rebar ... rebar build vX.Y.Z` line to its log at start. The program and its files keep their names: `rebar.exe`, the `Rebar\` folder, `settings.ini` and every `REBAR_*` variable.
+files the user supplies. Rebar is its own project: it is not CNF's original `rebar` ("CNF-Rebar", the base it started from, see [Credits](#credits-contributors--license)) and not one of the other forks (`larp-amd`, `VIda-LARP`, `larp-amd-linux`, Darner, ...). A current Rebar build shows `Rebar vX.Y.Z` after the game's title in the window's title bar (Rebar releases before v1.2.4 showed `rebar NN fps` with no version; a build you compile yourself shows `Rebar dev`) and writes a `Rebar ... rebar build vX.Y.Z` line to its log at start. The program and its files keep their names: `rebar.exe`, the `Rebar` data folder (`C:\Rebar` by default), `settings.ini` and every `REBAR_*` variable.
 
 **This repository contains no game files, code or assets.** You need your own
 copy of the game. It is not affiliated with or endorsed by the game's
@@ -22,31 +22,56 @@ developer or publisher.
 >
 > **Radicle P2P Mirror (backup if GitHub is unavailable):** **`rad:z2nvNqdyYH5xcH1zYiBKDdUS7C2cn`** — browse on **[app.radicle.xyz](https://app.radicle.xyz/nodes/iris.radicle.xyz/rad:z2nvNqdyYH5xcH1zYiBKDdUS7C2cn)** or clone directly via `rad clone rad:z2nvNqdyYH5xcH1zYiBKDdUS7C2cn` / `git clone https://iris.radicle.xyz/z2nvNqdyYH5xcH1zYiBKDdUS7C2cn.git`.
 
+<a name="releases"></a><a name="one-file-rebarexe"></a>
+<p align="center"><img src="docs/images/readme/banner-release.png" alt="Releases: One File" width="100%"></p>
+
+A Rebar release is **one file: `rebar.exe`**. There is no zip, no `.cmd` launcher, and no `bin\`, `dlss\`, `fsr\`, `D3D12\` or `shader-replace\` folder to unpack. Put `rebar.exe` in any folder you like and double-click it: the launcher opens, and it gets everything else the game needs.
+
+| What | Where |
+|---|---|
+| **In the release** | `rebar.exe`, nothing else. |
+| **Packed inside `rebar.exe`** | The launcher, the compiled replacement shaders, the reference launch profiles and switch catalog (the launcher's profiles and Game Settings come from them), and the runtime download scripts. |
+| **Unpacked at first start** | The launcher into `%LOCALAPPDATA%\rebar\launcher`, the shaders into `%LOCALAPPDATA%\rebar\shader-replace\`. Nothing is written beside `rebar.exe` for this. |
+| **Downloaded by the launcher** | Only when you agree, each from its vendor, and verified before use: the **D3D12 Agility SDK** (into `D3D12\` beside `rebar.exe`), **NVIDIA DLSS and Streamline** (`%LOCALAPPDATA%\rebar\dlss`), **AMD FSR** (`%LOCALAPPDATA%\rebar\fsr`) and the **MFG Unlocker** (`%LOCALAPPDATA%\rebar\mfg`). The launcher asks at start for what your settings need; **Build & Tools > Runtimes > Fetch missing** gets the rest at any time. |
+| **Your data** | `C:\Rebar` by default (**Settings > Folders** moves it): `data\` (saves and `settings.ini`, under `data\7952987A\`), `cache\`, `options.ini`, `controls.ini`, and the launcher's own `rebar-launcher-settings.json`. |
+| **Updating** | Download the new `rebar.exe` and replace the old one. Saves, settings, the shader cache and the downloaded runtimes stay where they are. |
+
+`rebar.exe` needs the [Visual C++ 2015-2022 x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe), which most PCs already have; install it if `rebar.exe` does not start.
+
 <a name="the-launcher"></a>
 <p align="center"><img src="docs/images/readme/banner-launcher.png" alt="The Launcher" width="100%"></p>
 
-Rebar is one file, `rebar.exe`. Double-click it (or run `rebar.exe launcher`) and its launcher opens: it is packed into the exe, so there is nothing to install. It opens with a short dusk intro (click or press any key to skip it, or untick Startup intro to stop it).
+The launcher has an option for **everything**: launching, configuration, runtimes, the NVIDIA shader heap, game-file checks, logs and save backups. There is no command line to type and no file to edit. It opens with a short dusk intro (click or press any key to skip it, or untick **Startup intro** to stop it).
 
 <p align="center">
   <img src="docs/images/readme/launcher-play.png" alt="The launcher: Play" width="49%">
   <img src="docs/images/readme/launcher-game-settings.png" alt="The launcher: Game Settings" width="49%">
 </p>
 
-- **Play:** pick a build and your game folder, check that the build is contained (network blocked in and out), and launch. While the game runs, the run card shows its run time, memory, free RAM and FPS.
-- **Game Settings:** every `REBAR_*` switch as a named setting, grouped in categories (Display, Upscaling, Frame gen, Picture, Controls, DualSense and more), each with plain choices and a line saying what it does. The first choice names what your profile recommends.
-- **Hash Check, Build & Tools, Logs and Settings:** check your game files against the known-good list, see the runtimes and tools, read the run logs and make a bug-report zip, and set the launcher's own options.
+| Page | What it does |
+|---|---|
+| **Play** | Pick the build and your game folder, the console (**Series X**, or **Series S** for 8-12 GB of VRAM) and the profile. **Block (admin)** contains the build (network blocked in and out). Logging, which saves to keep, the FPS overlay, **Preload pipelines**, and **Launch**, **Stop** and **Restart**. While the game runs, the run card shows its run time, memory, free RAM and FPS. **Export .cmd / .ps1** writes a launch script of your settings, if you want one. |
+| **Game Settings** | Every `REBAR_*` switch as a named setting with plain choices and a line saying what it does, in categories: Display, Upscaling, Frame gen, Picture, Controls, DualSense, Startup, Shaders, Performance, Fixes, Debug and Other. The first choice names what your profile recommends; **Use recommended** sets it all for this PC. **Shader heap** sets the NVIDIA driver's shader heap (Windows asks for administrator rights). |
+| **Hash Check** | Compares the files in your game folder against the known-good list. Read only. |
+| **Build & Tools** | The selected build and its **Runtimes** (what is found, **Fetch missing**), compiling `rebar.exe` from a source folder, preloading pipelines, and running `rebar.exe` commands. |
+| **Logs** | Past runs on this PC, each run's log, and **Bug zip**: a redacted archive to attach to a bug report. |
+| **Settings** | Folders, safety options, the raw switch list, save backups (taken before each launch; **Restore selected**), and **Import settings.txt**. |
+
+The launcher also tells you, before a launch, what is missing and what it costs (for example: frame generation will not work until Streamline is downloaded), and recommends the settings that suit your card. `rebar.exe <command>` (`run`, `zip-logs`, `nv-profile`, ...) still works from a terminal for anyone who wants it: see the [CLI reference](docs/environment-variables.md).
 
 <a name="documentation-hub"></a>
 <p align="center"><img src="docs/images/readme/banner-docs.png" alt="Documentation Hub" width="100%"></p>
 
 | Guide | What It Covers |
 |---|---|
-| **[Releases — Which One Do I Download?](docs/releases.md)** | Stable vs AMD channels, FULL vs UPDATE zips, updating without recompiling shaders, verifying SHA-256 |
+| **[Releases: One File](#releases)** | What a release contains (`rebar.exe` alone), what the launcher downloads and where, where your data lives, updating |
 | **[Setup, Quick Start & Save Migration](docs/setup-and-quickstart.md)** | Required `Rebar\` folder structure, `nv-profile`, VRAM presets (`series-s` vs `series-x`), laptop iGPU fix, save transfers, AmericasLauncher, [MFG Unlocker + Streamline](docs/setup-and-quickstart.md#6-mfg-unlocker-and-streamline-dlss-frame-generation) |
 | **[Troubleshooting, Exit Codes & Crash Offsets](docs/troubleshooting-and-crashes.md)** | Instant fixes for `-2005270523`, `-1073741819` (AMD), `-1073740791` (`WaterTarget`), `-2147483645` (`+0x3e42541`, `+0x247af2d`, etc.) |
 | **[Controls, Mouse & Keyboard, DualSense & Mods](docs/controls-and-input.md)** | Raw Input mouse capture, default PC action-game keys, custom [`controls.example.ini`](docs/controls.example.ini), native DualSense USB/BT, `mods\` loader |
 | **[Community FAQ (Q&A)](docs/faq.md)** | Why RAM/FPS is better (UMA), Ray Tracing & resolution defaults, 5–10 min 8 GB crash fix, Profile Inspector `victory.exe` mistake, building from source |
 | **[CLI & Environment Variables Reference](docs/environment-variables.md)** | Every `rebar.exe` command and `REBAR_*` environment switch |
+
+The guides under `docs\` are shared with the upstream project and describe its zipped packages (a `Rebar\` folder with `configure.cmd`, `series-s.cmd`, `series-x.cmd` and `bin\`). With Rebar, the launcher does those steps for you; read the guides for what the switches, controls and crash codes mean.
 
 <a name="original-stock-source-vs-enhanced-fork"></a><a name="original-stock-source-cnf-vs-rebar"></a>
 <p align="center"><img src="docs/images/readme/banner-stock.png" alt="Original Stock Source (CNF) vs. Rebar" width="100%"></p>
@@ -61,17 +86,13 @@ Both the **untouched original `rebar` release (`1c2a608`)** and **Rebar** (our e
 <a name="5-step-quick-start"></a>
 <p align="center"><img src="docs/images/readme/banner-quick-start.png" alt="5-Step Quick Start" width="100%"></p>
 
-> **Easiest:** Download the **FULL** zip from [**Releases**](https://github.com/UncleTyrone/Rebar/releases/latest) (e.g. `rebar-v1.1.11-windows-nvidia-FULL.zip`, or `-linux-proton-FULL.zip`; AMD Radeon users use the latest **`-amd`** pre-release such as `v1.1.11-amd`) — it is the complete ready-to-run `Rebar\` folder (`configure.cmd`, `series-s.cmd`, `series-x.cmd`, `bin\rebar.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, `bin\shader-replace\`). This is Rebar's complete package: no CNF base package or files from another fork are needed. Extract it, run `configure.cmd` once (point it at your own game folder), then `series-x.cmd` / `series-s.cmd`. The smaller **UPDATE** zip (`~15.7 MB`) is only for people who already have a working `Rebar\` folder (it replaces `bin\rebar.exe` and keeps saves, settings, and shader cache intact).
+1. **Download `rebar.exe`** from [**Releases**](https://github.com/UncleTyrone/Rebar/releases/latest) and put it in any folder you like.
+2. **Double-click `rebar.exe`.** The launcher opens.
+3. **On Play, set your game folder** (**Browse...**: the unpacked folder with `game_scarlett_master.exe` and the `.rpf` files), and pick **Series X** (16 GB+ VRAM) or **Series S** (8-12 GB VRAM) and a profile.
+4. **Say yes to what the launcher asks.** It offers to download the runtimes your settings need (D3D12 Agility SDK, DLSS and Streamline, FSR, MFG Unlocker), to set the NVIDIA shader heap for your card, and to use the settings recommended for your PC.
+5. **Press Block (admin), then LAUNCH.** **Wait for the shader compilation counter at the top of the game window to reach 100%**: keyboard, mouse and controller input are held until compilation finishes. **Preload pipelines** on Play compiles them ahead of time.
 
-1. **Extract the FULL release zip** (or, if updating, extract the UPDATE zip over your existing `Rebar\` folder).
-2. **Run `configure.cmd`** and select your unpacked game folder (containing `game_scarlett_master.exe` and `.rpf` files).
-3. **NVIDIA GPUs — Set Shader Heap once.** In File Explorer, Shift-right-click the extracted folder containing `configure.cmd` and select **Copy as path**. Open **Windows PowerShell as Administrator**, type `cd -LiteralPath ` (including the space), paste the quoted folder path, and press Enter. From that folder run:
-   ```powershell
-   .\bin\rebar.exe nv-profile --mb 2048
-   ```
-   Use `--mb 1024` for 8–10 GB VRAM cards. Run `.\bin\rebar.exe nv-profile` from the same folder to check the setting.
-4. **Laptops / CPUs with Integrated Graphics:** Go to **Windows Settings > System > Display > Graphics**, add `Rebar\bin\rebar.exe`, and set it to **High Performance** (your dedicated GPU).
-5. **Launch via `series-s.cmd`** (recommended for 8–12 GB VRAM) or **`series-x.cmd`** (16 GB+ VRAM). **Wait for the shader compilation counter at the top of the window to reach 100%** — keyboard, mouse, and controller input are intentionally held until compilation finishes!
+**Laptops / CPUs with integrated graphics:** in **Windows Settings > System > Display > Graphics**, add `rebar.exe` (from the folder you put it in) and set it to **High Performance** (your dedicated GPU).
 
 <a name="fast-self-diagnosis-most-common-issues"></a>
 <p align="center"><img src="docs/images/readme/banner-diagnosis.png" alt="Fast Self-Diagnosis (Most Common Issues)" width="100%"></p>
@@ -80,26 +101,22 @@ Both the **untouched original `rebar` release (`1c2a608`)** and **Rebar** (our e
 
 | Symptom / Error | Cause & Fix |
 |---|---|
-| **`exit -2005270523`** (`0x887A0005` after loading screen) | **GPU Device Removed.** On NVIDIA, run `& "C:\path\to\Rebar\bin\rebar.exe" nv-profile --mb 2048` (or `1024`) from **Admin PowerShell**. On 8–12 GB cards, use `series-s.cmd` and set `stream_budget = 2500` in `options.ini`. |
-| **`exit -1073741819`** (`0xC0000005` on **AMD RX 9060 XT / 9070 / 9070 XT**) | If the fault is in **`amdxc64.dll`** during shader compilation, update to the newest **Windows AMD** package from the **AMD Radeon [Test]** pre-release and clear `Rebar\cache` before relaunching. See [release channels](docs/releases.md#channels). |
-| **`exit -1073740791`** (`WaterTarget: no host copy`) | **Wrong GPU or out of VRAM.** Force `Rebar\bin\rebar.exe` to **High Performance** in Windows Graphics Settings (fixes laptops/iGPUs), launch `series-s.cmd`, and set `stream_budget = 2000` in `options.ini`. |
-| **`exit -2147483645`** (`+0x3e42541` in `crashes.log` after title screen) | **Missing texture DB file.** Verify `<game_dir>\data\ttdb\graphics\ttdb_graphics.ttpf` (`34,411,776` bytes) exists — incomplete game dumps sometimes omit the `graphics\` subfolder. |
-| **`exit -2147483645`** (`+0x247af2d` at `System Init`, Frame 0) | **Custom output resolution assert.** **Fixed in [v4+](https://github.com/UncleTyrone/Rebar/releases/latest)** (`2560x1440`, `1920x1080`, `1664x936`, `1280x720` now launch cleanly via legacy UI layout + 2 MiB-aligned UI pool sizing). On older builds, delete `resolution = ...` from `settings.ini`. |
-| **`Error: no replacement shaders: none of these folders exists`** | You ran `rebar.exe` outside the full Rebar package. Place `rebar.exe` inside **`Rebar\bin\`** next to `shader-replace\`, `dlss\`, and `fsr\`, and launch via `series-s.cmd` / `series-x.cmd`. |
+| **`exit -2005270523`** (`0x887A0005` after loading screen) | **GPU Device Removed.** On NVIDIA, set **Game Settings > Shader heap** to the size the launcher recommends (2048 MB, or 1024 MB on 8–10 GB cards) and press **Apply**. On 8–12 GB cards, pick **Series S** on Play and set `stream_budget = 2500` in `options.ini` (in `C:\Rebar`). |
+| **`exit -1073741819`** (`0xC0000005` on **AMD RX 9060 XT / 9070 / 9070 XT**) | If the fault is in **`amdxc64.dll`** during shader compilation, update your AMD driver and clear the shader cache (**Build & Tools > Open cache**, delete its contents) before relaunching. |
+| **`exit -1073740791`** (`WaterTarget: no host copy`) | **Wrong GPU or out of VRAM.** Set `rebar.exe` to **High Performance** in Windows Graphics Settings (fixes laptops/iGPUs), pick **Series S** on Play, and set `stream_budget = 2000` in `options.ini` (in `C:\Rebar`). |
+| **`exit -2147483645`** (`+0x3e42541` in `crashes.log` after title screen) | **Missing texture DB file.** Run **Hash Check**, or verify `<game_dir>\data\ttdb\graphics\ttdb_graphics.ttpf` (`34,411,776` bytes) exists — incomplete game dumps sometimes omit the `graphics\` subfolder. |
+| **`exit -2147483645`** (`+0x247af2d` at `System Init`, Frame 0) | **Custom output resolution assert.** **Fixed in [v4+](https://github.com/UncleTyrone/Rebar/releases/latest)** (`2560x1440`, `1920x1080`, `1664x936`, `1280x720` now launch cleanly via legacy UI layout + 2 MiB-aligned UI pool sizing). If it still happens, set **Game Settings > Display > Resolution** to **Default**. |
+| **`Error: no replacement shaders: none of these folders exists`** | The shaders packed into `rebar.exe` could not be unpacked into `%LOCALAPPDATA%\rebar\shader-replace\` (disk full, or the folder is not writable), or `REBAR_SHADER_REPLACE` points at a wrong folder. Free some space, and clear `REBAR_SHADER_REPLACE` in **Settings**' switch list. |
 | **Keyboard / Mouse / Controller doesn't respond at startup** | Wait for the pipeline compilation bar at the top of the screen to finish! For DualSense/controllers, also **close Steam and DS4Windows** so they don't hijack the controller. |
-| **Where is `controls.ini`? / How to transfer Darner saves?** | `controls.ini` is optional — copy [`docs/controls.example.ini`](docs/controls.example.ini) to `Rebar\controls.ini` to customize keys. For saves, copy **both** `saves\` and `storage\` into `Rebar\data\7952987A\` ([guide](docs/setup-and-quickstart.md#4-migrating-game-saves-darner--victory--foxhound--rebar)). |
-| **Missing voice audio on phone calls** | **Fixed in [`v2026.12.05-enhanced-v5`](https://github.com/UncleTyrone/Rebar/releases/latest) and later releases** — ported `DECODE_CONVERT_OPUS` + `CONVERT_PCM` sample-rate conversion (`xapu.dll`) and XMA2 overlap carry/resume (`acphal.dll`). Update `Rebar\bin\rebar.exe` to the latest release. |
+| **Where is `controls.ini`? / How to transfer Darner saves?** | `controls.ini` is optional — copy [`docs/controls.example.ini`](docs/controls.example.ini) to `C:\Rebar\controls.ini` to customize keys. For saves, copy **both** `saves\` and `storage\` into `C:\Rebar\data\7952987A\` (**Settings > Open saves** opens it) ([guide](docs/setup-and-quickstart.md#4-migrating-game-saves-darner--victory--foxhound--rebar)). |
+| **Missing voice audio on phone calls** | **Fixed in [`v2026.12.05-enhanced-v5`](https://github.com/UncleTyrone/Rebar/releases/latest) and later releases** — ported `DECODE_CONVERT_OPUS` + `CONVERT_PCM` sample-rate conversion (`xapu.dll`) and XMA2 overlap carry/resume (`acphal.dll`). Replace your `rebar.exe` with the latest release. |
 
 <a name="reporting-bugs-rebar-zip-logs"></a>
 <p align="center"><img src="docs/images/readme/banner-bugs.png" alt="Reporting Bugs (rebar zip-logs)" width="100%"></p>
 
-If you hit an issue not covered above, generate a log archive. Before sharing, check file names and contents for personal information. The tool masks common Windows and Linux profile paths in text.
+If you hit an issue not covered above, make a log archive: **Logs > Bug zip** in the launcher (it is saved to your Desktop). From a terminal, `rebar.exe zip-logs` does the same. Before sharing, check file names and contents for personal information. The archive masks common Windows and Linux profile paths in text; screenshots are left out unless you tick them in.
 
-```powershell
-& "C:\path\to\Rebar\bin\rebar.exe" zip-logs
-```
-
-Attach the generated `Rebar\logs\rebar-logs-*.zip` along with your GPU, driver version, CPU, RAM, and launcher (`series-s` / `series-x`) in **[GitHub Issues](https://github.com/UncleTyrone/Rebar/issues)** or our **[Fluxer Community Channel](https://fluxer.gg/AIsq2bg7)**.
+Attach the zip along with your GPU, driver version, CPU, RAM, and the console you picked on Play (Series X or Series S) in **[GitHub Issues](https://github.com/UncleTyrone/Rebar/issues)** or our **[Fluxer Community Channel](https://fluxer.gg/AIsq2bg7)**.
 
 <a name="whats-added-in-rebar-up-to-v1111--v1111-amd"></a>
 <p align="center"><img src="docs/images/readme/banner-added.png" alt="What's Added in Rebar (Up to v1.1.11 / v1.1.11-amd)" width="100%"></p>
@@ -141,25 +158,26 @@ Requirements: Windows 10/11 x64, Rust (`stable`), Visual Studio 2022 C++ Build T
 ```powershell
 $env:RUSTUP_TOOLCHAIN = 'stable'
 cargo test --workspace
-cargo build --release -p rebar
-# Then copy target\release\rebar.exe into your Rebar\bin\ folder!
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build\build.ps1
 ```
+
+`scripts\build\build.ps1` makes `builds\rebar-<version>-release\rebar.exe`: the same single file as a release, with the launcher and the shaders packed in. Double-click it and the launcher fetches the runtimes as it does for a release.
 
 ### Running a source build in place
 
-`cargo build --release -p rebar` makes `target\release\rebar.exe` and compiles the replacement shaders into `target\shader-replace\`, which `target\release\rebar.exe` finds on its own. The other runtime files are redistributable SDK files that are not in this repository; they come with the **FULL** release package. Copying `rebar.exe` into a FULL package's `Rebar\bin\` (above) gives it all of them. To run `target\release\rebar.exe` where it was built, give it each piece:
+`cargo build --release -p rebar` makes `target\release\rebar.exe` (with the launcher packed in) and compiles the replacement shaders into `target\shader-replace\`, which `target\release\rebar.exe` finds on its own. The other runtime files are redistributable SDK files that are not in this repository. The launcher fetches them (**Build & Tools > Runtimes > Fetch missing**, for the build picked on Play). To give them to `target\release\rebar.exe` by hand instead:
 
 | Runtime piece | Where `rebar.exe` looks | For `target\release\rebar.exe` |
 |---|---|---|
 | Replacement shaders | `REBAR_SHADER_REPLACE`, else `shader-replace\` beside `rebar.exe`, else the build tree's `target\shader-replace` | Nothing to do: `target\release\rebar.exe` finds `target\shader-replace` on its own (#1897). With a custom `CARGO_TARGET_DIR`, set `REBAR_SHADER_REPLACE` to that folder's `shader-replace`. Do not point it at `shaders\replace\`: those are the HLSL sources, and every file there is refused. |
-| Agility SDK (D3D12 runtime) | `D3D12\D3D12Core.dll` beside `rebar.exe` | Copy the package's `bin\D3D12\` folder to `target\release\D3D12\`, or take `D3D12Core.dll` and `d3d12SDKLayers.dll` from `build\native\bin\x64\` of the NuGet package [`Microsoft.Direct3D.D3D12` 1.620.2](https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2) (the version `apps/rebar/src/agility.rs` asks for). Without it, rebar runs on Windows' own D3D12 runtime, logs `D3D12 runtime: asking Windows for SDK version ... (no D3D12\D3D12Core.dll beside rebar.exe)`, and byte-offset buffer views are off. |
-| DLSS | `REBAR_DLSS_PATH`, else `dlss\` beside `rebar.exe` | Copy the package's `bin\dlss\` to `target\release\dlss\`, or set `REBAR_DLSS_PATH` to it. |
-| FSR | `REBAR_FSR_PATH`, else `fsr\` beside `rebar.exe` | Copy the package's `bin\fsr\` to `target\release\fsr\`, or set `REBAR_FSR_PATH` to it. With neither, FSR is unavailable. |
-| SDL3 (pads, optional) | `REBAR_SDL_PATH`'s folder, else `SDL3.dll` beside `rebar.exe` | Not in the release package. If you want it (Switch Pro, 8BitDo and generic pads), take `SDL3.dll` from an official SDL 3.4.x or newer Windows x64 release, as in [controls-and-input.md §3](docs/controls-and-input.md#3-other-controllers-via-sdl3-switch-pro-8bitdo-generic-bluetoothusb-pads). Put it in `target\release\`, or set `REBAR_SDL_PATH` to its folder. A DualSense read through SDL gets no adaptive triggers or light bar effects. Without it, rebar's own backend reads XInput pads and DualSense / DualShock 4 pads over HID. By default it reads the PlayStation pads only while no XInput pad is connected. `REBAR_DUALSENSE=1` reads both kinds, and `REBAR_DUALSENSE=0` reads no PlayStation pad. |
+| Agility SDK (D3D12 runtime) | `D3D12\D3D12Core.dll` beside `rebar.exe` | Let the launcher fetch it (it goes to `target\release\D3D12\`), or take `D3D12Core.dll` and `d3d12SDKLayers.dll` from `build\native\bin\x64\` of the NuGet package [`Microsoft.Direct3D.D3D12` 1.620.2](https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2) (the version `apps/rebar/src/agility.rs` asks for). Without it, rebar runs on Windows' own D3D12 runtime, logs `D3D12 runtime: asking Windows for SDK version ... (no D3D12\D3D12Core.dll beside rebar.exe)`, and byte-offset buffer views are off. |
+| DLSS | `REBAR_DLSS_PATH`, else `dlss\` beside `rebar.exe` | Let the launcher fetch it, or put a folder with `nvngx_dlss.dll` at `target\release\dlss\`, or set `REBAR_DLSS_PATH` to it. |
+| FSR | `REBAR_FSR_PATH`, else `fsr\` beside `rebar.exe` | Let the launcher fetch it, or put the FSR folder at `target\release\fsr\`, or set `REBAR_FSR_PATH` to it. With none of these, FSR is unavailable. |
+| SDL3 (pads, optional) | `REBAR_SDL_PATH`'s folder, else `SDL3.dll` beside `rebar.exe` | Not fetched by the launcher. If you want it (Switch Pro, 8BitDo and generic pads), take `SDL3.dll` from an official SDL 3.4.x or newer Windows x64 release, as in [controls-and-input.md §3](docs/controls-and-input.md#3-other-controllers-via-sdl3-switch-pro-8bitdo-generic-bluetoothusb-pads). Put it in `target\release\`, or set `REBAR_SDL_PATH` to its folder. A DualSense read through SDL gets no adaptive triggers or light bar effects. Without it, rebar's own backend reads XInput pads and DualSense / DualShock 4 pads over HID. By default it reads the PlayStation pads only while no XInput pad is connected. `REBAR_DUALSENSE=1` reads both kinds, and `REBAR_DUALSENSE=0` reads no PlayStation pad. |
 
-`rebar.exe` links the Visual C++ runtime dynamically (it imports `MSVCP140.dll` and `VCRUNTIME140.dll`). Copied to a PC without the [Visual C++ 2015-2022 x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe), it will not start, so install that there first.
+`rebar.exe` links the Visual C++ runtime dynamically (it imports `MSVCP140.dll` and `VCRUNTIME140.dll`). On a PC without the [Visual C++ 2015-2022 x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe), it will not start, so install that first.
 
-With no DLSS or FSR folder, nothing answers the title's upscaler and its own path runs; on NVIDIA with `series-s` that path can leave the 3D scene black (#81). Give rebar the `dlss\` folder (or `REBAR_UPSCALER=dlss` with `REBAR_DLSS_PATH`) before reporting a black picture from a source build.
+With no DLSS or FSR folder, nothing answers the title's upscaler and its own path runs; on NVIDIA with Series S that path can leave the 3D scene black (#81). Give rebar the `dlss\` folder (or `REBAR_UPSCALER=dlss` with `REBAR_DLSS_PATH`) before reporting a black picture from a source build.
 
 A launch from the repository root, in PowerShell:
 

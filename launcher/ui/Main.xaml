@@ -849,7 +849,7 @@
                 <StackPanel x:Name="RuntimeRows"/>
                 <WrapPanel Margin="0,10,0,0">
                   <Button x:Name="RuntimeSdkFetch" Content="Fetch missing" Style="{StaticResource Primary}" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,0"
-                          ToolTip="Download every missing runtime from its vendor (scripts\get\get-runtimes.ps1 -Fetch, in its own window)"/>
+                          ToolTip="Download every missing runtime from its vendor; the launcher does it in the background and tells you when it is done"/>
                   <Button x:Name="RuntimeSdkRefresh" Content="Re-check" MinHeight="28" Height="28" Padding="10,0" FontSize="11" Margin="0,0,6,0"
                           ToolTip="Look at the local folders again (nothing is downloaded)"/>
                 </WrapPanel>

@@ -19,6 +19,7 @@ import sys
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 BANNERS = {
+    "release": "Releases: One File",
     "launcher": "The Launcher",
     "docs": "Documentation Hub",
     "stock": "Original Source vs. Rebar",
@@ -178,7 +179,9 @@ def main():
     os.makedirs(out, exist_ok=True)
     for slug, title in BANNERS.items():
         banner(title).save(os.path.join(out, "banner-%s.png" % slug), optimize=True)
-    if len(sys.argv) == 3:
+    if len(sys.argv) == 3 and not os.path.isfile(os.path.join(sys.argv[2], "Launcher_Intro.png")):
+        print("no Launcher_*.png in %s: the screenshots in readme/ are left as they are" % sys.argv[2])
+    elif len(sys.argv) == 3:
         src = sys.argv[2]
         intro = Image.open(os.path.join(src, "Launcher_Intro.png")).convert("RGB")
         intro.crop((0, 70, intro.width, 760)).save(os.path.join(out, "hero.jpg"), quality=88, optimize=True, progressive=True)
