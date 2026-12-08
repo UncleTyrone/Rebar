@@ -1443,7 +1443,7 @@ function New-RebarWindow {
         D3d12 = $null; D3d12Notified = $false; D3d12Probe = $(if ($null -ne $D3d12Probe) { $D3d12Probe } else { { Test-Direct3D12 } })
         RuntimeSdks = $null; RuntimeSdksNotified = $false; RuntimeFetch = $null; RuntimeFetchCommand = ""; RuntimeFetchNames = ""; RuntimeFetchLog = ""
         Run = $null; Memory = $null; Preload = $null; PreloadRunning = $false; PreloadTick = 0; Warmup = $null; LaunchAfterWarmup = $false; Compile = $null; Prereqs = $null
-        Elevated = $null; Jobs = (New-Object System.Collections.Generic.List[object])
+        Elevated = $null; ContainmentLog = ""; ContainmentCommand = ""; Jobs = (New-Object System.Collections.Generic.List[object])
         Loading = $false; Page = ""; PageBusy = $false; PagePending = ""; PageNavSync = $false
         ShowingError = $false; SwitchTable = $null
         BootStatusPending = $false; StartupUiPending = $false
@@ -2725,26 +2725,102 @@ function Invoke-UiBuildRefresh($App, $Control, $Info) {
     Set-Status $App "Found $(@($App.Builds).Count) build(s)." "info"
 }
 
+function Get-ContainmentText($State) {
+    # What a containment check found, in a sentence or two, for the Check and Block dialogs.
+    if ($null -eq $State) { return "No build is selected, so there is nothing to check." }
+    $err = Get-ContainmentError $State
+    if ($err -ne "") { return "The firewall could not be read: $err`r`n`r`nThe Windows Firewall service may be stopped. Until it can be read, Launch stays refused." }
+    if ($State.Contained) { return "This build is cut off from the network: Windows Firewall blocks it inbound and outbound, and the firewall is on." }
+    $missing = @(Get-ContainmentProblems $State)
+    "This build is not cut off from the network yet. Missing: $($missing -join ', ').`r`n`r`nPress Block (admin) to add the firewall rules."
+}
+
 function Invoke-UiContainCheck($App, $Control, $Info) {
+    # The Check button: reads the firewall again and says what it found.
     Update-Containment $App
-    if ($null -ne $App.Containment -and $App.Containment.Contained) { Set-Status $App "This build is cut off from the network." "ok" }
+    $c = $App.Containment
+    $ok = $null -ne $c -and [bool]$c.Contained
+    if ($ok) { Set-Status $App "This build is cut off from the network." "ok" }
     else { Set-Status $App "This build is not cut off from the network yet." "warn" }
+    $title = if ($ok) { "Contained" } elseif ($null -eq $c) { "No build selected" } elseif ((Get-ContainmentError $c) -ne "") { "Containment check failed" } else { "Not contained" }
+    [void](Show-RebarDialog -Title $title -Kind $(if ($ok) { "info" } else { "warn" }) -Buttons @("OK") -Message (Get-ContainmentText $c))
+}
+
+function Get-ContainmentBlockCommand([string]$Script, [string]$Exe, [string]$Log) {
+    # What the elevated, hidden PowerShell runs: Set-RebarContainment.ps1 in a child process whose
+    # output (and its refusals, written to stderr) go to $Log and $Log.err, then its exit code.
+    $q = { param($v) "'" + ($v -replace "'", "''") + "'" }
+    $argv = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$Script`" -Exe `"$Exe`""
+    @(
+        "`$p = Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -Wait -PassThru -ArgumentList $(& $q $argv) -RedirectStandardOutput $(& $q $Log) -RedirectStandardError $(& $q ($Log + '.err'))"
+        "exit `$p.ExitCode"
+    ) -join "; "
 }
 
 function Invoke-UiContainBlock($App, $Control, $Info) {
-    # Set-RebarContainment.ps1 needs admin, so it runs elevated in its own window; when that
-    # window closes, Rebar checks again by itself.
+    # Set-RebarContainment.ps1 needs administrator rights: Windows asks, then it runs hidden, its
+    # output in <home>\logs\containment.log. A dialog says it started; the poll tick
+    # (Complete-ContainmentBlock) checks again and says how it ended.
     $exe = [string]$App.Settings.Exe
-    if ($exe -eq "") { return }
+    if ($exe -eq "" -or -not [IO.File]::Exists($exe)) {
+        [void](Show-RebarDialog -Title "No build selected" -Kind "warn" -Buttons @("OK") -Message "Pick a build on Play first: the firewall rules are for that rebar.exe.")
+        return
+    }
     $script = [IO.Path]::Combine($App.AppRoot, "Set-RebarContainment.ps1")
     if (-not [IO.File]::Exists($script)) { [void](Show-RebarDialog -Title "Missing script" -Kind "error" -Message "Set-RebarContainment.ps1 is not next to Rebar.ps1 ($script)."); return }
-    if ($App.Headless) { $App.Opened.Add("elevated: $exe"); return }
-    try {
-        $App.Elevated = Start-Process -FilePath "powershell.exe" -Verb RunAs -WindowStyle Normal -PassThru -ArgumentList ("-NoProfile -ExecutionPolicy Bypass -NoExit -File `"$script`" -Exe `"$exe`"")
-        Set-Status $App "Set-RebarContainment.ps1 runs elevated in its own window. Close it when it has printed the rules; Rebar checks again then." "info"
-    } catch [System.InvalidOperationException] {
-        Set-Status $App "The elevated start did not happen (cancelled?): $($_.Exception.Message)" "warn"
+    if ($null -ne $App.Elevated -and -not $App.Elevated.HasExited) {
+        [void](Show-RebarDialog -Title "Already blocking" -Kind "info" -Buttons @("OK") -Message "The launcher is still adding the firewall rules for this build. It tells you when that is done.")
+        return
     }
+    $logDir = [IO.Path]::Combine((Get-RebarHomeDir), "logs")
+    $log = [IO.Path]::Combine($logDir, "containment.log")
+    $command = Get-ContainmentBlockCommand $script $exe $log
+    $App.ContainmentCommand = $command
+    $App.ContainmentLog = $log
+    if ($App.Headless) { $App.Opened.Add("elevated: $exe"); return }
+    [void][IO.Directory]::CreateDirectory($logDir)
+    foreach ($f in @($log, ($log + ".err"))) { if ([IO.File]::Exists($f)) { try { [IO.File]::Delete($f) } catch { } } }
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    try {
+        $p = Start-Process -FilePath "powershell.exe" -Verb RunAs -WindowStyle Hidden -PassThru `
+            -ArgumentList ("-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + $encoded)
+        [void]$p.Handle                                                         # keeps the exit code readable
+    } catch {
+        Set-Status $App "The firewall rules were not added: the administrator prompt was declined." "warn"
+        [void](Show-RebarDialog -Title "Not blocked" -Kind "warn" -Buttons @("OK") `
+            -Message "Windows' administrator prompt was declined or failed, so no firewall rules were added. Adding them needs administrator rights: press Block (admin) again and choose Yes.`r`n`r`n$($_.Exception.Message)")
+        return
+    }
+    $App.Elevated = $p
+    Set-Status $App "Adding the firewall rules for $exe..." "info"
+    [void](Show-RebarDialog -Title "Blocking the network" -Kind "info" -Buttons @("OK") `
+        -Message "The launcher is adding two Windows Firewall rules that block this build inbound and outbound:`r`n$exe`r`n`r`nIt takes a few seconds. You can keep using the launcher; it checks the firewall again and tells you when it is done.")
+}
+
+function Complete-ContainmentBlock($App) {
+    # Poll tick: the elevated script ended. Reads the firewall again and says how it went, with the
+    # end of its output when it failed.
+    if ($null -eq $App.Elevated -or -not $App.Elevated.HasExited) { return }
+    $p = $App.Elevated
+    $App.Elevated = $null
+    $code = -1
+    try { $code = [int]$p.ExitCode } catch { }
+    $log = [string]$App.ContainmentLog
+    $tail = ""
+    foreach ($f in @($log, ($log + ".err"))) {
+        if ($f -ne "" -and [IO.File]::Exists($f)) { $tail += ((@(Get-Content -LiteralPath $f -ErrorAction SilentlyContinue) | Select-Object -Last 25) -join "`r`n") + "`r`n" }
+    }
+    Update-Containment $App
+    $c = $App.Containment
+    if ($null -ne $c -and $c.Contained) {
+        Set-Status $App "This build is cut off from the network." "ok"
+        [void](Show-RebarDialog -Title "Blocked" -Kind "info" -Buttons @("OK") -Message ("The firewall rules are in place. " + (Get-ContainmentText $c) + "`r`n`r`nThe launcher has checked again; Play is up to date."))
+        return
+    }
+    $why = if ($code -eq 0) { "The rules were added, but the build is still not contained." } else { "Set-RebarContainment.ps1 ended with exit code $code." }
+    Set-Status $App "Blocking the network failed (exit $code)." "bad"
+    [void](Show-RebarDialog -Title "Not blocked" -Kind "error" -Buttons @("OK") `
+        -Message "$why $(Get-ContainmentText $c)`r`n`r`nIts output: $log" -Details $tail.Trim())
 }
 
 # ---------------------------------------------------------------- Play: game settings
@@ -3794,7 +3870,7 @@ function Invoke-UiPollTick($App, $Control, $Info) {
         if ($App.PreloadTick % 5 -eq 0) {
             Update-PreloadJob $App
             Update-CompileUse $App
-            if ($null -ne $App.Elevated -and $App.Elevated.HasExited) { $App.Elevated = $null; Invoke-UiContainCheck $App $null $null }
+            Complete-ContainmentBlock $App
             Complete-RuntimeFetch $App
         }
     } catch {

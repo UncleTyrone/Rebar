@@ -186,6 +186,29 @@ Assert-Equal @((Get-RebarPresets).Values | ForEach-Object { [string]$_.Label }) 
 Assert-False ($app.Contains("DisclaimerOpen")) "no notice card blocks the first start"
 Assert-True ($e.ContainText.Text.StartsWith("Not blocked")) "an unblocked build shows the red containment state"
 Assert-Equal "Visible" ([string]$e.ContainBlock.Visibility) "Block network is offered"
+# Check and Block (admin) answer in the launcher, as the runtime downloads do: no PowerShell window.
+$dlgAt = $app.DialogLog.Count
+Invoke-UiContainCheck $app $null $null
+$checkShown = @($app.DialogLog | Select-Object -Skip $dlgAt)
+Assert-True ($checkShown.Count -eq 1 -and $checkShown[0].Title -eq "Not contained" -and $checkShown[0].Message -match 'Missing: ' -and $checkShown[0].Message -match 'Block \(admin\)') "Check says what it found in a dialog (not contained: what is missing, and Block)"
+$okState = [pscustomobject]@{ BlockIn = $true; BlockOut = $true; FirewallOn = $true; Contained = $true; Dpi = $true; Error = "" }
+Assert-True ((Get-ContainmentText $okState) -match 'cut off from the network') "a contained build reads as cut off from the network"
+Assert-True ((Get-ContainmentText ([pscustomobject]@{ BlockIn = $false; BlockOut = $false; FirewallOn = $false; Contained = $false; Dpi = $false; Error = "service stopped" })) -match 'could not be read: service stopped') "a firewall that cannot be read says why"
+Assert-True ((Get-ContainmentText $null) -match 'No build') "no build: nothing to check"
+$blockCmd = Get-ContainmentBlockCommand 'C:\L\Set-RebarContainment.ps1' "C:\B\it's\rebar.exe" 'C:\H\logs\containment.log'
+Assert-True ($blockCmd.Contains("-File `"C:\L\Set-RebarContainment.ps1`" -Exe `"C:\B\it''s\rebar.exe`"") -and $blockCmd.Contains("-WindowStyle Hidden") -and $blockCmd.Contains("-RedirectStandardOutput 'C:\H\logs\containment.log'") -and $blockCmd.Contains("-RedirectStandardError 'C:\H\logs\containment.log.err'") -and $blockCmd.EndsWith('exit $p.ExitCode')) "the elevated command runs the script hidden, its output and refusals in containment.log, and returns its exit code"
+Invoke-UiContainBlock $app $null $null
+Assert-True (@($app.Opened | Where-Object { $_ -like "elevated: *" }).Count -ge 1 -and ([string]$app.ContainmentLog).EndsWith("logs\containment.log")) "Block (admin) starts the script elevated, with its log under the launcher's home"
+$dlgAt = $app.DialogLog.Count
+$app.Elevated = [pscustomobject]@{ HasExited = $true; ExitCode = 1 }
+Complete-ContainmentBlock $app
+$blockShown = @($app.DialogLog | Select-Object -Skip $dlgAt)
+Assert-True ($null -eq $app.Elevated -and $blockShown.Count -eq 1 -and $blockShown[0].Title -eq "Not blocked" -and $blockShown[0].Kind -eq "error" -and $blockShown[0].Message -match 'exit code 1') "when the script ends, the launcher checks again and says how it went (failed: exit code and its output)"
+$dlgAt = $app.DialogLog.Count
+$app.Elevated = [pscustomobject]@{ HasExited = $false; ExitCode = 0 }
+Complete-ContainmentBlock $app
+Assert-True ($null -ne $app.Elevated -and $app.DialogLog.Count -eq $dlgAt) "nothing is said while the script still runs"
+$app.Elevated = $null
 Assert-True ($e.SavesPath.Text.EndsWith("0000ABCD\saves")) "the saves location comes from the title id"
 Assert-Equal "Play" $app.Page "the window opens on Play"
 Assert-True ($e.StatusDot -is [System.Windows.Shapes.Rectangle]) "StatusDot is a sharp Rectangle"
