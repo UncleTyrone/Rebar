@@ -14833,6 +14833,13 @@ impl Meter {
                 tracing::info!("{}", card_memory_line(groups));
             }
             crate::reflex::line();
+            // Frame generation's figures in every build: what was generated and
+            // presented, against the title's own frames (a diagnostics build
+            // gives them with the other reports below).
+            #[cfg(not(feature = "diagnostics"))]
+            if line_frames > 0.0 {
+                crate::dlssfg::report(line_frames);
+            }
             crate::cardzones::report();
             crate::shadow::memory_line();
             if let Some(report) = ON_EVERY_REPORT.get() {
