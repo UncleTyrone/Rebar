@@ -976,6 +976,18 @@ function Get-ShaderHeapView([string]$Gpu, [double]$VramGb, [int]$NowMb, $Recomme
         Note = "Set for rebar.exe in the NVIDIA driver; it stays set for later builds. Any other size can be chosen above." }
 }
 
+function Get-ShaderHeapWarning([string]$Gpu, [int]$NowMb, $Recommended) {
+    # The before-launch warning for a shader heap below the size for this card; $null when there is
+    # nothing to warn of (not NVIDIA, no recommendation, heap unknown, or big enough).
+    if (-not (Test-NvidiaGpu $Gpu) -or $null -eq $Recommended -or $NowMb -lt 0 -or $NowMb -ge [int]$Recommended.Mb) { return $null }
+    [pscustomobject]@{
+        Id = "shader-heap"
+        Title = "NVIDIA shader heap too small"
+        Message = "The NVIDIA driver gives rebar.exe $(Get-NvHeapText $NowMb) of shader heap; this card ($Gpu) needs $($Recommended.Mb) MiB.`r`n`r`nPossible issues: once the game has loaded its ray-tracing pipelines the heap fills, and the game crashes with 0x887A0005 (device removed), usually a few minutes in.`r`n`r`nTo fix it: Game Settings > Shader heap > Apply, or Use recommended (Windows asks for administrator rights once)."
+        Details = "Now: $(Get-NvHeapText $NowMb). Recommended: $($Recommended.Mb) MiB. Same as: rebar.exe nv-profile --mb $($Recommended.Mb) from an administrator PowerShell."
+    }
+}
+
 function Get-RecommendedSettingsLead([string]$SavedFor, [string]$Version) {
     # The opening line of the once-per-version recommended-settings question; $null when it was
     # already answered for this version.

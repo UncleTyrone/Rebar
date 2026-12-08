@@ -230,7 +230,7 @@ function Show-RebarDialog {
     if ($null -ne $app -and $app.Headless) {
         $answer = $Buttons[$Buttons.Count - 1]
         if ($app.DialogAnswers.Count -gt 0) { $answer = $app.DialogAnswers.Dequeue() }
-        $app.DialogLog.Add([pscustomobject]@{ Title = $Title; Message = $Message; Details = $Details; Kind = $Kind; Answer = $answer })
+        $app.DialogLog.Add([pscustomobject]@{ Title = $Title; Message = $Message; Details = $Details; Kind = $Kind; Answer = $answer; Buttons = @($Buttons) })
         return $answer
     }
     $dlg = New-RebarDialogWindow -Title $Title -Message $Message -Details $Details -Kind $Kind -Buttons $Buttons
@@ -808,22 +808,41 @@ function Invoke-UiShaderHeapRefresh($App, $Control, $Info) {
     Set-Status $App "Shader heap: $($App.ShaderHeapView.Now)." $(if ($App.ShaderHeapView.Kind -eq "warn") { "warn" } else { "info" })
 }
 
-function Confirm-UiShaderHeap($App) {
-    # Before a launch on NVIDIA: when the driver shader heap is below the size recommended for this
-    # card, offer to raise it (a heap that fills ends the game with 0x887A0005). False = launch cancelled.
+function Get-UiLaunchWarnings($App) {
+    # What a launch should warn of now, in order: the NVIDIA shader heap below the size for this card,
+    # then the missing runtimes this launch would use. Each: Id, Title, Message, Details. Worked out
+    # afresh on every launch, so a cancelled launch shows whatever still holds next time.
+    $out = New-Object System.Collections.Generic.List[object]
     $facts = Get-HardwareFacts
-    if (-not (Test-NvidiaGpu ([string]$facts.Gpu))) { return $true }
-    $heap = Get-RecommendedHeapChoice (Get-Reference) $facts.VramGb
-    if ($null -eq $heap) { return $true }
-    $now = Get-UiNvHeapMb $App $facts
-    if ($now -lt 0 -or $now -ge $heap.Mb) { return $true }
-    $answer = Show-RebarDialog -Title "NVIDIA shader heap" -Kind "warn" -Buttons @("Raise it", "Play anyway", "Cancel") `
-        -Message "The NVIDIA driver gives rebar.exe $(Get-NvHeapText $now) of shader heap. Once the game has loaded its ray-tracing pipelines that fills up, and the game ends with 0x887A0005 (device removed).`r`n`r`nRaise it to $($heap.Mb) MiB now? Windows asks for administrator rights once; it stays set for later builds. Game Settings > Shader heap shows it and takes another size." `
-        -Details $heap.Text
-    if ($answer -eq "Raise it") { [void](Set-UiNvShaderHeap $App $heap.Mb); return $true }
-    if ($answer -eq "Play anyway") { return $true }
-    Set-Status $App "Launch cancelled." "warn"
-    $false
+    if (Test-NvidiaGpu ([string]$facts.Gpu)) {
+        $heap = Get-RecommendedHeapChoice (Get-Reference) $facts.VramGb
+        $w = Get-ShaderHeapWarning ([string]$facts.Gpu) (Get-UiNvHeapMb $App $facts) $heap
+        if ($null -ne $w) { $out.Add($w) }
+    }
+    try {
+        Update-RuntimeSdkStatus $App
+        $found = @(Get-RuntimeLaunchWarnings $App.RuntimeSdks (Get-GameEnvironment $App.Settings $App.Folders -NoRuntimes))
+        $w = Get-RuntimeWarning $found
+        if ($null -ne $w) { $out.Add($w) }
+    } catch { }
+    $out.ToArray()
+}
+
+function Confirm-UiLaunchWarnings($App) {
+    # Before a launch: each warning as its own dialog, back to back. Skip (the primary button) goes on
+    # to the next; Cancel stops the launch and the warnings left. True = launch.
+    $list = @(Get-UiLaunchWarnings $App)
+    for ($i = 0; $i -lt $list.Count; $i++) {
+        $w = $list[$i]
+        $title = if ($list.Count -gt 1) { "$($w.Title) ($($i + 1) of $($list.Count))" } else { [string]$w.Title }
+        $answer = Show-RebarDialog -Title $title -Kind "warn" -Buttons @("Skip", "Cancel") `
+            -Message ([string]$w.Message + "`r`n`r`nSkip launches anyway with this as it is; Cancel stops the launch.") -Details ([string]$w.Details)
+        if ($answer -ne "Skip") {
+            Set-Status $App "Launch cancelled at the '$($w.Title)' warning." "warn"
+            return $false
+        }
+    }
+    $true
 }
 
 function Invoke-UiApplyRecommendedProfile($App, [switch]$Save = $true) {
@@ -3262,7 +3281,7 @@ function Invoke-UiLaunch($App, $Control, $Info) {
                 return
             }
         }
-        if (-not (Confirm-UiShaderHeap $App)) { return }
+        if (-not (Confirm-UiLaunchWarnings $App)) { return }
     }
     # Before the first launch, and whenever a key game file changed since the last passing check.
     $game = (Get-RebarPaths $App.Folders).GameExe

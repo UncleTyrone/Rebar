@@ -121,6 +121,29 @@ try {
         $env:REBAR_BUILD_EXE = Join-Path $pkg "rebar.exe"
         Assert-Equal (Join-Path $pkg "scripts\get\get-runtimes.ps1") (Find-RuntimesScript (New-TempDir "runtimes-lonely")) "the package of the rebar.exe that started the launcher is searched (scripts\get beside it)"
     } finally { $env:REBAR_BUILD_EXE = $oldBuild }
+    # ------------------------------------------------ before-launch warning: the missing runtimes this launch uses
+    $fake = {
+        param([string[]]$Missing)
+        $items = @(foreach ($id in "dlss", "streamline", "fsr", "d3d12", "shader-replace", "mfg") {
+            [pscustomobject]@{ Id = $id; Label = "RT $id"; Needed = "optional"; Present = ($Missing -notcontains $id); Note = "note $id"; Cost = "cost $id" } })
+        [pscustomobject]@{ Items = $items }
+    }
+    $ids = { param($w) (@($w | Where-Object { $null -ne $_ } | ForEach-Object { $_.Item.Id }) -join ",") }
+    Assert-Equal "" (& $ids (Get-RuntimeLaunchWarnings (& $fake @()) ([ordered]@{}))) "nothing missing: no warning"
+    Assert-Equal "shader-replace,d3d12" (& $ids (Get-RuntimeLaunchWarnings (& $fake @("shader-replace", "d3d12")) ([ordered]@{}))) "the replacement shaders and D3D12 are always used"
+    Assert-Equal "" (& $ids (Get-RuntimeLaunchWarnings (& $fake @("shader-replace", "d3d12")) ([ordered]@{ REBAR_SHADER_REPLACE = "0"; REBAR_AGILITY = "0" }))) "unless switched off"
+    Assert-Equal "dlss,streamline" (& $ids (Get-RuntimeLaunchWarnings (& $fake @("dlss", "streamline", "fsr")) ([ordered]@{ REBAR_UPSCALER = "dlss"; REBAR_FRAME_GENERATOR = "dlss" }))) "DLSS upscaling and frame generation need DLSS and Streamline, not FSR"
+    $w = @(Get-RuntimeLaunchWarnings (& $fake @("dlss")) ([ordered]@{ REBAR_UPSCALER = "dlss"; REBAR_FRAME_GENERATOR = "dlss" }))
+    Assert-True ($w.Count -eq 1 -and $w[0].Why -match 'REBAR_UPSCALER=dlss' -and $w[0].Why -match 'REBAR_FRAME_GENERATOR=dlss') "one runtime used twice is one entry naming both settings"
+    Assert-Equal "fsr" (& $ids (Get-RuntimeLaunchWarnings (& $fake @("fsr", "dlss")) ([ordered]@{ REBAR_UPSCALER = "fsr"; REBAR_FRAME_GENERATOR = "2" }))) "FSR by name or number"
+    Assert-Equal "" (& $ids (Get-RuntimeLaunchWarnings (& $fake @("fsr")) ([ordered]@{}))) "unset upscaler and frame generator: a missing FSR is fine while DLSS is there"
+    Assert-Equal "dlss,fsr,streamline" (& $ids (Get-RuntimeLaunchWarnings (& $fake @("dlss", "fsr", "streamline")) ([ordered]@{}))) "unset, with neither DLSS nor FSR: warned"
+    Assert-Equal "mfg" (& $ids (Get-RuntimeLaunchWarnings (& $fake @("mfg")) ([ordered]@{ REBAR_MFG_UNLOCKER = "1" }))) "the MFG unlocker when it is on"
+    Assert-Equal "" (& $ids (Get-RuntimeLaunchWarnings (& $fake @("mfg")) ([ordered]@{}))) "and not when it is off"
+    Assert-True ($null -eq (Get-RuntimeWarning @())) "no missing runtime: no dialog"
+    $one = Get-RuntimeWarning @(Get-RuntimeLaunchWarnings (& $fake @("d3d12")) ([ordered]@{}))
+    Assert-True ($one.Title -eq "Missing runtimes" -and $one.Message -match 'A runtime this launch uses is missing' -and $one.Message -match 'RT d3d12: missing' -and $one.Message -match 'crash' -and $one.Message -match 'Fetch missing' -and $one.Details -match 'cost d3d12') "the runtime warning: what is missing, what can happen, the fix, the cost"
+    Assert-True ((Get-RuntimeWarning @(Get-RuntimeLaunchWarnings (& $fake @("d3d12", "shader-replace")) ([ordered]@{}))).Message -match '^2 runtimes') "and counts several"
 } finally {
     $env:REBAR_LAUNCHER_HOME = $oldHome
     $env:REBAR_LAUNCHER_RUNTIMES_SCRIPT = $oldScript

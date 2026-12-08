@@ -851,6 +851,65 @@ function Add-RuntimesScriptInfo($Status, [string]$AppRoot = "") {
     $Status
 }
 
+function Get-RuntimeLaunchWarnings($Status, $LaunchEnv) {
+    # The missing runtimes this launch would use (Get-RuntimeSdkStatus items + the launch's REBAR_*
+    # values). Each: Item, Why (the setting that uses it). A missing runtime the settings do not use
+    # is left out: FSR is not asked for when DLSS upscales.
+    $get = { param($n) if ($null -ne $LaunchEnv -and $LaunchEnv.Contains($n)) { ([string]$LaunchEnv[$n]).Trim().ToLowerInvariant() } else { "" } }
+    $byId = @{}
+    foreach ($i in @($Status.Items)) { $byId[[string]$i.Id] = $i }
+    $missing = { param($id) $byId.ContainsKey($id) -and -not $byId[$id].Present }
+    $out = New-Object System.Collections.Generic.List[object]
+    $seen = @{}
+    $add = {
+        param($id, $why)
+        if (-not (& $missing $id)) { return }
+        if ($seen.ContainsKey($id)) { $seen[$id].Why += "; $why"; return }
+        $w = [pscustomobject]@{ Item = $byId[$id]; Why = $why }
+        $seen[$id] = $w
+        $out.Add($w)
+    }
+    if ((& $get "REBAR_SHADER_REPLACE") -ne "0") { & $add "shader-replace" "always used (REBAR_SHADER_REPLACE=0 runs without it)" }
+    if ((& $get "REBAR_AGILITY") -ne "0") { & $add "d3d12" "always used (REBAR_AGILITY=0 runs on Windows' own D3D12)" }
+    $up = & $get "REBAR_UPSCALER"
+    if ($up -eq "dlss" -or $up -eq "1") { & $add "dlss" "REBAR_UPSCALER=dlss" }
+    elseif ($up -eq "fsr" -or $up -eq "2") { & $add "fsr" "REBAR_UPSCALER=fsr" }
+    elseif ($up -eq "" -and (& $missing "dlss") -and (& $missing "fsr")) {
+        & $add "dlss" "the upscaler (unset: DLSS, else FSR; neither is there)"
+        & $add "fsr" "the upscaler (unset: DLSS, else FSR; neither is there)"
+    }
+    $fg = & $get "REBAR_FRAME_GENERATOR"
+    if ($fg -eq "dlss" -or $fg -eq "1") { & $add "dlss" "REBAR_FRAME_GENERATOR=dlss"; & $add "streamline" "REBAR_FRAME_GENERATOR=dlss" }
+    elseif ($fg -eq "fsr" -or $fg -eq "2") { & $add "fsr" "REBAR_FRAME_GENERATOR=fsr" }
+    elseif ($fg -eq "" -and ((& $missing "dlss") -or (& $missing "streamline")) -and (& $missing "fsr")) {
+        foreach ($id in @("dlss", "streamline", "fsr")) { & $add $id "frame generation (unset: DLSS, else FSR; neither can run)" }
+    }
+    $mfg = & $get "REBAR_MFG_UNLOCKER"
+    if ($mfg -eq "1" -or $mfg -eq "true" -or $mfg -eq "on") { & $add "mfg" "REBAR_MFG_UNLOCKER=$mfg" }
+    $out.ToArray()
+}
+
+function Get-RuntimeWarning($Warnings) {
+    # The before-launch warning for the missing runtimes Get-RuntimeLaunchWarnings found; $null for none.
+    $list = @($Warnings)
+    if ($list.Count -eq 0) { return $null }
+    $lines = New-Object System.Collections.Generic.List[string]
+    $details = New-Object System.Collections.Generic.List[string]
+    foreach ($w in $list) {
+        $lines.Add("- $($w.Item.Label): missing. Used by $($w.Why).")
+        $d = "$($w.Item.Label): $($w.Item.Note)"
+        if ([string]$w.Item.Cost -ne "") { $d += " Without it: $($w.Item.Cost)" }
+        $details.Add($d)
+    }
+    $what = if ($list.Count -eq 1) { "A runtime this launch uses is missing" } else { "$($list.Count) runtimes this launch uses are missing" }
+    [pscustomobject]@{
+        Id = "runtimes"
+        Title = "Missing runtimes"
+        Message = "$what for the selected rebar.exe:`r`n$($lines -join "`r`n")`r`n`r`nPossible issues: the feature falls back or is off (no DLSS, no frame generation, Windows' own D3D12), the picture can be wrong, and the game can stall or crash.`r`n`r`nTo fix it: Build & Tools > Runtimes > Fetch missing."
+        Details = ($details -join "`r`n")
+    }
+}
+
 function Get-RuntimeAutoEnvironment($Status) {
     # name -> value for the runtimes found outside rebar.exe's own search: what the launch sets.
     $t = [ordered]@{}

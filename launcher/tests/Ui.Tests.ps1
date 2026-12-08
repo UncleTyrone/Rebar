@@ -256,24 +256,57 @@ Assert-True (Test-ShouldPromptRecommended $app) "this window has not answered fo
     Show-RecommendedSettings $app
     Assert-Equal 1 $heapState.Sets "a heap already at the size is not set again"
     Assert-True ($app.DialogLog[$app.DialogLog.Count - 1].Details -match 'already 1024 MiB') "and the dialog says it is already set"
-    # Before a launch: a heap below the size is offered once more.
+    # Before a launch: the warnings, one dialog each, back to back (shader heap, then runtimes).
+    $rt = @{ Missing = @() }
+    function Get-RuntimeSdkStatus {
+        $items = @(foreach ($id in "dlss", "streamline", "fsr", "d3d12", "shader-replace", "mfg") {
+            [pscustomobject]@{ Id = $id; Label = "RT $id"; Needed = $(if ($id -eq "shader-replace") { "needed" } else { "optional" }); Present = ($rt.Missing -notcontains $id)
+                Where = $null; Source = ""; AutoEnv = $null; Cost = "cost of $id"; Note = "note $id" } })
+        [pscustomobject]@{ Home = ""; Repo = $null; Items = $items; Missing = @($items | Where-Object { -not $_.Present }); MissingNeeded = @(); AutoEnv = [ordered]@{} }
+    }
     $before = $app.DialogLog.Count
-    Assert-True (Confirm-UiShaderHeap $app) "a heap at the size launches without asking"
-    Assert-Equal $before $app.DialogLog.Count "no question then"
+    Assert-True (Confirm-UiLaunchWarnings $app) "nothing to warn of: the launch goes on"
+    Assert-Equal $before $app.DialogLog.Count "without a dialog"
     $heapState.Mb = 0
-    $app.DialogAnswers.Enqueue("Cancel")
-    Assert-False (Confirm-UiShaderHeap $app) "Cancel on the shader heap question stops the launch"
-    Assert-True ($app.DialogLog[$app.DialogLog.Count - 1].Message -match "default 512 MiB" -and $app.DialogLog[$app.DialogLog.Count - 1].Message -match '0x887A0005') "the question names the heap now and the crash it causes"
-    $app.DialogAnswers.Enqueue("Play anyway")
-    Assert-True (Confirm-UiShaderHeap $app) "Play anyway launches"
-    Assert-Equal 1 $heapState.Sets "without setting the heap"
-    $app.DialogAnswers.Enqueue("Raise it")
-    Assert-True (Confirm-UiShaderHeap $app) "Raise it sets the heap and launches"
-    Assert-True ($heapState.Sets -eq 2 -and $heapState.Mb -eq 1024) "to the size for this card"
-    $heapState.Mb = -1
+    $app.DialogAnswers.Enqueue("Skip")
+    Assert-True (Confirm-UiLaunchWarnings $app) "Skip on the shader heap warning launches"
+    $d = $app.DialogLog[$app.DialogLog.Count - 1]
+    Assert-True ($d.Title -eq "NVIDIA shader heap too small" -and $d.Kind -eq "warn") "one warning: its title, no count"
+    Assert-True ($d.Message -match "default 512 MiB" -and $d.Message -match "1024 MiB" -and $d.Message -match '0x887A0005' -and $d.Message -match 'Game Settings > Shader heap') "it names the heap now, the size needed, the crash and the fix"
+    Assert-Equal "Skip,Cancel" ($d.Buttons -join ",") "Skip is the first (gradient) button, Cancel the plain one"
+    Assert-Equal 1 $heapState.Sets "skipping does not touch the heap"
+    $rt.Missing = @("shader-replace")
     $before = $app.DialogLog.Count
-    Assert-True (Confirm-UiShaderHeap $app) "an unknown heap (no NVIDIA driver answer) does not hold the launch"
-    Assert-Equal $before $app.DialogLog.Count "nor ask"
+    $app.DialogAnswers.Enqueue("Skip"); $app.DialogAnswers.Enqueue("Skip")
+    Assert-True (Confirm-UiLaunchWarnings $app) "Skip on both warnings launches"
+    Assert-Equal ($before + 2) $app.DialogLog.Count "two dialogs, back to back"
+    Assert-True ($app.DialogLog[$before].Title -eq "NVIDIA shader heap too small (1 of 2)" -and $app.DialogLog[$before + 1].Title -eq "Missing runtimes (2 of 2)") "the shader heap first, then the runtimes, counted"
+    $rd = $app.DialogLog[$before + 1]
+    Assert-True ($rd.Message -match 'RT shader-replace: missing' -and $rd.Message -match 'crash' -and $rd.Message -match 'Fetch missing' -and $rd.Details -match 'cost of shader-replace') "the runtime warning names what is missing, what can go wrong, the fix, and the cost"
+    Assert-Equal "Skip,Cancel" ($rd.Buttons -join ",") "same buttons"
+    $before = $app.DialogLog.Count
+    $app.DialogAnswers.Enqueue("Cancel")
+    Assert-False (Confirm-UiLaunchWarnings $app) "Cancel on the first warning stops the launch"
+    Assert-Equal ($before + 1) $app.DialogLog.Count "and the warnings after it"
+    Assert-True ($app.StatusLog[$app.StatusLog.Count - 1] -match 'Launch cancelled') "the status line says so"
+    $before = $app.DialogLog.Count
+    $app.DialogAnswers.Enqueue("Skip"); $app.DialogAnswers.Enqueue("Cancel")
+    Assert-False (Confirm-UiLaunchWarnings $app) "Cancel on the second warning stops it too"
+    Assert-Equal ($before + 2) $app.DialogLog.Count "after both were shown"
+    $before = $app.DialogLog.Count
+    $app.DialogAnswers.Enqueue("Skip"); $app.DialogAnswers.Enqueue("Skip")
+    [void](Confirm-UiLaunchWarnings $app)
+    Assert-Equal ($before + 2) $app.DialogLog.Count "the next launch shows every warning that still holds"
+    $heapState.Mb = 1024
+    $before = $app.DialogLog.Count
+    $app.DialogAnswers.Enqueue("Skip")
+    [void](Confirm-UiLaunchWarnings $app)
+    Assert-True ($app.DialogLog.Count -eq $before + 1 -and $app.DialogLog[$before].Title -eq "Missing runtimes") "a fixed heap is not warned of again"
+    $heapState.Mb = -1
+    $rt.Missing = @()
+    $before = $app.DialogLog.Count
+    Assert-True (Confirm-UiLaunchWarnings $app) "an unknown heap (no NVIDIA driver answer) does not hold the launch"
+    Assert-Equal $before $app.DialogLog.Count "nor warn"
     $app.Remove("NvHeapProbe"); $app.Remove("NvHeapSetter")
     Set-SettingsPreset $app.Settings (Get-DefaultPresetName)
     Set-PlayView $app
@@ -281,10 +314,12 @@ Assert-True (Test-ShouldPromptRecommended $app) "this window has not answered fo
 }
 & {
     function Get-HardwareFacts { [pscustomobject]@{ Gpu = "AMD Radeon RX 7900 XTX"; VramGb = 24.0; RamGb = 32.0 } }
+    function Get-RuntimeSdkStatus { [pscustomobject]@{ Home = ""; Repo = $null; Items = @(); Missing = @(); MissingNeeded = @(); AutoEnv = [ordered]@{} } }
     $before = $app.DialogLog.Count
-    Assert-True (Confirm-UiShaderHeap $app) "off NVIDIA the launch never asks about the shader heap"
-    Assert-Equal $before $app.DialogLog.Count "no question"
+    Assert-True (Confirm-UiLaunchWarnings $app) "off NVIDIA the launch never warns of the shader heap"
+    Assert-Equal $before $app.DialogLog.Count "no dialog"
 }
+Update-RuntimeSdkStatus $app
 # Game Settings > Shader heap, and Use recommended on Game Settings (for a PC past the first question).
 & {
     function Get-HardwareFacts { [pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 5080"; VramGb = 15.9; RamGb = 64.0 } }

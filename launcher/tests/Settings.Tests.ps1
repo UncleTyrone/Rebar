@@ -237,6 +237,12 @@ $v = Get-ShaderHeapView "NVIDIA GeForce RTX 5080" 15.9 -1 $recOpt $true
 Assert-True ($v.Kind -eq "info" -and $v.Now -match 'Could not read' -and $v.CanApply) "an unreadable heap can still be set"
 $v = Get-ShaderHeapView "NVIDIA GeForce RTX 5080" 15.9 -1 $recOpt $false
 Assert-True (-not $v.CanApply -and $v.Note -match 'Select a rebar.exe build') "without a build nothing can be read or set"
+$hw = Get-ShaderHeapWarning "NVIDIA GeForce RTX 5080" 0 $recOpt
+Assert-True ($hw.Title -eq "NVIDIA shader heap too small" -and $hw.Message -match 'default 512 MiB' -and $hw.Message -match '2048 MiB' -and $hw.Message -match 'Possible issues' -and $hw.Message -match '0x887A0005') "the shader heap warning: now, needed, what can happen"
+Assert-True ($null -eq (Get-ShaderHeapWarning "NVIDIA GeForce RTX 5080" 2048 $recOpt)) "no warning at the recommended size"
+Assert-True ($null -ne (Get-ShaderHeapWarning "NVIDIA GeForce RTX 5080" 1024 $recOpt)) "a smaller size of one's own is warned of"
+Assert-True ($null -eq (Get-ShaderHeapWarning "NVIDIA GeForce RTX 5080" -1 $recOpt)) "nor when the heap cannot be read"
+Assert-True ($null -eq (Get-ShaderHeapWarning "AMD Radeon RX 7900 XTX" 0 $recOpt)) "nor off NVIDIA"
 $v = Get-ShaderHeapView "AMD Radeon RX 7900 XTX" 24 -1 $null $true
 Assert-True (-not $v.CanApply -and $v.Now -match 'Not an NVIDIA card') "off NVIDIA there is nothing to set"
 Assert-True ($null -eq (Get-RecommendedSettingsLead "1.2.3" "1.2.3") -and (Get-RecommendedSettingsLead "" "1.2.3") -match 'ready') "the question is asked once per version"

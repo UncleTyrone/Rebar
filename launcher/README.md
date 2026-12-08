@@ -59,9 +59,14 @@ written, the launcher's own choices are kept). The old `launcher-settings.json` 
   **NVIDIA shader heap:** on an NVIDIA card the launcher reads the driver shader heap with
   `rebar.exe nv-profile` (no admin needed). "Use recommended" (the once-per-version question, or the
   "Use recommended" buttons on Play and Game Settings, any time) raises it to the size the shader heap `.bat` gives this card (2048 MiB from 12 GB
-  of VRAM, else 1024) with `nv-profile --mb N`, elevated (one Windows prompt), then reads it back. Launch
-  asks again while it is below that size (Raise it / Play anyway / Cancel): the driver's 512 MiB default
-  fills once the ray-tracing pipelines load and ends the run with `0x887A0005`.
+  of VRAM, else 1024) with `nv-profile --mb N`, elevated (one Windows prompt), then reads it back.
+  **Before-launch warnings:** Launch works out, afresh each time, what to warn of and shows each as its
+  own dialog, back to back: the shader heap below the size for this card (the driver's 512 MiB default
+  fills once the ray-tracing pipelines load and ends the run with `0x887A0005`), then the missing
+  runtimes this launch uses (`Get-RuntimeLaunchWarnings`: the replacement shaders and D3D12 always, DLSS /
+  Streamline / FSR / MFG only when the settings use them). Each says what can go wrong and where the fix
+  is; Skip (the gradient button) goes on to the next, Cancel (plain) stops the launch and the rest, so the
+  next launch shows whatever still holds.
 * **Game**: the catalog's switches by section; "Recommended / default" sends nothing of its own.
   "Use recommended" applies the profile for this PC (every switch back to it) and the shader heap. The
   last category, **Shader heap**, is not a switch: it shows the driver's heap for rebar.exe now, the
