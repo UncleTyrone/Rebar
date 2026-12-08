@@ -69,7 +69,15 @@ function Get-CodeSpans([string]$Text) {
 function Get-ChoiceTokens([string]$ValuesCell) {
     # The literal choices a "Values" cell names: its code spans, minus placeholders (<path>,
     # <1..32>, float) and the two ends of a written range (`-2.0` .. `+2.0`). Order kept.
-    $text = [regex]::Replace($ValuesCell, '`[^`]+`\s*\.\.\s*`[^`]+`', "")
+    # A range of whole numbers with the same unit (`2x`..`6x`) is a list of choices, not a span
+    # of numbers: it becomes each step (2x, 3x, 4x, 5x, 6x).
+    $text = [regex]::Replace($ValuesCell, '`(\d+)([A-Za-z]+)`\s*\.\.\s*`(\d+)([A-Za-z]+)`', {
+            param($m)
+            $lo = [int]$m.Groups[1].Value; $hi = [int]$m.Groups[3].Value; $unit = $m.Groups[2].Value
+            if ($unit -cne $m.Groups[4].Value -or $hi -le $lo -or ($hi - $lo) -gt 16) { return $m.Value }
+            (@($lo..$hi | ForEach-Object { '`' + $_ + $unit + '`' }) -join ", ")
+        })
+    $text = [regex]::Replace($text, '`[^`]+`\s*\.\.\s*`[^`]+`', "")
     $out = New-Object System.Collections.Generic.List[string]
     foreach ($tok in @(Get-CodeSpans $text)) {
         $v = $tok.Trim()
