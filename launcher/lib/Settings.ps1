@@ -231,7 +231,7 @@ function Get-ReservedSwitches {
         REBAR_DATA_DIR     = "is the data folder (set in Settings, Folders or Player)"
         REBAR_LOG          = "is set by Advanced logging and the Log level list"
         REBAR_D3D12_DRED   = "is set by Advanced logging"
-        REBAR_PERF_OVERLAY = "is set by the F9 panel option"
+        REBAR_PERF_OVERLAY = "is set by the FPS overlay and F9 panel options"
         REBAR_PRELOAD      = "is a preload run: use Preload in Build & Tools"
     }
 }
@@ -447,8 +447,9 @@ function New-RebarSettings {
         SeenRecommendations = ""
         # Local-dev: allow launch without firewall containment (warn in UI).
         ContainmentBypass = $false
-        # F9 panel from the start (REBAR_PERF_OVERLAY) and the post-run log open.
-        ShowPanel = $false; AutoOpenLog = $false
+        # From the start (REBAR_PERF_OVERLAY): the FPS overlay (one painted line: the title's frame
+        # rate and, with frame generation, the rate shown) or the full F9 panel; and the post-run log open.
+        FpsOverlay = $false; ShowPanel = $false; AutoOpenLog = $false
         ShowIntro = $true
         ShowIntroMusic = $true
         # The startup music's volume (0 to 1), as last set on the music panel's slider.
@@ -555,6 +556,7 @@ function Get-SettingRules {
         IncludeScreenshots = @{ Kind = "bool" }
         LogsDir            = @{ Kind = "path" }
         ContainmentBypass  = @{ Kind = "bool" }
+        FpsOverlay         = @{ Kind = "bool" }
         ShowPanel          = @{ Kind = "bool" }
         AutoOpenLog        = @{ Kind = "bool" }
         ShowIntro          = @{ Kind = "bool" }
@@ -693,7 +695,9 @@ function Get-GameEnvironment($Settings, $Folders, [switch]$NoRuntimes) {
     $player = [string]$Settings.Player
     if ($player -eq "2" -or $player -eq "3" -or $player -eq "4") { $envs["REBAR_DATA_DIR"] = ([string]$Folders.DataDir) + "-profile$player" }
     if ($Settings.KeepLogs -and $Settings.AdvancedLogging) { $envs["REBAR_D3D12_DRED"] = "1" }
+    # One overlay at a time (F9 goes through them in game): the full panel when both are on.
     if ($Settings.Contains("ShowPanel") -and [bool]$Settings.ShowPanel) { $envs["REBAR_PERF_OVERLAY"] = "1" }
+    elseif ($Settings.Contains("FpsOverlay") -and [bool]$Settings.FpsOverlay) { $envs["REBAR_PERF_OVERLAY"] = "mini" }
     $reserved = Get-ReservedSwitches
     foreach ($r in @($Settings.Switches)) {
         $name = ([string]$r.Name).Trim(); $value = ([string]$r.Value).Trim()

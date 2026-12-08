@@ -79,6 +79,12 @@ $s.KeepLogs = $false; $s.AdvancedLogging = $false; $s.LogLevel = "warn"
 $s.ShowPanel = $true
 Assert-Equal "1" ((Get-GameEnvironment $s $folders)["REBAR_PERF_OVERLAY"]) "the F9 panel option sets REBAR_PERF_OVERLAY"
 $s.ShowPanel = $false
+Assert-True (-not (Get-GameEnvironment $s $folders).Contains("REBAR_PERF_OVERLAY")) "no overlay option: no REBAR_PERF_OVERLAY"
+$s.FpsOverlay = $true
+Assert-Equal "mini" ((Get-GameEnvironment $s $folders)["REBAR_PERF_OVERLAY"]) "the FPS overlay option starts the painted FPS line"
+$s.ShowPanel = $true
+Assert-Equal "1" ((Get-GameEnvironment $s $folders)["REBAR_PERF_OVERLAY"]) "with both on, the full F9 panel"
+$s.ShowPanel = $false; $s.FpsOverlay = $false
 $s.Player = "2"
 Assert-Equal "$($folders.DataDir)-profile2" ((Get-GameEnvironment $s $folders)["REBAR_DATA_DIR"]) "player 2 gets its own data folder"
 $s.Player = "1"

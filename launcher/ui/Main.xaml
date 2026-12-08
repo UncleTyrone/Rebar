@@ -409,13 +409,16 @@
 
                 <HeaderedContentControl Style="{StaticResource Card}" Header="During play">
                   <UniformGrid Columns="2">
-                    <CheckBox x:Name="ShowPanel" VerticalAlignment="Center" Margin="0,0,0,10" ToolTip="Sets REBAR_PERF_OVERLAY=1 (the F9 performance panel).">
-                      <TextBlock Text="F9 panel" FontSize="12" FontWeight="SemiBold"/>
+                    <CheckBox x:Name="FpsOverlay" VerticalAlignment="Center" Margin="0,0,12,10" ToolTip="An FPS line in the corner from the start: the game's frame rate and, with frame generation on, the frames shown (FG). Sets REBAR_PERF_OVERLAY=mini; F9 in game goes through it, the full panel and off.">
+                      <TextBlock Text="FPS overlay" FontSize="12" FontWeight="SemiBold"/>
                     </CheckBox>
-                    <CheckBox x:Name="AutoOpenLog" VerticalAlignment="Center" Margin="0,0,12,0" ToolTip="After the run ends, open game.log when Save run logs is on.">
+                    <CheckBox x:Name="ShowPanel" VerticalAlignment="Center" Margin="0,0,0,10" ToolTip="The full F9 performance panel from the start (frame times, lows, card and memory). Sets REBAR_PERF_OVERLAY=1; it takes the FPS overlay's place when both are on.">
+                      <TextBlock Text="Full F9 panel" FontSize="12" FontWeight="SemiBold"/>
+                    </CheckBox>
+                    <CheckBox x:Name="AutoOpenLog" VerticalAlignment="Center" Margin="0,0,12,10" ToolTip="After the run ends, open game.log when Save run logs is on.">
                       <TextBlock Text="Open log after" FontSize="12" FontWeight="SemiBold"/>
                     </CheckBox>
-                    <CheckBox x:Name="ShowIntro" VerticalAlignment="Center" Margin="0,0,12,0" ToolTip="Play the dusk Rebar intro when the launcher opens.">
+                    <CheckBox x:Name="ShowIntro" VerticalAlignment="Center" Margin="0,0,0,10" ToolTip="Play the dusk Rebar intro when the launcher opens.">
                       <TextBlock Text="Startup intro" FontSize="12" FontWeight="SemiBold"/>
                     </CheckBox>
                     <CheckBox x:Name="ShowIntroMusic" VerticalAlignment="Center" Margin="0,0,0,0" ToolTip="Loop startup music in the background for this launch (media/startup-music.mp3).">

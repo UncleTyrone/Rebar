@@ -1550,6 +1550,7 @@ function Connect-RebarHandlers($App) {
     foreach ($ev in "Checked", "Unchecked") {
         if ($e.ContainsKey("ContainmentBypass")) { Add-UiHandler $e.ContainmentBypass $ev "Invoke-UiContainmentBypassChanged" }
         if ($e.ContainsKey("ShowPanel")) { Add-UiHandler $e.ShowPanel $ev "Invoke-UiPlayOptionChanged" }
+        if ($e.ContainsKey("FpsOverlay")) { Add-UiHandler $e.FpsOverlay $ev "Invoke-UiPlayOptionChanged" }
         if ($e.ContainsKey("AutoOpenLog")) { Add-UiHandler $e.AutoOpenLog $ev "Invoke-UiPlayOptionChanged" }
         if ($e.ContainsKey("ShowIntro")) { Add-UiHandler $e.ShowIntro $ev "Invoke-UiPlayOptionChanged" }
         if ($e.ContainsKey("ShowIntroMusic")) { Add-UiHandler $e.ShowIntroMusic $ev "Invoke-UiPlayOptionChanged" }
@@ -2635,6 +2636,7 @@ function Set-PlayView($App) {
             $e.ContainmentBypass.IsChecked = [bool]($s.Contains("ContainmentBypass") -and $s.ContainmentBypass)
         }
         if ($e.ContainsKey("ShowPanel")) { $e.ShowPanel.IsChecked = [bool]($s.Contains("ShowPanel") -and $s.ShowPanel) }
+        if ($e.ContainsKey("FpsOverlay")) { $e.FpsOverlay.IsChecked = [bool]($s.Contains("FpsOverlay") -and $s.FpsOverlay) }
         if ($e.ContainsKey("AutoOpenLog")) { $e.AutoOpenLog.IsChecked = [bool]($s.Contains("AutoOpenLog") -and $s.AutoOpenLog) }
         if ($e.ContainsKey("ShowIntro")) { $e.ShowIntro.IsChecked = [bool](-not $s.Contains("ShowIntro") -or $s.ShowIntro) }
         if ($e.ContainsKey("ShowIntroMusic")) { $e.ShowIntroMusic.IsChecked = [bool](-not $s.Contains("ShowIntroMusic") -or $s.ShowIntroMusic) }
@@ -3080,6 +3082,7 @@ function Read-PlayView($App) {
     }
     if ($e.ContainsKey("ContainmentBypass")) { $s.ContainmentBypass = [bool]$e.ContainmentBypass.IsChecked }
     if ($e.ContainsKey("ShowPanel")) { $s.ShowPanel = [bool]$e.ShowPanel.IsChecked }
+    if ($e.ContainsKey("FpsOverlay")) { $s.FpsOverlay = [bool]$e.FpsOverlay.IsChecked }
     if ($e.ContainsKey("AutoOpenLog")) { $s.AutoOpenLog = [bool]$e.AutoOpenLog.IsChecked }
     if ($e.ContainsKey("ShowIntro")) { $s.ShowIntro = [bool]$e.ShowIntro.IsChecked }
     if ($e.ContainsKey("ShowIntroMusic")) { $s.ShowIntroMusic = [bool]$e.ShowIntroMusic.IsChecked }
