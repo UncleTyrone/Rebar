@@ -27,9 +27,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File sync\take-larp.ps1 -Ref <ref
 
 `take-larp.ps1` needs a clean `main`. It fetches `upstream`, branches and tags (larp's releases exist only as
 tags; it names the new ones, and leaves alone, with a warning, any larp tag whose name Rebar already uses for
-another commit), pushes to `origin` each larp tag origin lacks (as larp has it, never forced; `-NoPushTags`
-turns that off; owner's decision 2026-12-07), builds the renamed commit in a temporary work tree under
-`%TEMP%` (outside the repository), merges it into `main` and removes the work tree. `-NoFetch` skips both fetches and the tag push,
+another commit), and builds the renamed commit in a temporary work tree under
+`%TEMP%` (outside the repository), merges it into `main` and removes the work tree. Then it pushes to `origin` each larp tag origin lacks, under
+larp's name at origin's own `main` once that contains larp's tagged commit (never at larp's commit or an older
+Rebar one: a pushed tag runs the workflows of the commit it names, and those trees still have larp's Codeberg
+and Radicle mirrors; origin's `main` is published already, so nothing unpushed goes out). A tag origin's `main`
+lacks waits for the owner's next push of `main`. Never forced; `-NoPushTags` turns it off (owner's decision
+2026-12-07). `-NoFetch` skips both fetches and the tag push,
 `-NoMerge` stops after the renamed commit and leaves the work tree. No branch is pushed. By hand, the same steps are:
 
 ```powershell

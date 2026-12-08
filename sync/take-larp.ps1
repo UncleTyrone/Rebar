@@ -11,11 +11,12 @@
      ancestor (`merge -s ours --no-commit`, so GitHub never says "behind"), renames the larp tree with
      sync/larp-sync.py and commits it as "larp <sha> renamed";
   4. merges that commit into the current branch (main) and removes the work tree;
-  5. pushes to `origin` each larp tag that origin lacks, under larp's name but at the first "Merge
-     larp-upstream" commit of main that contains larp's tagged commit (Rebar's tree), never at larp's
-     own commit: a pushed tag runs the workflows of the commit it names, and larp's tree has larp's
-     Codeberg and Radicle mirrors (dropped from Rebar). Never forced: a tag already on origin is not
-     touched. A larp tag on no commit of main yet (another larp branch) waits for a later sync.
+  5. pushes to `origin` each larp tag that origin lacks, under larp's name but at origin's own `main`
+     (Rebar's tree, already published) once that contains larp's tagged commit; never at larp's own
+     commit, nor at an older Rebar commit: a pushed tag runs the workflows of the commit it names, and
+     larp's tree (and Rebar's before 2026-12-07) has larp's Codeberg and Radicle mirrors. Nothing
+     unpushed is published: a tag origin's main does not contain yet waits until the owner pushes main
+     and this runs again. Never forced: a tag already on origin is not touched.
 
   Only those tags are pushed (owner's decision, 2026-12-07); branches never are. Rebar's own engine changes are sync/patches (see sync/README.md).
 
@@ -81,10 +82,10 @@ function Get-RemoteTags([string]$Remote) {
 }
 
 function Push-LarpTags {
-    # Step 5: the larp tags origin lacks, each at the first "Merge larp-upstream" commit of main that
-    # contains larp's tagged commit. Never larp's own commit: pushing a tag runs the workflows of the
-    # commit it names, and larp's tree has larp's Codeberg and Radicle mirrors. Returns the note for
-    # the last line.
+    # Step 5: the larp tags origin lacks, each at origin's main once that contains larp's tagged commit.
+    # Never larp's own commit or an older Rebar one: pushing a tag runs the workflows of the commit it
+    # names, and those trees have larp's Codeberg and Radicle mirrors. origin's main is published
+    # already, so the tag publishes nothing new. Returns the note for the last line.
     if ($NoFetch -or $NoPushTags) { return '' }
     $larpTags = Get-RemoteTags 'upstream'
     $ourTags = Get-RemoteTags 'origin'
@@ -94,7 +95,10 @@ function Push-LarpTags {
     }
     $missing = @($larpTags.Keys | Where-Object { -not $ourTags.ContainsKey($_) } | Sort-Object)
     if ($missing.Count -eq 0) { Write-Host 'origin has every larp tag.'; return '' }
-    $merges = @(G log --first-parent --merges --reverse --grep '^Merge larp-upstream' --format=%H HEAD | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $o = & git -C $repo fetch origin main 2>&1
+    if ($LASTEXITCODE -ne 0) { Write-Warning 'Could not fetch origin main; no tags pushed.'; return ' No tags were pushed (origin main not fetched).' }
+    $at = (G rev-parse 'refs/remotes/origin/main')[0].Trim()
+    $waiting = New-Object System.Collections.Generic.List[string]
     $pushed = New-Object System.Collections.Generic.List[string]
     foreach ($t in $missing) {
         $local = & git -C $repo rev-parse -q --verify ('refs/tags/' + $t) 2>$null
@@ -103,12 +107,8 @@ function Push-LarpTags {
             continue
         }
         $commit = (G rev-parse ($t + '^{commit}'))[0].Trim()
-        $at = $null
-        foreach ($m in $merges) {
-            & git -C $repo merge-base --is-ancestor $commit $m
-            if ($LASTEXITCODE -eq 0) { $at = $m; break }
-        }
-        if ($null -eq $at) { Write-Host ("Tag {0}: larp's commit is on no commit of main yet; not pushed." -f $t); continue }
+        & git -C $repo merge-base --is-ancestor $commit $at
+        if ($LASTEXITCODE -ne 0) { [void]$waiting.Add($t); continue }
         $o = & git -C $repo push origin ('{0}:refs/tags/{1}' -f $at, $t) 2>&1
         if ($LASTEXITCODE -ne 0) {
             Write-Warning ("Pushing tag {0} failed: {1}" -f $t, (($o | ForEach-Object { "$_" }) -join ' ').Trim())
@@ -116,8 +116,10 @@ function Push-LarpTags {
             [void]$pushed.Add(('{0} (at {1})' -f $t, $at.Substring(0, 8)))
         }
     }
-    if ($pushed.Count -gt 0) { Write-Host ('Pushed tags to origin at Rebar commits: ' + ($pushed -join ', ')); return ' Tags pushed: ' + ($pushed -join ', ') + '.' }
-    ''
+    $note = ''
+    if ($pushed.Count -gt 0) { Write-Host ('Pushed tags to origin at its main: ' + ($pushed -join ', ')); $note += ' Tags pushed: ' + ($pushed -join ', ') + '.' }
+    if ($waiting.Count -gt 0) { Write-Host ("Tags waiting for origin's main to contain them (push main, then run this again): " + ($waiting -join ', ')); $note += ' Tags waiting for a push of main: ' + ($waiting -join ', ') + '.' }
+    $note
 }
 
 $sha = (G rev-parse --verify ($Ref + '^{commit}'))[0].Trim()
