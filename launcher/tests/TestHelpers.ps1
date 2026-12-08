@@ -15,6 +15,9 @@ function Invoke-RebarTests([string]$TestsDir, [string]$AppRoot) {
     $files = @(Get-ChildItem -LiteralPath $TestsDir -Filter "*.Tests.ps1" -File | Sort-Object Name)
     foreach ($file in $files) {
         $RebarTestFile = $file.Name
+        # The same results on any PC: hardware facts that recommend nothing of their own (a test
+        # that needs others sets $Global:RebarHardwareFacts itself).
+        $Global:RebarHardwareFacts = [pscustomobject]@{ Gpu = "Test GPU"; VramGb = 0.0; RamGb = 0.0; Cores = 0 }
         $before = $RebarTestLog.Count
         try { & $file.FullName | Out-Host }
         catch {

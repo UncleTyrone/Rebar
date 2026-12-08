@@ -332,13 +332,14 @@ Update-RuntimeSdkStatus $app
     Show-Page $app "Game"
     Ensure-GameSettingsUi $app
     $chip = @($app.El.GamePageSegmentButtons.Children | Where-Object { [string]$_.Tag -eq (Get-ShaderHeapPageKey) })
-    Assert-True ($chip.Count -eq 1 -and [string]$chip[0].Content -eq "Shader heap") "Game Settings has a Shader heap category"
+    Assert-True ($chip.Count -eq 1 -and [string]$chip[0].Content -eq "Shaders") "Game Settings has a Shaders category, which holds the shader heap"
     $firstPage = [string](@(Get-GamePageOrder) | Select-Object -First 1)
     Set-GameF1PageVisible $app (Get-ShaderHeapPageKey)
-    Assert-Equal "Visible" ([string]$app.El.ShaderHeapPanel.Visibility) "the Shader heap category shows its panel"
-    Assert-Equal 0 (@($app.GameF1Controls.Values | Where-Object { [string]$_.Grid.Visibility -eq "Visible" }).Count) "and no catalog rows"
-    Assert-Equal "Collapsed" ([string]$app.El.GameSettingsActions.Visibility) "Save / Reset all are hidden there (Apply sets the heap)"
-    Assert-False ($app.El.GameSettingsReset.IsEnabled) "Reset this category is off there"
+    Assert-Equal "Visible" ([string]$app.El.ShaderHeapPanel.Visibility) "the Shaders category shows the shader heap panel"
+    $visibleKeys = @($app.GameF1Controls.Keys | Where-Object { [string]$app.GameF1Controls[$_].Grid.Visibility -eq "Visible" })
+    Assert-True ($visibleKeys -contains "REBAR_PRELOAD_THREADS") "and, beside it, the shader preload threads"
+    Assert-Equal "Visible" ([string]$app.El.GameSettingsActions.Visibility) "Save / Reset all stay there for the switches"
+    Assert-True ($app.El.GameSettingsReset.IsEnabled) "and Reset this category"
     Assert-True ($app.El.ShaderHeapNow.Text -match 'default 512 MiB' -and $app.El.ShaderHeapNow.Text -match 'too small') "it shows the heap now: the driver default, too small"
     Assert-True ($app.El.ShaderHeapRecommended.Text -match '2048 MiB' -and $app.El.ShaderHeapRecommended.Text -match 'RTX 5080') "and the recommendation for this card"
     Assert-Equal 3 $app.El.ShaderHeapPicker.Items.Count "the picker offers 2048, 1024 and the driver default"
@@ -382,7 +383,7 @@ Ensure-GameSettingsUi $app
 $gameRows = @(Get-GameSettingRows)
 Assert-True ($gameRows.Count -ge 10) "the live catalog gives the Game page its rows ($($gameRows.Count))"
 Assert-True ($app.GameF1Built) "the Game UI is built"
-Assert-equal (@(Get-GamePageOrder).Count + 1) $e.GamePageSegmentButtons.Children.Count "there is a chip for every section that has rows, and one for the shader heap"
+Assert-equal (@(Get-GamePageOrder).Count) $e.GamePageSegmentButtons.Children.Count "there is a chip for every category (the shader heap is in Shaders)"
 Assert-equal $gameRows.Count @($app.GameF1Controls.Keys).Count "every row has a control"
 foreach ($need in @(Get-GamePageOrder)) {
     Assert-True (@($e.GamePageSegmentButtons.Children | Where-Object { [string]$_.Tag -eq $need }).Count -eq 1) "Game page chip for the section '$need'"
@@ -1071,7 +1072,7 @@ try {
     # 7. Game page hosts F1 pages (resolution / fullscreen / DLSS live there now).
     Show-Page $v2App "Game"
     Ensure-GameSettingsUi $v2App
-    Assert-Equal (@(Get-GamePageOrder).Count + 1) $v2App.El.GamePageSegmentButtons.Children.Count "v2 Game page has a chip for every section that has rows, and one for the shader heap"
+    Assert-Equal (@(Get-GamePageOrder).Count) $v2App.El.GamePageSegmentButtons.Children.Count "v2 Game page has a chip for every category"
     Show-Page $v2App "Play"
 
     # 8. Set-CheckView hides CheckEmpty whenever CheckRows has items (prevents overlap on cached pass)

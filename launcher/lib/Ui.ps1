@@ -2579,20 +2579,6 @@ function Ensure-GameSettingsUi($App) {
         Add-UiHandler $rb "Checked" "Invoke-UiGameF1PageChecked"
         [void]$buttons.Children.Add($rb)
     }
-    if ($App.El.ContainsKey("ShaderHeapPanel")) {
-        # Not a catalog page: the NVIDIA driver shader heap (Update-ShaderHeapPanel).
-        $rb = New-Object System.Windows.Controls.RadioButton
-        $rb.Style = $App.Root.TryFindResource("Segment")
-        $rb.GroupName = "GameF1Page"
-        $rb.Content = "Shader heap"
-        $rb.Tag = Get-ShaderHeapPageKey
-        $rb.FontSize = 12
-        $rb.Padding = New-Object System.Windows.Thickness 8, 5, 8, 5
-        $rb.ToolTip = "The NVIDIA driver shader heap for rebar.exe: what it is now, what this card needs, and a size of your own"
-        Add-UiHandler $rb "Checked" "Invoke-UiGameF1PageChecked"
-        [void]$buttons.Children.Add($rb)
-    }
-
     $hostPanel = $App.El.GameSettingsRows
     $hostPanel.Children.Clear()
     $App.GameF1Controls = @{}
@@ -2716,7 +2702,7 @@ function Ensure-GameSettingsUi($App) {
     }
 
     $App.GameF1Built = $true
-    $validPages = @(Get-GamePageOrder) + @(Get-ShaderHeapPageKey)
+    $validPages = @(Get-GamePageOrder)
     if ([string]$App.GameF1Page -eq "" -or $validPages -notcontains [string]$App.GameF1Page) { $App.GameF1Page = [string](@(Get-GamePageOrder) | Select-Object -First 1) }
     } finally {
         $App.Loading = $prevLoading
@@ -2734,14 +2720,10 @@ function Set-GameF1PageVisible($App, [string]$Page, [switch]$AnimatePill) {
     if ($App.El.ContainsKey("GamePageLede")) {
         $blurb = Get-GamePageBlurb $Page
         if ($blurb -eq "") { $blurb = Get-GamePageTitle $Page }
-        if ($isHeap) { $blurb = "The NVIDIA driver's shader heap for rebar.exe (not a game switch: it is set in the driver, once, with administrator rights). Too small, and runs end with 0x887A0005." }
         $App.El.GamePageLede.Text = $blurb
     }
-    $vis = $(if ($isHeap) { "Visible" } else { "Collapsed" })
-    $notVis = $(if ($isHeap) { "Collapsed" } else { "Visible" })
-    if ($App.El.ContainsKey("ShaderHeapPanel")) { $App.El.ShaderHeapPanel.Visibility = $vis }
-    if ($App.El.ContainsKey("GameSettingsActions")) { $App.El.GameSettingsActions.Visibility = $notVis }
-    if ($App.El.ContainsKey("GameSettingsReset")) { $App.El.GameSettingsReset.IsEnabled = -not $isHeap }
+    # The Shaders category shows the NVIDIA shader heap panel above its switches.
+    if ($App.El.ContainsKey("ShaderHeapPanel")) { $App.El.ShaderHeapPanel.Visibility = $(if ($isHeap) { "Visible" } else { "Collapsed" }) }
     if ($isHeap) { Update-ShaderHeapPanel $App }
     if ($App.El.ContainsKey("GamePageSegmentButtons")) {
         foreach ($child in @($App.El.GamePageSegmentButtons.Children)) {
@@ -2941,7 +2923,7 @@ function Invoke-UiGameSettingSegmentChecked($App, $Control, $Info) {
 function Invoke-UiGameSettingSegmentSized($App, $Control, $Info) {
     $key = [string]$Control.Tag
     if ($key -eq "") { return }
-    Update-SegmentPill $App ("GameSetting:" + $key)
+    Update-SegmentPill $App ("GameSetting:" + $key) -Snap
 }
 
 function Invoke-UiGameSettingsSave($App, $Control, $Info) {
@@ -3857,9 +3839,9 @@ function Invoke-UiProfileChanged($App, $Control, $Info) {
     }
 }
 
-function Invoke-UiConsoleSegmentSized($App, $Control, $Info) { Update-SegmentPill $App "Console" }
-function Invoke-UiProfileSegmentSized($App, $Control, $Info) { Update-SegmentPill $App "Profile" }
-function Invoke-UiGamePageSegmentSized($App, $Control, $Info) { Update-SegmentPill $App "GamePage" }
+function Invoke-UiConsoleSegmentSized($App, $Control, $Info) { Update-SegmentPill $App "Console" -Snap }
+function Invoke-UiProfileSegmentSized($App, $Control, $Info) { Update-SegmentPill $App "Profile" -Snap }
+function Invoke-UiGamePageSegmentSized($App, $Control, $Info) { Update-SegmentPill $App "GamePage" -Snap }
 
 function Get-SegmentPillParts($App, [string]$Group) {
     $e = $App.El
@@ -3913,7 +3895,7 @@ function Get-SegmentPillParts($App, [string]$Group) {
     }
 }
 
-function Update-SegmentPill($App, [string]$Group, [switch]$Animate) {
+function Update-SegmentPill($App, [string]$Group, [switch]$Animate, [switch]$Snap) {
     # Slides the shared Sunset pill under the selected Series X/S, diag/release, or Game Settings chip.
     $parts = Get-SegmentPillParts $App $Group
     if ($null -eq $parts) { return }
@@ -3944,7 +3926,13 @@ function Update-SegmentPill($App, [string]$Group, [switch]$Animate) {
     if ($pillW -le 1) {
         try { $pillW = [double]$pill.GetValue($wProp) } catch { $pillW = 1 }
     }
-    $doAnimate = $Animate -and $App.Animate -and $pillW -gt 1
+    # Slide whenever the pill is already placed and on screen, whoever changed the choice (a
+    # click, Reset, Use recommended, Reload, a profile switch): never a jump. It snaps only when
+    # it is placed for the first time, is not shown, or is already where it belongs.
+    $curX = 0.0
+    try { $curX = [double]$tx.X } catch { }
+    $moves = [Math]::Abs($curX - $x) -gt 0.5 -or [Math]::Abs($pillW - $w) -gt 0.5
+    $doAnimate = ($Animate -or ($hostEl.IsVisible -and $moves -and -not $Snap)) -and $App.Animate -and $pillW -gt 1
     if (-not $doAnimate) {
         Stop-UiAnimation $tx $xProp $x
         Stop-UiAnimation $pill $wProp $w

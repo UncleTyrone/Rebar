@@ -68,16 +68,22 @@ written, the launcher's own choices are kept). The old `launcher-settings.json` 
   is; Skip (the gradient button) goes on to the next, Cancel (plain) stops the launch and the rest, so the
   next launch shows whatever still holds.
 * **Game**: the catalog's switches in the launcher's categories (`Get-GameGroups`: Display, Upscaling,
-  Frame gen, Picture, Controls, DualSense, Startup, Performance, Fixes, Debug; a
-  switch in none goes to Other), each in a fixed order; "Recommended / default" sends nothing of its own.
-  The frame-rate cap also offers 90 to 240 and Unlimited (1000), and the launcher recommends Unlimited
-  on top of every profile (`Get-LauncherRecommendations`; a profile's own value wins). The title still
-  renders at most 60 a second until the engine stops pacing by its 60 Hz display.
-  "Use recommended" applies the profile for this PC (every switch back to it) and the shader heap. The
-  last category, **Shader heap**, is not a switch: it shows the driver's heap for rebar.exe now, the
-  recommendation for this card, and a picker (every size `nv-profile --mb` takes, or the driver default
-  via `--remove`) with Apply (elevated, then read back) and Re-check.
+  Frame gen, Picture, Controls, DualSense, Startup, Shaders, Performance, Fixes, Debug; a switch in
+  none goes to Other), each in a fixed order; "Recommended / default" sends nothing of its own.
+  **Shaders** starts with the NVIDIA shader heap (not a switch: the driver's heap for rebar.exe now,
+  the recommendation for this card, and a picker of every size `nv-profile --mb` takes, or the driver
+  default via `--remove`, with Apply, elevated and read back, and Re-check), then preload threads and
+  the other compilation switches. The frame-rate cap also offers 90 to 240 and Unlimited (1000); the
+  title still renders at most 60 a second until the engine stops pacing by its 60 Hz display.
+  "Use recommended" applies the profile for this PC (every switch back to it) and the shader heap.
   The in-game F10 menu has its own file (`<data>\7952987A\settings.ini`); the launcher does not write it.
+* **Recommendations for this PC** (`Get-SystemRecommendations`, from the GPU's name, RAM and logical
+  processors): Unlimited frame rate; preload threads `full` with 8+ threads and enough RAM (32 GB
+  and 16 GB plus 0.5 GB a thread), `medium` under 16 GB; DLSS upscaling and DLSS frame generation on
+  an RTX card, 3x on RTX 50, 2x on RTX 40; FSR on AMD. They replace the profile's value of the same
+  switch, are listed in the recommendation dialog with the reason, and lose to what the user sets.
+* Segment pills slide whenever the choice changes on screen, whoever changed it (a click, Reset,
+  Reset all, Use recommended, Reload, a profile switch); they snap only when first placed or resized.
 * **Tools**: larp's tool commands (`config`, `zip-logs`, `nv-profile --mb N` / `--remove`, ...; the
   admin ones elevate), the preload (one run with `REBAR_PRELOAD=1`), the **Runtimes** panel, backups,
   logs and the machine locks.

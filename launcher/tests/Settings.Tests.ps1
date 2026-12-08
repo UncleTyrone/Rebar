@@ -21,6 +21,32 @@ $ownRec = @(@((Get-LauncherRecommendations).Keys) | Where-Object { -not $kbm.Env
 Assert-Equal (@($kbm.Env.Keys).Count + $ownRec) @($s.Switches).Count "the switch list starts as the profile's set lines and the launcher's own recommendations"
 Assert-Equal "1000" (Get-SwitchValue $s "REBAR_FRAME_RATE") "the launcher recommends no frame-rate cap (1000)"
 Assert-False (Test-PresetModified $s) "which is part of the recommendation, not a change"
+
+# recommendations for this PC (Get-SystemRecommendations): by GPU, RAM and logical processors
+$recOf = { param($f) $m = @{}; foreach ($r in @(Get-SystemRecommendations $f)) { $m[[string]$r.Key] = [string]$r.Value }; $m }
+$big = & $recOf ([pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 5080"; VramGb = 15.9; RamGb = 61.7; Cores = 16 })
+Assert-Equal "full" $big["REBAR_PRELOAD_THREADS"] "16 threads and 62 GB: shaders compile on every processor (full)"
+Assert-True ($big["REBAR_UPSCALER"] -eq "dlss" -and $big["REBAR_FRAME_GENERATOR"] -eq "dlss" -and $big["REBAR_FRAME_GENERATION"] -eq "3x") "an RTX 50 card: DLSS upscaling and 3x DLSS frame generation"
+Assert-Equal "1000" $big["REBAR_FRAME_RATE"] "and no frame-rate cap"
+$ada = & $recOf ([pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 4070"; VramGb = 12; RamGb = 31.9; Cores = 32 })
+Assert-Equal "2x" $ada["REBAR_FRAME_GENERATION"] "an RTX 40 card: 2x"
+Assert-False ($ada.ContainsKey("REBAR_PRELOAD_THREADS")) "32 threads under 32 GB: not enough memory for full, the profile's count stays"
+$old = & $recOf ([pscustomobject]@{ Gpu = "NVIDIA GeForce GTX 1080"; VramGb = 8; RamGb = 12; Cores = 8 })
+Assert-True (-not $old.ContainsKey("REBAR_UPSCALER") -and -not $old.ContainsKey("REBAR_FRAME_GENERATION")) "a GTX card: no DLSS recommended"
+Assert-Equal "medium" $old["REBAR_PRELOAD_THREADS"] "under 16 GB of RAM: medium"
+$amd = & $recOf ([pscustomobject]@{ Gpu = "AMD Radeon RX 7900 XTX"; VramGb = 24; RamGb = 32 })
+Assert-True ($amd["REBAR_UPSCALER"] -eq "fsr" -and -not $amd.ContainsKey("REBAR_PRELOAD_THREADS")) "an AMD card: FSR; no processor count known, no thread recommendation"
+$saved = Get-Variable -Name RebarHardwareFacts -Scope Global -ValueOnly -ErrorAction SilentlyContinue
+$Global:RebarHardwareFacts = [pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 5080"; VramGb = 15.9; RamGb = 61.7; Cores = 16 }
+$s2 = New-RebarSettings
+Assert-Equal "full" (Get-SwitchValue $s2 "REBAR_PRELOAD_THREADS") "this PC's recommendation replaces the profile's preload threads (high)"
+Assert-Equal "3x" (Get-SwitchValue $s2 "REBAR_FRAME_GENERATION") "and adds what the profile leaves out"
+Assert-False (Test-PresetModified $s2) "without counting as a change of the user's"
+Set-SwitchValue $s2 "REBAR_PRELOAD_THREADS" "low"
+Assert-Equal "low" (Get-SwitchValue $s2 "REBAR_PRELOAD_THREADS") "what the user sets still wins"
+$t = Get-RecommendationText (Get-Reference) $Global:RebarHardwareFacts "" 2048
+Assert-True ($t.Details -match 'REBAR_PRELOAD_THREADS=full' -and $t.Details -match 'REBAR_FRAME_GENERATION=3x') "the recommendation dialog lists them with the reason"
+$Global:RebarHardwareFacts = $saved
 Assert-False (Test-PresetModified $s) "an untouched profile is not modified"
 Assert-Equal 0 @(Get-SettingsProblems $s).Count "the defaults are launchable ($(@(Get-SettingsProblems $s) -join ' | '))"
 Assert-False $s.KeepLogs "run logs start off"

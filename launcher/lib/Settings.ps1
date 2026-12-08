@@ -249,21 +249,58 @@ function Get-ProfileFlagMap($Reference) {
     $map
 }
 
-function Get-LauncherRecommendations {
-    # Switches the launcher recommends on top of every profile (a profile's own value wins):
-    # no frame-rate cap (1000, the switch's most) in place of the title's 30.
-    [ordered]@{ "REBAR_FRAME_RATE" = "1000" }
+function Get-SystemRecommendations($Facts) {
+    # What the launcher recommends for this PC, on top of the profile: Key, Value, Why. From the
+    # GPU's name, VRAM, RAM and logical processors (Get-HardwareFacts); a fact it does not know
+    # recommends nothing.
+    $out = New-Object System.Collections.Generic.List[object]
+    $add = { param($k, $v, $why) $out.Add([pscustomobject]@{ Key = $k; Value = $v; Why = $why }) }
+    & $add "REBAR_FRAME_RATE" "1000" "No frame-rate cap in place of the title's 30."
+    $gpu = [string]$Facts.Gpu
+    $ram = [double]$Facts.RamGb
+    $cores = 0
+    if ($null -ne $Facts.PSObject.Properties["Cores"]) { $cores = [int]$Facts.Cores }
+    if ($cores -ge 8 -and $ram -ge 32 -and $ram -ge 16 + 0.5 * [Math]::Min($cores, 32)) {
+        & $add "REBAR_PRELOAD_THREADS" "full" "$cores logical processors and $ram GB of RAM: compile shaders on all of them (about 0.5 GB each)."
+    } elseif ($ram -gt 0 -and $ram -lt 16) {
+        & $add "REBAR_PRELOAD_THREADS" "medium" "Under 16 GB of RAM: half the processors compile shaders, to leave memory for the game."
+    }
+    if ($gpu -match 'NVIDIA.*RTX|GeForce RTX') {
+        & $add "REBAR_UPSCALER" "dlss" "An NVIDIA RTX card: DLSS upscales."
+        & $add "REBAR_FRAME_GENERATOR" "dlss" "and DLSS generates frames."
+        if ($gpu -match 'RTX\s*50\d\d') { & $add "REBAR_FRAME_GENERATION" "3x" "An RTX 50 card has DLSS multi frame generation: 3x (two generated for each rendered frame)." }
+        elseif ($gpu -match 'RTX\s*40\d\d') { & $add "REBAR_FRAME_GENERATION" "2x" "An RTX 40 card has DLSS frame generation: 2x." }
+    } elseif ($gpu -match 'AMD|Radeon') {
+        & $add "REBAR_UPSCALER" "fsr" "An AMD card: FSR upscales."
+    }
+    $out.ToArray()
+}
+
+function Get-CachedHardwareFacts {
+    # Get-HardwareFacts once per launcher run ($Global:RebarHardwareFacts; tests set it).
+    $f = Get-Variable -Name RebarHardwareFacts -Scope Global -ValueOnly -ErrorAction SilentlyContinue
+    if ($null -eq $f) { $f = Get-HardwareFacts; Set-Variable -Name RebarHardwareFacts -Scope Global -Value $f }
+    $f
+}
+
+function Get-LauncherRecommendations($Facts = $null) {
+    # Name -> value: Get-SystemRecommendations for this PC. They win over the profile's value of
+    # the same switch; what the user sets wins over both.
+    if ($null -eq $Facts) { $Facts = Get-CachedHardwareFacts }
+    $map = [ordered]@{}
+    foreach ($r in @(Get-SystemRecommendations $Facts)) { $map[[string]$r.Key] = [string]$r.Value }
+    $map
 }
 
 function Get-ProfileRows($Profile, $Reference) {
     # The profile's recommendation as switch rows: its set lines (raw, %REBAR_ROOT% unresolved)
     # and its run flags that take a value (--stream-budget 2500), in file order.
-    # Then the launcher's own recommendations (Get-LauncherRecommendations) for switches the
-    # profile leaves out.
+    # The launcher's recommendations for this PC (Get-LauncherRecommendations) replace the
+    # profile's value of the same switch, and are added where the profile has none.
     $rows = New-Object System.Collections.Generic.List[object]
     if ($null -eq $Profile) { return @() }
-    foreach ($k in @($Profile.Env.Keys)) { $rows.Add((New-SwitchRow $k ([string]$Profile.Env[$k]))) }
     $own = Get-LauncherRecommendations
+    foreach ($k in @($Profile.Env.Keys)) { $v = if ($own.Contains($k)) { [string]$own[$k] } else { [string]$Profile.Env[$k] }; $rows.Add((New-SwitchRow $k $v)) }
     foreach ($k in @($own.Keys)) { if (-not $Profile.Env.Contains($k)) { $rows.Add((New-SwitchRow $k ([string]$own[$k]))) } }
     $flags = Get-ProfileFlagMap $Reference
     $a = @($Profile.Args)
@@ -856,13 +893,15 @@ function Get-GameGroups {
                 "REBAR_DS_TRIGGERS", "REBAR_DS_TRIGGER_STRENGTH", "REBAR_DS_HAPTICS", "REBAR_DS_LIGHTBAR", "REBAR_DS_TOUCHPAD") },
         [pscustomobject]@{ id = "startup"; title = "Startup"; blurb = "Intro and videos, language, mods and trainer."; keys = @(
                 "REBAR_SKIP_INTRO", "REBAR_SKIP_BINK", "REBAR_LANGUAGE", "REBAR_NO_MODS", "REBAR_TRAINER") },
-        [pscustomobject]@{ id = "performance"; title = "Performance"; blurb = "Shader preloading, pipeline caches, memory and copy optimisations."; keys = @(
+        [pscustomobject]@{ id = "shaders"; title = "Shaders"; always = $true; blurb = "The NVIDIA driver's shader heap for rebar.exe (set in the driver once, with administrator rights; too small and runs end with 0x887A0005), then how shaders are compiled and kept."; keys = @(
                 "REBAR_PRELOAD_THREADS", "REBAR_PIPELINE_HOLD_PRIORITY", "REBAR_PIPELINE_BLOBS", "REBAR_WARM_MANIFEST", "REBAR_QUAD_PREWARM",
-                "REBAR_KEEP_WORLD_LOAD", "REBAR_KEEP_DRAWN_PIPELINES", "REBAR_KEEP_GRAPHICS_PIPELINES", "REBAR_TITLE_MEMORY", "REBAR_RESIDENCY_PRIORITY",
+                "REBAR_KEEP_DRAWN_PIPELINES", "REBAR_KEEP_GRAPHICS_PIPELINES", "REBAR_NVIDIA_SHADOW_REPLACE") },
+        [pscustomobject]@{ id = "performance"; title = "Performance"; blurb = "World loading, memory and copy optimisations."; keys = @(
+                "REBAR_KEEP_WORLD_LOAD", "REBAR_TITLE_MEMORY", "REBAR_RESIDENCY_PRIORITY",
                 "REBAR_TEXTURE_AT_CACHE", "REBAR_COPY_MEMO", "REBAR_FAST_HEAP_TABLES", "REBAR_OPT_COPY_BATCH", "REBAR_OPT_VIEW_MIRROR",
                 "REBAR_OPT_LIST_REUSE", "REBAR_OPT_RELEASE_HELD", "REBAR_DESCRIPTOR_STRIPES") },
         [pscustomobject]@{ id = "workarounds"; title = "Fixes"; blurb = "Fixes for particular cards and systems: NVIDIA, AMD, Wine, memory paging."; keys = @(
-                "REBAR_NVIDIA_SHADOW_REPLACE", "REBAR_CVV", "REBAR_AMD_GLASS_PREPASS", "REBAR_WINE_NO_SPARSE", "REBAR_AUDIO_LOCK") },
+                "REBAR_CVV", "REBAR_AMD_GLASS_PREPASS", "REBAR_WINE_NO_SPARSE", "REBAR_AUDIO_LOCK") },
         [pscustomobject]@{ id = "diagnostics"; title = "Debug"; blurb = "Logs, captures and debug layers for reports; leave them off to play."; keys = @(
                 "REBAR_DLSS_LOG", "REBAR_HAPTICS_LOG", "REBAR_PAD_EFFECTS_LOG", "REBAR_NO_ADVISOR", "REBAR_LOOP_REPORT", "REBAR_GPU_TIMING",
                 "REBAR_STACKS_AT_KILL", "REBAR_MEMORY_ORPHANS", "REBAR_D3D12_DEBUG", "REBAR_NAME_OBJECTS", "REBAR_RT_WHOLE", "REBAR_CAPTURE_WORLD",
@@ -881,7 +920,7 @@ function Get-GamePages {
     $have = @{}
     foreach ($r in @(Get-GameSettingRows)) { $have[[string]$r.page] = $true }
     $pages = [ordered]@{}
-    foreach ($g in @(Get-GameGroups)) { if ($have.ContainsKey([string]$g.id)) { $pages[[string]$g.id] = [string]$g.title } }
+    foreach ($g in @(Get-GameGroups)) { if ($have.ContainsKey([string]$g.id) -or ($null -ne $g.PSObject.Properties["always"] -and $g.always)) { $pages[[string]$g.id] = [string]$g.title } }
     $pages
 }
 
@@ -946,7 +985,7 @@ function Get-HardwareFacts {
         Add-Type -AssemblyName Microsoft.VisualBasic
         $ram = (New-Object Microsoft.VisualBasic.Devices.ComputerInfo).TotalPhysicalMemory / 1GB
     } catch { }
-    [pscustomobject]@{ Gpu = $gpu; VramGb = [Math]::Round($vram, 1); RamGb = [Math]::Round($ram, 1) }
+    [pscustomobject]@{ Gpu = $gpu; VramGb = [Math]::Round($vram, 1); RamGb = [Math]::Round($ram, 1); Cores = [Environment]::ProcessorCount }
 }
 
 function Get-HwProbeText([string]$Exe) {
@@ -1019,7 +1058,7 @@ function Get-NvHeapText([int]$Mb) {
     "$Mb MiB"
 }
 
-function Get-ShaderHeapPageKey { "shader-heap" }   # the Game Settings category that is not a catalog page
+function Get-ShaderHeapPageKey { "shaders" }   # the Game Settings category that also shows the NVIDIA shader heap panel
 
 function Get-ShaderHeapOptions($Reference, [double]$VramGb) {
     # The sizes the Shader heap category offers: each one larp's shader heap .bat lists (the sizes
@@ -1108,6 +1147,7 @@ function Get-RecommendationText($Reference, $Facts, [string]$CurrentId, [int]$He
             $details.Add("NVIDIA: Use recommended also raises the driver shader heap to $($heap.Mb) MiB$now; Windows asks for administrator rights once. Too small a heap ends the game with 0x887A0005 (device removed). $($heap.Text)")
         }
     }
+    foreach ($r in @(Get-SystemRecommendations $Facts)) { $details.Add("$($r.Key)=$($r.Value): $($r.Why)") }
     if ($Facts.RamGb -gt 0 -and $Facts.RamGb -lt 16) { $details.Add("Under 16 GB of RAM: close other programs before the first long start.") }
     [pscustomobject]@{ ProfileId = $id; Message = ($lines -join "`r`n"); Details = ($details -join "`r`n"); Heap = $heap; NeedsHeap = $needsHeap }
 }

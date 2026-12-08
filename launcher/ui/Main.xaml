@@ -539,7 +539,6 @@
 
               <HeaderedContentControl Style="{StaticResource Card}" Header="Options" Margin="0,16,0,0">
                 <StackPanel>
-                  <StackPanel x:Name="GameSettingsRows"/>
                   <StackPanel x:Name="ShaderHeapPanel" Visibility="Collapsed">
                     <Grid Margin="0,0,0,10">
                       <Grid.ColumnDefinitions><ColumnDefinition Width="220"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -566,7 +565,9 @@
                       </StackPanel>
                     </Grid>
                     <TextBlock x:Name="ShaderHeapNote" Style="{StaticResource Caption}" FontSize="11.5" TextWrapping="Wrap" Text=""/>
+                    <Border Height="1" Margin="0,14,0,14" Background="{DynamicResource Line}" Opacity="0.6"/>
                   </StackPanel>
+                  <StackPanel x:Name="GameSettingsRows"/>
                   <TextBlock x:Name="GameSettingsEmpty" Style="{StaticResource Caption}" FontSize="12" Visibility="Collapsed"
                              Text="The reference files (environment-variables.md) were not found."/>
                   <DockPanel x:Name="GameSettingsActions" Margin="0,16,0,0">
