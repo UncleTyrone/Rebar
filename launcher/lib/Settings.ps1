@@ -271,6 +271,12 @@ function Get-SystemRecommendations($Facts) {
         & $add "REBAR_FRAME_GENERATOR" "dlss" "and DLSS generates frames."
         if ($gpu -match 'RTX\s*50\d\d') { & $add "REBAR_FRAME_GENERATION" "4x" "An RTX 50 card has DLSS multi frame generation: at least 4x (three generated for each rendered frame); more is fine." $true }
         elseif ($gpu -match 'RTX\s*40\d\d') { & $add "REBAR_FRAME_GENERATION" "2x" "An RTX 40 card has DLSS frame generation: at least 2x." $true }
+        if ($gpu -match 'RTX\s*[45]0\d\d') {
+            # The layer's own pacing judders at 3x and more (larp #1905, #2472); Streamline paces DLSS-G
+            # itself, and needs 8 swap chain buffers for multi frame generation (with 4 it shows 1x).
+            & $add "REBAR_FG_BACKEND" "streamline" "NVIDIA Streamline paces DLSS frame generation itself: smooth motion at high multipliers, where the layer's own path judders."
+            & $add "REBAR_SL_BUFFERS" "8" "8 swap chain buffers for Streamline: with the default 4, multi frame generation has no room for its generated frames and shows only the rendered ones."
+        }
     } elseif ($gpu -match 'AMD|Radeon') {
         & $add "REBAR_UPSCALER" "fsr" "An AMD card: FSR upscales."
     }

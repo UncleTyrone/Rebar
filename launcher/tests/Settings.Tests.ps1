@@ -30,9 +30,11 @@ Assert-True ($big["REBAR_UPSCALER"] -eq "dlss" -and $big["REBAR_FRAME_GENERATOR"
 Assert-Equal "1000" $big["REBAR_FRAME_RATE"] "and no frame-rate cap"
 $ada = & $recOf ([pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 4070"; VramGb = 12; RamGb = 31.9; Cores = 32 })
 Assert-Equal "2x" $ada["REBAR_FRAME_GENERATION"] "an RTX 40 card: 2x"
+Assert-True ($big["REBAR_FG_BACKEND"] -eq "streamline" -and $big["REBAR_SL_BUFFERS"] -eq "8") "an RTX 50 card: frame generation through Streamline with 8 buffers"
+Assert-True ($ada["REBAR_FG_BACKEND"] -eq "streamline" -and $ada["REBAR_SL_BUFFERS"] -eq "8") "an RTX 40 card too"
 Assert-False ($ada.ContainsKey("REBAR_PRELOAD_THREADS")) "32 threads under 32 GB: not enough memory for full, the profile's count stays"
 $old = & $recOf ([pscustomobject]@{ Gpu = "NVIDIA GeForce GTX 1080"; VramGb = 8; RamGb = 12; Cores = 8 })
-Assert-True (-not $old.ContainsKey("REBAR_UPSCALER") -and -not $old.ContainsKey("REBAR_FRAME_GENERATION")) "a GTX card: no DLSS recommended"
+Assert-True (-not $old.ContainsKey("REBAR_UPSCALER") -and -not $old.ContainsKey("REBAR_FRAME_GENERATION") -and -not $old.ContainsKey("REBAR_FG_BACKEND")) "a GTX card: no DLSS or Streamline recommended"
 Assert-Equal "medium" $old["REBAR_PRELOAD_THREADS"] "under 16 GB of RAM: medium"
 $amd = & $recOf ([pscustomobject]@{ Gpu = "AMD Radeon RX 7900 XTX"; VramGb = 24; RamGb = 32 })
 Assert-True ($amd["REBAR_UPSCALER"] -eq "fsr" -and -not $amd.ContainsKey("REBAR_PRELOAD_THREADS")) "an AMD card: FSR; no processor count known, no thread recommendation"
@@ -41,6 +43,7 @@ $Global:RebarHardwareFacts = [pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 5080";
 $s2 = New-RebarSettings
 Assert-Equal "full" (Get-SwitchValue $s2 "REBAR_PRELOAD_THREADS") "this PC's recommendation replaces the profile's preload threads (high)"
 Assert-Equal "4x" (Get-SwitchValue $s2 "REBAR_FRAME_GENERATION") "and adds what the profile leaves out"
+Assert-True ((Get-SwitchValue $s2 "REBAR_FG_BACKEND") -eq "streamline" -and (Get-SwitchValue $s2 "REBAR_SL_BUFFERS") -eq "8") "Streamline with 8 buffers is this PC's default"
 Assert-False (Test-PresetModified $s2) "without counting as a change of the user's"
 Set-SwitchValue $s2 "REBAR_PRELOAD_THREADS" "low"
 Assert-Equal "low" (Get-SwitchValue $s2 "REBAR_PRELOAD_THREADS") "what the user sets still wins"
