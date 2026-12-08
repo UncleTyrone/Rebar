@@ -5,20 +5,24 @@
 .DESCRIPTION
   1. fetches `upstream` (larpcity/larp), its branches and its tags (larp's releases exist only as tags; a
      larp tag whose name Rebar already uses for another commit is left alone, with a warning), and names
-     the tags that are new;
+     the tags that are new; then pushes to `origin` every larp tag that origin lacks (the tag as larp has
+     it, never forced: a tag already on origin is not touched), so Rebar's releases page sees larp's tags;
   2. finds the last synced larp commit renamed on main (no long-lived sync branch is needed);
   3. in a temporary work tree outside the repository (%TEMP%) it records larp's real commit as an
      ancestor (`merge -s ours --no-commit`, so GitHub never says "behind"), renames the larp tree with
      sync/larp-sync.py and commits it as "larp <sha> renamed";
   4. merges that commit into the current branch (main) and removes the work tree.
 
-  Nothing is pushed, tags included (push a new tag with `git push origin <tag>`). A fix that Rebar needs in larp's files goes to larp as a PR first and comes back here.
+  Only those tags are pushed (owner's decision, 2026-12-07); branches never are. A fix that Rebar needs in larp's files goes to larp as a PR first and comes back here.
 
 .PARAMETER Ref
   The larp ref to take: `upstream/main` (default), or a PR head such as `refs/pull/123/head` fetched by hand.
 
 .PARAMETER NoFetch
-  Do not fetch first (neither commits nor tags).
+  Do not fetch first (neither commits nor tags), and push no tags.
+
+.PARAMETER NoPushTags
+  Fetch larp's tags but do not push any to origin.
 
 .PARAMETER NoMerge
   Stop after the renamed commit: print its id and leave the work tree for inspection.
@@ -29,6 +33,7 @@
 param(
     [string]$Ref = 'upstream/main',
     [switch]$NoFetch,
+    [switch]$NoPushTags,
     [switch]$NoMerge
 )
 
@@ -61,13 +66,51 @@ if (-not $NoFetch) {
     $newTags = @($tagsAfter | Where-Object { $tagsBefore -notcontains $_ })
     if ($newTags.Count -gt 0) { Write-Host ('New larp tags: ' + ($newTags -join ', ')) } else { Write-Host 'No new larp tags.' }
 }
-$tagHint = if ($newTags.Count -gt 0) { ' Push the new tags with: git push origin ' + ($newTags -join ' ') } else { '' }
+
+function Get-RemoteTags([string]$Remote) {
+    # name -> object id of each tag on a remote (the tag's own id, as `refs/tags/<name>` holds it locally)
+    $map = @{}
+    $lines = & git -C $repo ls-remote --tags $Remote 2>&1
+    if ($LASTEXITCODE -ne 0) { return $null }
+    foreach ($l in $lines) { if ("$l" -match '^([0-9a-f]{40})\s+refs/tags/([^^]+)$') { $map[$Matches[2]] = $Matches[1] } }
+    $map
+}
+
+$tagNote = ''
+if (-not $NoFetch -and -not $NoPushTags) {
+    # Push the larp tags origin lacks, each as larp has it. No --force: a tag already on origin is never moved.
+    $larpTags = Get-RemoteTags 'upstream'
+    $ourTags = Get-RemoteTags 'origin'
+    if ($null -eq $larpTags -or $null -eq $ourTags) {
+        Write-Warning 'Could not list the tags of upstream or origin; no tags pushed.'
+        $tagNote = ' No tags were pushed (could not list them).'
+    } else {
+        $missing = @($larpTags.Keys | Where-Object { -not $ourTags.ContainsKey($_) } | Sort-Object)
+        $pushed = New-Object System.Collections.Generic.List[string]
+        foreach ($t in $missing) {
+            $local = & git -C $repo rev-parse -q --verify ('refs/tags/' + $t) 2>$null
+            if ($LASTEXITCODE -ne 0 -or "$local".Trim() -ne $larpTags[$t]) {
+                Write-Warning ("Not pushing tag {0}: the local tag is not larp's." -f $t)
+                continue
+            }
+            $o = & git -C $repo push origin ('refs/tags/{0}:refs/tags/{0}' -f $t) 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning ("Pushing tag {0} failed: {1}" -f $t, (($o | ForEach-Object { "$_" }) -join ' ').Trim())
+            } else {
+                [void]$pushed.Add($t)
+            }
+        }
+        if ($pushed.Count -gt 0) { Write-Host ('Pushed larp tags to origin: ' + ($pushed -join ', ')) }
+        elseif ($missing.Count -eq 0) { Write-Host 'origin has every larp tag.' }
+        $tagNote = if ($pushed.Count -gt 0) { ' Tags pushed: ' + ($pushed -join ', ') + '.' } else { '' }
+    }
+}
 $sha = (G rev-parse --verify ($Ref + '^{commit}'))[0].Trim()
 $short = $sha.Substring(0, 8)
 $subject = (G log -1 --format=%s $sha)[0]
 
 & git -C $repo merge-base --is-ancestor $sha HEAD
-if ($LASTEXITCODE -eq 0) { Write-Host ("Already contained: larp {0} ({1}).{2}" -f $short, $subject, $tagHint); exit 0 }
+if ($LASTEXITCODE -eq 0) { Write-Host ("Already contained: larp {0} ({1}).{2}" -f $short, $subject, $tagNote); exit 0 }
 
 # The last synced larp commit as renamed on main: the second parent of the latest "Merge larp-upstream" merge,
 # or (first sync ever) the initial rename commit.
@@ -108,4 +151,4 @@ if ($NoMerge) { Write-Host ("Left the work tree at {0}; merge it with: git merge
 Write-Host ''
 $c = (G rev-list --left-right --count ($sha + '...HEAD'))[0]
 Write-Host ("Merged. larp-only / Rebar-only commits: {0}" -f ($c -replace '\s+', ' / '))
-Write-Host ('Next: scripts\build\verify.ps1 and scripts\build\build.ps1. Nothing was pushed.' + $tagHint)
+Write-Host ('Next: scripts\build\verify.ps1 and scripts\build\build.ps1. No branch was pushed.' + $tagNote)
