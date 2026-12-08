@@ -52,18 +52,33 @@ KEEP = [
 ]
 
 
-# Names kept in one larp file only (by larp's path), on top of KEEP. Radicle: the mirror job pushes to
-# larp's own Radicle repository with larp's node identity (secrets only larp has); its guard stays
-# `github.repository == 'larpcity/larp'`, so on Rebar the job is skipped instead of failing at `rad self`.
-FILE_KEEP = {
-    ".github/workflows/radicle-mirror.yml": ["larpcity/larp"],
-}
+# Names kept in one larp file only (by larp's path), on top of KEEP. Empty now: its one user,
+# radicle-mirror.yml, is in DROP.
+FILE_KEEP = {}
 
-# larp files Rebar does not take (by larp's path): replaced by a Rebar file of another name, so a later
-# larp change to them can never conflict. mirror.yml pushes to larp's Codeberg repository with larp's
-# CODEBERG_TOKEN; Rebar's own .github/workflows/rebar-mirror.yml pushes only to MIRROR2_URL.
+# larp files Rebar does not take (by larp's path), so a later larp change to them can never conflict.
+# - mirror.yml pushes to larp's Codeberg repository with larp's CODEBERG_TOKEN; Rebar's own
+#   .github/workflows/rebar-mirror.yml pushes only to MIRROR2_URL.
+# - radicle-mirror.yml (Radicle P2P Mirror) pushes to larp's Radicle repository with larp's node identity.
+# - pr-guardrails.yml (PR Guardrails) and pr-group-related.yml (Related PR Grouper) police larp's pull
+#   requests; the owner removed them from Rebar (2026-12-07).
 DROP = {
     ".github/workflows/mirror.yml",
+    ".github/workflows/radicle-mirror.yml",
+    ".github/workflows/pr-guardrails.yml",
+    ".github/workflows/pr-group-related.yml",
+    ".github/tests/pr-guardrails-cache.test.cjs",   # tests pr-guardrails.yml, which is dropped
+}
+
+# Exact blocks cut out of one larp file (by larp's path, larp's text, before renaming). Each must be
+# found exactly once: if larp changes the block, the sync stops here instead of shipping a broken file.
+# ci.yml runs the test of the dropped pr-guardrails.yml.
+CUT = {
+    ".github/workflows/ci.yml": [
+        "      - name: Test PR guardrail cache classification\n"
+        "        run: node --test .github/tests/pr-guardrails-cache.test.cjs\n"
+        "\n",
+    ],
 }
 
 
@@ -88,9 +103,18 @@ def convert(rel: str, data: bytes) -> bytes:
     if pathlib.PurePosixPath(rel).suffix.lower() in BINARY_SUFFIXES or b"\0" in data[:8192]:
         return data
     try:
-        return rename_text(data.decode("utf-8"), rel).encode("utf-8")
+        s = data.decode("utf-8")
     except UnicodeDecodeError:
         return data
+    for block in CUT.get(rel, []):
+        n = s.count(block) if "\r\n" not in s else s.replace("\r\n", "\n").count(block)
+        if n != 1:
+            raise SystemExit(f"larp-sync: CUT block for {rel} found {n} times (expected 1); update CUT in sync/larp-sync.py:\n{block}")
+        if "\r\n" in s:
+            s = s.replace("\r\n", "\n").replace(block, "").replace("\n", "\r\n")
+        else:
+            s = s.replace(block, "")
+    return rename_text(s, rel).encode("utf-8")
 
 
 def main() -> int:
