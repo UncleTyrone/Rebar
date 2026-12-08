@@ -58,16 +58,21 @@ of larp's `main` that contains the same PR merges cleanly.
 
 ## Files kept or left out
 
-Two rule tables in `larp-sync.py` are about single larp files, by larp's path:
+Three rule tables in `larp-sync.py` are about single larp files, by larp's path:
 
-- `FILE_KEEP`: names that stay larp's in one file. `.github/workflows/radicle-mirror.yml` keeps
-  `github.repository == 'larpcity/larp'`: the job pushes to larp's Radicle repository with larp's node identity, so
-  on Rebar it is skipped instead of failing at `rad self`.
-- `DROP`: larp files that Rebar does not take at all, replaced by a Rebar file of another name so a later larp
-  change can never conflict. `.github/workflows/mirror.yml` (pushes to larp's Codeberg repository with larp's
-  `CODEBERG_TOKEN`) is replaced by Rebar's `.github/workflows/rebar-mirror.yml`, which pushes the branches and tags,
-  and copies each published GitHub release (notes and assets), only to `MIRROR2_URL` with `MIRROR2_TOKEN`
-  (repository secrets; without both it skips).
+- `FILE_KEEP`: names that stay larp's in one file. Empty now.
+- `DROP`: larp files that Rebar does not take at all, so a later larp change to them can never conflict:
+  - `.github/workflows/mirror.yml` (pushes to larp's Codeberg repository with larp's `CODEBERG_TOKEN`), replaced by
+    Rebar's `.github/workflows/rebar-mirror.yml`, which pushes the branches and tags, and copies each published
+    GitHub release (notes and assets), only to `MIRROR2_URL` with `MIRROR2_TOKEN` (repository secrets; without both
+    it skips);
+  - `.github/workflows/radicle-mirror.yml` (Radicle P2P Mirror: larp's Radicle repository, larp's node identity);
+  - `.github/workflows/pr-guardrails.yml` (PR Guardrails) and `.github/workflows/pr-group-related.yml` (Related PR
+    Grouper), removed by the owner on 2026-12-07, with the guardrails test `.github/tests/pr-guardrails-cache.test.cjs`.
+    `tools/pr-groups/` stays (larp's), unused.
+- `CUT`: exact blocks removed from one larp file, before renaming. Each must occur exactly once, or the sync stops
+  with an error naming the block (larp changed it: update the rule). It removes the `ci.yml` step that ran the
+  guardrails test.
 
 ## Rebar's touch points in larp-owned files
 
