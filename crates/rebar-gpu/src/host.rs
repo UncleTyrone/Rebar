@@ -14927,6 +14927,7 @@ impl Meter {
             #[cfg(not(feature = "diagnostics"))]
             if line_frames > 0.0 {
                 crate::dlssfg::report(line_frames);
+                crate::slfg::line(line_frames);
             }
             crate::cardzones::report();
             crate::shadow::memory_line();
