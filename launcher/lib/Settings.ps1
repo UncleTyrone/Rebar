@@ -895,6 +895,38 @@ function Get-RecommendedHeapChoice($Reference, [double]$VramGb) {
     $pick
 }
 
+function Test-NvidiaGpu([string]$Gpu) { $Gpu -match 'NVIDIA|GeForce|RTX|GTX|Quadro' }
+
+function ConvertFrom-NvProfileStatus([string]$Text) {
+    # The shader heap `rebar.exe nv-profile` reports, in MiB: 0 for the driver's default ("not set"),
+    # -1 when the text says neither (no NVIDIA driver, an error). With several exes listed, the smallest.
+    $best = -1
+    foreach ($line in ($Text -split "`r?`n")) {
+        $mb = -1
+        $m = [regex]::Match($line, 'shader heap (\d+) MiB')
+        if ($m.Success) { $mb = [int]$m.Groups[1].Value }
+        elseif ($line -match 'shader heap not set|heap not set \(the driver') { $mb = 0 }
+        if ($mb -ge 0 -and ($best -lt 0 -or $mb -lt $best)) { $best = $mb }
+    }
+    $best
+}
+
+function Get-NvHeapMb([string]$Exe) {
+    # The NVIDIA driver shader heap rebar.exe gets now, read with `rebar.exe nv-profile` (no
+    # administrator rights needed to read). 0 = the driver's default 512 MiB; -1 = unknown.
+    if ($Exe -eq "" -or -not [IO.File]::Exists($Exe)) { return -1 }
+    try {
+        $r = Invoke-RebarToolCapture $Exe "nv-profile" "" 20000
+        if ($r.TimedOut -or $r.ExitCode -ne 0) { return -1 }
+        return (ConvertFrom-NvProfileStatus ([string]$r.StdOut))
+    } catch { return -1 }
+}
+
+function Get-NvHeapText([int]$Mb) {
+    if ($Mb -eq 0) { return "the driver's default 512 MiB" }
+    "$Mb MiB"
+}
+
 function Get-RecommendedSettingsLead([string]$SavedFor, [string]$Version) {
     # The opening line of the once-per-version recommended-settings question; $null when it was
     # already answered for this version.
@@ -903,8 +935,9 @@ function Get-RecommendedSettingsLead([string]$SavedFor, [string]$Version) {
     "Rebar was updated. Recommended settings for this PC are ready again."
 }
 
-function Get-RecommendationText($Reference, $Facts, [string]$CurrentId) {
-    # Message and details for the recommended-settings dialog.
+function Get-RecommendationText($Reference, $Facts, [string]$CurrentId, [int]$HeapMb = -1) {
+    # Message and details for the recommended-settings dialog. $HeapMb: the NVIDIA shader heap now
+    # (Get-NvHeapMb; -1 unknown). NeedsHeap: Use recommended also raises it to Heap.Mb.
     $id = Get-RecommendedProfile $Reference $Facts $CurrentId
     $label = if ($id -ne "") { (Get-ReferenceProfile $Reference $id).Label } else { "(none found)" }
     $lines = New-Object System.Collections.Generic.List[string]
@@ -912,9 +945,16 @@ function Get-RecommendationText($Reference, $Facts, [string]$CurrentId) {
     $lines.Add("Profile: $label (larp's own recommendation, read from its batch file).")
     $heap = Get-RecommendedHeapChoice $Reference $Facts.VramGb
     $details = New-Object System.Collections.Generic.List[string]
-    if ($null -ne $heap -and $Facts.Gpu -match 'NVIDIA|GeForce|RTX|GTX|Quadro') {
-        $details.Add("NVIDIA: set the driver shader heap to $($heap.Mb) MiB once (Build & Tools, run as administrator): $($heap.Text)")
+    $needsHeap = $false
+    if ($null -ne $heap -and (Test-NvidiaGpu $Facts.Gpu)) {
+        if ($HeapMb -ge $heap.Mb) {
+            $details.Add("NVIDIA shader heap: already $HeapMb MiB.")
+        } else {
+            $needsHeap = $true
+            $now = if ($HeapMb -ge 0) { " (now $(Get-NvHeapText $HeapMb))" } else { "" }
+            $details.Add("NVIDIA: Use recommended also raises the driver shader heap to $($heap.Mb) MiB$now; Windows asks for administrator rights once. Too small a heap ends the game with 0x887A0005 (device removed). $($heap.Text)")
+        }
     }
     if ($Facts.RamGb -gt 0 -and $Facts.RamGb -lt 16) { $details.Add("Under 16 GB of RAM: close other programs before the first long start.") }
-    [pscustomobject]@{ ProfileId = $id; Message = ($lines -join "`r`n"); Details = ($details -join "`r`n"); Heap = $heap }
+    [pscustomobject]@{ ProfileId = $id; Message = ($lines -join "`r`n"); Details = ($details -join "`r`n"); Heap = $heap; NeedsHeap = $needsHeap }
 }

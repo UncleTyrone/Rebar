@@ -210,6 +210,19 @@ Assert-Equal 2048 (Get-RecommendedHeapChoice $ref 15.9).Mb "a 16 GB card gets th
 Assert-Equal 1024 (Get-RecommendedHeapChoice $ref 8).Mb "an 8 GB card the smaller"
 $txt = Get-RecommendationText $ref $big "3-Play-SeriesX-KBM"
 Assert-True ($txt.Message -match 'RTX 5080' -and $txt.Details -match '2048') "the recommendation names the card and, for NVIDIA, the shader heap (from the helper .bat)"
+Assert-Equal 0 (ConvertFrom-NvProfileStatus "rebar.exe: in no profile, shader heap not set (the driver's 512 MiB)") "nv-profile: no profile is the driver's default heap"
+Assert-Equal 2048 (ConvertFrom-NvProfileStatus "rebar.exe: profile `"Rebar (shader heap)`", shader heap 2048 MiB (0x80000000)`r`n") "nv-profile: a set heap is read in MiB"
+Assert-Equal 0 (ConvertFrom-NvProfileStatus "rebar.exe: profile `"Some game`", shader heap not set (the driver's 512 MiB)") "nv-profile: a profile without the heap setting is the default"
+Assert-Equal 1024 (ConvertFrom-NvProfileStatus "a.exe: profile `"x`", shader heap 2048 MiB (0x80000000)`nb.exe: profile `"y`", shader heap 1024 MiB (0x40000000)") "nv-profile: with several exes, the smallest heap counts"
+Assert-Equal -1 (ConvertFrom-NvProfileStatus "Error: NVAPI not available") "nv-profile: anything else is unknown"
+Assert-Equal -1 (Get-NvHeapMb "") "no build: the heap is unknown"
+$low = Get-RecommendationText $ref $big "3-Play-SeriesX-KBM" 0
+Assert-True ($low.NeedsHeap -and $low.Details -match 'raises the driver shader heap to 2048 MiB' -and $low.Details -match '512 MiB') "a default heap on NVIDIA: Use recommended raises it, and the details say so and what it is now"
+$set = Get-RecommendationText $ref $big "3-Play-SeriesX-KBM" 2048
+Assert-True (-not $set.NeedsHeap -and $set.Details -match 'already 2048 MiB') "a heap already at the recommended size is left alone"
+Assert-True ($txt.NeedsHeap -and $txt.Details -match 'raises' -and $txt.Details -notmatch '\(now ') "an unknown heap on NVIDIA is still raised, without a 'now' it cannot know"
+$amd = Get-RecommendationText $ref ([pscustomobject]@{ Gpu = "AMD Radeon RX 7900 XTX"; VramGb = 24.0; RamGb = 32.0 }) "3-Play-SeriesX-KBM" 0
+Assert-True (-not $amd.NeedsHeap -and $amd.Details -notmatch 'heap') "no shader heap step off NVIDIA"
 Assert-True ($null -eq (Get-RecommendedSettingsLead "1.2.3" "1.2.3") -and (Get-RecommendedSettingsLead "" "1.2.3") -match 'ready') "the question is asked once per version"
 Assert-True ((Get-HwProbeText "") -match '^HW: ') "the hardware line is read"
 

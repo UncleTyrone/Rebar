@@ -239,9 +239,51 @@ Assert-True (Test-ShouldPromptRecommended $app) "this window has not answered fo
     Assert-True ([string]$app.Settings.Preset -match 'SeriesS') "agreeing picks the Series S profile"
     Assert-Equal "series-s" ([string]$app.Settings.Console) "and its console"
     Assert-Equal (Get-RebarVersion) ([string]$app.Settings.RecommendedFor) "agreeing records this version too"
+    # NVIDIA shader heap: Use recommended raises it when it is below the size for this card (8 GB: 1024 MiB).
+    $heapState = @{ Mb = 0; Sets = 0 }
+    $app.NvHeapProbe = { $heapState.Mb }.GetNewClosure()
+    $app.NvHeapSetter = { param($mb) $heapState.Mb = $mb; $heapState.Sets++ }.GetNewClosure()
+    $app.Opened.Clear()
+    $app.Settings.RecommendedFor = "0.0.1"
+    $app.DialogAnswers.Enqueue("Use recommended")
+    Show-RecommendedSettings $app
+    Assert-True ($app.DialogLog[$app.DialogLog.Count - 1].Details -match 'raises the driver shader heap to 1024 MiB') "the dialog says Use recommended raises the shader heap"
+    Assert-Equal 1 $heapState.Sets "Use recommended runs nv-profile --mb once"
+    Assert-True (@($app.Opened | Where-Object { $_ -like "elevated: *nv-profile --mb 1024" }).Count -eq 1) "elevated, with the size for this card"
+    Assert-True ($app.StatusLog[$app.StatusLog.Count - 1] -match 'shader heap set to 1024 MiB') "and says the heap was read back as set"
+    $app.Settings.RecommendedFor = "0.0.1"
+    $app.DialogAnswers.Enqueue("Use recommended")
+    Show-RecommendedSettings $app
+    Assert-Equal 1 $heapState.Sets "a heap already at the size is not set again"
+    Assert-True ($app.DialogLog[$app.DialogLog.Count - 1].Details -match 'already 1024 MiB') "and the dialog says it is already set"
+    # Before a launch: a heap below the size is offered once more.
+    $before = $app.DialogLog.Count
+    Assert-True (Confirm-UiShaderHeap $app) "a heap at the size launches without asking"
+    Assert-Equal $before $app.DialogLog.Count "no question then"
+    $heapState.Mb = 0
+    $app.DialogAnswers.Enqueue("Cancel")
+    Assert-False (Confirm-UiShaderHeap $app) "Cancel on the shader heap question stops the launch"
+    Assert-True ($app.DialogLog[$app.DialogLog.Count - 1].Message -match "default 512 MiB" -and $app.DialogLog[$app.DialogLog.Count - 1].Message -match '0x887A0005') "the question names the heap now and the crash it causes"
+    $app.DialogAnswers.Enqueue("Play anyway")
+    Assert-True (Confirm-UiShaderHeap $app) "Play anyway launches"
+    Assert-Equal 1 $heapState.Sets "without setting the heap"
+    $app.DialogAnswers.Enqueue("Raise it")
+    Assert-True (Confirm-UiShaderHeap $app) "Raise it sets the heap and launches"
+    Assert-True ($heapState.Sets -eq 2 -and $heapState.Mb -eq 1024) "to the size for this card"
+    $heapState.Mb = -1
+    $before = $app.DialogLog.Count
+    Assert-True (Confirm-UiShaderHeap $app) "an unknown heap (no NVIDIA driver answer) does not hold the launch"
+    Assert-Equal $before $app.DialogLog.Count "nor ask"
+    $app.Remove("NvHeapProbe"); $app.Remove("NvHeapSetter")
     Set-SettingsPreset $app.Settings (Get-DefaultPresetName)
     Set-PlayView $app
     Set-SwitchGrid $app
+}
+& {
+    function Get-HardwareFacts { [pscustomobject]@{ Gpu = "AMD Radeon RX 7900 XTX"; VramGb = 24.0; RamGb = 32.0 } }
+    $before = $app.DialogLog.Count
+    Assert-True (Confirm-UiShaderHeap $app) "off NVIDIA the launch never asks about the shader heap"
+    Assert-Equal $before $app.DialogLog.Count "no question"
 }
 # Game page: one chip per section of environment-variables.md, one row per switch with literal choices.
 Show-Page $app "Game"

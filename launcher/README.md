@@ -56,6 +56,12 @@ written, the launcher's own choices are kept). The old `launcher-settings.json` 
 * **Play**: build, game folder, profile (the .bat files, with a recommendation for this PC from the
   hardware probe: Series X on a card of 15 GB or more, else Series S, the input mode kept), console,
   memory guard, run logs. Launch checks the build, containment and locks, then runs the command line.
+  **NVIDIA shader heap:** on an NVIDIA card the launcher reads the driver shader heap with
+  `rebar.exe nv-profile` (no admin needed). "Use recommended" (the once-per-version question, or "Use the
+  profile for this PC") raises it to the size the shader heap `.bat` gives this card (2048 MiB from 12 GB
+  of VRAM, else 1024) with `nv-profile --mb N`, elevated (one Windows prompt), then reads it back. Launch
+  asks again while it is below that size (Raise it / Play anyway / Cancel): the driver's 512 MiB default
+  fills once the ray-tracing pipelines load and ends the run with `0x887A0005`.
 * **Game**: the catalog's switches by section; "Recommended / default" sends nothing of its own.
   The in-game F10 menu has its own file (`<data>\7952987A\settings.ini`); the launcher does not write it.
 * **Tools**: larp's tool commands (`config`, `zip-logs`, `nv-profile --mb N` / `--remove`, ...; the

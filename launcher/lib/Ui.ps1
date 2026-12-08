@@ -717,12 +717,65 @@ function Get-AppOverride($App, [string]$Key) {
     Get-CatalogProp $App $Key $null
 }
 
+function Get-UiNvHeapMb($App, $Facts) {
+    # The NVIDIA shader heap rebar.exe gets now (Get-NvHeapMb), -1 when not NVIDIA or unknown. Tests
+    # inject App.NvHeapProbe; headless without it never runs nv-profile.
+    if ($null -eq $Facts -or -not (Test-NvidiaGpu ([string]$Facts.Gpu))) { return -1 }
+    $probe = Get-AppOverride $App "NvHeapProbe"
+    if ($null -ne $probe) { return [int](& $probe) }
+    if ($App.Headless) { return -1 }
+    Get-NvHeapMb ([string]$App.Settings.Exe)
+}
+
+function Set-UiNvShaderHeap($App, [int]$Mb) {
+    # Raises the NVIDIA driver shader heap for rebar.exe to $Mb MiB (`nv-profile --mb`, elevated:
+    # Windows asks for administrator rights), then reads it back. True when it now has at least $Mb.
+    $exe = [string]$App.Settings.Exe
+    if ($exe -eq "" -or -not [IO.File]::Exists($exe)) { return $false }
+    $line = Get-ToolCommandLine $exe "nv-profile" "--mb $Mb"
+    $setter = Get-AppOverride $App "NvHeapSetter"
+    if ($null -ne $setter) { $App.Opened.Add("elevated: $line"); [void](& $setter $Mb) }
+    elseif ($App.Headless) { $App.Opened.Add("elevated: $line"); return $true }
+    else {
+        try {
+            $p = Start-Process -FilePath $exe -ArgumentList @("nv-profile", "--mb", [string]$Mb) -Verb RunAs -WindowStyle Hidden -Wait -PassThru
+        } catch {
+            Set-Status $App "Shader heap not changed: the administrator prompt was declined. Build & Tools has $line." "warn"
+            return $false
+        }
+    }
+    $now = Get-UiNvHeapMb $App (Get-HardwareFacts)
+    if ($now -ge $Mb) { Set-Status $App "NVIDIA shader heap set to $now MiB." "ok"; return $true }
+    $nowText = if ($now -ge 0) { Get-NvHeapText $now } else { "unknown" }
+    Set-Status $App "Shader heap not changed (it is $nowText). Try Build & Tools: $line" "bad"
+    $false
+}
+
+function Confirm-UiShaderHeap($App) {
+    # Before a launch on NVIDIA: when the driver shader heap is below the size recommended for this
+    # card, offer to raise it (a heap that fills ends the game with 0x887A0005). False = launch cancelled.
+    $facts = Get-HardwareFacts
+    if (-not (Test-NvidiaGpu ([string]$facts.Gpu))) { return $true }
+    $heap = Get-RecommendedHeapChoice (Get-Reference) $facts.VramGb
+    if ($null -eq $heap) { return $true }
+    $now = Get-UiNvHeapMb $App $facts
+    if ($now -lt 0 -or $now -ge $heap.Mb) { return $true }
+    $answer = Show-RebarDialog -Title "NVIDIA shader heap" -Kind "warn" -Buttons @("Raise it", "Play anyway", "Cancel") `
+        -Message "The NVIDIA driver gives rebar.exe $(Get-NvHeapText $now) of shader heap. Once the game has loaded its ray-tracing pipelines that fills up, and the game ends with 0x887A0005 (device removed).`r`n`r`nRaise it to $($heap.Mb) MiB now? Windows asks for administrator rights once; it stays set for later builds." `
+        -Details $heap.Text
+    if ($answer -eq "Raise it") { [void](Set-UiNvShaderHeap $App $heap.Mb); return $true }
+    if ($answer -eq "Play anyway") { return $true }
+    Set-Status $App "Launch cancelled." "warn"
+    $false
+}
+
 function Invoke-UiApplyRecommendedProfile($App, [switch]$Save = $true) {
     # Picks the profile this PC suits (Get-RecommendedProfile over larp's own profiles) with its
-    # recommendation as it is now. Returns the dialog text object.
+    # recommendation as it is now, and on NVIDIA raises the driver shader heap when it is below the
+    # recommended size. Returns the dialog text object.
     $ref = Get-Reference
     $facts = Get-HardwareFacts
-    $rec = Get-RecommendationText $ref $facts ([string]$App.Settings.Preset)
+    $rec = Get-RecommendationText $ref $facts ([string]$App.Settings.Preset) (Get-UiNvHeapMb $App $facts)
     if ($rec.ProfileId -ne "") {
         Set-SettingsPreset $App.Settings $rec.ProfileId
         Set-PlayView $App
@@ -731,6 +784,7 @@ function Invoke-UiApplyRecommendedProfile($App, [switch]$Save = $true) {
     }
     Update-HwProbe $App
     if ($Save) { Save-AppSettings $App }
+    if ($rec.NeedsHeap) { [void](Set-UiNvShaderHeap $App $rec.Heap.Mb) }
     $rec
 }
 
@@ -741,14 +795,14 @@ function Show-RecommendedSettings($App) {
     if ($null -eq $lead) { return }
     $ref = Get-Reference
     $facts = Get-HardwareFacts
-    $rec = Get-RecommendationText $ref $facts ([string]$App.Settings.Preset)
+    $rec = Get-RecommendationText $ref $facts ([string]$App.Settings.Preset) (Get-UiNvHeapMb $App $facts)
     $message = $lead + "`r`n`r`n" + [string]$rec.Message
     $answer = Show-RebarDialog -Title "Recommended settings" -Kind "question" -Buttons @("Use recommended", "Keep mine") `
         -Message $message -Details ([string]$rec.Details)
     if ($answer -eq "Use recommended") {
         try {
-            [void](Invoke-UiApplyRecommendedProfile $App)
             Set-Status $App "Recommended profile applied." "ok"
+            [void](Invoke-UiApplyRecommendedProfile $App)   # its shader heap status, if any, replaces that line
         } catch {
             Set-Status $App "Could not apply recommended settings: $($_.Exception.Message)" "bad"
         }
@@ -2912,7 +2966,8 @@ function Invoke-UiApplyDynamicProfile($App, $Control, $Info) {
     if ($answer -ne "Apply") { return }
     try {
         $applied = Invoke-UiApplyRecommendedProfile $App
-        Set-Status $App "Applied the profile for this PC: $((Get-PresetLabel ([string]$App.Settings.Preset)))." "ok"
+        # When the shader heap was raised, its status stays on the status line.
+        if (-not $applied.NeedsHeap) { Set-Status $App "Applied the profile for this PC: $((Get-PresetLabel ([string]$App.Settings.Preset)))." "ok" }
     } catch {
         Set-Status $App "Could not apply the profile: $($_.Exception.Message)" "bad"
     }
@@ -3120,6 +3175,7 @@ function Invoke-UiLaunch($App, $Control, $Info) {
                 return
             }
         }
+        if (-not (Confirm-UiShaderHeap $App)) { return }
     }
     # Before the first launch, and whenever a key game file changed since the last passing check.
     $game = (Get-RebarPaths $App.Folders).GameExe
