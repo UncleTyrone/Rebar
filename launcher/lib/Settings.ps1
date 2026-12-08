@@ -267,15 +267,18 @@ function Get-SystemRecommendations($Facts) {
         & $add "REBAR_PRELOAD_THREADS" "medium" "Under 16 GB of RAM: half the processors compile shaders, to leave memory for the game."
     }
     if ($gpu -match 'NVIDIA.*RTX|GeForce RTX') {
-        & $add "REBAR_UPSCALER" "dlss" "An NVIDIA RTX card: DLSS upscales."
-        & $add "REBAR_FRAME_GENERATOR" "dlss" "and DLSS generates frames."
-        if ($gpu -match 'RTX\s*50\d\d') { & $add "REBAR_FRAME_GENERATION" "4x" "An RTX 50 card has DLSS multi frame generation: at least 4x (three generated for each rendered frame); more is fine." $true }
-        elseif ($gpu -match 'RTX\s*40\d\d') { & $add "REBAR_FRAME_GENERATION" "2x" "An RTX 40 card has DLSS frame generation: at least 2x." $true }
+        & $add "REBAR_UPSCALER" "dlss" "DLSS upscaling is sharper than the game's own upscaler, and it gives DLSS frame generation the depth and motion data it builds frames from."
+        if ($gpu -match 'RTX\s*[45]0\d\d') {
+            # DLSS frame generation needs an RTX 40 or 50 card; on RTX 20/30 the layer shows frames unchanged.
+            & $add "REBAR_FRAME_GENERATOR" "dlss" "NVIDIA's own frame generation, which RTX 40 and 50 cards have the hardware for."
+        }
+        if ($gpu -match 'RTX\s*50\d\d') { & $add "REBAR_FRAME_GENERATION" "4x" "An RTX 50 card can generate three frames for every frame the game renders. 4x is the minimum worth running; higher is fine." $true }
+        elseif ($gpu -match 'RTX\s*40\d\d') { & $add "REBAR_FRAME_GENERATION" "2x" "An RTX 40 card can generate one frame for every frame the game renders." $true }
         if ($gpu -match 'RTX\s*[45]0\d\d') {
             # The layer's own pacing judders at 3x and more (larp #1905, #2472); Streamline paces DLSS-G
             # itself, and needs 8 swap chain buffers for multi frame generation (with 4 it shows 1x).
-            & $add "REBAR_FG_BACKEND" "streamline" "NVIDIA Streamline paces DLSS frame generation itself: smooth motion at high multipliers, where the layer's own path judders."
-            & $add "REBAR_SL_BUFFERS" "8" "8 swap chain buffers for Streamline: with the default 4, multi frame generation has no room for its generated frames and shows only the rendered ones."
+            & $add "REBAR_FG_BACKEND" "streamline" "NVIDIA Streamline spaces the generated frames out evenly. The layer's own path does not, so at 3x and above motion judders and fast camera turns look choppy."
+            & $add "REBAR_SL_BUFFERS" "8" "Streamline needs room in the swap chain for the frames it generates. With the default 4 buffers, multi frame generation falls back to showing only the frames the game renders, so you get no extra frames at all."
         }
     } elseif ($gpu -match 'AMD|Radeon') {
         & $add "REBAR_UPSCALER" "fsr" "An AMD card: FSR upscales."

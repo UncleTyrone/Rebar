@@ -913,14 +913,19 @@ function Get-UiRecommendations($App, [switch]$All) {
                     Details = [string]$heap.Text; Data = [int]$heap.Mb })
         }
     }
+    # Frame generation's settings are one question (Get-FrameGenerationQuestion): they only work together.
+    $sysRecs = @(Get-SystemRecommendations (Get-CachedHardwareFacts))
+    $fgQuestion = Get-FrameGenerationQuestion $App $sysRecs (Get-CachedHardwareFacts)
     try {
         Update-RuntimeSdkStatus $App
         $used = @{}
         $launchEnv = Get-GameEnvironment $s $App.Folders -NoRuntimes
         foreach ($w in @(Get-RuntimeLaunchWarnings $App.RuntimeSdks $launchEnv)) { $used[[string]$w.Item.Id] = [string]$w.Why }
-        $advice = Get-FrameGenerationAdvice $facts
-        $slRecommended = @(Get-SystemRecommendations $facts | Where-Object { [string]$_.Key -eq "REBAR_FG_BACKEND" -and [string]$_.Value -eq "streamline" }).Count -gt 0
+        $slRecommended = @($sysRecs | Where-Object { [string]$_.Key -eq "REBAR_FG_BACKEND" -and [string]$_.Value -eq "streamline" }).Count -gt 0
         $nvidia = Test-NvidiaGpu ([string]$facts.Gpu)
+        $slItem = @($App.RuntimeSdks.Items | Where-Object { $null -ne $_ -and [string]$_.Id -eq "streamline" }) | Select-Object -First 1
+        $slMissing = $null -ne $slItem -and -not $slItem.Present
+        $dlssAsked = $false
         # A runtime sits beside its build: one skipped for one rebar.exe is asked again for another.
         $build = ([string]$s.Exe).Trim().ToLowerInvariant()
         foreach ($item in @($App.RuntimeSdks.Items)) {
@@ -930,52 +935,118 @@ function Get-UiRecommendations($App, [switch]$All) {
                 if ($id -eq "mfg") { continue }                                   # an optional mod for RTX 20/30 cards
                 if (($id -eq "dlss" -or $id -eq "streamline") -and -not $nvidia) { continue }
             }
-            $why = if ($used.ContainsKey($id)) { "These settings use it: $($used[$id])." } else { "Not used by these settings now; there for when they change." }
-            $impact = Get-RuntimeImpact $id $launchEnv
-            if ($id -eq "streamline" -and $slRecommended -and -not $used.ContainsKey($id)) {
-                $impact = "The recommended frame generation settings for this PC run DLSS frame generation through Streamline (REBAR_FG_BACKEND=streamline): with them, frame generation will not work until Streamline is downloaded."
+            if ($id -eq "streamline" -and $dlssAsked) { continue }               # fetched with DLSS: one question
+            $withSl = $id -eq "dlss" -and $slMissing -and ($nvidia -or $used.ContainsKey("streamline"))
+            if ($id -eq "dlss") { $dlssAsked = $true }
+            $q = Get-RuntimeQuestionText $id ([string]$item.Label) $withSl ($slRecommended -or $used.ContainsKey("streamline"))
+            $paras = New-Object System.Collections.Generic.List[string]
+            $paras.Add([string]$q.Body)
+            if ($used.ContainsKey($id)) { $paras.Add("Your settings use it now: $($used[$id]).") }
+            if (@("dlss", "streamline") -contains $id -and $null -ne $fgQuestion) {
+                $paras.Add("Frame generation also needs the right settings. Yours differ from what this PC needs, so the launcher recommends them after this question.")
             }
-            if ($impact -ne "") { $why += " $impact" }
-            if ($advice -ne "" -and (@("dlss", "streamline") -contains $id)) { $why += "`r`n`r`nRecommended for frame generation on this PC: $advice." }
+            $paras.Add("Fetch it downloads $($q.What) from the vendor, in a window of its own. The download starts as soon as the runtime questions are answered.")
             $note = if ($null -ne $item.PSObject.Properties["Note"]) { [string]$item.Note } else { "" }
             $cost = if ($null -ne $item.PSObject.Properties["Cost"]) { [string]$item.Cost } else { "" }
-            $out.Add([pscustomobject]@{ Id = "runtime:$id@$build"; Kind = "runtime"; Title = "$($item.Label) is missing"; ApplyText = "Fetch it"
-                    Message = "$($item.Label) was not found for the selected rebar.exe. $why`r`n`r`nFetch it downloads it from its vendor (the Runtimes panel's Fetch), in a window of its own."
+            $out.Add([pscustomobject]@{ Id = "runtime:$id@$build"; Kind = "runtime"; Title = [string]$q.Title; ApplyText = "Fetch it"
+                    Message = ($paras -join "`r`n`r`n")
                     Details = (@($note, $(if ($cost -ne "") { "Without it: $cost" } else { "" })) | Where-Object { $_ -ne "" }) -join "`r`n"; Data = $id })
         }
     } catch { }
-    $fgKeys = @("REBAR_UPSCALER", "REBAR_FRAME_GENERATOR", "REBAR_FRAME_GENERATION", "REBAR_FG_BACKEND", "REBAR_SL_BUFFERS")
-    $slItem = @($App.RuntimeSdks.Items | Where-Object { $null -ne $_ -and [string]$_.Id -eq "streamline" }) | Select-Object -First 1
-    $fgAdvice = Get-FrameGenerationAdvice (Get-CachedHardwareFacts)
-    foreach ($r in @(Get-SystemRecommendations (Get-CachedHardwareFacts))) {
+    if ($null -ne $fgQuestion) { $out.Add($fgQuestion) }
+    $grouped = if ($null -ne $fgQuestion -or @($sysRecs | Where-Object { [string]$_.Key -eq "REBAR_FRAME_GENERATION" }).Count -gt 0) { Get-FrameGenerationKeys } else { @() }
+    foreach ($r in $sysRecs) {
+        if ($grouped -contains [string]$r.Key) { continue }
         $now = Get-SwitchValue $s ([string]$r.Key)
         if (Test-SystemRecommendationMet $r $now) { continue }
         $nowText = if ($now -ne "") { $now } else { "unset (the default)" }
-        $msg = "$($r.Why)`r`n`r`nRecommended for this PC: $($r.Key)=$($r.Value)$(if ($r.AtLeast) { ' or more' }). Yours now: $nowText."
-        $key = [string]$r.Key
-        if ($key -eq "REBAR_FG_BACKEND" -and [string]$r.Value -eq "streamline") {
-            if ($null -ne $slItem -and -not $slItem.Present) {
-                $msg += "`r`n`r`nStreamline is not downloaded for the selected rebar.exe yet: fetch it first (Build & Tools > Runtimes > Fetch missing), or frame generation will not work with this backend."
-            } elseif ($null -ne $slItem) {
-                $msg += "`r`n`r`nStreamline is downloaded for the selected rebar.exe."
-            }
-            $msg += " It needs REBAR_SL_BUFFERS=8 for multi frame generation (3x and more) and REBAR_REFLEX on or boost."
-        } elseif ($key -eq "REBAR_SL_BUFFERS") {
-            $msg += "`r`n`r`nUsed only with REBAR_FG_BACKEND=streamline; the layer's own frame generation path ignores it."
-        }
-        if ($fgAdvice -ne "" -and $fgKeys -contains $key) {
-            $msg += "`r`n`r`nPart of the recommended frame generation settings for this PC: $fgAdvice. Frame generation works fully only with all of them."
-        }
-        $out.Add([pscustomobject]@{ Id = "switch:$($r.Key)=$($r.Value)"; Kind = "switch"; Title = (Format-SwitchLabel $key); ApplyText = "Apply"
-                Message = $msg; Details = ""; Data = $r })
+        $out.Add([pscustomobject]@{ Id = "switch:$($r.Key)=$($r.Value)"; Kind = "switch"; Title = (Format-SwitchLabel ([string]$r.Key)); ApplyText = "Apply"
+                Message = "$($r.Why)`r`n`r`nRecommended for this PC: $($r.Key)=$($r.Value)$(if ($r.AtLeast) { ' or more' }). Yours now: $nowText."
+                Details = ""; Data = $r })
     }
     $out.ToArray()
+}
+
+function Get-FrameGenerationKeys { @("REBAR_UPSCALER", "REBAR_FRAME_GENERATOR", "REBAR_FRAME_GENERATION", "REBAR_FG_BACKEND", "REBAR_SL_BUFFERS") }
+
+function Get-RuntimeQuestionText([string]$Id, [string]$Label, [bool]$WithStreamline, [bool]$StreamlineInUse) {
+    # The start-up question for a missing runtime, in plain words: Title, Body (what it is and what
+    # is lost without it), What (what Fetch it downloads). DLSS with a missing Streamline is one
+    # question: get-runtimes.ps1 fetches Streamline with DLSS.
+    $slLoss = if ($StreamlineInUse) { "Without Streamline, frame generation will not work on the Streamline backend recommended for this PC: the game shows only the frames it renders." } else { "Without Streamline, only the Streamline frame generation backend is lost; the layer's own path works without it." }
+    switch ($Id) {
+        "dlss" {
+            if ($WithStreamline) {
+                return [pscustomobject]@{ Title = "NVIDIA DLSS and Streamline are missing"; What = "DLSS and Streamline together"
+                    Body = "The NVIDIA DLSS files, and Streamline that comes with them, were not found for the selected rebar.exe.`r`n`r`nWithout DLSS there is no DLSS upscaling (the game's own upscaler runs instead) and no DLSS frame generation. $slLoss" }
+            }
+            return [pscustomobject]@{ Title = "NVIDIA DLSS is missing"; What = "DLSS"
+                Body = "The NVIDIA DLSS files were not found for the selected rebar.exe.`r`n`r`nWithout them there is no DLSS upscaling (the game's own upscaler runs instead) and no DLSS frame generation, on either backend." }
+        }
+        "streamline" {
+            return [pscustomobject]@{ Title = "Streamline is missing"; What = "Streamline"
+                Body = "NVIDIA Streamline was not found for the selected rebar.exe. It runs DLSS frame generation and spaces the generated frames out evenly.`r`n`r`n$slLoss" }
+        }
+        "fsr" {
+            return [pscustomobject]@{ Title = "AMD FSR is missing"; What = "FSR"
+                Body = "The AMD FSR files were not found for the selected rebar.exe.`r`n`r`nWithout them there is no FSR upscaling and no FSR frame generation." }
+        }
+        "d3d12" {
+            return [pscustomobject]@{ Title = "D3D12 Agility SDK is missing"; What = "the Agility SDK"
+                Body = "rebar.exe is built for Microsoft's D3D12 Agility SDK, which goes in a D3D12 folder beside it, and it was not found there.`r`n`r`nWithout it rebar.exe falls back to the D3D12 runtime that comes with Windows, which can lack features the layer uses: the picture can be wrong, or the game can crash." }
+        }
+        "shader-replace" {
+            return [pscustomobject]@{ Title = "Replacement shaders are missing"; What = "the replacement shaders"
+                Body = "The replacement shaders were not found for the selected rebar.exe.`r`n`r`nWithout them every shader runs as translated, and ray traced shadows and reflections are missing." }
+        }
+        "mfg" {
+            return [pscustomobject]@{ Title = "MFG unlocker is missing"; What = "the MFG unlocker"
+                Body = "REBAR_MFG_UNLOCKER is on, but the unlocker it loads was not found.`r`n`r`nWithout it, frame generation above 2x is not unlocked." }
+        }
+    }
+    [pscustomobject]@{ Title = "$Label is missing"; What = $Label; Body = "$Label was not found for the selected rebar.exe." }
+}
+
+function Get-FrameGenerationQuestion($App, $SysRecs, $Facts) {
+    # This PC's frame generation settings as one start-up question, when any differs: what changes,
+    # why each matters, what happens without them, and whether Streamline (which they use) is there.
+    # Kind "switches", Data the rows; $null when there is nothing to change or no frame generation
+    # is recommended (no RTX 40 or 50 card).
+    $keys = Get-FrameGenerationKeys
+    $rows = @($SysRecs | Where-Object { $keys -contains [string]$_.Key })
+    if (@($rows | Where-Object { [string]$_.Key -eq "REBAR_FRAME_GENERATION" }).Count -eq 0) { return $null }
+    $s = $App.Settings
+    $open = @($rows | Where-Object { -not (Test-SystemRecommendationMet $_ (Get-SwitchValue $s ([string]$_.Key))) })
+    if ($open.Count -eq 0) { return $null }
+    $names = @{ REBAR_UPSCALER = "Upscaler"; REBAR_FRAME_GENERATOR = "Frame generator"; REBAR_FRAME_GENERATION = "Frame generation"; REBAR_FG_BACKEND = "Frame generation backend"; REBAR_SL_BUFFERS = "Streamline buffers" }
+    $defaults = @{ REBAR_UPSCALER = "unset (the game's own)"; REBAR_FRAME_GENERATOR = "unset"; REBAR_FRAME_GENERATION = "off"; REBAR_FG_BACKEND = "unset (the layer's own path)"; REBAR_SL_BUFFERS = "unset (4)" }
+    $card = ([regex]::Match([string]$Facts.Gpu, 'RTX\s*\d{4}')).Value
+    if ($card -eq "") { $card = "card" }
+    $lines = New-Object System.Collections.Generic.List[string]
+    foreach ($r in $open) {
+        $k = [string]$r.Key
+        $now = Get-SwitchValue $s $k
+        $nowText = if ($now -ne "") { $now } else { [string]$defaults[$k] }
+        $lines.Add("- $($names[$k]) ($k): $nowText -> $($r.Value)$(if ($r.AtLeast) { ' or more' })`r`n  $($r.Why)")
+    }
+    $msg = "Your $card can run DLSS frame generation, but these settings keep it from working as it should:`r`n`r`n$($lines -join "`r`n`r`n")"
+    $msg += "`r`n`r`nWithout them, expect uneven frame pacing (stutter and judder, worst when the camera turns fast), generated frames that never reach the screen, and visual artifacts such as ghosting and smearing around moving objects."
+    $usesSl = @($rows | Where-Object { [string]$_.Key -eq "REBAR_FG_BACKEND" -and [string]$_.Value -eq "streamline" }).Count -gt 0
+    $slItem = @($App.RuntimeSdks.Items | Where-Object { $null -ne $_ -and [string]$_.Id -eq "streamline" }) | Select-Object -First 1
+    if ($usesSl -and $null -ne $slItem -and -not $slItem.Present) {
+        $msg += "`r`n`r`nThese settings use Streamline, which is not downloaded yet (or its download is still running). Frame generation will not work until it is there: Build & Tools > Runtimes > Fetch missing gets it."
+    }
+    $msg += "`r`n`r`nApply changes them all. You can change them back under Game Settings > Frame gen."
+    $id = "switches:frame-generation:" + (@($rows | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ";")
+    [pscustomobject]@{ Id = $id; Kind = "switches"; Title = "Recommended frame generation settings"; ApplyText = "Apply"
+        Message = $msg; Details = ""; Data = $rows }
 }
 
 function Test-RecommendationOpen($App, $Rec) {
     # Still worth asking after the ones before it were applied (a reset or a profile settles switches).
     switch ([string]$Rec.Kind) {
         "switch" { return -not (Test-SystemRecommendationMet $Rec.Data (Get-SwitchValue $App.Settings ([string]$Rec.Data.Key))) }
+        "switches" { return @(@($Rec.Data) | Where-Object { -not (Test-SystemRecommendationMet $_ (Get-SwitchValue $App.Settings ([string]$_.Key))) }).Count -gt 0 }
         "profile" { return [string]$App.Settings.Preset -cne [string]$Rec.Data }
         "reset" { return @(Get-CustomSwitchRows $App.Settings).Count -gt 0 }
         default { return $true }
@@ -994,7 +1065,7 @@ function Invoke-UiRecommendationQueue($App, [switch]$All) {
     $seen = @(Get-SeenRecommendations $App)
     $list = @(Get-UiRecommendations $App -All:$All | Where-Object { $All -or $seen -notcontains [string]$_.Id })
     $fetch = New-Object System.Collections.Generic.List[string]
-    $applied = 0; $asked = 0; $changed = $false
+    $applied = 0; $asked = 0; $changed = $false; $fetchStarted = $false
     for ($k = 0; $k -lt $list.Count; $k++) {
         $r = $list[$k]
         if (-not (Test-RecommendationOpen $App $r)) { continue }
@@ -1016,8 +1087,17 @@ function Invoke-UiRecommendationQueue($App, [switch]$All) {
                 "heap" { [void](Set-UiNvShaderHeap $App ([int]$r.Data)) }
                 "runtime" { $fetch.Add([string]$r.Data) }
                 "switch" { Set-SwitchValue $App.Settings ([string]$r.Data.Key) ([string]$r.Data.Value) }
+                "switches" {
+                    foreach ($row in @($r.Data)) {
+                        if (-not (Test-SystemRecommendationMet $row (Get-SwitchValue $App.Settings ([string]$row.Key)))) { Set-SwitchValue $App.Settings ([string]$row.Key) ([string]$row.Value) }
+                    }
+                }
             }
         } catch { Set-Status $App "Could not apply '$($r.Title)': $($_.Exception.Message)" "bad" }
+        # The download starts once the last runtime question is answered, not at the end of the queue.
+        if ($fetch.Count -gt 0 -and @($list | Select-Object -Skip ($k + 1) | Where-Object { [string]$_.Kind -eq "runtime" -and (Test-RecommendationOpen $App $_) }).Count -eq 0) {
+            Start-RuntimeFetch $App $fetch.ToArray(); $fetch.Clear(); $fetchStarted = $true
+        }
     }
     if ($fetch.Count -gt 0) { Start-RuntimeFetch $App $fetch.ToArray() }
     if ($applied -gt 0) {
@@ -1026,7 +1106,7 @@ function Invoke-UiRecommendationQueue($App, [switch]$All) {
         Update-PlayDerived $App
         if ($App.GameF1Built) { try { Load-GameSettingsIntoUi $App } catch { } }
         if ([string]$App.GameF1Page -eq (Get-ShaderHeapPageKey)) { try { Update-ShaderHeapPanel $App } catch { } }
-        if ($fetch.Count -eq 0) { Set-Status $App "Applied $applied recommendation(s)." "ok" }
+        if (-not $fetchStarted) { Set-Status $App "Applied $applied recommendation(s)." "ok" }
     } elseif ($All -and $asked -eq 0) {
         Set-Status $App "Nothing to recommend: this PC already has the recommended settings." "ok"
     }

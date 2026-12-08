@@ -975,7 +975,8 @@ function Get-FrameGenerationSettingsWarning($LaunchEnv, $Facts) {
     if ($problems.Count -eq 0) { return $null }
     $advice = Get-FrameGenerationAdvice $Facts
     $lines = @($problems | ForEach-Object { "- $_" }) -join "`r`n"
-    $msg = "Frame generation is set to ${times}x, but these settings keep it from working:`r`n$lines"
+    $msg = "Frame generation is set to ${times}x, but these settings keep it from working as it should:`r`n$lines"
+    $msg += "`r`n`r`nLeft as they are, expect uneven frame pacing (stutter and judder, worst when the camera turns fast), generated frames that never reach the screen, or no frame generation at all."
     if ($advice -ne "") { $msg += "`r`n`r`nRecommended for frame generation on this PC: $advice." }
     $msg += "`r`n`r`nTo fix it: change them in Game Settings > Frame gen, or press Use recommended (Game Settings > Profile)."
     [pscustomobject]@{ Id = "frame-generation"; Title = "Frame generation will not work"; Message = $msg; Details = "" }
@@ -1008,7 +1009,7 @@ function Get-RuntimeWarning($Warnings, $LaunchEnv = $null, $Facts = $null) {
     $msg += "`r`n`r`nPossible issues: the feature falls back or is off, the picture can be wrong, and the game can stall or crash."
     if ($fgLost) {
         $advice = Get-FrameGenerationAdvice $Facts
-        if ($advice -ne "") { $msg += "`r`n`r`nRecommended for frame generation on this PC: $advice. Use recommended (Game Settings > Profile) applies them." }
+        if ($advice -ne "") { $msg += "`r`n`r`nOnce it is downloaded, frame generation also needs the right settings for this PC; Game Settings > Profile > Use recommended sets them." }
     }
     $msg += "`r`n`r`nTo fix it: Build & Tools > Runtimes > Fetch missing (it downloads each from its vendor)."
     [pscustomobject]@{ Id = "runtimes"; Title = $title; Message = $msg; Details = ($details -join "`r`n") }

@@ -154,7 +154,7 @@ try {
     Assert-True ($advice -match 'REBAR_FRAME_GENERATION=4x or more' -and $advice -match 'REBAR_FG_BACKEND=streamline' -and $advice -match 'REBAR_SL_BUFFERS=8' -and $advice -match 'REBAR_UPSCALER=dlss') "the recommended frame generation settings for an RTX 50 card, in one line"
     Assert-Equal "" (Get-FrameGenerationAdvice ([pscustomobject]@{ Gpu = "NVIDIA GeForce GTX 1080"; VramGb = 8; RamGb = 12; Cores = 8 })) "none for a card without DLSS frame generation"
     $sl = Get-RuntimeWarning @(Get-RuntimeLaunchWarnings (& $fake @("streamline")) $slEnv) $slEnv $rtx
-    Assert-True ($sl.Title -match 'frame generation will not work' -and $sl.Message -match 'Frame generation will not work until Streamline is downloaded' -and $sl.Message -match 'Recommended for frame generation on this PC: .*REBAR_SL_BUFFERS=8' -and $sl.Message -match 'Fetch missing') "a missing Streamline on its backend: frame generation will not work, the recommended settings, the fix"
+    Assert-True ($sl.Title -match 'frame generation will not work' -and $sl.Message -match 'Frame generation will not work until Streamline is downloaded' -and $sl.Message -match 'Use recommended' -and $sl.Message -match 'Fetch missing') "a missing Streamline on its backend: frame generation will not work, a pointer to the recommended settings, the fix"
     Assert-True ((Get-RuntimeImpact "streamline" ([ordered]@{})) -match 'judders') "Streamline off its backend: only that backend needs it"
     # ------------------------------------------------ before-launch warning: settings that stop frame generation
     Assert-True ($null -eq (Get-FrameGenerationSettingsWarning ([ordered]@{ REBAR_FRAME_GENERATION = "off"; REBAR_FG_BACKEND = "streamline" }) $rtx)) "frame generation off: nothing to warn of"

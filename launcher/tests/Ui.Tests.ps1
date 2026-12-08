@@ -263,7 +263,7 @@ Assert-True (Test-ShouldPromptRecommended $app) "with a build selected, the reco
     $app.DialogAnswers.Enqueue("Apply")
     Show-RecommendedSettings $app
     $shown = @($app.DialogLog | Select-Object -Skip $log)
-    Assert-True ($shown.Count -ge 2 -and $shown[0].Title -match '^R-fsr is missing' -and $shown[1].Message -match 'REBAR_PRELOAD_THREADS=full' -and @($shown | Where-Object { $_.Title -match 'shader heap|profile' }).Count -eq 0) "the next start asks only what is left, where it stopped"
+    Assert-True ($shown.Count -ge 2 -and $shown[0].Title -match '^AMD FSR is missing' -and $shown[1].Message -match 'REBAR_PRELOAD_THREADS=full' -and @($shown | Where-Object { $_.Title -match 'shader heap|profile' }).Count -eq 0) "the next start asks only what is left, where it stopped"
     Assert-True (@($app.Opened | Where-Object { $_ -like "fetch: *" }).Count -eq 1) "the runtimes accepted are fetched together, once"
     Assert-Equal "full" (Get-SwitchValue $app.Settings "REBAR_PRELOAD_THREADS") "Apply sets the recommended value"
     Set-SwitchValue $app.Settings "REBAR_PRELOAD_THREADS" "medium"
@@ -283,16 +283,30 @@ Assert-True (Test-ShouldPromptRecommended $app) "with a build selected, the reco
     $app.DialogAnswers.Enqueue("Ask later")
     Show-RecommendedSettings $app
     $shown = @($app.DialogLog | Select-Object -Skip $log)
-    Assert-True ($shown.Count -ge 1 -and $shown[0].Message -match 'REBAR_FRAME_GENERATION=4x or more') "a new recommendation (other hardware: an RTX 50 card, 4x or more) is asked"
-    $fgRecs = { @(Get-UiRecommendations $app -All | Where-Object { $_.Id -like 'switch:REBAR_FRAME_GENERATION=*' }) }
+    $fgShown = @($shown | Where-Object { $_.Title -match '^Recommended frame generation settings' })
+    Assert-True ($fgShown.Count -eq 1 -and $fgShown[0].Message -match 'REBAR_FRAME_GENERATION\): off -> 4x or more' -and $fgShown[0].Message -match 'REBAR_SL_BUFFERS' -and $fgShown[0].Message -match 'frame pacing') "a new recommendation (an RTX 50 card): the frame generation settings as one question, with why and what happens without them"
+    Assert-Equal 0 @(Get-UiRecommendations $app -All | Where-Object { $_.Id -like 'switch:REBAR_FRAME_GENERATION=*' -or $_.Id -like 'switch:REBAR_FG_BACKEND=*' -or $_.Id -like 'switch:REBAR_SL_BUFFERS=*' }).Count "not one question each"
+    $fgRecs = { @(Get-UiRecommendations $app -All | Where-Object { $_.Id -like 'switches:frame-generation:*' }) }
+    foreach ($kv in @(@("REBAR_UPSCALER", "dlss"), @("REBAR_FRAME_GENERATOR", "dlss"), @("REBAR_FG_BACKEND", "streamline"), @("REBAR_SL_BUFFERS", "8"))) { Set-SwitchValue $app.Settings $kv[0] $kv[1] }
     Set-SwitchValue $app.Settings "REBAR_FRAME_GENERATION" "6x"
-    Assert-Equal 0 @(& $fgRecs).Count "6x on an RTX 50 card: not asked to turn it down to 4x"
+    Assert-Equal 0 @(& $fgRecs).Count "6x on an RTX 50 card with the rest set: not asked to turn it down to 4x"
     Set-SwitchValue $app.Settings "REBAR_FRAME_GENERATION" "3x"
     $up = @(& $fgRecs)
-    Assert-True ($up.Count -eq 1 -and (Test-RecommendationOpen $app $up[0])) "3x on an RTX 50 card: asked to turn it up"
+    Assert-True ($up.Count -eq 1 -and (Test-RecommendationOpen $app $up[0]) -and $up[0].Message -match 'REBAR_FRAME_GENERATION\): 3x -> 4x or more' -and $up[0].Message -notmatch 'REBAR_SL_BUFFERS\)') "3x on an RTX 50 card: asked to turn it up, and only what differs is listed"
     Set-SwitchValue $app.Settings "REBAR_FRAME_GENERATION" "5x"
     Assert-False (Test-RecommendationOpen $app $up[0]) "and once it is 5x the question is closed"
-    Set-SwitchValue $app.Settings "REBAR_FRAME_GENERATION" ""
+    Set-SwitchValue $app.Settings "REBAR_FRAME_GENERATION" "off"
+    Set-SwitchValue $app.Settings "REBAR_SL_BUFFERS" ""
+    $app.DialogAnswers.Clear()
+    $log = $app.DialogLog.Count
+    $before = @(Get-UiRecommendations $app -All | Where-Object { Test-RecommendationOpen $app $_ })
+    foreach ($x in $before) { if ([string]$x.Kind -eq "switches") { $app.DialogAnswers.Enqueue("Apply"); break } else { $app.DialogAnswers.Enqueue("Skip") } }
+    [void](Invoke-UiRecommendationQueue $app -All)
+    $app.DialogAnswers.Clear()
+    Assert-True ((Get-SwitchValue $app.Settings "REBAR_FRAME_GENERATION") -eq "4x" -and (Get-SwitchValue $app.Settings "REBAR_SL_BUFFERS") -eq "8" -and (Get-SwitchValue $app.Settings "REBAR_FG_BACKEND") -eq "streamline") "Apply sets every frame generation setting that differs"
+    foreach ($k in (Get-FrameGenerationKeys)) { Set-SwitchValue $app.Settings $k "" }
+    $q = Get-RuntimeQuestionText "dlss" "NVIDIA DLSS" $true $true
+    Assert-True ($q.Title -eq "NVIDIA DLSS and Streamline are missing" -and $q.Body -match 'frame generation will not work' -and $q.Body -notmatch 'REBAR_') "DLSS with Streamline missing: one plainly worded question"
     $app.DialogAnswers.Clear()
     $Global:RebarHardwareFacts = [pscustomobject]@{ Gpu = "Test GPU"; VramGb = 0.0; RamGb = 0.0; Cores = 0 }
     Set-SwitchValue $app.Settings "REBAR_PRELOAD_THREADS" ""
