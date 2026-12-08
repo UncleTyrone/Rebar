@@ -1395,9 +1395,6 @@
       </DockPanel>
     </Border>
 
-    <!-- ============================================================ the disclaimer goes here (ui/Disclaimer.xaml); the header stays usable -->
-    <Grid x:Name="DisclaimerHost" Grid.Row="1" Grid.RowSpan="2" Visibility="Collapsed" Panel.ZIndex="50"/>
-
     <!-- ============================================================ pipeline preload overlay -->
     <Grid x:Name="WarmupHost" Grid.Row="1" Grid.RowSpan="2" Visibility="Collapsed">
       <Rectangle Fill="#CC0A0812"/>

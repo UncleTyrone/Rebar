@@ -1,8 +1,8 @@
 ﻿# tests/Ui.Tests.ps1: the WPF window, headless. Every XAML file loads; New-RebarWindow (the
 # construction path of Show-RebarWindow) runs without ShowDialog against a synthetic work
-# folder in %TEMP%, and the main flows are driven through their handlers: disclaimer, build
+# folder in %TEMP%, and the main flows are driven through their handlers: build
 # hashing, presets with custom rows, the game check, a launch that containment refuses, machine
-# locks, the logs bundle and the settings, and a firewall that cannot be read. With -Shots <dir> every page, the disclaimer card and a dialog are
+# locks, the logs bundle and the settings, and a firewall that cannot be read. With -Shots <dir> every page and a dialog are
 # rendered to PNG at 1120x740 (and Play at 150%).
 # Never starts rebar.exe (the fake builds are text files and are never contained, so every
 # launch is refused before a start), never changes firewall rules or the registry, opens no
@@ -26,7 +26,7 @@ try {
 
 $main = ConvertFrom-RebarXaml -Path ([IO.Path]::Combine($appRoot, "ui\Main.xaml")) -ThemePath $theme
 Assert-True ($main.Root -is [System.Windows.Window]) "Main.xaml loads as a Window"
-foreach ($name in "Root", "PlayBgLayer", "PlayBgRect", "Launch", "Stop", "BuildPicker", "ContainPill", "NavGame", "PageGame", "GameSettingsRows", "GameSettingsSave", "GameSettingsReset", "GameSettingsResetAll", "GamePageSegmentButtons", "GamePageSegmentHost", "GamePageSegmentPill", "PresetPicker", "RuntimeSdkCard", "RuntimeRows", "RuntimeSdkRefresh", "ToolCommandPicker", "CheckRows", "RunsList", "SwitchGrid", "Folder_Root", "DisclaimerHost", "D3d12Status", "D3d12Dot", "D3d12Text", "PlayKeepLogs", "CheckBrowseGame", "PreloadBrowseGame", "AdvancedFoldersExpander", "ShaderStatus", "ShaderDot", "ShaderText", "WarmupHost", "WarmupBuild", "WarmupStep", "WarmupBar", "WarmupDetail", "WarmupElapsed", "WarmupCancel", "LogsDirBox", "LogsDirBrowse", "LogsDirSave", "LogsDirStatus") {
+foreach ($name in "Root", "PlayBgLayer", "PlayBgRect", "Launch", "Stop", "BuildPicker", "ContainPill", "NavGame", "PageGame", "GameSettingsRows", "GameSettingsSave", "GameSettingsReset", "GameSettingsResetAll", "GamePageSegmentButtons", "GamePageSegmentHost", "GamePageSegmentPill", "PresetPicker", "RuntimeSdkCard", "RuntimeRows", "RuntimeSdkRefresh", "ToolCommandPicker", "CheckRows", "RunsList", "SwitchGrid", "Folder_Root", "D3d12Status", "D3d12Dot", "D3d12Text", "PlayKeepLogs", "CheckBrowseGame", "PreloadBrowseGame", "AdvancedFoldersExpander", "ShaderStatus", "ShaderDot", "ShaderText", "WarmupHost", "WarmupBuild", "WarmupStep", "WarmupBar", "WarmupDetail", "WarmupElapsed", "WarmupCancel", "LogsDirBox", "LogsDirBrowse", "LogsDirSave", "LogsDirStatus") {
     Assert-True ($main.Names.ContainsKey($name)) "Main.xaml has $name"
 }
 foreach ($gone in "RayTracing", "ResolutionPicker", "DlssPicker", "BorderlessFullscreen", "CopySteam", "ApplySafeMode", "PreloadShaders", "ShowHud", "QuietMode", "RecordPipelines", "ToolGetDlss", "ToolGetFsr", "ToolGetD3d12", "ToolClearShaders", "RuntimePullDlss", "RuntimePullFsr", "RuntimePullD3d12", "RuntimePullMfg", "RuntimeSdkPullMissing", "GamePresetSegmentButtons") {
@@ -57,19 +57,13 @@ $brandWin = $main.Root
 Assert-True (Set-RebarWindowBranding $brandWin $appRoot) "Set-RebarWindowBranding sets the window icon"
 Assert-True ($null -ne $brandWin.Icon) "the window has an icon"
 Assert-Equal "Rebar" $brandWin.Title "the branded window's title is Rebar"
-$disc = ConvertFrom-RebarXaml -Path ([IO.Path]::Combine($appRoot, "ui\Disclaimer.xaml")) -ThemePath $theme
-Assert-True ($disc.Names.ContainsKey("DisclaimerAccept") -and $disc.Names.ContainsKey("DisclaimerCard")) "Disclaimer.xaml loads with its card and button"
-$text = [IO.File]::ReadAllText([IO.Path]::Combine($appRoot, "ui\Disclaimer.xaml"))
-foreach ($phrase in "This is not a stable release.", "EXPECT", " low FPS.", "no warranty of any kind", "Nothing from the game is included or distributed here.",
-        "No telemetry. Logging is off by default, stays on this PC, and is only shared if you send it yourself.") {
-    Assert-True ($text.Contains($phrase)) "the disclaimer says '$phrase'"
-}
+Assert-False ([IO.File]::Exists([IO.Path]::Combine($appRoot, "ui\Disclaimer.xaml"))) "there is no first-start notice card (owner's request, 2026-12-08)"
+Assert-False ($main.Names.ContainsKey("DisclaimerHost")) "Main.xaml has no host for one"
 $dialog = ConvertFrom-RebarXaml -Text (Get-DialogXaml) -ThemePath $theme
 Assert-True ($dialog.Names.ContainsKey("ButtonRow")) "the dialog XAML loads"
 foreach ($pair in @(
         @("ui\Theme.xaml", [IO.File]::ReadAllText($theme)),
         @("ui\Main.xaml", [IO.File]::ReadAllText([IO.Path]::Combine($appRoot, "ui\Main.xaml"))),
-        @("ui\Disclaimer.xaml", [IO.File]::ReadAllText([IO.Path]::Combine($appRoot, "ui\Disclaimer.xaml"))),
         @("Get-DialogXaml", (Get-DialogXaml))
     )) {
     Assert-False ($pair[1] -match 'CornerRadius\s*=\s*"[^"]*[1-9][^"]*"') "$($pair[0]) has no non-zero CornerRadius"
@@ -97,8 +91,6 @@ Assert-True ($mainBrand.Contains("BrandMark") -and $mainBrand.Contains("BrandSlo
 Assert-True ($mainBrand.Contains("L&#x200A;A&#x200A;U&#x200A;N&#x200A;C&#x200A;H&#x200A;E&#x200A;R")) "Main.xaml has stylized LAUNCHER"
 Assert-False ($mainBrand.Contains("TEST BUILD")) "Main.xaml has no TEST BUILD badge"
 Assert-False ($mainBrand.Contains("SANDBAR")) "Main.xaml no longer brands as SANDBAR"
-$disclaimerRaw = [IO.File]::ReadAllText([IO.Path]::Combine($appRoot, "ui\Disclaimer.xaml"))
-Assert-False ($disclaimerRaw.Contains("TEST BUILD")) "Disclaimer.xaml has no TEST BUILD"
 Assert-Equal "Center" ([string]$main.Names.KeepLogs.VerticalAlignment) "KeepLogs toggle is vertically centered"
 Assert-Equal ([TimeSpan]::FromMilliseconds(280)) $main.Names.Root.FindResource("DurMed").TimeSpan "transitions have their length with animations on"
 $still = ConvertFrom-RebarXaml -Path ([IO.Path]::Combine($appRoot, "ui\Main.xaml")) -ThemePath $theme -Animate $false
@@ -191,9 +183,7 @@ Assert-False ($app.Settings.Contains("RayTracing")) "there is no ray tracing fie
 Assert-True ([bool]$e.ConsoleX.IsChecked) "Series X is the default console"
 Assert-Equal (Get-PresetLabel (Get-DefaultPresetName)) ([string]$e.PresetPicker.SelectedItem) "the default profile (larp's Series X keyboard and mouse) is picked"
 Assert-Equal @((Get-RebarPresets).Values | ForEach-Object { [string]$_.Label }) @($e.PresetPicker.ItemsSource) "the profile list is the reference's profiles"
-Assert-True $app.DisclaimerOpen "the disclaimer shows at first start"
-Assert-False $e.Launch.IsEnabled "Launch is disabled until the disclaimer is accepted"
-Assert-Equal "Visible" ([string]$e.DisclaimerHost.Visibility) "the disclaimer card is up"
+Assert-False ($app.Contains("DisclaimerOpen")) "no notice card blocks the first start"
 Assert-True ($e.ContainText.Text.StartsWith("Not blocked")) "an unblocked build shows the red containment state"
 Assert-Equal "Visible" ([string]$e.ContainBlock.Visibility) "Block network is offered"
 Assert-True ($e.SavesPath.Text.EndsWith("0000ABCD\saves")) "the saves location comes from the title id"
@@ -206,17 +196,10 @@ Assert-Equal "Game files: not checked" $e.StatusText.Text "unchecked game files 
 Assert-Equal "Rebar $(Get-RebarVersion)" $e.StatusRight.Text "StatusRight shows version only"
 Assert-False ($e.StatusRight.Text.Contains("no network calls")) "StatusRight does not contain 'no network calls'"
 
-Invoke-UiDisclaimerAccept $app $null $null
-Assert-False $app.DisclaimerOpen "I understand closes the disclaimer"
-Assert-True $e.Launch.IsEnabled "Launch is enabled after it"
-Assert-Equal (Get-UiBrush $app "Bad").Color $e.StatusDot.Fill.Color "accepting disclaimer leaves StatusDot on Game files state"
-Assert-Equal "Game files: not checked" $e.StatusText.Text "accepting disclaimer does not overwrite StatusText"
-Assert-False ($e.StatusText.Text.Contains("Notice accepted")) "StatusText does not show 'Notice accepted'"
+Assert-True $e.Launch.IsEnabled "Launch is enabled at first start"
 Set-Status $app "Transient notice test" "ok"
 Assert-Equal (Get-UiBrush $app "Bad").Color $e.StatusDot.Fill.Color "Set-Status does not overwrite StatusDot"
 Assert-Equal "Game files: not checked" $e.StatusText.Text "Set-Status does not overwrite StatusText"
-$saved = Read-RebarSettings ([IO.Path]::Combine($root, "rebar-launcher-settings.json"))
-Assert-Equal (Get-RebarVersion) ([string]$saved.Settings.DisclaimerAccepted) "the acceptance is saved for this version"
 Assert-Equal "Build not contained" $e.ReadyText.Text "the Launch card says why it is not ready"
 # Recommendations: one dialog each, in a queue; an answered one is not asked again.
 Assert-True (Test-ShouldPromptRecommended $app) "with a build selected, the recommendations are shown at start"
@@ -511,13 +494,6 @@ Assert-equal "Reset all" ([string]$e.GameSettingsResetAll.Content) "Options row 
 $app.Animate = $true
 $confirmDlg = New-RebarDialogWindow -Title "Reset Memory" -Message "Reset?" -Kind "question" -Buttons @("Reset category", "Cancel")
 Assert-True (Test-UiBrushIsFlowing $confirmDlg.Root.TryFindResource("Sunset")) "dialog Primary Sunset is a flowing brush, not the static Theme copy"
-# The first-run card has its own copy of Theme.xaml too: its "I understand" button must flow like a dialog's.
-Assert-False (Test-UiBrushIsFlowing $app.Disclaimer.Root.TryFindResource("Sunset")) "(headless start) the disclaimer card begins on the static Sunset"
-Start-UiDialogAccentFlows $app $app.Disclaimer.Root
-Assert-True (Test-UiBrushIsFlowing $app.Disclaimer.Root.TryFindResource("Sunset")) "the disclaimer's Primary Sunset becomes a flowing brush"
-Assert-True (Test-UiBrushIsFlowing $app.Disclaimer.Root.TryFindResource("SunsetLoop")) "the disclaimer's top band loop is flowing"
-$startSrc = [IO.File]::ReadAllText([IO.Path]::Combine($appRoot, "lib\Ui.ps1"))
-Assert-True ($startSrc -match 'Children\.Add\(\$disc\.Root\)\s*(#[^\r\n]*\s*)*Start-UiDialogAccentFlows \$app \$disc\.Root') "Initialize wires the disclaimer card into the flowing accents at start"
 # ---------------------------------------------------------------- Tools page: Runtimes (read only) and no fetch commands
 $oldRtScript = $env:REBAR_LAUNCHER_RUNTIMES_SCRIPT
 $env:REBAR_LAUNCHER_RUNTIMES_SCRIPT = [IO.Path]::Combine($root, "no-get-runtimes.ps1")
@@ -864,7 +840,7 @@ try { $shotsDir = [string](Get-Variable -Name RebarShotsDir -ValueOnly -ErrorAct
 if (-not [string]::IsNullOrWhiteSpace($shotsDir)) {
     Show-Page $app "Play"
     $files = @(Save-RebarShots $app $shotsDir)
-    Assert-Equal 9 $files.Count "every page (Settings twice), Play at 150%, the disclaimer and a dialog are rendered"
+    Assert-Equal 8 $files.Count "every page (Settings twice), Play at 150% and a dialog are rendered"
     # Play as it looks once the build is contained, and while a game runs (state set by hand).
     $app.Containment = [pscustomobject]@{ BlockIn = $true; BlockOut = $true; FirewallOn = $true; Contained = $true; Dpi = $true }
     Set-ContainmentView $app
@@ -1004,17 +980,13 @@ try {
     Stop-UiJobs $d3dOnApp
 }
 
-# Disabled probe with unaccepted disclaimer: Orange indicator, waits for disclaimer, triggers once, re-check flips Orange -> Green.
+# Disabled probe: Orange indicator, the first-launch notice is ready at once, triggers once, re-check flips Orange -> Green.
 Write-JsonFile ([ordered]@{ LockFiles = @($prLock) }) ([IO.Path]::Combine($statusRoot, "rebar-launcher-settings.json"))
 $d3dOffApp = New-RebarWindow -AppRoot $appRoot -FoldersPath $statusFoldersPath -KnownGoodPath $statusKnownGood -BundleDir $bundleDir -D3d12Probe $d3dOffProbe -Headless
 try {
     Assert-Equal (Get-UiBrush $d3dOffApp "Orange").Color $d3dOffApp.El.D3d12Dot.Fill.Color "disabled D3D12 shows Orange D3d12Dot"
     Assert-Equal "Direct3D 12: not enabled" $d3dOffApp.El.D3d12Text.Text "disabled D3D12 shows 'Direct3D 12: not enabled'"
-    Assert-True $d3dOffApp.DisclaimerOpen "disclaimer is open before acceptance"
-    Assert-False (Test-ShouldShowD3d12Notice $d3dOffApp) "first-launch D3D12 notice waits while disclaimer is visible"
-
-    Invoke-UiDisclaimerAccept $d3dOffApp $null $null
-    Assert-True (Test-ShouldShowD3d12Notice $d3dOffApp) "first-launch D3D12 notice is ready once disclaimer is accepted"
+    Assert-True (Test-ShouldShowD3d12Notice $d3dOffApp) "first-launch D3D12 notice is ready at first start"
 
     $noticeText = Get-D3d12NoticeText $d3dOffApp.D3d12
     Assert-True ($noticeText.Contains("Windows Update") -and $noticeText.Contains("amd.com/en/support") -and $noticeText.Contains("nvidia.com/drivers") -and $noticeText.Contains("intel.com/download") -and $noticeText.Contains("dxdiag")) "D3D12 notice text includes Windows Update, GPU driver links, and dxdiag"
@@ -1078,9 +1050,7 @@ try {
     Assert-False $v2App.El.AdvancedLogging.IsEnabled "and re-disables AdvancedLogging"
 
     # 2. No metrics/diagnostics opt-in prompt - ever
-    Assert-False (Test-ShouldShowMetricsPrompt $v2App) "metrics prompt never shows (disclaimer open)"
-    Invoke-UiDisclaimerAccept $v2App $null $null
-    Assert-False (Test-ShouldShowMetricsPrompt $v2App) "metrics prompt never shows after disclaimer"
+    Assert-False (Test-ShouldShowMetricsPrompt $v2App) "metrics prompt never shows"
     Assert-False ($v2App.El.ContainsKey("MetricsPromptHost")) "MetricsPromptHost is removed from Main.xaml"
     Assert-False ([bool]$v2App.Settings.KeepLogs -or [bool]$v2App.Settings.Evidence -or [bool]$v2App.Settings.IncludeScreenshots) "logs, evidence, and screenshots stay OFF by default"
 
@@ -1225,15 +1195,14 @@ try {
         Stop-UiJobs $broken
     }
 }
-# The notice shows again for a settings file accepted under an older launcher version, and not
-# for one accepted under this version.
-foreach ($case in @(@("1.0.0", $true), @((Get-RebarVersion), $false))) {
+# A settings file from an older launcher (with a DisclaimerAccepted key) still loads; no notice shows.
+foreach ($case in @(@("1.0.0", $false), @((Get-RebarVersion), $false))) {
     Write-JsonFile ([ordered]@{ LockFiles = @($prLock); DisclaimerAccepted = $case[0] }) ([IO.Path]::Combine($root, "rebar-launcher-settings.json"))
     $again = $null
     try { $again = New-RebarWindow -AppRoot $appRoot -FoldersPath $foldersPath -KnownGoodPath $knownGood -BundleDir $bundleDir -Headless }
     catch { Assert-True $false "a window with the notice accepted for $($case[0]) builds (threw: $($_.Exception.Message))" }
     if ($null -ne $again) {
-        Assert-Equal $case[1] ([bool]$again.DisclaimerOpen) "accepted for $($case[0]) (this is $(Get-RebarVersion)): the notice shows = $($case[1])"
+        Assert-Equal $case[1] ([bool]$again.Contains("DisclaimerOpen")) "accepted for $($case[0]) (this is $(Get-RebarVersion)): no notice"
         Stop-UiJobs $again
     }
 }

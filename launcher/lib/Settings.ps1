@@ -14,7 +14,7 @@
 # ---------------------------------------------------------------- version, exe, folders
 
 function Get-RebarVersion {
-    # The number the disclaimer is keyed to. Preference: EMBED_STAMP.txt or version.txt written
+    # Rebar's version (status bar, logs bundle, run records). Preference: EMBED_STAMP.txt or version.txt written
     # into the launcher payload (rebar.exe's version), else the repository's Cargo.toml (running
     # from source), else 0.0.0.
     $roots = New-Object System.Collections.Generic.List[string]

@@ -465,12 +465,9 @@ function Get-D3d12NoticeText($D3d12Result) {
 }
 
 function Test-ShouldShowD3d12Notice($App) {
-    # True on first launch only when Direct3D 12 is not enabled, not already shown, and the
-    # startup disclaimer is no longer visible.
+    # True on first launch only when Direct3D 12 is not enabled and not already shown.
     if ($null -eq $App -or $null -eq $App.D3d12) { return $false }
     if ($App.D3d12.Enabled -or $App.D3d12Notified) { return $false }
-    if ($App.DisclaimerOpen) { return $false }
-    if ($App.El.ContainsKey("DisclaimerHost") -and [string]$App.El.DisclaimerHost.Visibility -eq "Visible") { return $false }
     $true
 }
 
@@ -750,9 +747,9 @@ function Show-RuntimeSdkNotice($App) {
 }
 
 function Test-ShouldPromptRecommended($App) {
-    # True once the disclaimer is accepted and a build is selected, the first time this run: the
+    # True once a build is selected, the first time this run: the
     # recommendations queue (Show-RecommendedSettings) then shows only what it has not shown before.
-    if ($null -eq $App -or $null -eq $App.Settings -or $App.DisclaimerOpen) { return $false }
+    if ($null -eq $App -or $null -eq $App.Settings) { return $false }
     if ($App.Contains("RecommendationsShown") -and $App.RecommendationsShown) { return $false }
     $exe = [string]$App.Settings.Exe
     $exe -ne "" -and [IO.File]::Exists($exe)
@@ -1439,7 +1436,7 @@ function New-RebarWindow {
     $app = @{
         AppRoot = $AppRoot; ThemePath = $themePath; Headless = [bool]$Headless; Animate = $animate
         FoldersPath = $FoldersPath; KnownGoodPath = $KnownGoodPath; BundleDir = $BundleDir
-        Window = $null; Root = $null; El = @{}; Disclaimer = $null
+        Window = $null; Root = $null; El = @{}
         Folders = $null; Settings = $null; Notes = (New-Object System.Collections.Generic.List[string])
         Builds = @(); Containment = $null; HeldLocks = @(); LockKey = $null; HashCache = [hashtable]::Synchronized(@{}); HashJob = $null; HashPending = $false
         Reference = $null; ReferenceError = ""; ReferenceDoc = $null; CheckCache = $null; CheckJob = $null; CheckResult = $null; CheckError = ""; PendingLaunch = $false
@@ -1448,7 +1445,7 @@ function New-RebarWindow {
         Run = $null; Memory = $null; Preload = $null; PreloadRunning = $false; PreloadTick = 0; Warmup = $null; LaunchAfterWarmup = $false; Compile = $null; Prereqs = $null
         Elevated = $null; Jobs = (New-Object System.Collections.Generic.List[object])
         Loading = $false; Page = ""; PageBusy = $false; PagePending = ""; PageNavSync = $false
-        DisclaimerOpen = $false; ShowingError = $false; SwitchTable = $null
+        ShowingError = $false; SwitchTable = $null
         BootStatusPending = $false; StartupUiPending = $false
         SaveKeys = @((Get-SaveChoices).Keys)
         PlayerLabels = @("Player 1 (the saves so far)", "Player 2", "Player 3", "Player 4"); OfferLegacyRoot = ""
@@ -1474,12 +1471,6 @@ function New-RebarWindow {
     $app.El = $main.Names
     $app.Root = $main.Names.Root
     Initialize-BrandMark $app
-    $disc = ConvertFrom-RebarXaml -Path ([IO.Path]::Combine($uiDir, "Disclaimer.xaml")) -ThemePath $themePath -Animate $animate
-    $app.Disclaimer = $disc
-    [void]$app.El.DisclaimerHost.Children.Add($disc.Root)
-    # The card carries its own copy of Theme.xaml, so "I understand" (Primary, Background={DynamicResource Sunset})
-    # and the top band stay on the static brushes unless flowing copies are minted for its resources, as for dialogs.
-    Start-UiDialogAccentFlows $app $disc.Root
 
     # folders, then the settings that live in the work folder
     $read = Read-RebarFolders $FoldersPath $LegacyFoldersPath
@@ -1531,7 +1522,6 @@ function New-RebarWindow {
     $app.El.SwitchGrid.ItemsSource = $table.DefaultView
     if ($app.El.ContainsKey("VersionText")) { $app.El.VersionText.Text = "version $(Get-RebarVersion)" }
     $app.El.StatusRight.Text = "Rebar $(Get-RebarVersion)"
-    $disc.Names.DisclaimerVersion.Text = "Rebar $(Get-RebarVersion)"
     # The embedding rebar.exe already forced the build: hide Browse so users do not pick a second exe.
     if ($app.El.ContainsKey("BuildBrowse") -and -not [string]::IsNullOrWhiteSpace($env:REBAR_LAUNCHER_EXE)) {
         $app.El.BuildBrowse.Visibility = "Collapsed"
@@ -1593,9 +1583,7 @@ function New-RebarWindow {
         Update-ReadyState $app
         $app.BootStatusPending = $false
         $app.StartupUiPending = $false
-        if (-not (Show-Intro $app)) {
-            if ([string]$app.Settings.DisclaimerAccepted -ne (Get-RebarVersion)) { Show-Disclaimer $app }
-        }
+        [void](Show-Intro $app)
     } else {
         $app.BootStatusPending = $true
         $app.StartupUiPending = $true
@@ -1701,7 +1689,6 @@ function Connect-RebarHandlers($App) {
     if ($e.ContainsKey("ShaderHeapRefresh")) { Add-UiHandler $e.ShaderHeapRefresh "Click" "Invoke-UiShaderHeapRefresh" }
     if ($e.ContainsKey("GameSettingsResetAll")) { Add-UiHandler $e.GameSettingsResetAll "Click" "Invoke-UiGameSettingsResetAll" }
     if ($e.ContainsKey("GamePageSegmentHost")) { Add-UiHandler $e.GamePageSegmentHost "SizeChanged" "Invoke-UiGamePageSegmentSized" }
-    Add-UiHandler $App.Disclaimer.Names.DisclaimerAccept "Click" "Invoke-UiDisclaimerAccept"
 
     # Play
     Add-UiHandler $e.BuildPicker "SelectionChanged" "Invoke-UiBuildPicked"
@@ -2171,8 +2158,7 @@ function Complete-UiStartupUi($App) {
     }
     $App.IntroHeld = $false
     if (-not $shown) {
-        if ([string]$App.Settings.DisclaimerAccepted -ne (Get-RebarVersion)) { Show-Disclaimer $App }
-        elseif (-not $App.Headless -and (Test-ShouldPromptRecommended $App)) { Show-RecommendedSettings $App }
+        if (-not $App.Headless -and (Test-ShouldPromptRecommended $App)) { Show-RecommendedSettings $App }
     }
 }
 
@@ -2529,33 +2515,6 @@ function Step-Credit($App) {
 function Invoke-UiCreditFadedOut($App, $Control, $Info) {
     Show-Credit $App $App.CreditNext
     Set-UiAnimation -Target $App.El.CreditText -Property ([System.Windows.UIElement]::OpacityProperty) -From 0 -To 1 -Ms 300
-}
-
-# ---------------------------------------------------------------- disclaimer
-
-function Show-Disclaimer($App) {
-    $App.DisclaimerOpen = $true
-    $App.El.DisclaimerHost.Visibility = "Visible"
-    $n = $App.Disclaimer.Names
-    $op = [System.Windows.UIElement]::OpacityProperty
-    Set-UiAnimation -Target $n.DisclaimerBackdrop -Property $op -From 0 -To 1 -Ms 320
-    Set-UiAnimation -Target $n.DisclaimerCard -Property $op -From 0 -To 1 -Ms 380
-    foreach ($axis in [System.Windows.Media.ScaleTransform]::ScaleXProperty, [System.Windows.Media.ScaleTransform]::ScaleYProperty) {
-        Set-UiAnimation -Target $n.DisclaimerCard.RenderTransform -Property $axis -From 0.92 -To 1 -Ms 460 -Ease
-    }
-    Update-ReadyState $App
-}
-
-function Invoke-UiDisclaimerAccept($App, $Control, $Info) {
-    $App.Settings.DisclaimerAccepted = Get-RebarVersion
-    Save-AppSettings $App
-    $App.DisclaimerOpen = $false
-    $App.El.DisclaimerHost.Visibility = "Collapsed"
-    Update-ReadyState $App
-    Set-Status $App "Notice accepted ($(Get-RebarVersion))." "ok"
-    if (-not $App.Headless -and (Test-ShouldShowD3d12Notice $App)) { Show-D3d12InstallNotice $App }
-    if (-not $App.Headless -and (Test-ShouldShowRuntimeSdkNotice $App)) { Show-RuntimeSdkNotice $App }
-    if (-not $App.Headless -and (Test-ShouldPromptRecommended $App)) { Show-RecommendedSettings $App }
 }
 
 # ---------------------------------------------------------------- Play: builds and containment
@@ -3567,7 +3526,6 @@ function Update-ReadyState($App) {
     $busy = @($App.HeldLocks).Count -gt 0
     $foreign = @($App.HeldLocks | Where-Object { -not $_.Mine })
     if ($null -ne $App.Intro -and $App.Intro.Running) { $text = "Starting..."; $brush = "Gold" }
-    elseif ($App.DisclaimerOpen) { $text = "Read the notice first"; $brush = "Gold" }
     elseif ($App.PendingLaunch) { $text = "Checking game files..."; $brush = "Sky" }
     elseif ($foreign.Count -gt 0) { $text = "PC busy: $($foreign[0].Holder)"; $brush = "Gold" }
     elseif ($busy) { $text = Get-OwnLockText @($App.HeldLocks)[0]; $brush = "Sky" }   # this window's own preload
@@ -3583,7 +3541,7 @@ function Update-ReadyState($App) {
     # Start-Run records the build's SHA-256; Launch waits for the background hash so that never
     # happens on this thread.
     $introBusy = $null -ne $App.Intro -and [bool]$App.Intro.Running
-    $e.Launch.IsEnabled = -not $introBusy -and -not $App.DisclaimerOpen -and -not $App.PendingLaunch -and -not $busy -and $text -notin "Hashing the build...", "Pick a build"
+    $e.Launch.IsEnabled = -not $introBusy -and -not $App.PendingLaunch -and -not $busy -and $text -notin "Hashing the build...", "Pick a build"
     Set-Shimmer $e.Launch ($brush -eq "Ok")
 }
 
@@ -3596,7 +3554,7 @@ function Set-LaunchProblems($App, [string[]]$Lines) {
 
 function Test-ShouldPromptShaderWarmup($App) {
     # True when selected build is valid, all pre-launch checks pass, and the preload has not been run for it.
-    if ($null -eq $App -or $App.DisclaimerOpen -or $null -ne $App.Warmup) { return $false }
+    if ($null -eq $App -or $null -ne $App.Warmup) { return $false }
     $exe = [string]$App.Settings.Exe
     if ($exe -eq "" -or -not [IO.File]::Exists($exe)) { return $false }
     $bypass = $App.Settings.Contains("ContainmentBypass") -and [bool]$App.Settings.ContainmentBypass
@@ -3627,7 +3585,7 @@ function Invoke-LaunchWithWarmupCheck($App) {
 
 function Invoke-UiLaunch($App, $Control, $Info) {
     if ($null -ne $App.Run -and $App.Run.Started -and -not $App.Run.Completed) { return }
-    if ($App.DisclaimerOpen -or $App.PendingLaunch -or $null -ne $App.Warmup) { return }
+    if ($App.PendingLaunch -or $null -ne $App.Warmup) { return }
     Read-PlayView $App
     Read-SwitchGrid $App
     Save-AppSettings $App
@@ -5405,18 +5363,12 @@ function Save-UiShot($Element, [string]$Path, [double]$Width = 1120, [double]$He
 }
 
 function Save-RebarShots($App, [string]$Dir) {
-    # Every page, the disclaimer card and a dialog as PNG files in $Dir, from a headless window.
+    # Every page and a dialog as PNG files in $Dir, from a headless window.
     # The window is never shown: Root is taken out of it and rendered on its own.
     if ([string]::IsNullOrWhiteSpace($Dir)) { throw "Save-RebarShots needs a non-empty directory." }
     [void][IO.Directory]::CreateDirectory($Dir)
     if ($null -ne $App.Window.Content) { $App.Window.Content = $null }
     $files = New-Object System.Collections.Generic.List[string]
-    $wasOpen = $App.DisclaimerOpen
-    Show-Disclaimer $App
-    $files.Add((Save-UiShot $App.Root ([IO.Path]::Combine($Dir, "disclaimer.png"))))
-    $App.DisclaimerOpen = $false
-    $App.El.DisclaimerHost.Visibility = "Collapsed"
-    Update-ReadyState $App
     foreach ($page in (Get-PageNames).Keys) {
         Show-Page $App $page
         $files.Add((Save-UiShot $App.Root ([IO.Path]::Combine($Dir, "page-$($page.ToLowerInvariant()).png"))))
@@ -5435,6 +5387,5 @@ function Save-RebarShots($App, [string]$Dir) {
     $dlg.Window.Content = $null
     $dlg.Root.Measure((New-Object System.Windows.Size 580, ([double]::PositiveInfinity)))
     $files.Add((Save-UiShot $dlg.Root ([IO.Path]::Combine($Dir, "dialog.png")) 580 ([Math]::Ceiling($dlg.Root.DesiredSize.Height))))
-    if ($wasOpen) { Show-Disclaimer $App }
     $files.ToArray()
 }

@@ -785,8 +785,7 @@ function Show-Intro($App) {
 function Complete-IntroFollowUp($App) {
     if ($null -eq $App) { return }
     Update-ReadyState $App
-    if ([string]$App.Settings.DisclaimerAccepted -ne (Get-RebarVersion)) { Show-Disclaimer $App }
-    elseif (-not $App.Headless -and (Test-ShouldPromptRecommended $App)) { Show-RecommendedSettings $App }
+    if (-not $App.Headless -and (Test-ShouldPromptRecommended $App)) { Show-RecommendedSettings $App }
     if (-not $App.Headless) {
         if (Test-ShouldShowD3d12Notice $App) { Show-D3d12InstallNotice $App }
         if (Test-ShouldShowRuntimeSdkNotice $App) { Show-RuntimeSdkNotice $App }
