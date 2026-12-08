@@ -699,12 +699,12 @@ function Show-RuntimeSdkNotice($App) {
 }
 
 function Test-ShouldPromptRecommended($App) {
-    # True once the disclaimer is accepted, a build is selected, and this launcher
-    # version has not been answered yet (first start, or the version changed).
+    # True once the disclaimer is accepted and a build is selected, the first time this run: the
+    # recommendations queue (Show-RecommendedSettings) then shows only what it has not shown before.
     if ($null -eq $App -or $null -eq $App.Settings -or $App.DisclaimerOpen) { return $false }
+    if ($App.Contains("RecommendationsShown") -and $App.RecommendationsShown) { return $false }
     $exe = [string]$App.Settings.Exe
-    if ($exe -eq "" -or -not [IO.File]::Exists($exe)) { return $false }
-    $null -ne (Get-RecommendedSettingsLead ([string]$App.Settings.RecommendedFor) (Get-RebarVersion))
+    $exe -ne "" -and [IO.File]::Exists($exe)
 }
 
 function Get-AppOverride($App, [string]$Key) {
@@ -864,30 +864,147 @@ function Invoke-UiApplyRecommendedProfile($App, [switch]$Save = $true) {
     $rec
 }
 
-function Show-RecommendedSettings($App) {
-    # Asks once per launcher version. Either answer is recorded. Agreeing picks the profile that
-    # suits this PC; declining leaves the settings as they are.
-    $lead = Get-RecommendedSettingsLead ([string]$App.Settings.RecommendedFor) (Get-RebarVersion)
-    if ($null -eq $lead) { return }
+function Get-SeenRecommendations($App) {
+    # The recommendations answered before (Apply or Skip), by Id: "|"-separated in the settings.
+    @(([string]$App.Settings.SeenRecommendations) -split '\|' | Where-Object { $_ -ne "" })
+}
+
+function Add-SeenRecommendation($App, [string]$Id) {
+    $seen = New-Object System.Collections.Generic.List[string]
+    foreach ($x in @(Get-SeenRecommendations $App)) { $seen.Add($x) }
+    if (-not $seen.Contains($Id)) { $seen.Add($Id) }
+    $App.Settings.SeenRecommendations = ($seen.ToArray() -join "|")
+}
+
+function Get-UiRecommendations($App, [switch]$All) {
+    # What the launcher recommends for this PC now, in the order it asks: the profile that suits it,
+    # the NVIDIA shader heap, each missing runtime, each setting of Get-SystemRecommendations the
+    # settings hold otherwise. Each: Id (what is recommended, so a different recommendation is a new
+    # Id), Kind, Title, Message, Details, ApplyText and what applying needs. -All (the Use
+    # recommended buttons) starts with putting every game setting back to the recommendation.
+    $out = New-Object System.Collections.Generic.List[object]
     $ref = Get-Reference
     $facts = Get-HardwareFacts
-    $rec = Get-RecommendationText $ref $facts ([string]$App.Settings.Preset) (Get-UiNvHeapMb $App $facts)
-    $message = $lead + "`r`n`r`n" + [string]$rec.Message
-    $answer = Show-RebarDialog -Title "Recommended settings" -Kind "question" -Buttons @("Use recommended", "Keep mine") `
-        -Message $message -Details ([string]$rec.Details)
-    if ($answer -eq "Use recommended") {
-        try {
-            Set-Status $App "Recommended profile applied." "ok"
-            [void](Invoke-UiApplyRecommendedProfile $App)   # its shader heap status, if any, replaces that line
-        } catch {
-            Set-Status $App "Could not apply recommended settings: $($_.Exception.Message)" "bad"
-        }
-    } else {
-        Set-Status $App "Kept your current settings." "info"
+    $s = $App.Settings
+    if ($All -and @(Get-CustomSwitchRows $s).Count -gt 0) {
+        $names = (@(Get-CustomSwitchRows $s) | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join "`r`n"
+        $out.Add([pscustomobject]@{ Id = "reset"; Kind = "reset"; Title = "Back to the recommendation"; ApplyText = "Reset them"
+                Message = "Your own values replace the recommendation for $(@(Get-CustomSwitchRows $s).Count) game setting(s). Put every one back to what is recommended for this PC (the profile and this PC's own recommendations)?"
+                Details = $names; Data = $null })
     }
-    $App.Settings.RecommendedFor = Get-RebarVersion
-    Save-AppSettings $App
+    $profileId = Get-RecommendedProfile $ref $facts ([string]$s.Preset)
+    if ($profileId -ne "" -and $profileId -cne [string]$s.Preset) {
+        $label = (Get-ReferenceProfile $ref $profileId).Label
+        $out.Add([pscustomobject]@{ Id = "profile:$profileId"; Kind = "profile"; Title = "A profile for this PC"; ApplyText = "Use it"
+                Message = "This PC ($($facts.Gpu), $($facts.VramGb) GB VRAM) suits the '$label' profile (larp's own; Series X from 16 GB of VRAM, else Series S). You use '$(Get-PresetLabel ([string]$s.Preset))'.`r`n`r`nUsing it puts every game setting back to its recommendation: your own switch changes are dropped."
+                Details = ""; Data = $profileId })
+    }
+    if (Test-NvidiaGpu ([string]$facts.Gpu)) {
+        $heap = Get-RecommendedHeapChoice $ref $facts.VramGb
+        $now = Get-UiNvHeapMb $App $facts
+        if ($null -ne $heap -and $now -ge 0 -and $now -lt [int]$heap.Mb) {
+            $out.Add([pscustomobject]@{ Id = "heap:$($heap.Mb)"; Kind = "heap"; Title = "NVIDIA shader heap"; ApplyText = "Raise it"
+                    Message = "The NVIDIA driver gives rebar.exe a shader heap of $(Get-NvHeapText $now). This card needs $($heap.Mb) MiB: too small, and the game ends with 0x887A0005 (device removed).`r`n`r`nRaise it sets it in the driver; Windows asks for administrator rights once."
+                    Details = [string]$heap.Text; Data = [int]$heap.Mb })
+        }
+    }
+    try {
+        Update-RuntimeSdkStatus $App
+        $used = @{}
+        foreach ($w in @(Get-RuntimeLaunchWarnings $App.RuntimeSdks (Get-GameEnvironment $s $App.Folders -NoRuntimes))) { $used[[string]$w.Item.Id] = [string]$w.Why }
+        $nvidia = Test-NvidiaGpu ([string]$facts.Gpu)
+        foreach ($item in @($App.RuntimeSdks.Items)) {
+            if ($item.Present) { continue }
+            $id = [string]$item.Id
+            if (-not $used.ContainsKey($id)) {
+                if ($id -eq "mfg") { continue }                                   # an optional mod for RTX 20/30 cards
+                if (($id -eq "dlss" -or $id -eq "streamline") -and -not $nvidia) { continue }
+            }
+            $why = if ($used.ContainsKey($id)) { "These settings use it: $($used[$id])." } else { "Not used by these settings now; there for when they change." }
+            $note = if ($null -ne $item.PSObject.Properties["Note"]) { [string]$item.Note } else { "" }
+            $cost = if ($null -ne $item.PSObject.Properties["Cost"]) { [string]$item.Cost } else { "" }
+            $out.Add([pscustomobject]@{ Id = "runtime:$id"; Kind = "runtime"; Title = "$($item.Label) is missing"; ApplyText = "Fetch it"
+                    Message = "$($item.Label) was not found for the selected rebar.exe. $why`r`n`r`nFetch it downloads it from its vendor (the Runtimes panel's Fetch), in a window of its own."
+                    Details = (@($note, $(if ($cost -ne "") { "Without it: $cost" } else { "" })) | Where-Object { $_ -ne "" }) -join "`r`n"; Data = $id })
+        }
+    } catch { }
+    foreach ($r in @(Get-SystemRecommendations (Get-CachedHardwareFacts))) {
+        $now = Get-SwitchValue $s ([string]$r.Key)
+        if ($now -ceq [string]$r.Value) { continue }
+        $nowText = if ($now -ne "") { $now } else { "unset (the default)" }
+        $out.Add([pscustomobject]@{ Id = "switch:$($r.Key)=$($r.Value)"; Kind = "switch"; Title = (Format-SwitchLabel ([string]$r.Key)); ApplyText = "Apply"
+                Message = "$($r.Why)`r`n`r`nRecommended for this PC: $($r.Key)=$($r.Value). Yours now: $nowText."
+                Details = ""; Data = $r })
+    }
+    $out.ToArray()
 }
+
+function Test-RecommendationOpen($App, $Rec) {
+    # Still worth asking after the ones before it were applied (a reset or a profile settles switches).
+    switch ([string]$Rec.Kind) {
+        "switch" { return (Get-SwitchValue $App.Settings ([string]$Rec.Data.Key)) -cne [string]$Rec.Data.Value }
+        "profile" { return [string]$App.Settings.Preset -cne [string]$Rec.Data }
+        "reset" { return @(Get-CustomSwitchRows $App.Settings).Count -gt 0 }
+        default { return $true }
+    }
+}
+
+function Invoke-UiRecommendationQueue($App, [switch]$All) {
+    # The recommendations one dialog each, back to back, as the before-launch warnings are. Apply
+    # (the primary button) does it; Skip leaves it; either way it is not asked again, so changing a
+    # setting to one's own liking is never asked about twice. Ask later stops here and asks the rest
+    # next time. A recommendation that changes (other hardware, a new launcher) is a new one and is
+    # asked. -All: everything still open, answered before or not (the Use recommended buttons).
+    # Returns how many were applied.
+    $seen = @(Get-SeenRecommendations $App)
+    $list = @(Get-UiRecommendations $App -All:$All | Where-Object { $All -or $seen -notcontains [string]$_.Id })
+    $fetch = New-Object System.Collections.Generic.List[string]
+    $applied = 0; $asked = 0; $changed = $false
+    for ($k = 0; $k -lt $list.Count; $k++) {
+        $r = $list[$k]
+        if (-not (Test-RecommendationOpen $App $r)) { continue }
+        $left = @($list | Select-Object -Skip ($k + 1) | Where-Object { Test-RecommendationOpen $App $_ }).Count
+        $asked++
+        $n = $asked + $left
+        $title = if ($n -gt 1) { "$($r.Title) ($asked of $n)" } else { [string]$r.Title }
+        $answer = Show-RebarDialog -Title $title -Kind "question" -Buttons @([string]$r.ApplyText, "Skip", "Ask later") `
+            -Message ([string]$r.Message + "`r`n`r`nSkip keeps it as it is and does not ask again; Ask later stops here until the next start.") -Details ([string]$r.Details)
+        if ($answer -ne [string]$r.ApplyText -and $answer -ne "Skip") { Set-Status $App "Recommendations: the rest are asked next time." "info"; break }
+        Add-SeenRecommendation $App ([string]$r.Id)
+        $changed = $true
+        if ($answer -ne [string]$r.ApplyText) { continue }
+        $applied++
+        try {
+            switch ([string]$r.Kind) {
+                "reset" { foreach ($c in @(Get-CustomSwitchRows $App.Settings)) { Set-SwitchValue $App.Settings ([string]$c.Name) "" } }
+                "profile" { Set-SettingsPreset $App.Settings ([string]$r.Data) }
+                "heap" { [void](Set-UiNvShaderHeap $App ([int]$r.Data)) }
+                "runtime" { $fetch.Add([string]$r.Data) }
+                "switch" { Set-SwitchValue $App.Settings ([string]$r.Data.Key) ([string]$r.Data.Value) }
+            }
+        } catch { Set-Status $App "Could not apply '$($r.Title)': $($_.Exception.Message)" "bad" }
+    }
+    if ($fetch.Count -gt 0) { Start-RuntimeFetch $App $fetch.ToArray() }
+    if ($applied -gt 0) {
+        Set-PlayView $App
+        Set-SwitchGrid $App
+        Update-PlayDerived $App
+        if ($App.GameF1Built) { try { Load-GameSettingsIntoUi $App } catch { } }
+        if ([string]$App.GameF1Page -eq (Get-ShaderHeapPageKey)) { try { Update-ShaderHeapPanel $App } catch { } }
+        if ($fetch.Count -eq 0) { Set-Status $App "Applied $applied recommendation(s)." "ok" }
+    } elseif ($All -and $asked -eq 0) {
+        Set-Status $App "Nothing to recommend: this PC already has the recommended settings." "ok"
+    }
+    if ($changed -or $applied -gt 0) { Save-AppSettings $App }
+    $applied
+}
+
+function Show-RecommendedSettings($App) {
+    # At start: the recommendations not asked before (Invoke-UiRecommendationQueue), once a run.
+    $App.RecommendationsShown = $true
+    [void](Invoke-UiRecommendationQueue $App)
+}
+
 function Invoke-UiD3d12Click($App, $Control, $Info) {
     Update-D3d12Status $App -Force
     if ($null -ne $App.D3d12 -and -not $App.D3d12.Enabled) {
@@ -3044,21 +3161,8 @@ function Invoke-UiCopyArgv($App, $Control, $Info) {
 }
 
 function Invoke-UiApplyDynamicProfile($App, $Control, $Info) {
-    # The same as the once-per-version question's Use recommended, any time (Play and Game Settings).
-    $facts = Get-HardwareFacts
-    $rec = Get-RecommendationText (Get-Reference) $facts ([string]$App.Settings.Preset) (Get-UiNvHeapMb $App $facts)
-    $answer = Show-RebarDialog -Title "Use the recommended settings?" -Kind "question" -Buttons @("Apply", "Cancel") `
-        -Message ("Picks the larp profile that suits this PC's GPU memory (Series X from 16 GB of VRAM, else Series S) with its recommendation as it is now: every game setting goes back to it, your own switch changes are dropped.`r`n`r`n" + [string]$rec.Message) `
-        -Details ([string]$rec.Details)
-    if ($answer -ne "Apply") { return }
-    try {
-        $applied = Invoke-UiApplyRecommendedProfile $App
-        # When the shader heap was raised, its status stays on the status line.
-        if (-not $applied.NeedsHeap) { Set-Status $App "Applied the recommended settings for this PC: $((Get-PresetLabel ([string]$App.Settings.Preset)))." "ok" }
-    } catch {
-        Set-Status $App "Could not apply the recommended settings: $($_.Exception.Message)" "bad"
-    }
-    if ([string]$App.GameF1Page -eq (Get-ShaderHeapPageKey)) { try { Update-ShaderHeapPanel $App } catch { } }
+    # Use recommended (Play and Game Settings): every recommendation still open, one at a time.
+    [void](Invoke-UiRecommendationQueue $App -All)
 }
 
 function Invoke-UiResetPlayDefaults($App, $Control, $Info) {

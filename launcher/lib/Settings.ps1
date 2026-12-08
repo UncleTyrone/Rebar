@@ -443,6 +443,8 @@ function New-RebarSettings {
         Switches = @(); DisclaimerAccepted = ""; MetricsPrompted = $true; IncludeScreenshots = $false; LogsDir = ""
         # Launcher version the recommended-settings prompt was answered for (empty: not yet).
         RecommendedFor = ""
+        # Recommendations answered (Apply or Skip), by Id, "|"-separated: never asked again.
+        SeenRecommendations = ""
         # Local-dev: allow launch without firewall containment (warn in UI).
         ContainmentBypass = $false
         # F9 panel from the start (REBAR_PERF_OVERLAY) and the post-run log open.
@@ -548,6 +550,7 @@ function Get-SettingRules {
         BackupKeep         = @{ Kind = "int"; Min = 1; Max = 50 }
         DisclaimerAccepted = @{ Kind = "string" }
         RecommendedFor     = @{ Kind = "string" }
+        SeenRecommendations = @{ Kind = "string" }
         MetricsPrompted    = @{ Kind = "bool" }
         IncludeScreenshots = @{ Kind = "bool" }
         LogsDir            = @{ Kind = "path" }
@@ -835,7 +838,7 @@ function Get-ExtraSwitchChoices {
                 [pscustomobject]@{ value = "240"; label = "240" },
                 [pscustomobject]@{ value = "1000"; label = "Unlimited" }
             )
-            note = "Unlimited sends 1000, the most the switch takes. The title paces its frames by a 60 Hz display, so a cap above 60 renders at most 60 frames a second until the engine stops holding it there; frame generation multiplies what is rendered (3x of 30 is 90, of 60 is 180)."
+            note = "Unlimited sends 1000, the most the switch takes: no cap, as many frames as the PC renders. Frame generation multiplies what is rendered (3x of 30 is 90, of 60 is 180)."
         }
     }
 }

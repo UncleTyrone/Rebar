@@ -57,9 +57,9 @@ written, the launcher's own choices are kept). The old `launcher-settings.json` 
   hardware probe: Series X on a card of 15 GB or more, else Series S, the input mode kept), console,
   memory guard, run logs. Launch checks the build, containment and locks, then runs the command line.
   **NVIDIA shader heap:** on an NVIDIA card the launcher reads the driver shader heap with
-  `rebar.exe nv-profile` (no admin needed). "Use recommended" (the once-per-version question, or the
-  "Use recommended" buttons on Play and Game Settings, any time) raises it to the size the shader heap `.bat` gives this card (2048 MiB from 12 GB
-  of VRAM, else 1024) with `nv-profile --mb N`, elevated (one Windows prompt), then reads it back.
+  `rebar.exe nv-profile` (no admin needed). Its recommendation (below) raises it to the size the shader
+  heap `.bat` gives this card (2048 MiB from 12 GB of VRAM, else 1024) with `nv-profile --mb N`, elevated
+  (one Windows prompt), then reads it back.
   **Before-launch warnings:** Launch works out, afresh each time, what to warn of and shows each as its
   own dialog, back to back: the shader heap below the size for this card (the driver's 512 MiB default
   fills once the ray-tracing pipelines load and ends the run with `0x887A0005`), then the missing
@@ -73,15 +73,25 @@ written, the launcher's own choices are kept). The old `launcher-settings.json` 
   **Shaders** starts with the NVIDIA shader heap (not a switch: the driver's heap for rebar.exe now,
   the recommendation for this card, and a picker of every size `nv-profile --mb` takes, or the driver
   default via `--remove`, with Apply, elevated and read back, and Re-check), then preload threads and
-  the other compilation switches. The frame-rate cap also offers 90 to 240 and Unlimited (1000); the
-  title still renders at most 60 a second until the engine stops pacing by its 60 Hz display.
-  "Use recommended" applies the profile for this PC (every switch back to it) and the shader heap.
+  the other compilation switches. The frame-rate cap also offers 90 to 240 and Unlimited (1000), which
+  the engine honours (`sync/patches/0001-uncapped-frame-rate.patch`).
   The in-game F10 menu has its own file (`<data>\7952987A\settings.ini`); the launcher does not write it.
 * **Recommendations for this PC** (`Get-SystemRecommendations`, from the GPU's name, RAM and logical
   processors): Unlimited frame rate; preload threads `full` with 8+ threads and enough RAM (32 GB
   and 16 GB plus 0.5 GB a thread), `medium` under 16 GB; DLSS upscaling and DLSS frame generation on
   an RTX card, 3x on RTX 50, 2x on RTX 40; FSR on AMD. They replace the profile's value of the same
-  switch, are listed in the recommendation dialog with the reason, and lose to what the user sets.
+  switch and lose to what the user sets.
+* **Recommendations queue** (`Get-UiRecommendations`, `Invoke-UiRecommendationQueue`), as the before-launch
+  warnings: one dialog each, numbered, back to back: the profile that suits this PC, the NVIDIA shader
+  heap, each missing runtime (DLSS, Streamline, FSR, D3D12, the replacement shaders; DLSS and Streamline
+  only on NVIDIA, MFG Unlocker only when used), then each recommendation above the settings hold
+  otherwise. Apply (the gradient button: Use it, Raise it, Fetch it, Apply) does it, the runtimes fetched
+  together at the end; Skip leaves it; Ask later stops and asks the rest next time. Shown once a run at
+  start, with only what was never answered: each recommendation has an Id of what it recommends
+  (`switch:REBAR_PRELOAD_THREADS=full`, `heap:2048`, `runtime:dlss`, kept in `SeenRecommendations`), so a
+  setting changed to one's own liking is not asked about again, and a new or different recommendation
+  (other hardware, a newer launcher) is. The "Use recommended" buttons on Play and Game Settings run the
+  same queue over everything still open, answered or not, starting with putting every game setting back.
 * Segment pills slide whenever the choice changes on screen, whoever changed it (a click, Reset,
   Reset all, Use recommended, Reload, a profile switch); they snap only when first placed or resized.
 * **Tools**: larp's tool commands (`config`, `zip-logs`, `nv-profile --mb N` / `--remove`, ...; the

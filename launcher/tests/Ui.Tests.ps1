@@ -1,4 +1,4 @@
-# tests/Ui.Tests.ps1: the WPF window, headless. Every XAML file loads; New-RebarWindow (the
+﻿# tests/Ui.Tests.ps1: the WPF window, headless. Every XAML file loads; New-RebarWindow (the
 # construction path of Show-RebarWindow) runs without ShowDialog against a synthetic work
 # folder in %TEMP%, and the main flows are driven through their handlers: disclaimer, build
 # hashing, presets with custom rows, the game check, a launch that containment refuses, machine
@@ -218,44 +218,74 @@ Assert-Equal "Game files: not checked" $e.StatusText.Text "Set-Status does not o
 $saved = Read-RebarSettings ([IO.Path]::Combine($root, "rebar-launcher-settings.json"))
 Assert-Equal (Get-RebarVersion) ([string]$saved.Settings.DisclaimerAccepted) "the acceptance is saved for this version"
 Assert-Equal "Build not contained" $e.ReadyText.Text "the Launch card says why it is not ready"
-# Recommended settings: once per launcher version; the profile comes from this PC's facts.
-Assert-True ($null -eq (Get-RecommendedSettingsLead (Get-RebarVersion) (Get-RebarVersion))) "the same version does not ask"
-Assert-True ((Get-RecommendedSettingsLead "" (Get-RebarVersion)).Contains("Recommended settings")) "the first answer mentions recommended settings"
-Assert-True ((Get-RecommendedSettingsLead "0.0.1" (Get-RebarVersion)).StartsWith("Rebar was updated.")) "a newer launcher asks again"
-Assert-True (Test-ShouldPromptRecommended $app) "this window has not answered for this version"
+# Recommendations: one dialog each, in a queue; an answered one is not asked again.
+Assert-True (Test-ShouldPromptRecommended $app) "with a build selected, the recommendations are shown at start"
 & {
     function Get-HardwareFacts { [pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 9999"; VramGb = 8.0; RamGb = 32.0 } }
-    $app.DialogAnswers.Enqueue("Keep mine")
-    $before = [string]$app.Settings.Preset
-    Show-RecommendedSettings $app
-    Assert-equal "Recommended settings" $app.DialogLog[$app.DialogLog.Count - 1].Title "the prompt is the recommended settings"
-    Assert-True ($app.DialogLog[$app.DialogLog.Count - 1].Message.Contains("Series S")) "an 8 GB card is offered a Series S profile, named from larp's own file"
-    Assert-Equal $before ([string]$app.Settings.Preset) "declining leaves the profile"
-    Assert-Equal (Get-RebarVersion) ([string]$app.Settings.RecommendedFor) "declining records this version"
-    Assert-False (Test-ShouldPromptRecommended $app) "the same version is not asked again"
-    $app.Settings.RecommendedFor = "0.0.1"
-    $app.DialogAnswers.Enqueue("Use recommended")
-    Show-RecommendedSettings $app
-    Assert-True ([string]$app.Settings.Preset -match 'SeriesS') "agreeing picks the Series S profile"
-    Assert-Equal "series-s" ([string]$app.Settings.Console) "and its console"
-    Assert-Equal (Get-RebarVersion) ([string]$app.Settings.RecommendedFor) "agreeing records this version too"
-    # NVIDIA shader heap: Use recommended raises it when it is below the size for this card (8 GB: 1024 MiB).
+    function Get-RuntimeSdkStatus {
+        $items = @(foreach ($id in "dlss", "streamline", "fsr", "d3d12", "shader-replace", "mfg") {
+                [pscustomobject]@{ Id = $id; Label = "R-$id"; Needed = "optional"; Present = ($id -ne "fsr" -and $id -ne "mfg"); Where = $null; Source = ""; AutoEnv = $null; Note = "note $id"; Cost = "" } })
+        [pscustomobject]@{ Home = ""; Repo = $null; Items = $items; Missing = @($items | Where-Object { -not $_.Present }); MissingNeeded = @(); AutoEnv = [ordered]@{} }
+    }
     $heapState = @{ Mb = 0; Sets = 0 }
     $app.NvHeapProbe = { $heapState.Mb }.GetNewClosure()
     $app.NvHeapSetter = { param($mb) $heapState.Mb = $mb; $heapState.Sets++ }.GetNewClosure()
+    $Global:RebarHardwareFacts = [pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 9999"; VramGb = 8.0; RamGb = 64.0; Cores = 16 }
+    $app.Settings.SeenRecommendations = ""
+    Set-SwitchValue $app.Settings "REBAR_PRELOAD_THREADS" "low"
+    $before = [string]$app.Settings.Preset
+    $recs = @(Get-UiRecommendations $app)
+    $ids = @($recs | ForEach-Object { $_.Id })
+    Assert-True ($ids[0] -like "profile:*SeriesS*") "first: an 8 GB card is offered a Series S profile ($($ids -join ', '))"
+    Assert-True ($ids -contains "heap:1024") "then the NVIDIA shader heap, below the size for this card"
+    Assert-True ($ids -contains "runtime:fsr" -and $ids -notcontains "runtime:mfg") "then each missing runtime (not the optional MFG Unlocker)"
+    Assert-True ($ids -contains "switch:REBAR_PRELOAD_THREADS=full") "and a setting held otherwise than this PC's recommendation"
+    Assert-False ($ids -contains "switch:REBAR_FRAME_RATE=1000") "a recommendation already in effect is not asked"
+    $log = $app.DialogLog.Count
+    $app.DialogAnswers.Enqueue("Skip")        # the profile
+    $app.DialogAnswers.Enqueue("Raise it")    # the heap
+    $app.DialogAnswers.Enqueue("Ask later")   # stops at the first runtime
     $app.Opened.Clear()
-    $app.Settings.RecommendedFor = "0.0.1"
-    $app.DialogAnswers.Enqueue("Use recommended")
     Show-RecommendedSettings $app
-    Assert-True ($app.DialogLog[$app.DialogLog.Count - 1].Details -match 'raises the driver shader heap to 1024 MiB') "the dialog says Use recommended raises the shader heap"
-    Assert-Equal 1 $heapState.Sets "Use recommended runs nv-profile --mb once"
-    Assert-True (@($app.Opened | Where-Object { $_ -like "elevated: *nv-profile --mb 1024" }).Count -eq 1) "elevated, with the size for this card"
-    Assert-True ($app.StatusLog[$app.StatusLog.Count - 1] -match 'shader heap is now 1024 MiB') "and says the heap was read back as set"
-    $app.Settings.RecommendedFor = "0.0.1"
-    $app.DialogAnswers.Enqueue("Use recommended")
+    $shown = @($app.DialogLog | Select-Object -Skip $log)
+    Assert-Equal 3 $shown.Count "one dialog each, stopped at Ask later"
+    Assert-True ($shown[0].Title -match '\(1 of \d+\)$' -and $shown[1].Title -match '^NVIDIA shader heap \(2 of') "numbered as a queue"
+    Assert-Equal "Use it" ([string]@($shown[0].Buttons)[0]) "the first button applies it (the gradient one)"
+    Assert-Equal $before ([string]$app.Settings.Preset) "Skip leaves the profile"
+    Assert-True ($heapState.Sets -eq 1 -and $heapState.Mb -eq 1024) "Raise it sets the heap"
+    Assert-False (Test-ShouldPromptRecommended $app) "shown once a run"
+    $seen = @(Get-SeenRecommendations $app)
+    Assert-True ($seen -contains $ids[0] -and $seen -contains "heap:1024" -and $seen -notcontains "runtime:fsr") "Apply and Skip are remembered; Ask later's are not"
+    $log = $app.DialogLog.Count
+    $app.DialogAnswers.Enqueue("Fetch it")
+    $app.DialogAnswers.Enqueue("Apply")
     Show-RecommendedSettings $app
-    Assert-Equal 1 $heapState.Sets "a heap already at the size is not set again"
-    Assert-True ($app.DialogLog[$app.DialogLog.Count - 1].Details -match 'already 1024 MiB') "and the dialog says it is already set"
+    $shown = @($app.DialogLog | Select-Object -Skip $log)
+    Assert-True ($shown.Count -ge 2 -and $shown[0].Title -match '^R-fsr is missing' -and $shown[1].Message -match 'REBAR_PRELOAD_THREADS=full' -and @($shown | Where-Object { $_.Title -match 'shader heap|profile' }).Count -eq 0) "the next start asks only what is left, where it stopped"
+    Assert-True (@($app.Opened | Where-Object { $_ -like "fetch: *" }).Count -eq 1) "the runtimes accepted are fetched together, once"
+    Assert-Equal "full" (Get-SwitchValue $app.Settings "REBAR_PRELOAD_THREADS") "Apply sets the recommended value"
+    Set-SwitchValue $app.Settings "REBAR_PRELOAD_THREADS" "medium"
+    $log = $app.DialogLog.Count
+    $app.DialogAnswers.Clear()
+    for ($q = 0; $q -lt 12; $q++) { $app.DialogAnswers.Enqueue("Skip") }
+    Show-RecommendedSettings $app
+    $app.DialogAnswers.Clear()
+    $shown = @($app.DialogLog | Select-Object -Skip $log)
+    Assert-Equal 0 @($shown | Where-Object { $_.Message -match 'PRELOAD_THREADS' }).Count "changing a setting to one's own liking afterwards is not asked about again"
+    $log = $app.DialogLog.Count
+    Show-RecommendedSettings $app
+    Assert-Equal $log $app.DialogLog.Count "and once everything is answered, nothing is asked"
+    Set-SwitchValue $app.Settings "REBAR_FRAME_GENERATION" "off"
+    $Global:RebarHardwareFacts = [pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 5080"; VramGb = 8.0; RamGb = 64.0; Cores = 16 }
+    $app.DialogAnswers.Enqueue("Skip")
+    $app.DialogAnswers.Enqueue("Ask later")
+    Show-RecommendedSettings $app
+    $shown = @($app.DialogLog | Select-Object -Skip $log)
+    Assert-True ($shown.Count -ge 1 -and $shown[0].Message -match 'REBAR_FRAME_GENERATION=3x') "a new recommendation (other hardware: an RTX 50 card, 3x) is asked"
+    Set-SwitchValue $app.Settings "REBAR_FRAME_GENERATION" ""
+    $app.DialogAnswers.Clear()
+    $Global:RebarHardwareFacts = [pscustomobject]@{ Gpu = "Test GPU"; VramGb = 0.0; RamGb = 0.0; Cores = 0 }
+    Set-SwitchValue $app.Settings "REBAR_PRELOAD_THREADS" ""
     # Before a launch: the warnings, one dialog each, back to back (shader heap, then runtimes).
     $rt = @{ Missing = @() }
     function Get-RuntimeSdkStatus {
@@ -357,18 +387,26 @@ Update-RuntimeSdkStatus $app
     Assert-True ($hs.Mb -eq 0 -and @($app.Opened | Where-Object { $_ -like "elevated: *nv-profile --remove" }).Count -eq 1) "the driver default removes Rebar's profile"
     Invoke-UiShaderHeapRefresh $app $null $null
     Assert-True ($app.StatusLog[$app.StatusLog.Count - 1] -match 'Shader heap: the driver.s default 512 MiB') "Re-check reports it"
-    # Use recommended on Game Settings: the profile and the heap, any time.
-    $app.DialogAnswers.Enqueue("Apply")
+    # Use recommended on Game Settings: every recommendation still open, one at a time.
+    $hs.Mb = 0
+    $app.Settings.SeenRecommendations = "heap:2048"
+    $open = @(Get-UiRecommendations $app -All | ForEach-Object { $_.Id })
+    $heapAt = [array]::IndexOf($open, "heap:2048")
+    $app.DialogAnswers.Clear()
+    for ($q = 0; $q -lt $heapAt; $q++) { $app.DialogAnswers.Enqueue("Skip") }
+    $app.DialogAnswers.Enqueue("Raise it")
+    $app.DialogAnswers.Enqueue("Ask later")
     Invoke-UiApplyDynamicProfile $app $app.El.GameUseRecommended $null
-    $d = $app.DialogLog[$app.DialogLog.Count - 1]
-    Assert-True ($d.Title -eq "Use the recommended settings?" -and $d.Message -match 'every game setting' -and $d.Details -match 'raises the driver shader heap to 2048 MiB') "Use recommended says what it does, the shader heap included"
+    Assert-True ($heapAt -ge 0) "Use recommended asks again what was answered before (the heap)"
     Assert-True ($hs.Mb -eq 2048) "and raises the heap"
-    Assert-True ($app.El.ShaderHeapNow.Text -match '^2048 MiB - OK') "the open Shader heap panel follows"
-    $app.DialogAnswers.Enqueue("Cancel")
+    Assert-True ($app.El.ShaderHeapNow.Text -match '^2048 MiB - OK') "the open Shaders panel follows"
     $sets = $hs.Sets
     $hs.Mb = 0
+    $app.DialogAnswers.Clear()
+    for ($q = 0; $q -lt 12; $q++) { $app.DialogAnswers.Enqueue("Ask later") }
     Invoke-UiApplyDynamicProfile $app $app.El.GameUseRecommended $null
-    Assert-Equal $sets $hs.Sets "Cancel changes nothing"
+    Assert-Equal $sets $hs.Sets "Ask later changes nothing"
+    $app.DialogAnswers.Clear()
     Set-GameF1PageVisible $app $firstPage
     Assert-True ([string]$app.El.ShaderHeapPanel.Visibility -eq "Collapsed" -and [string]$app.El.GameSettingsActions.Visibility -eq "Visible" -and $app.El.GameSettingsReset.IsEnabled) "a catalog category hides the panel again"
     $app.Remove("NvHeapProbe"); $app.Remove("NvHeapSetter")
