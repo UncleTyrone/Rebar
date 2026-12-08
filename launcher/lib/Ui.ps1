@@ -2840,9 +2840,62 @@ function New-GameSettingOptionLabels($Values) {
         $shown = [string](Get-CatalogProp $v "label" $stored)
         if ($shown -eq "" -and $stored -eq "") { $shown = "Default / unset" }
         elseif ($shown -eq "") { $shown = $stored }
-        $out.Add([pscustomobject]@{ Value = $stored; Label = $shown })
+        $out.Add([pscustomobject]@{ Value = $stored; Label = $shown; Tip = [string](Get-CatalogProp $v "tip" "") })
     }
     $out.ToArray()
+}
+
+function Resolve-GameSettingChoice($Row, [string]$Value) {
+    # The choice a stored value is on a Game Settings row: its own value, or the choice that lists
+    # it among its aliases (case ignored: "true" is On, "4k" is 2160p). $null when none matches.
+    if ($null -eq $Row) { return $null }
+    foreach ($v in @(Get-CatalogProp $Row "values" @())) {
+        $own = [string](Get-CatalogProp $v "value" "")
+        if ($own -eq "") { continue }
+        if ($own -ieq $Value) { return $own }
+        foreach ($a in @(Get-CatalogProp $v "aliases" @())) { if ([string]$a -ieq $Value) { return $own } }
+    }
+    $null
+}
+
+function Get-GameSettingChoiceLabel($Row, [string]$Value) {
+    $own = Resolve-GameSettingChoice $Row $Value
+    foreach ($v in @(Get-CatalogProp $Row "values" @())) { if ([string](Get-CatalogProp $v "value" "") -ceq [string]$own -and $null -ne $own) { return [string](Get-CatalogProp $v "label" $own) } }
+    $Value
+}
+
+function Get-GameSettingSameAsDefault($Entry, $Base, [string]$Key) {
+    # The choice that is what the first one (unset) gives: the profile's recommendation, else the
+    # switch's own default. Hidden on the row, so one meaning is not shown twice. "" when none.
+    if ($null -eq $Entry -or -not $Entry.Contains("Row")) { return "" }
+    if ($null -ne $Base -and $Base.Contains($Key) -and [string]$Base[$Key] -ne "") {
+        $own = Resolve-GameSettingChoice $Entry.Row ([string]$Base[$Key])
+        if ($null -ne $own) { return [string]$own }
+        return ""
+    }
+    [string](Get-CatalogProp $Entry.Row "defaultValue" "")
+}
+
+function Set-GameSettingHidden($Entry, [string]$Value) {
+    # Collapses the choice $Value (the first choice already gives it); shows every other.
+    if ($null -eq $Entry) { return }
+    $items = if ([string]$Entry.Mode -eq "segment" -and $null -ne $Entry.SegmentButtons) { @($Entry.SegmentButtons.Children) } elseif ($null -ne $Entry.Combo) { @($Entry.Combo.Items) } else { @() }
+    foreach ($i in $items) {
+        if ($i -isnot [System.Windows.UIElement]) { continue }
+        $tag = [string]$i.Tag
+        $i.Visibility = if ($tag -ne "" -and $tag -ceq $Value) { "Collapsed" } else { "Visible" }
+    }
+}
+
+function Set-GameSettingDefaultLabel($Entry, [string]$Text) {
+    # The first choice (unset) names what it gives: "Recommended: 4x", "Default: off", or a value
+    # set elsewhere that is none of the choices ("Set in the switch list: 0.33").
+    if ($null -eq $Entry) { return }
+    if ([string]$Entry.Mode -eq "segment" -and $null -ne $Entry.SegmentButtons) {
+        foreach ($child in @($Entry.SegmentButtons.Children)) { if ($child -is [System.Windows.Controls.RadioButton] -and [string]$child.Tag -eq "") { $child.Content = $Text; break } }
+    } elseif ($null -ne $Entry.Combo) {
+        foreach ($item in @($Entry.Combo.Items)) { if ($item -is [System.Windows.Controls.ComboBoxItem] -and [string]$item.Tag -eq "") { $item.Content = $Text; break } }
+    }
 }
 
 function Ensure-GameSettingsUi($App) {
@@ -2894,8 +2947,10 @@ function Ensure-GameSettingsUi($App) {
         $usePills = ($options.Count -gt 0) -and ($options.Count -le $pillMax)
 
         $grid = New-Object System.Windows.Controls.Grid
-        $grid.Margin = New-Object System.Windows.Thickness 0, 0, 0, 10
+        $grid.Margin = New-Object System.Windows.Thickness 0, 0, 0, 12
         $grid.Tag = $page
+        [void]$grid.RowDefinitions.Add((New-Object System.Windows.Controls.RowDefinition))
+        [void]$grid.RowDefinitions.Add((New-Object System.Windows.Controls.RowDefinition))
         $colLabel = New-Object System.Windows.Controls.ColumnDefinition
         $colLabel.Width = New-Object System.Windows.GridLength 220
         $colField = New-Object System.Windows.Controls.ColumnDefinition
@@ -2909,16 +2964,31 @@ function Ensure-GameSettingsUi($App) {
         $name.FontWeight = [System.Windows.FontWeights]::SemiBold
         $name.VerticalAlignment = "Center"
         $name.TextWrapping = "Wrap"
-        $tip = "$key"
         $about = [string](Get-CatalogProp $r "about" "")
-        if ($about -ne "") { $tip += "`n" + $about }
+        $tech = [string](Get-CatalogProp $r "tech" "")
+        $tip = "$key"
+        if ($tech -ne "") { $tip += "`n" + $tech }
         if ($live) { $tip += " (live in-game)" }
         $name.ToolTip = $tip
         [System.Windows.Controls.Grid]::SetColumn($name, 0)
         [void]$grid.Children.Add($name)
+        if ($about -ne "") {
+            # What it does, in plain words, under the row (the switch's name and the document's text in the name's tooltip).
+            $help = New-Object System.Windows.Controls.TextBlock
+            $help.Text = $about
+            $help.FontSize = 11.5
+            $help.Opacity = 0.72
+            $help.TextWrapping = "Wrap"
+            $help.Margin = New-Object System.Windows.Thickness 0, 4, 0, 0
+            $help.MaxWidth = 760
+            $help.HorizontalAlignment = "Left"
+            [System.Windows.Controls.Grid]::SetRow($help, 1)
+            [System.Windows.Controls.Grid]::SetColumn($help, 1)
+            [void]$grid.Children.Add($help)
+        }
 
         $entry = @{
-            Grid = $grid; Page = $page; Row = $r; Key = $key
+            Grid = $grid; Page = $page; Row = $r; Key = $key; Held = ""
             Mode = ""; Combo = $null; SegmentHost = $null; SegmentPill = $null; SegmentButtons = $null
         }
 
@@ -2947,7 +3017,7 @@ function Ensure-GameSettingsUi($App) {
                 $rb.Tag = $opt.Value
                 $rb.FontSize = 12
                 $rb.Padding = New-Object System.Windows.Thickness 8, 5, 8, 5
-                $rb.ToolTip = if ($opt.Value -eq "") { "$key (default / unset)" } else { "$key=$($opt.Value)" }
+                $rb.ToolTip = if ($opt.Value -eq "") { "$key unset: the profile's value, else the switch's default" } elseif ([string]$opt.Tip -ne "") { "$($opt.Tip)`n$key=$($opt.Value)" } else { "$key=$($opt.Value)" }
                 if ($optFirst) { $rb.IsChecked = $true; $optFirst = $false }
                 Add-UiHandler $rb "Checked" "Invoke-UiGameSettingSegmentChecked"
                 [void]$segButtons.Children.Add($rb)
@@ -2977,6 +3047,7 @@ function Ensure-GameSettingsUi($App) {
                 $item = New-Object System.Windows.Controls.ComboBoxItem
                 $item.Content = $opt.Label
                 $item.Tag = $opt.Value
+                $item.ToolTip = if ($opt.Value -eq "") { "$key unset: the profile's value, else the switch's default" } elseif ([string]$opt.Tip -ne "") { "$($opt.Tip)`n$key=$($opt.Value)" } else { "$key=$($opt.Value)" }
                 [void]$combo.Items.Add($item)
             }
             if ($combo.Items.Count -gt 0) { $combo.SelectedIndex = 0 }
@@ -3029,7 +3100,18 @@ function Set-GameF1PageVisible($App, [string]$Page, [switch]$AnimatePill) {
 }
 
 function Get-GameSettingValue($Entry) {
-    # Stored REBAR_* value from a Game Settings row (segment Tag or ComboBoxItem.Tag).
+    # Stored REBAR_* value from a Game Settings row (segment Tag or ComboBoxItem.Tag). A value set
+    # elsewhere that is none of the row's choices (Held) stays as it is until a choice is picked.
+    if ($null -eq $Entry) { return "" }
+    if ($Entry.Contains("Held") -and [string]$Entry.Held -ne "") {
+        $picked = Get-GameSettingPicked $Entry
+        if ($picked -eq "") { return [string]$Entry.Held }
+        return $picked
+    }
+    Get-GameSettingPicked $Entry
+}
+
+function Get-GameSettingPicked($Entry) {
     if ($null -eq $Entry) { return "" }
     if ([string]$Entry.Mode -eq "segment" -and $null -ne $Entry.SegmentButtons) {
         foreach ($child in @($Entry.SegmentButtons.Children)) {
@@ -3063,7 +3145,15 @@ function Get-GameSettingComboValue($ComboOrEntry) {
 }
 
 function Set-GameSettingValue($Entry, [string]$Want) {
+    # Shows a stored value: its choice (an alias picks the choice it means), or, for a value that is
+    # none of them, the first choice with the value held (Get-GameSettingValue gives it back).
     if ($null -eq $Entry) { return }
+    if ($Entry.Contains("Held")) { $Entry.Held = "" }
+    if ($Want -ne "" -and $Entry.Contains("Row")) {
+        $own = Resolve-GameSettingChoice $Entry.Row $Want
+        if ($null -ne $own) { $Want = $own }
+        elseif ($Entry.Contains("Held")) { $Entry.Held = $Want; $Want = "" }
+    }
     if ([string]$Entry.Mode -eq "segment" -and $null -ne $Entry.SegmentButtons) {
         $matched = $false
         foreach ($child in @($Entry.SegmentButtons.Children)) {
@@ -3101,8 +3191,19 @@ function Load-GameSettingsIntoUi($App) {
     }
     $App.Loading = $true
     try {
+        $base = Get-RecommendedTable $App.Settings
         foreach ($key in @($App.GameF1Controls.Keys)) {
-            Set-GameSettingValue $App.GameF1Controls[$key] (Get-SwitchValue $App.Settings $key)
+            $entry = $App.GameF1Controls[$key]
+            $value = Get-SwitchValue $App.Settings $key
+            $same = Get-GameSettingSameAsDefault $entry $base $key
+            if ($base.Contains($key) -and $value -ceq [string]$base[$key]) { $value = "" }   # the recommendation itself: shown on its own choice
+            elseif ($same -ne "" -and $value -ne "" -and [string](Resolve-GameSettingChoice $entry.Row $value) -ceq $same) { $value = "" }
+            Set-GameSettingHidden $entry $same
+            Set-GameSettingValue $entry $value
+            $text = if ([string]$entry.Held -ne "") { "Set in the switch list: $($entry.Held)" }
+                elseif ($base.Contains($key) -and [string]$base[$key] -ne "") { "Recommended: " + (Get-GameSettingChoiceLabel $entry.Row ([string]$base[$key])) }
+                else { $d = [string](Get-CatalogProp $entry.Row "defaultText" ""); if ($d -ne "") { "Default: $d" } else { "Default" } }
+            Set-GameSettingDefaultLabel $entry $text
         }
     } finally { $App.Loading = $false }
     Set-GameF1PageVisible $App $App.GameF1Page
@@ -3114,9 +3215,16 @@ function Load-GameSettingsIntoUi($App) {
 function Read-GameSettingsFromUi($App) {
     # The rows whose choice differs from what the settings hold now (name -> value; "" = back to the profile).
     $changes = [ordered]@{}
+    $base = Get-RecommendedTable $App.Settings
     foreach ($key in @($App.GameF1Controls.Keys)) {
-        $want = Get-GameSettingValue $App.GameF1Controls[$key]
-        if ($want -cne (Get-SwitchValue $App.Settings $key)) { $changes[$key] = $want }
+        $entry = $App.GameF1Controls[$key]
+        $want = Get-GameSettingValue $entry
+        $now = Get-SwitchValue $App.Settings $key
+        $nowChoice = if ($now -ne "" -and $entry.Contains("Row")) { Resolve-GameSettingChoice $entry.Row $now } else { $null }
+        if ($null -ne $nowChoice -and $nowChoice -ceq $want) { continue }   # "true" shown as On is not a change
+        if ($want -eq "" -and $base.Contains($key) -and $now -ceq [string]$base[$key]) { continue }   # Recommended, and it is
+        if ($want -eq "" -and $null -ne $nowChoice -and [string]$nowChoice -ceq (Get-GameSettingSameAsDefault $entry $base $key)) { continue }   # what the default gives
+        if ($want -cne $now) { $changes[$key] = $want }
     }
     $changes
 }
@@ -3191,6 +3299,7 @@ function Invoke-UiGameSettingsResetAll($App, $Control, $Info) {
 }
 function Invoke-UiGameSettingChanged($App, $Control, $Info) {
     if ($App.Loading) { return }
+    if ($null -ne $Control -and $Control -is [System.Windows.Controls.ComboBox] -and $App.GameF1Controls.ContainsKey([string]$Control.Tag)) { $App.GameF1Controls[[string]$Control.Tag].Held = "" }
     if ($App.El.ContainsKey("GameSettingsSave")) { Set-SaveButtonState $App $App.El.GameSettingsSave "idle" }
     if ($App.El.ContainsKey("GameSettingsStatus")) {
         $App.El.GameSettingsStatus.Text = "Unsaved changes."
@@ -3206,7 +3315,10 @@ function Invoke-UiGameSettingSegmentChecked($App, $Control, $Info) {
     if ($key -eq "" -and $null -ne $Control.GroupName -and $Control.GroupName.StartsWith("GameF1_")) {
         $key = $Control.GroupName.Substring(7)
     }
-    if ($key -ne "") { Update-SegmentPill $App ("GameSetting:" + $key) -Animate }
+    if ($key -ne "") {
+        if ($App.GameF1Controls.ContainsKey($key)) { $App.GameF1Controls[$key].Held = "" }
+        Update-SegmentPill $App ("GameSetting:" + $key) -Animate
+    }
     Invoke-UiGameSettingChanged $App $Control $Info
 }
 

@@ -235,7 +235,17 @@ $rows = @(Get-GameSettingRows)
 Assert-True ($rows.Count -ge 10) "the catalog gives Game page rows ($($rows.Count))"
 Assert-True (@($rows | Where-Object { $_.values[0].value -ne "" }).Count -eq 0) "every row starts with a 'recommended / default' choice that sends nothing"
 Assert-True (@($rows | Where-Object { (Get-ReservedSwitches).Contains([string]$_.key) }).Count -eq 0) "switches the launcher owns are not rows"
-Assert-True (@($rows | Where-Object { @($_.values).Count -lt 3 }).Count -eq 0) "a row has at least two documented choices"
+Assert-True (@($rows | Where-Object { @($_.values).Count -lt 2 }).Count -eq 0) "a row has at least one choice besides the default"
+$dupes = @(foreach ($row in $rows) { $labels = @($row.values | ForEach-Object { [string]$_.label }); if (@($labels | Sort-Object -Unique).Count -ne $labels.Count) { $row.key } })
+Assert-Equal "" ($dupes -join ",") "no row shows one meaning twice"
+$spellings = @(foreach ($row in $rows) { foreach ($v in @($row.values)) { if (@("true", "false", "yes", "no") -contains ([string]$v.value).ToLowerInvariant() -or [string]$v.value -match '^REBAR_|#') { "$($row.key)=$($v.value)" } } })
+Assert-Equal "" ($spellings -join ",") "no choice is a second spelling (true, no), a placeholder (#RRGGBB) or another switch's name"
+Assert-Equal "" (@($rows | Where-Object { [string]$_.about -eq "" } | ForEach-Object { $_.key }) -join ",") "every row says what it does"
+$dsRow = @($rows | Where-Object { $_.key -eq "REBAR_DS_TOUCHPAD" })[0]
+Assert-Equal "auto,map,split,0" (@($dsRow.values | Select-Object -Skip 1 | ForEach-Object { $_.value }) -join ",") "the DualSense touchpad: each meaning once (on and 1 are auto, off is 0)"
+Assert-Equal "auto" (Resolve-GameSettingChoice $dsRow "On") "a stored alias is read as the choice it means"
+Assert-Equal "1" (Resolve-GameSettingChoice @($rows | Where-Object { $_.key -eq "REBAR_HDR" })[0] "1") "and a choice as itself"
+Assert-True ($null -eq (Resolve-GameSettingChoice $dsRow "sideways")) "a value none of them means is not taken for one"
 $pages = Get-GamePages
 Assert-Equal @($pages.Keys) @(Get-GamePageOrder) "the pages are the document's sections that have rows"
 Assert-True ($pages.Count -ge 3) "the pages are the document's sections that have rows ($(@($pages.Values) -join ', '))"

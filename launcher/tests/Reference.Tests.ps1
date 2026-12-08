@@ -50,7 +50,7 @@ $fr = @(Get-GameSettingRows | Where-Object { $_.key -eq "REBAR_FRAME_RATE" })
 Assert-True ($fr.Count -eq 1) "Game Settings has a frame-rate cap row"
 Assert-Equal ",30,40,60,90,120,144,165,240,1000" (@($fr[0].values | ForEach-Object { [string]$_.value }) -join ",") "the frame-rate cap offers the documented values and the launcher's higher ones, once each"
 Assert-Equal "Unlimited" ([string]@($fr[0].values | Where-Object { $_.value -eq "1000" })[0].label) "1000, the most the switch takes, is labelled Unlimited"
-Assert-True ([string]$fr[0].about -match 'no cap' -and [string]$fr[0].about -match '3x of 30 is 90') "and the row says what Unlimited and frame generation give"
+Assert-True ([string]$fr[0].about -match 'Frame generation multiplies' -and [string]@($fr[0].values | Where-Object { $_.value -eq "1000" })[0].tip -match 'No cap') "and the row says what Unlimited and frame generation give"
 
 # Game Settings categories: small groups of related switches, in a fixed order
 $gRows = @(Get-GameSettingRows)

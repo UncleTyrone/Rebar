@@ -885,28 +885,251 @@ function Get-ExtraSwitchChoices {
     }
 }
 
+function Get-SwitchChoiceSpec {
+    # The Game Settings page's choices, one per meaning: Key -> Help (what it does, in plain words),
+    # Default (what an unset switch does) and Choices (Value as stored, Label, Aliases (the other
+    # spellings rebar.exe reads the same way), Tip). The document's values list every spelling
+    # (0, off, false, no); this table shows each meaning once and reads a stored alias as its
+    # choice. A documented switch not named here is shown by Get-GenericSwitchChoices.
+    $c = { param([string]$v, [string]$l, [string]$aliases = "", [string]$tip = "") [pscustomobject]@{ value = $v; label = $l; aliases = @($aliases -split ',' | Where-Object { $_ -ne "" }); tip = $tip } }
+    $off = & $c "0" "Off" "off,false,no"
+    $on = & $c "1" "On" "on,true,yes"
+    $s = { param([string]$help, [string]$default, $choices) [pscustomobject]@{ Help = $help; Default = $default; Choices = @($choices) } }
+    [ordered]@{
+        # Display
+        REBAR_RESOLUTION = & $s "The size the game renders its window and picture at. Lower sizes use less video memory." "the game's own" @(
+            (& $c "2160p" "3840x2160 (4K)" "4k"), (& $c "1440p" "2560x1440"), (& $c "1080p" "1920x1080"), (& $c "936p" "1664x936"), (& $c "720p" "1280x720"))
+        REBAR_DISPLAY_MODE = & $s "Windowed, or a borderless window that covers the whole monitor. There is no separate exclusive full screen: it is the same as borderless." "windowed" @(
+            (& $c "windowed" "Windowed"), (& $c "borderless" "Borderless full screen" "fullscreen,exclusive,borderless-fullscreen"))
+        REBAR_FRAME_RATE = & $s "The most frames a second the game renders. Frame generation multiplies it: 60 with 3x shows 180." "the game's own (30)" @(
+            (& $c "30" "30"), (& $c "40" "40"), (& $c "60" "60"), (& $c "90" "90"), (& $c "120" "120"), (& $c "144" "144"), (& $c "165" "165"), (& $c "240" "240"), (& $c "1000" "Unlimited" "" "No cap: as many frames as the PC renders (sent as 1000)."))
+        REBAR_HDR = & $s "HDR10 output. Needs HDR turned on in Windows." "off" @($off, $on)
+        REBAR_NO_TEARING = & $s "Tearing is allowed by default, which variable refresh (G-Sync, FreeSync) needs. Turn it off only if you see a tear line." "allowed" @(
+            (& $c "1" "Never tear" "on,true,yes"))
+        REBAR_STRETCH = & $s "On a window that is not 16:9, keep the picture's shape with black bars, or stretch it to fill." "keep shape (black bars)" @(
+            (& $c "0" "Keep shape (black bars)"), (& $c "1" "Stretch to fill"))
+        REBAR_DARK_TITLE = & $s "The colour of the window's title bar." "follow Windows" @(
+            (& $c "auto" "Follow Windows"), (& $c "1" "Dark"), (& $c "0" "Light"))
+        # Upscaling
+        REBAR_UPSCALER = & $s "What upscales the picture. DLSS is sharpest on NVIDIA RTX cards, FSR works on any card. Frame generation needs one of them." "DLSS where it can run, else FSR" @(
+            (& $c "dlss" "DLSS"), (& $c "fsr" "FSR"), (& $c "dittosr" "DittoSR"), (& $c "off" "The game's own" "0" "No upscaler of the layer's: frame generation cannot run."))
+        REBAR_UPSCALER_SCALE = & $s "How large the game renders before the upscaler: lower is faster, higher is sharper." "performance (50%)" @(
+            (& $c "native" "Native (100%)"), (& $c "ultra quality" "Ultra quality (77%)"), (& $c "quality" "Quality (67%)"), (& $c "balanced" "Balanced (58%)"), (& $c "performance" "Performance (50%)"), (& $c "ultra performance" "Ultra performance (33%)"))
+        REBAR_FSR_AUTO_EXPOSURE = & $s "AMD FSR only, experimental: turns FSR's automatic exposure off. Leave it at the default unless the picture's brightness pumps with FSR." "the game's choice" @(
+            (& $c "0" "Off" "off,false,no"))
+        # Frame generation
+        REBAR_FRAME_GENERATION = & $s "How many frames are shown for each frame the game renders. Higher is smoother; needs an upscaler of the layer's (DLSS, FSR or DittoSR)." "off" @(
+            (& $c "off" "Off" "0"), (& $c "2x" "2x" "1,2"), (& $c "3x" "3x" "3"), (& $c "4x" "4x" "4"), (& $c "5x" "5x" "5"), (& $c "6x" "6x" "6"))
+        REBAR_FRAME_GENERATOR = & $s "What makes the generated frames. DLSS needs an RTX 40 or 50 card; MVFG is the layer's own and runs on any card." "DLSS where it can, else FSR" @(
+            (& $c "dlss" "DLSS (RTX 40/50)" "1"), (& $c "fsr" "FSR" "2"), (& $c "mvfg" "MVFG (any card)" "3"), (& $c "ditto" "DittoSR" "4"))
+        REBAR_REFLEX = & $s "NVIDIA Reflex lowers input latency. Boost also keeps the card at its highest clock. Streamline frame generation needs it on." "on" @(
+            (& $c "off" "Off"), (& $c "on" "On"), (& $c "boost" "Boost"))
+        REBAR_REFLEX_SLEEP = & $s "Reflex's wait before each frame. Turning it off can raise throughput a little at the cost of about one frame more latency; leave it on unless testing." "on" @(
+            (& $c "0" "Off" "off,false,no"))
+        REBAR_FG_HUDLESS = & $s "Keeps the HUD out of generated frames, so it does not smear. Turn it off only if the HUD looks wrong with frame generation." "on" @(
+            (& $c "0" "Off" "off,false,no"))
+        REBAR_FG_BACKEND = & $s "How DLSS frame generation runs. NVIDIA Streamline paces the frames evenly (smooth at 3x and more) and needs Streamline downloaded; Rebar's own path judders at high multipliers." "Rebar's own" @(
+            (& $c "ngx" "Rebar's own"), (& $c "streamline" "NVIDIA Streamline" "sl"))
+        REBAR_SL_BUFFERS = & $s "Swap chain buffers while Streamline runs frame generation. 8 gives multi frame generation (3x and more) room for its frames; with fewer it shows only the rendered ones. Used only with the Streamline backend." "4" @(
+            (& $c "4" "4"), (& $c "6" "6"), (& $c "8" "8"))
+        REBAR_MFG_UNLOCKER = & $s "Unlocks DLSS multi frame generation (above 2x) on RTX 40 cards, and loads an external MFG unlocker if one is installed." "off" @($off, (& $c "1" "On" "on,true,yes"))
+        # Picture
+        REBAR_TEXTURE_DETAIL = & $s "Streamed texture detail. One or two levels lower saves video memory on a card that runs out." "full" @(
+            (& $c "0" "Full" "full"), (& $c "1" "One level lower" "1 level down"), (& $c "2" "Two levels lower" "2 levels down"))
+        REBAR_HUD_PLACEMENT = & $s "Experimental: where the radar sits on an ultrawide screen." "centered" @(
+            (& $c "centered" "Centered"), (& $c "screen edges" "Screen edges"))
+        REBAR_HUD_SCALE = & $s "Experimental: the radar's size." "100%" @(
+            (& $c "50%" "50%"), (& $c "75%" "75%"), (& $c "100%" "100%"), (& $c "125%" "125%"), (& $c "150%" "150%"))
+        REBAR_FIRST_PERSON = & $s "The game's own first-person view (F7 in game switches it too)." "off" @($off, $on)
+        # Controls
+        REBAR_CONTROLS = & $s "Mouse and keyboard, a controller, or automatic (mouse and keyboard until a controller is used)." "automatic" @(
+            (& $c "auto" "Automatic"), (& $c "mnk" "Mouse and keyboard"), (& $c "pad" "Controller"))
+        REBAR_PROMPTS = & $s "Which button icons the game shows." "automatic" @(
+            (& $c "auto" "Automatic"), (& $c "keys" "Keyboard keys"), (& $c "xbox" "Xbox"), (& $c "playstation" "PlayStation"))
+        REBAR_MOUSE_SENS = & $s "Mouse look speed, as a multiplier." "1.0" @(
+            (& $c "0.5" "0.5"), (& $c "0.75" "0.75"), (& $c "1.0" "1.0"), (& $c "1.25" "1.25"), (& $c "1.5" "1.5"), (& $c "2.0" "2.0"))
+        REBAR_ADS_SENS = & $s "Look speed while aiming a weapon, as a multiplier." "1.0" @(
+            (& $c "0.25" "0.25"), (& $c "0.5" "0.5"), (& $c "0.75" "0.75"), (& $c "1.0" "1.0"), (& $c "1.5" "1.5"), (& $c "2.0" "2.0"))
+        REBAR_MOUSE_INVERT_Y = & $s "Inverts up and down mouse look." "off" @($off, $on)
+        REBAR_MOUSE_CAMERA = & $s "Direct moves the camera 1:1 with the mouse, with no dead zone or smoothing. Stick turns the mouse into a right stick, as the game was made for." "direct 1:1" @(
+            (& $c "direct" "Direct 1:1" "1,native"), (& $c "stick" "Stick emulation" "0,off"))
+        REBAR_WALK_SCALE = & $s "How far the left stick goes while the walk key is held: lower is slower." "0.4" @(
+            (& $c "0.25" "0.25"), (& $c "0.4" "0.4"), (& $c "0.6" "0.6"), (& $c "0.8" "0.8"), (& $c "0.95" "0.95"))
+        REBAR_LMB_MELEE = & $s "On foot and unarmed, the left mouse button also punches." "off" @($off, $on)
+        REBAR_WHEEL_SCROLL_INVERT = & $s "Reverses the mouse wheel when cycling weapons and radio stations." "off" @($off, $on)
+        REBAR_MAP_MOUSE = & $s "The mouse on the world map: click for a waypoint, drag to pan, wheel to zoom. Wheel only keeps the cursor hidden and uses the wheel to zoom." "on" @(
+            (& $c "wheel" "Wheel only"), (& $c "0" "Off"))
+        REBAR_KEYBOARD_DRIVING = & $s "Drive with the keyboard: W and S for gas and brake, A and D to steer, Space for the handbrake." "on in Classic PC, else off" @($off, $on)
+        REBAR_VEHICLE_AUTO_CENTER = & $s "Whether the car camera swings back behind the car. After 1.5 s waits that long after you move the mouse." "on" @(
+            (& $c "1" "On" "on"), (& $c "auto" "After 1.5 s"), (& $c "0" "Off" "off"))
+        REBAR_STICK_DRAG_RANGE = & $s "How far the mouse moves for a full stick in puzzles that drag a stick: lower is more sensitive." "400" @(
+            (& $c "100" "100"), (& $c "200" "200"), (& $c "400" "400"), (& $c "800" "800"), (& $c "1600" "1600"))
+        # DualSense
+        REBAR_DS_TRIGGERS = & $s "PS5 adaptive triggers, light bar and rumble on a DualSense. Automatic turns them on while a PlayStation pad is connected." "automatic" @(
+            (& $c "1" "On" "on"), (& $c "0" "Off" "off"), (& $c "2" "Test: fixed strong" "" "A test: a fixed strong trigger effect."), (& $c "3" "Test: PS5 demo" "" "A test: cycles PS5 trigger presets."))
+        REBAR_DS_TRIGGER_STRENGTH = & $s "How strong the adaptive trigger effects are." "strong" @(
+            (& $c "strong" "Strong"), (& $c "medium" "Medium"), (& $c "weak" "Weak"), (& $c "off" "Off"))
+        REBAR_DS_HAPTICS = & $s "DualSense haptic rumble through its actuators (USB). Automatic starts it when a PlayStation pad is connected." "automatic" @(
+            (& $c "1" "On" "on"), (& $c "0" "Off" "off"))
+        REBAR_DS_LIGHTBAR = & $s "The DualSense light bar's colour. By default it follows the game (police lights, character colours). A colour of your own (#RRGGBB) can be set in the switch list." "the game's colours" @(
+            (& $c "blue" "Blue"), (& $c "red" "Red"), (& $c "amber" "Amber"), (& $c "magenta" "Magenta"), (& $c "white" "White"), (& $c "off" "Off"))
+        REBAR_DS_TOUCHPAD = & $s "Touchpad gestures: pan and pinch-zoom on the map, and swipes as the D-pad in play. Split also makes a right-half click the Menu button." "map and swipes" @(
+            (& $c "auto" "Map and swipes" "on,1"), (& $c "map" "Map only"), (& $c "split" "Map, swipes and split click"), (& $c "0" "Off" "off"))
+        # Startup
+        REBAR_SKIP_INTRO = & $s "Skips the intro movie and goes straight to the menu." "off" @($off, $on)
+        REBAR_SKIP_BINK = & $s "Skips movies: the ones that play once (logos, intros), or all of them, which leaves the menu backgrounds dark." "off" @(
+            (& $c "0" "Off"), (& $c "1" "Logos and intros"), (& $c "all" "All (menus go dark)"))
+        REBAR_LANGUAGE = & $s "The language of the layer's menu, overlay and messages." "Windows' language" @(
+            (& $c "auto" "Windows' language"), (& $c "en" "English"), (& $c "de" "German"), (& $c "fr" "French"), (& $c "es" "Spanish"), (& $c "it" "Italian"), (& $c "pl" "Polish"),
+            (& $c "pt-BR" "Portuguese (Brazil)"), (& $c "ru" "Russian"), (& $c "tr" "Turkish"), (& $c "zh-CN" "Chinese (Simplified)"), (& $c "zh-TW" "Chinese (Traditional)"))
+        REBAR_NO_MODS = & $s "Loads the .dll and .asi files in the mods folder, or skips them." "load mods" @(
+            (& $c "0" "Load mods"), (& $c "1" "Skip mods"))
+        REBAR_TRAINER = & $s "Lets the Z-ROX trainer talk to the game." "off" @($off, $on)
+        # Shaders
+        REBAR_PRELOAD_THREADS = & $s "How many processors compile shaders in the background. More is faster but each uses about 0.5 GB of memory while compiling." "set by your processors and memory" @(
+            (& $c "low" "Low (a quarter)"), (& $c "medium" "Medium (half)" "med"), (& $c "high" "High (three quarters)"), (& $c "full" "Full (all)" "max"))
+        REBAR_PIPELINE_HOLD_PRIORITY = & $s "Priority of the shader compiling while the game waits at its menu the first time. Normal is about 3% faster but slows everything else on the PC." "below normal" @(
+            (& $c "below" "Below normal"), (& $c "normal" "Normal"))
+        REBAR_PIPELINE_BLOBS = & $s "Keeps compiled shaders on disk so later starts are fast. Off compiles everything again every run (a workaround for Linux with AMD)." "on" @(
+            (& $c "1" "On"), (& $c "0" "Off"))
+        REBAR_WARM_MANIFEST = & $s "Remembers which compiled shaders are on disk, so a start skips them without translating first. Verify translates them anyway and repairs wrong entries." "on" @(
+            (& $c "0" "Off" "off,false,no"), (& $c "verify" "Verify"))
+        REBAR_QUAD_PREWARM = & $s "Also compiles the fade-in version of every shader up front. Fewer hitches the first time things fade in, at the cost of memory." "off" @($off, $on)
+        REBAR_KEEP_DRAWN_PIPELINES = & $s "Keeps the shaders that earlier runs drew in memory, so they cause no hitch the first time. Pauses itself when memory runs low." "on" @(
+            (& $c "0" "Off" "off,false,no"))
+        REBAR_KEEP_GRAPHICS_PIPELINES = & $s "Keeps every warmed shader in memory for even fewer hitches. Only with 64 GB of memory or more." "off" @($off, $on)
+        REBAR_NVIDIA_SHADOW_REPLACE = & $s "NVIDIA only: how one shadow shader is compiled. Automatic picks what works for your card; change it only to work around a crash." "automatic" @(
+            (& $c "auto" "Automatic"), (& $c "o3" "Optimized (-O3)" "1"), (& $c "od" "Unoptimized (-Od)"), (& $c "0" "Do not replace"))
+        # Performance
+        REBAR_KEEP_WORLD_LOAD = & $s "Keeps the shaders the game makes while the world loads, which removes a long hitch at world entry." "off" @($off, $on)
+        REBAR_TITLE_MEMORY = & $s "What the game is told it uses: everything the process uses, or only its own memory." "everything" @(
+            (& $c "process" "Everything"), (& $c "title" "Only the game's own"))
+        REBAR_RESIDENCY_PRIORITY = & $s "Tells Windows which video memory matters most, so it moves cold textures out first on 6 to 12 GB cards." "on" @(
+            (& $c "0" "Off" "off,false,no"))
+        REBAR_TEXTURE_AT_CACHE = & $s "Experimental: a small cache that cuts lock waiting on draws. Tested only on Linux." "off" @(
+            (& $c "1" "On" "on,true,yes"))
+        REBAR_COPY_MEMO = & $s "Experimental: remembers repeated lookups within a draw list. Tested only on Linux." "off" @(
+            (& $c "1" "On" "on,true,yes"))
+        REBAR_FAST_HEAP_TABLES = & $s "A faster check of descriptor heaps on each draw. Turn it off only to test." "on" @((& $c "0" "Off" "off"))
+        REBAR_OPT_COPY_BATCH = & $s "Merges memory copies into fewer, larger ones. Turn it off only to test." "on" @((& $c "0" "Off" "off"))
+        REBAR_OPT_VIEW_MIRROR = & $s "Skips repeated graphics calls that change nothing. Turn it off only to test." "on" @((& $c "0" "Off" "off"))
+        REBAR_OPT_LIST_REUSE = & $s "Skips redundant work when command lists are reused. Turn it off only to test." "on" @((& $c "0" "Off" "off"))
+        REBAR_OPT_RELEASE_HELD = & $s "Frees finished uploads on a background thread with less locking. Turn it off only to test." "on" @((& $c "0" "Off" "off"))
+        REBAR_DESCRIPTOR_STRIPES = & $s "Experimental: how many locks guard descriptor writes. More can help when many threads write at once." "64 locks" @(
+            (& $c "0" "64 locks"), (& $c "1" "Up to 1,024"), (& $c "2" "Up to 16,384"))
+        # Fixes
+        REBAR_CVV = & $s "NVIDIA: lets the processor write video memory directly through Resizable BAR, where Windows does not offer it (RTX 20, or Windows 10 and before 24H2)." "off" @(
+            (& $c "0" "Off" "off"), (& $c "1" "On" "on"))
+        REBAR_AMD_GLASS_PREPASS = & $s "AMD: keeps the breakable glass shader, which is skipped on AMD because it can crash the driver." "off" @($off, $on)
+        REBAR_WINE_NO_SPARSE = & $s "Linux (Wine): makes tiled buffers whole, to avoid an NVIDIA driver fault that took the whole PC down." "on under Wine, off elsewhere" @($off, $on)
+        REBAR_AUDIO_LOCK = & $s "Keeps audio memory in RAM, so sound does not stutter after a long session pages it out." "off" @(
+            (& $c "0" "Off" "off"), (& $c "1" "On"))
+        # Diagnostics
+        REBAR_DLSS_LOG = & $s "Writes NVIDIA DLSS's own messages to the log." "off" @($off, $on)
+        REBAR_HAPTICS_LOG = & $s "Logs DualSense haptics rates and levels every 5 seconds." "off" @($off, $on)
+        REBAR_PAD_EFFECTS_LOG = & $s "Logs the DualSense throttle trigger's changes." "off" @($off, $on)
+        REBAR_NO_ADVISOR = & $s "Hides the start-up warnings about the NVIDIA shader heap and memory speed." "show warnings" @(
+            (& $c "0" "Show warnings"), (& $c "1" "Hide warnings"))
+        REBAR_LOOP_REPORT = & $s "Diagnostics builds: logs shader loops that hit their limit." "off" @($off, (& $c "1" "On"))
+        REBAR_GPU_TIMING = & $s "Waits for the card after every submission, which is slow; for finding faults." "off" @($off, $on)
+        REBAR_STACKS_AT_KILL = & $s "Logs every thread's stack when the game's watchdog ends a stuck run." "off" @($off, $on)
+        REBAR_MEMORY_ORPHANS = & $s "Experimental: frees copies of buffers the game no longer uses." "off" @($off, $on)
+        REBAR_D3D12_DEBUG = & $s "Turns on Windows' D3D12 debug layer (needs the Graphics Tools feature). Slow; for finding faults." "off" @($off, $on)
+        REBAR_NAME_OBJECTS = & $s "Names graphics objects, for crash reports taken with tools such as Nsight." "off" @($off, $on)
+        REBAR_RT_WHOLE = & $s "Makes ray tracing memory whole buffers, for frame captures." "off" @($off, $on)
+        REBAR_CAPTURE_WORLD = & $s "With frame capture on, also saves frames while the world loads." "off" @($off, $on)
+        REBAR_DUMP_TARGETS = & $s "Diagnostics builds, with frame capture on: saves the render targets of the listed frames." "off" @($off, $on)
+        REBAR_PIX = & $s "Loads Microsoft PIX so it can attach to the game." "off" @($off, $on)
+        REBAR_PIX_MARKERS = & $s "Passes the game's debug markers to capture tools. Automatic does it when PIX is attached." "automatic" @(
+            (& $c "1" "Forward" "on,true,yes"), (& $c "log" "Log only"), (& $c "all" "Forward and log"), (& $c "0" "Off" "off,false,no"))
+    }
+}
+
+function Get-SwitchRowNames {
+    # Plain names for the Game Settings rows whose switch name reads badly as words.
+    @{
+        REBAR_NO_TEARING = "Tearing"; REBAR_STRETCH = "Picture shape"; REBAR_DARK_TITLE = "Title bar"
+        REBAR_UPSCALER_SCALE = "Upscaler quality"; REBAR_FSR_AUTO_EXPOSURE = "FSR auto exposure"
+        REBAR_FG_HUDLESS = "HUD out of generated frames"; REBAR_FG_BACKEND = "Frame generation backend"; REBAR_SL_BUFFERS = "Streamline buffers"
+        REBAR_MFG_UNLOCKER = "Multi frame generation unlocker"; REBAR_PROMPTS = "Button prompts"; REBAR_MOUSE_SENS = "Mouse sensitivity"
+        REBAR_ADS_SENS = "Aiming sensitivity"; REBAR_MOUSE_INVERT_Y = "Invert mouse Y"; REBAR_WALK_SCALE = "Walk speed"; REBAR_LMB_MELEE = "Left click punches"
+        REBAR_WHEEL_SCROLL_INVERT = "Invert mouse wheel"; REBAR_MAP_MOUSE = "Mouse on the map"; REBAR_VEHICLE_AUTO_CENTER = "Car camera re-centers"
+        REBAR_STICK_DRAG_RANGE = "Puzzle drag range"; REBAR_DS_TRIGGERS = "DualSense triggers"; REBAR_DS_TRIGGER_STRENGTH = "DualSense trigger strength"
+        REBAR_DS_HAPTICS = "DualSense haptics"; REBAR_DS_LIGHTBAR = "DualSense light bar"; REBAR_DS_TOUCHPAD = "DualSense touchpad"
+        REBAR_SKIP_BINK = "Skip movies"; REBAR_NO_MODS = "Mods"; REBAR_PRELOAD_THREADS = "Shader compile threads"
+        REBAR_PIPELINE_HOLD_PRIORITY = "First compile priority"; REBAR_PIPELINE_BLOBS = "Keep compiled shaders on disk"; REBAR_WARM_MANIFEST = "Compiled shader index"
+        REBAR_QUAD_PREWARM = "Prewarm fade-in shaders"; REBAR_KEEP_DRAWN_PIPELINES = "Keep drawn shaders in memory"; REBAR_KEEP_GRAPHICS_PIPELINES = "Keep all shaders in memory"
+        REBAR_NVIDIA_SHADOW_REPLACE = "NVIDIA shadow shader"; REBAR_KEEP_WORLD_LOAD = "Keep world-load shaders"; REBAR_TITLE_MEMORY = "Memory the game sees"
+        REBAR_RESIDENCY_PRIORITY = "Video memory priorities"; REBAR_TEXTURE_AT_CACHE = "Texture lookup cache"; REBAR_COPY_MEMO = "Copy lookup memo"
+        REBAR_FAST_HEAP_TABLES = "Fast heap check"; REBAR_OPT_COPY_BATCH = "Batch copies"; REBAR_OPT_VIEW_MIRROR = "Skip redundant calls"
+        REBAR_OPT_LIST_REUSE = "Command list reuse"; REBAR_OPT_RELEASE_HELD = "Background release"; REBAR_DESCRIPTOR_STRIPES = "Descriptor locks"
+        REBAR_CVV = "CPU-visible video memory (NVIDIA)"; REBAR_AMD_GLASS_PREPASS = "Glass shader (AMD)"; REBAR_WINE_NO_SPARSE = "Whole buffers (Wine)"
+        REBAR_AUDIO_LOCK = "Keep audio in memory"; REBAR_NO_ADVISOR = "Start-up warnings"
+    }
+}
+
+function Get-GenericSwitchChoices($Choices) {
+    # Choices for a documented switch the table above does not name: each meaning once (the
+    # 0/off/false/no and 1/on/true/yes spellings become Off and On), without placeholders
+    # (#RRGGBB) or the names of other switches the document lists among the values.
+    $offWords = @("0", "off", "false", "no"); $onWords = @("1", "on", "true", "yes")
+    $out = New-Object System.Collections.Generic.List[object]
+    $listed = @($Choices | ForEach-Object { [string]$_ })
+    $add = { param($v, $l, $a) $out.Add([pscustomobject]@{ value = $v; label = $l; aliases = @($a); tip = "" }) }
+    $offs = @($listed | Where-Object { $offWords -contains $_.ToLowerInvariant() })
+    $ons = @($listed | Where-Object { $onWords -contains $_.ToLowerInvariant() })
+    if ($offs.Count -gt 0) { & $add $offs[0] "Off" @($offs | Select-Object -Skip 1) }
+    if ($ons.Count -gt 0) { & $add $ons[0] "On" @($ons | Select-Object -Skip 1) }
+    foreach ($v in $listed) {
+        if ($offWords -contains $v.ToLowerInvariant() -or $onWords -contains $v.ToLowerInvariant()) { continue }
+        if ($v -match '^REBAR_' -or $v -match '#') { continue }
+        & $add $v $v @()
+    }
+    $out.ToArray()
+}
+
 function Get-GameSettingRows {
     # The rows of the Game Settings page: every documented switch that lists two or more literal
     # choices, grouped by the document's own sections. Switches the launcher owns are left out.
+    # Each row: key, page, label, about (what it does, in plain words: Get-SwitchChoiceSpec's
+    # Help, else the document's), tech (the document's text), values (the "" default first, then
+    # one choice per meaning: value, label, aliases, tip), defaultText (what unset does).
     $ref = Get-Reference
     $reserved = Get-ReservedSwitches
     $extras = Get-ExtraSwitchChoices
+    $specs = Get-SwitchChoiceSpec
+    $names = Get-SwitchRowNames
     $groupOf = @{}
     foreach ($g in @(Get-GameGroups)) { foreach ($k in @($g.keys)) { $groupOf[[string]$k] = [string]$g.id } }
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($r in @($ref.Catalog.Rows)) {
-        if ($reserved.Contains([string]$r.key) -or @($r.choices).Count -lt 2) { continue }
+        $key = [string]$r.key
+        if ($reserved.Contains($key)) { continue }
         $values = New-Object System.Collections.Generic.List[object]
-        $values.Add([pscustomobject]@{ value = ""; label = "Recommended / default" })
-        $seen = @{}
-        foreach ($c in @($r.choices)) { $seen[[string]$c] = $true; $values.Add([pscustomobject]@{ value = [string]$c; label = [string]$c }) }
-        $about = [string]$r.about
-        if ($extras.ContainsKey([string]$r.key)) {
-            $extra = $extras[[string]$r.key]
-            foreach ($e in @($extra.choices)) { if (-not $seen.ContainsKey([string]$e.value)) { $seen[[string]$e.value] = $true; $values.Add($e) } }
-            if ([string]$extra.note -ne "") { $about = ($about + " " + [string]$extra.note).Trim() }
+        $values.Add([pscustomobject]@{ value = ""; label = "Default"; aliases = @(); tip = "" })
+        $tech = [string]$r.about
+        if ($specs.Contains($key)) {
+            $spec = $specs[$key]
+            foreach ($c in @($spec.Choices)) { $values.Add($c) }
+            $about = [string]$spec.Help
+            $defaultText = [string]$spec.Default
+            # The choice that is what unset does ("strong" for Default: strong), when one is.
+            $defaultValue = [string](@($spec.Choices | Where-Object { [string]$_.label -ieq $defaultText }) | Select-Object -First 1 | ForEach-Object { $_.value })
+        } else {
+            if (@($r.choices).Count -lt 2) { continue }
+            $defaultValue = ""
+            $seen = @{}
+            foreach ($c in @(Get-GenericSwitchChoices @($r.choices))) { $seen[[string]$c.value] = $true; $values.Add($c) }
+            $about = $tech
+            if ($extras.ContainsKey($key)) {
+                $extra = $extras[$key]
+                foreach ($e in @($extra.choices)) { if (-not $seen.ContainsKey([string]$e.value)) { $seen[[string]$e.value] = $true; $values.Add([pscustomobject]@{ value = [string]$e.value; label = [string]$e.label; aliases = @(); tip = "" }) } }
+                if ([string]$extra.note -ne "") { $about = ($about + " " + [string]$extra.note).Trim() }
+            }
+            $defaultText = ([string]$r.default) -replace '`', ''
         }
-        $rows.Add([pscustomobject]@{ key = [string]$r.key; page = $(if ($groupOf.ContainsKey([string]$r.key)) { $groupOf[[string]$r.key] } else { "other" }); label = (Format-SwitchLabel ([string]$r.key)); about = $about; values = $values.ToArray(); live = $false; defaultText = [string]$r.default })
+        if ($values.Count -lt 2) { continue }
+        $rows.Add([pscustomobject]@{ key = $key; page = $(if ($groupOf.ContainsKey($key)) { $groupOf[$key] } else { "other" }); label = $(if ($names.Contains($key)) { [string]$names[$key] } else { Format-SwitchLabel $key }); about = $about; tech = $tech; values = $values.ToArray(); live = $false; defaultText = $defaultText; defaultValue = [string]$defaultValue })
     }
     # By category, then in the category's own order (what you change most first).
     $order = @{}; $i = 0
