@@ -144,7 +144,8 @@ def apply_patches(files: dict) -> list:
                 if not out.exists():
                     files.pop(t, None)
                     continue
-                data = out.read_bytes()
+                # git apply may write CRLF itself (core.autocrlf): back to LF first.
+                data = out.read_bytes().replace(b"\r\n", b"\n")
                 files[t] = data.replace(b"\n", b"\r\n") if crlf.get(t) else data
         applied.append(patch.name)
     return applied
