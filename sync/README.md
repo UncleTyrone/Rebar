@@ -2,7 +2,7 @@
 
 Rebar's code is the [larp](https://github.com/larpcity/larp) tree under Rebar's names (`larp` to `rebar`,
 `LARP` to `REBAR`, `Larp` to `Rebar`, and larp's repository URLs to `UncleTyrone/Rebar`). The only things
-that are Rebar's own are `launcher/`, `bat/`, `scripts/`, this `sync/` folder and `.github/workflows/rebar-mirror.yml` (plus the few lines listed below). Nothing else in the tree may differ from the
+that are Rebar's own are `launcher/`, `bat/`, `scripts/`, this `sync/` folder, `.github/workflows/rebar-mirror.yml`, `README.md` and `docs/images/` (plus the few lines listed below). Nothing else in the tree may differ from the
 renamed larp, so that larp's changes merge without conflicts.
 
 ## Branches
@@ -74,6 +74,10 @@ Three rule tables in `larp-sync.py` are about single larp files, by larp's path:
   - `.github/workflows/pr-guardrails.yml` (PR Guardrails) and `.github/workflows/pr-group-related.yml` (Related PR
     Grouper), removed by the owner on 2026-12-07, with the guardrails test `.github/tests/pr-guardrails-cache.test.cjs`.
     `tools/pr-groups/` stays (larp's), unused.
+  - `README.md`: Rebar writes its own (owner's request, 2026-12-08): the logo, section banners themed on it and the
+    launcher's screenshots, all in `docs/images/readme/` (made by `scripts/build/readme-art.py`; the owner's original
+    screenshots stay out of git, `docs/images/.gitignore`). larp edits its README almost daily, so a patch would not
+    hold. The text began as larp's README of `d0522978`; larp's later README changes are not taken.
 - `CUT`: exact blocks removed from one larp file, before renaming. Each must occur exactly once, or the sync stops
   with an error naming the block (larp changed it: update the rule). It removes the `ci.yml` step that ran the
   guardrails test.
