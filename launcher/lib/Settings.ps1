@@ -771,18 +771,45 @@ function Format-SwitchLabel([string]$Key) {
     $t
 }
 
+function Get-ExtraSwitchChoices {
+    # Choices the launcher adds to a documented switch whose document gives a numeric range
+    # (`<1..1000>`) beside its literal values. Key -> list of value/label pairs, plus a note
+    # appended to the row's description.
+    @{
+        "REBAR_FRAME_RATE" = [pscustomobject]@{
+            choices = @(
+                [pscustomobject]@{ value = "90"; label = "90" },
+                [pscustomobject]@{ value = "120"; label = "120" },
+                [pscustomobject]@{ value = "144"; label = "144" },
+                [pscustomobject]@{ value = "165"; label = "165" },
+                [pscustomobject]@{ value = "240"; label = "240" },
+                [pscustomobject]@{ value = "1000"; label = "Unlimited" }
+            )
+            note = "Unlimited sends 1000, the most the switch takes. The title paces its frames by a 60 Hz display, so a cap above 60 renders at most 60 frames a second until the engine stops holding it there; frame generation multiplies what is rendered (3x of 30 is 90, of 60 is 180)."
+        }
+    }
+}
+
 function Get-GameSettingRows {
     # The rows of the Game Settings page: every documented switch that lists two or more literal
     # choices, grouped by the document's own sections. Switches the launcher owns are left out.
     $ref = Get-Reference
     $reserved = Get-ReservedSwitches
+    $extras = Get-ExtraSwitchChoices
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($r in @($ref.Catalog.Rows)) {
         if ($reserved.Contains([string]$r.key) -or @($r.choices).Count -lt 2) { continue }
         $values = New-Object System.Collections.Generic.List[object]
         $values.Add([pscustomobject]@{ value = ""; label = "Recommended / default" })
-        foreach ($c in @($r.choices)) { $values.Add([pscustomobject]@{ value = [string]$c; label = [string]$c }) }
-        $rows.Add([pscustomobject]@{ key = [string]$r.key; page = [string]$r.section; label = (Format-SwitchLabel ([string]$r.key)); about = [string]$r.about; values = $values.ToArray(); live = $false; defaultText = [string]$r.default })
+        $seen = @{}
+        foreach ($c in @($r.choices)) { $seen[[string]$c] = $true; $values.Add([pscustomobject]@{ value = [string]$c; label = [string]$c }) }
+        $about = [string]$r.about
+        if ($extras.ContainsKey([string]$r.key)) {
+            $extra = $extras[[string]$r.key]
+            foreach ($e in @($extra.choices)) { if (-not $seen.ContainsKey([string]$e.value)) { $seen[[string]$e.value] = $true; $values.Add($e) } }
+            if ([string]$extra.note -ne "") { $about = ($about + " " + [string]$extra.note).Trim() }
+        }
+        $rows.Add([pscustomobject]@{ key = [string]$r.key; page = [string]$r.section; label = (Format-SwitchLabel ([string]$r.key)); about = $about; values = $values.ToArray(); live = $false; defaultText = [string]$r.default })
     }
     $rows.ToArray()
 }

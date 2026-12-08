@@ -46,6 +46,11 @@ Assert-Equal "1x" (@(Get-ChoiceTokens '`1x`, `2x`..`9y`') -join ",") "different 
 $fg = @($ref.Catalog.Rows | Where-Object { $_.key -eq "REBAR_FRAME_GENERATION" })
 Assert-True ($fg.Count -eq 1 -and (@($fg[0].choices) -join ",") -eq "off,2x,3x,4x,5x,6x") "the frame generation multiplier has every choice, so Game Settings shows it"
 Assert-True (@(Get-GameSettingRows | Where-Object { $_.key -eq "REBAR_FRAME_GENERATION" }).Count -eq 1) "and Game Settings has a row for it"
+$fr = @(Get-GameSettingRows | Where-Object { $_.key -eq "REBAR_FRAME_RATE" })
+Assert-True ($fr.Count -eq 1) "Game Settings has a frame-rate cap row"
+Assert-Equal ",30,40,60,90,120,144,165,240,1000" (@($fr[0].values | ForEach-Object { [string]$_.value }) -join ",") "the frame-rate cap offers the documented values and the launcher's higher ones, once each"
+Assert-Equal "Unlimited" ([string]@($fr[0].values | Where-Object { $_.value -eq "1000" })[0].label) "1000, the most the switch takes, is labelled Unlimited"
+Assert-True ([string]$fr[0].about -match 'at most 60') "and the row says the title still holds at 60 rendered frames"
 Assert-True (@($ref.HeapChoices).Count -ge 2 -and @($ref.HeapChoices | Where-Object { $_.Mb -eq 2048 }).Count -eq 1) "the NVIDIA shader heap choices come from the helper .bat"
 
 # every switch a profile recommends is documented, or exists in the source
