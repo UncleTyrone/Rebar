@@ -23,8 +23,9 @@ pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
         ("FPS".into(), 400, O_LABEL),
     ];
     if s.generation.0 > 1 {
-        parts.push(("FG".into(), 400, O_LABEL));
+        // "60 FPS 120 FG": the rate shown, then its label, as the title's rate is.
         parts.push((format!("{:.0}", s.screen_fps), 600, O_CYAN));
+        parts.push(("FG".into(), 400, O_LABEL));
     }
     if panels::shows(Part::SmallDetail) {
         parts.push((format!("{:.1}", s.frame_ms), 600, O_WHITE));
@@ -44,7 +45,6 @@ pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
                 0.0
             } else if p.1 == 600
                 && parts[i - 1].1 == 400
-                && parts[i - 1].0 != "FG"
                 && parts[i - 1].0 != "1%"
             {
                 14.0
