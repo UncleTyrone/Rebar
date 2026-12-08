@@ -88,6 +88,9 @@ Three rule tables in `larp-sync.py` are about single larp files, by larp's path:
     second, the title's own frames, what was presented as it is and why) go in every build's log at info, with
     the frame line every five seconds; larp gives them only in a diagnostics build (2026-12-07, to see whether
     DLSS frame generation shows its frames in a player's log).
+  - `0003-fps-line-fg-after-its-rate.patch`: the painted FPS line (`REBAR_PERF_OVERLAY=mini`) reads
+    "60 FPS 120 FG", the rate frame generation shows before its label as the title's rate is (larp: "60 FPS
+    FG 120"; owner's request, 2026-12-08).
 
 ## Rebar's touch points in larp-owned files
 
