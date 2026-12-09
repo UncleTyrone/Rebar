@@ -28,6 +28,13 @@ const REFERENCE: &[(&str, &str)] = &[
         "docs/setup-and-quickstart.md",
         "reference/setup-and-quickstart.md",
     ),
+    // Opened from the launcher: the frame generation add-ons, the weather fix, `recommend`.
+    ("docs/frame-generation.md", "reference/frame-generation.md"),
+    ("docs/weather.md", "reference/weather.md"),
+    (
+        "docs/recommended-settings.md",
+        "reference/recommended-settings.md",
+    ),
 ];
 /// Whole folders of larp files packed under `reference/`.
 const REFERENCE_DIRS: &[(&str, &str, &[&str])] = &[("docs/launchers", "reference", &["bat", "md"])];

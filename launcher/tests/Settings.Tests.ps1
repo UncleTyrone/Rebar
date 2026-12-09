@@ -253,6 +253,58 @@ Assert-True ((Get-StemTiers)[0] -eq "all" -and (Get-StemTiers)[-1] -eq "other") 
 Assert-True ($null -ne (Get-StemInfo "REBAR_MOUSE_CAMERA") -and $null -eq (Get-StemInfo "REBAR_NOT_DOCUMENTED")) "a switch's catalog row is found, an undocumented one is not"
 Assert-True ((Get-GameSettingsIniPath $folders).EndsWith("settings.ini")) "the in-game menu's file is named for the info box"
 
+# Every documented switch that does something in a run is in a category; the new ones by name.
+Assert-Equal "" (@($rows | Where-Object { $_.page -eq "other" } | ForEach-Object { $_.key }) -join ",") "no switch is left in Other"
+$pageOfRow = @{}; foreach ($r in $rows) { $pageOfRow[[string]$r.key] = [string]$r.page }
+Assert-Equal "workarounds" $pageOfRow["REBAR_WEATHER_FIX"] "the weather fix is under Fixes"
+Assert-Equal "Off,On" (@(@($rows | Where-Object { $_.key -eq "REBAR_WEATHER_FIX" })[0].values | Select-Object -Skip 1 | ForEach-Object { $_.label }) -join ",") "and is off or on"
+Assert-Equal "performance" $pageOfRow["REBAR_RESIDENCY_ALIAS_POOL"] "the render target priority is under Performance"
+Assert-Equal "diagnostics" $pageOfRow["REBAR_SESSION_WATCH"] "the session watch is under Debug"
+Assert-Equal "display" $pageOfRow["REBAR_HDR_PAPER_WHITE"] "HDR paper white is a Display row with the menu's choices"
+Assert-Equal "audio" $pageOfRow["REBAR_DSP_REVERB"] "the reverb is under Audio"
+Assert-False ($pageOfRow.ContainsKey("REBAR_HOST_NVIDIA") -or $pageOfRow.ContainsKey("REBAR_DXC_JOBS")) "switches that do nothing in a run (offline translation, the build) are not rows"
+
+# ---------------------------------------------------------------- the in-game options (settings.ini)
+
+$catalog = @(Get-GameSettingsCatalog)
+Assert-True ($catalog.Count -ge 50) "GameSettings.json gives the in-game options ($($catalog.Count))"
+$iniRows = @($rows | Where-Object { [string]$_.store -eq "ini" })
+$noSwitch = @($catalog | Where-Object { $null -eq $_.env -or [string]$_.env -eq "" })
+Assert-Equal $noSwitch.Count $iniRows.Count "every option no switch sets is a settings.ini row"
+$switchKeys = @($catalog | Where-Object { $null -ne $_.env -and [string]$_.env -ne "" } | ForEach-Object { [string]$_.key })
+Assert-True ($switchKeys -contains "weather_fix") "weather_fix has a switch"
+Assert-Equal "" (@($iniRows | Where-Object { $switchKeys -contains [string]$_.iniKey } | ForEach-Object { $_.iniKey }) -join ",") "an option with a switch is the switch's row only"
+$fov = @($iniRows | Where-Object { $_.iniKey -eq "fov_third_on_foot" })
+Assert-True ($fov.Count -eq 1 -and $fov[0].page -eq "ingame-view" -and $fov[0].section -eq "picture" -and $fov[0].key -eq "ini:fov_third_on_foot") "the field of view is an In-game: view row, in [picture]"
+Assert-True (@($iniRows | Where-Object { $_.page -eq "ingame-quality" }).Count -ge 20 -and @($iniRows | Where-Object { $_.page -eq "ingame-quality" -and [string]$_.about -notmatch '^Untested' }).Count -eq 0) "the untested options are on In-game: quality, said to be untested"
+Assert-Equal "Off,On" (@(@($iniRows | Where-Object { $_.iniKey -eq "film_grain" })[0].values | Select-Object -Skip 1 | ForEach-Object { $_.label }) -join ",") "a switch option shows Off and On"
+Assert-True ((Test-IniGamePage "ingame-view") -and -not (Test-IniGamePage "display")) "the in-game pages are known as settings.ini pages"
+$order2 = @(Get-GamePageOrder)
+Assert-True ($order2.IndexOf("ingame-view") -gt $order2.IndexOf("diagnostics") -and $order2.IndexOf("ingame-quality") -eq $order2.Count - 1) "they come after the switches' pages"
+Assert-True ((Get-GamePageBlurb "ingame-view") -match 'settings\.ini' -and (Get-GamePageBlurb "ingame-view") -notmatch 'profile') "their lede says where they are saved"
+
+$iniDir = New-TempDir "settings ini [s]"
+$iniFile = [IO.Path]::Combine($iniDir, "sub", "settings.ini")
+$sections = @{ fov_third_on_foot = "picture"; film_grain = "picture"; water_quality = "untested"; vignette = "picture" }
+Assert-Equal 0 (@((Read-GameSettingsIni $iniFile).Keys).Count) "a missing settings.ini holds nothing"
+Assert-Equal 0 (Save-GameSettingsIni $iniFile ([ordered]@{ vignette = "" }) $sections) "putting a key with no line back to default writes nothing"
+Assert-False ([IO.File]::Exists($iniFile)) "and makes no file"
+[void](Save-GameSettingsIni $iniFile ([ordered]@{ fov_third_on_foot = "100"; water_quality = "high" }) $sections)
+$written = [IO.File]::ReadAllText($iniFile)
+Assert-Equal "[picture]`nfov_third_on_foot = 100`n`n[untested]`nwater_quality = high`n" $written "a new file gets each line under its section, LF as rebar.exe writes"
+Assert-False ([IO.File]::ReadAllBytes($iniFile)[0] -eq 0xEF) "without a byte order mark"
+$f10 = "; made by the menu`n[picture]`nfov_third_on_foot = 90 ; chosen in F10`nfilm_grain = default`n[untested]`nwater_quality = low`n"
+[IO.File]::WriteAllText($iniFile, $f10)
+$read = Read-GameSettingsIni $iniFile
+Assert-True ($read["fov_third_on_foot"] -eq "90" -and $read["film_grain"] -eq "" -and $read["water_quality"] -eq "low") "settings.ini is read: an inline comment left out, default read as unset"
+[void](Save-GameSettingsIni $iniFile ([ordered]@{ fov_third_on_foot = "110"; film_grain = "off"; water_quality = ""; vignette = "on" }) $sections)
+$after = [IO.File]::ReadAllText($iniFile)
+Assert-Equal "; made by the menu`n[picture]`nfov_third_on_foot = 110 ; chosen in F10`nfilm_grain = off`nvignette = on`n[untested]`nwater_quality = default`n" $after "lines are replaced in place (inline comment kept), a new one goes at the end of its section, default is written as default"
+$crlf = Set-GameSettingsIniText "[picture]`r`nvignette = on`r`n" ([ordered]@{ vignette = "off" }) $sections
+Assert-Equal "[picture]`r`nvignette = off`r`n" $crlf "a CRLF file stays CRLF"
+$twice = Set-GameSettingsIniText "[picture]`nvignette = on`nvignette = off`n" ([ordered]@{ vignette = "on" }) $sections
+Assert-Equal "[picture]`nvignette = on`nvignette = on`n" $twice "a key on two lines: the last one, which rebar.exe reads, is changed"
+
 # ---------------------------------------------------------------- which profile suits this PC
 
 $big = [pscustomobject]@{ Gpu = "NVIDIA GeForce RTX 5080"; VramGb = 15.9; RamGb = 64.0 }

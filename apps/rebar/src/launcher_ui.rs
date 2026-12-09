@@ -353,4 +353,73 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    /// A JSON string, ASCII only (the launcher's files are ASCII): `"`, `\`, control
+    /// characters and everything past ASCII as `\uXXXX` escapes.
+    fn json_string(s: &str) -> String {
+        let mut out = String::from("\"");
+        for unit in s.encode_utf16() {
+            match unit {
+                0x22 => out.push_str("\\\""),
+                0x5C => out.push_str("\\\\"),
+                0x20..=0x7E => out.push(unit as u8 as char),
+                _ => out.push_str(&format!("\\u{unit:04x}")),
+            }
+        }
+        out.push('"');
+        out
+    }
+
+    /// The in-game options (`rebar_game::settings::SETTINGS`, what F10 and `settings.ini`
+    /// offer) as the launcher reads them from `launcher/lib/GameSettings.json`: in the
+    /// file's order, each with its section, label, what it does, its choices as the file
+    /// spells them, when a change reaches the game, and the switch that wins over it.
+    fn game_settings_json() -> String {
+        use rebar_game::settings::{Page, SETTINGS, When};
+        let mut out = String::from("{\r\n  \"about\": \"Generated from rebar_game::settings::SETTINGS by the test the_game_settings_catalog_is_current in apps/rebar/src/launcher_ui.rs; do not edit by hand.\",\r\n  \"settings\": [\r\n");
+        for (i, s) in SETTINGS.iter().enumerate() {
+            let section = match s.page {
+                Page::Picture => "picture",
+                Page::Untested => "untested",
+            };
+            let when = match s.when {
+                When::Now => "Takes effect at once.".to_owned(),
+                When::Reset => "Takes effect at once: the game makes its renderer's resources again.".to_owned(),
+                When::Start(why) => format!("Takes effect at the next start ({why})."),
+            };
+            let choices: Vec<String> = s.choices.iter().map(|c| json_string(c.text)).collect();
+            let env = s.env.map_or("null".to_owned(), json_string);
+            out.push_str(&format!(
+                "    {{ \"key\": {}, \"section\": {}, \"label\": {}, \"about\": {}, \"choices\": [{}], \"when\": {}, \"env\": {} }}{}\r\n",
+                json_string(s.key),
+                json_string(section),
+                json_string(s.label),
+                json_string(s.about),
+                choices.join(", "),
+                json_string(&when),
+                env,
+                if i + 1 < SETTINGS.len() { "," } else { "" }
+            ));
+        }
+        out.push_str("  ]\r\n}\r\n");
+        out
+    }
+
+    /// `launcher/lib/GameSettings.json` is what `game_settings_json` makes of the options
+    /// this build has. `REBAR_WRITE_GAME_SETTINGS=1 cargo test -p rebar game_settings_catalog`
+    /// writes it again after a sync changed them.
+    #[test]
+    fn the_game_settings_catalog_is_current() {
+        let path = launcher_dir().join("lib/GameSettings.json");
+        let want = game_settings_json();
+        if std::env::var("REBAR_WRITE_GAME_SETTINGS").is_ok_and(|v| v == "1") {
+            std::fs::write(&path, &want).expect("write GameSettings.json");
+        }
+        let have = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            have.replace("\r\n", "\n") == want.replace("\r\n", "\n"),
+            "launcher/lib/GameSettings.json is not this build's options; run REBAR_WRITE_GAME_SETTINGS=1 cargo test -p rebar game_settings_catalog"
+        );
+        assert!(want.is_ascii());
+    }
 }

@@ -851,6 +851,183 @@ function Invoke-UiShaderHeapApply($App, $Control, $Info) {
     Update-ShaderHeapPanel $App
 }
 
+# ---------------------------------------------------------------- frame generation add-ons (Frame gen category)
+
+function Get-FrameGenAddonsPageKey { "frame-generation" }
+
+function Get-UiRebarExeDir($App) {
+    $exe = [string]$App.Settings.Exe
+    if ($exe -eq "" -or -not [IO.File]::Exists($exe)) { return "" }
+    [IO.Path]::GetDirectoryName($exe)
+}
+
+function Update-FrameGenAddonsPanel($App) {
+    # What is beside the selected rebar.exe: OptiScaler (and what its OptiScaler.ini does), MFG
+    # Unlocker, Streamline (from the Runtimes check), and which buttons can act.
+    $e = $App.El
+    if (-not $e.ContainsKey("FrameGenAddonsPanel")) { return }
+    $dir = Get-UiRebarExeDir $App
+    $rebarHomeDir = Get-AppOverride $App "RebarHome"
+    $found = Find-FrameGenAddons $dir $(if ($null -ne $rebarHomeDir) { [string]$rebarHomeDir } else { "" })
+    $App.FrameGenAddons = $found
+    $text = Get-FrameGenAddonsText $found
+    $e.FrameGenOptiText.Text = $text.OptiScaler
+    $e.FrameGenMfgText.Text = $text.Mfg
+    $sl = $null
+    try { if ($null -eq $App.RuntimeSdks) { Update-RuntimeSdkStatus $App }; $sl = @($App.RuntimeSdks.Items | Where-Object { [string]$_.Id -eq "streamline" }) | Select-Object -First 1 } catch { }
+    $e.FrameGenStreamlineText.Text = if ($null -eq $sl) { "Not checked (no rebar.exe selected)." } elseif ($sl.Present) { "Present: $($sl.Where) ($($sl.Source))." } else { "Not found: OptiScaler's DLSS-G route and an external MFG Unlocker need it." }
+    if ($e.FrameGenOptiMultiplier.Items.Count -eq 0) {
+        foreach ($m in 2, 3, 4, 5) {
+            $item = New-Object System.Windows.Controls.ComboBoxItem
+            $item.Content = "${m}x"; $item.Tag = $m
+            [void]$e.FrameGenOptiMultiplier.Items.Add($item)
+        }
+    }
+    $count = 0
+    if ($null -ne $found.Ini -and [string]$found.Ini.Interpolation -match '^\d+$') { $count = [int]$found.Ini.Interpolation }
+    $want = if ($count -ge 1) { $count + 1 } else { 2 }
+    foreach ($item in @($e.FrameGenOptiMultiplier.Items)) { if ([int]$item.Tag -eq $want) { $e.FrameGenOptiMultiplier.SelectedItem = $item } }
+    if ($null -eq $e.FrameGenOptiMultiplier.SelectedItem) { $e.FrameGenOptiMultiplier.SelectedIndex = 0 }
+    $haveDir = $dir -ne ""
+    $haveOpti = [string]$found.OptiScaler -ne ""
+    $e.FrameGenOptiInstall.IsEnabled = $haveDir
+    $e.FrameGenOptiSetup.IsEnabled = $haveOpti
+    $e.FrameGenOptiMultiplier.IsEnabled = $haveOpti
+    $e.FrameGenOptiRemove.IsEnabled = $haveOpti
+    $e.FrameGenMfgRemove.IsEnabled = [string]$found.Mfg -ne ""
+    $e.FrameGenMfgFetch.IsEnabled = $haveDir -and [string]$found.Mfg -eq ""
+    $e.FrameGenStreamlineFetch.IsEnabled = $haveDir -and ($null -eq $sl -or -not $sl.Present)
+    $notes = New-Object System.Collections.Generic.List[string]
+    if (-not $haveDir) { $notes.Add("Select a rebar.exe on Play: the add-ons go beside it.") }
+    if ([string]$text.Other -ne "") { $notes.Add($text.Other) }
+    if ($haveOpti -and [string]$found.Route -eq "streamline") { $notes.Add("In F10: Upscaler DLSS, Frame generator DLSS, Frame generation 2x, Reflex on. Insert opens OptiScaler's menu.") }
+    if ($haveOpti -and $null -ne $found.Ini -and [bool]$found.Ini.PresetOverride) { $notes.Add("OptiScaler.ini forces a DLSS preset (RenderPresetOverride), which makes surfaces shimmer: Set up puts it back to auto.") }
+    $e.FrameGenAddonsNote.Text = ($notes -join " ")
+}
+
+function Test-UiAddonsChangeAllowed($App, [string]$What) {
+    # Not while the game runs: Windows holds the loaded DLLs, and the game reads them at start only.
+    $running = @()
+    try { $running = @(Get-RunningRuntimeProcesses) } catch { }
+    if ($running.Count -eq 0) { return $true }
+    [void](Show-RebarDialog -Title "Close the game first" -Kind "warn" -Buttons @("OK") -Message "rebar.exe is running. Close the game, then $What.")
+    $false
+}
+
+function Invoke-UiOptiScalerInstall($App, $Control, $Info) {
+    $dir = Get-UiRebarExeDir $App
+    if ($dir -eq "") { Set-Status $App "Select a rebar.exe first: OptiScaler goes beside it." "warn"; return }
+    if (-not (Test-UiAddonsChangeAllowed $App "install OptiScaler")) { return }
+    $pick = Get-AppOverride $App "PickFolder"
+    $source = ""
+    if ($null -ne $pick) { $source = [string](& $pick "OptiScaler") }
+    elseif (-not $App.Headless) {
+        $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+        try {
+            $dlg.Description = "Select the folder an OptiScaler release (0.9.5 or newer) was unpacked to: it holds OptiScaler.dll and OptiScaler.ini"
+            $dlg.ShowNewFolderButton = $false
+            if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $source = $dlg.SelectedPath }
+        } finally { $dlg.Dispose() }
+    }
+    if ($source -eq "") { return }
+    $r = Install-OptiScaler $source $dir
+    if (-not $r.Ok) { [void](Show-RebarDialog -Title "OptiScaler not installed" -Kind "warn" -Buttons @("OK") -Message $r.Message); Update-FrameGenAddonsPanel $App; return }
+    Update-FrameGenAddonsPanel $App
+    $answer = Show-RebarDialog -Title "OptiScaler installed" -Kind "question" -Buttons @("Set up OptiScaler.ini", "Later") `
+        -Message "$($r.Message)`r`n`r`nSet up its OptiScaler.ini for rebar now (DLSS-G's inputs, XeFG's frames, $([string]$App.El.FrameGenOptiMultiplier.SelectedItem.Content))? MFG Unlocker and Streamline are needed too; Download gets them."
+    if ($answer -eq "Set up OptiScaler.ini") { Invoke-UiOptiScalerSetup $App $null $null }
+    Set-Status $App "OptiScaler installed beside rebar.exe." "ok"
+}
+
+function Invoke-UiOptiScalerSetup($App, $Control, $Info) {
+    $found = $App.FrameGenAddons
+    if ($null -eq $found -or [string]$found.OptiScaler -eq "") { Update-FrameGenAddonsPanel $App; $found = $App.FrameGenAddons }
+    if ($null -eq $found -or [string]$found.OptiScaler -eq "") { Set-Status $App "OptiScaler is not beside rebar.exe: install it first." "warn"; return }
+    $item = $App.El.FrameGenOptiMultiplier.SelectedItem
+    $mult = if ($null -ne $item) { [int]$item.Tag } else { 2 }
+    $ini = [IO.Path]::Combine([string]$found.ExeDir, "OptiScaler.ini")
+    try { [void](Set-OptiScalerForRebar $ini $mult) }
+    catch { Set-Status $App "Could not write ${ini}: $($_.Exception.Message)" "bad"; return }
+    Update-FrameGenAddonsPanel $App
+    Set-Status $App "OptiScaler.ini set up for rebar: DLSS-G's inputs, XeFG's frames, ${mult}x." "ok"
+}
+
+function Invoke-UiOptiScalerRemove($App, $Control, $Info) {
+    $dir = Get-UiRebarExeDir $App
+    if ($dir -eq "") { return }
+    if (-not (Test-UiAddonsChangeAllowed $App "remove OptiScaler")) { return }
+    $answer = Show-RebarDialog -Title "Remove OptiScaler" -Kind "question" -Buttons @("Remove", "Cancel") `
+        -Message "Delete OptiScaler from $dir (its dxgi.dll, OptiScaler.ini, Intel's XeSS files and what the launcher copied in)? MFG Unlocker and Streamline stay."
+    if ($answer -ne "Remove") { return }
+    $gone = @(Remove-OptiScaler $dir)
+    Update-FrameGenAddonsPanel $App
+    Set-Status $App "OptiScaler removed ($($gone.Count) items)." "ok"
+}
+
+function Invoke-UiMfgUnlockerRemove($App, $Control, $Info) {
+    $dir = Get-UiRebarExeDir $App
+    if (-not (Test-UiAddonsChangeAllowed $App "remove MFG Unlocker")) { return }
+    $answer = Show-RebarDialog -Title "Remove MFG Unlocker" -Kind "question" -Buttons @("Remove", "Cancel") `
+        -Message "Delete every MFG Unlocker rebar.exe would find (beside it, mfg\, %LOCALAPPDATA%\rebar\mfg)?"
+    if ($answer -ne "Remove") { return }
+    $rebarHomeDir = Get-AppOverride $App "RebarHome"
+    $gone = @(Remove-MfgUnlocker $dir $(if ($null -ne $rebarHomeDir) { [string]$rebarHomeDir } else { "" }))
+    Update-FrameGenAddonsPanel $App
+    Set-Status $App "MFG Unlocker removed ($($gone.Count) files)." "ok"
+}
+
+function Invoke-UiAddonFetch($App, $Control, $Info) {
+    if ($null -eq $Control -or [string]$Control.Tag -eq "") { return }
+    Start-RuntimeFetch $App @([string]$Control.Tag)
+    Update-FrameGenAddonsPanel $App
+}
+
+function Invoke-UiAddonsGuide($App, $Control, $Info) {
+    $doc = Find-ReferenceDoc "frame-generation.md" ([string]$App.AppRoot)
+    if ($doc -eq "") { [void](Show-RebarDialog -Title "No guide" -Kind "info" -Buttons @("OK") -Message "frame-generation.md is not packed with this launcher."); return }
+    Open-UiTextFile $App $doc
+}
+
+function Invoke-UiAddonsRefresh($App, $Control, $Info) {
+    try { Update-RuntimeSdkStatus $App } catch { }
+    Update-FrameGenAddonsPanel $App
+    Set-Status $App "Frame generation add-ons checked." "info"
+}
+
+# ---------------------------------------------------------------- rebar.exe recommend (Profile card)
+
+function Get-UiRecommendRun($App, [switch]$Apply) {
+    # `rebar.exe recommend <game exe> [--apply]` with the launch's environment (so an option the
+    # launch fixes is shown as fixed). Tests inject App.RecommendRunner ($Apply -> output text).
+    $runner = Get-AppOverride $App "RecommendRunner"
+    if ($null -ne $runner) { return [pscustomobject]@{ ExitCode = 0; StdOut = [string](& $runner ([bool]$Apply)); StdErr = ""; TimedOut = $false } }
+    if ($App.Headless) { return [pscustomobject]@{ ExitCode = -1; StdOut = ""; StdErr = "headless"; TimedOut = $false } }
+    $exe = [string]$App.Settings.Exe
+    $game = (Get-RebarPaths $App.Folders).GameExe
+    $extra = '"' + $game + '"'
+    if ($Apply) { $extra += " --apply" }
+    Invoke-RebarToolCapture $exe "recommend" $extra 60000 (Get-GameEnvironment $App.Settings $App.Folders -NoRuntimes)
+}
+
+function Invoke-UiRebarRecommend($App, $Control, $Info) {
+    $exe = [string]$App.Settings.Exe
+    if (($exe -eq "" -or -not [IO.File]::Exists($exe)) -and $null -eq (Get-AppOverride $App "RecommendRunner")) { Set-Status $App "Select a rebar.exe first: it makes the recommendation." "warn"; return }
+    $r = Get-UiRecommendRun $App
+    $out = ([string]$r.StdOut).Trim()
+    if ($r.TimedOut -or $r.ExitCode -ne 0 -or $out -eq "") {
+        [void](Show-RebarDialog -Title "No recommendation" -Kind "warn" -Buttons @("OK") -Message "rebar.exe recommend gave nothing (exit $($r.ExitCode)). This build may be older than the recommend command (v1.3.1)." -Details ([string]$r.StdErr).Trim())
+        return
+    }
+    $answer = Show-RebarDialog -Title "Recommended settings for this PC" -Kind "question" -Buttons @("Apply", "Cancel") `
+        -Message "What rebar.exe proposes for this PC, each line with its current value and its reason. Apply writes the in-game lines to settings.ini, as F10's Recommend settings for my PC does; an option a switch fixes is left alone." -Details $out
+    if ($answer -ne "Apply") { return }
+    if (-not (Test-UiAddonsChangeAllowed $App "apply the recommendation")) { return }
+    $done = Get-UiRecommendRun $App -Apply
+    if ($done.ExitCode -ne 0) { Set-Status $App "rebar.exe recommend --apply failed (exit $($done.ExitCode))." "bad"; return }
+    Load-GameSettingsIntoUi $App
+    Set-Status $App "Recommended settings written to settings.ini." "ok"
+}
+
 function Invoke-UiShaderHeapRefresh($App, $Control, $Info) {
     Update-ShaderHeapPanel $App
     Set-Status $App "Shader heap: $($App.ShaderHeapView.Now)." $(if ($App.ShaderHeapView.Kind -eq "warn") { "warn" } else { "info" })
@@ -1459,7 +1636,7 @@ function New-RebarWindow {
         IntroMusicKind = $null; IntroMusicPath = ""; IntroMusicRetry = $null; IntroMusicRetryN = 0
         IntroMusicPaused = $false; IntroMusicVolume = 0.9; IntroMusicVolumeUi = $false; IntroVolumeSaveTimer = $null
         BrandHeld = $false
-        GameF1Page = "picture"; GameF1Controls = @{}; GameF1Built = $false; ShaderHeapView = $null
+        GameF1Page = "picture"; GameF1Controls = @{}; GameF1Built = $false; ShaderHeapView = $null; IniValues = @{}
         DefaultsReset = $false
         HostExe = ""
     }
@@ -1687,6 +1864,15 @@ function Connect-RebarHandlers($App) {
     if ($e.ContainsKey("GameUseRecommended")) { Add-UiHandler $e.GameUseRecommended "Click" "Invoke-UiApplyDynamicProfile" }
     if ($e.ContainsKey("ShaderHeapApply")) { Add-UiHandler $e.ShaderHeapApply "Click" "Invoke-UiShaderHeapApply" }
     if ($e.ContainsKey("ShaderHeapRefresh")) { Add-UiHandler $e.ShaderHeapRefresh "Click" "Invoke-UiShaderHeapRefresh" }
+    if ($e.ContainsKey("GameRebarRecommend")) { Add-UiHandler $e.GameRebarRecommend "Click" "Invoke-UiRebarRecommend" }
+    if ($e.ContainsKey("FrameGenOptiInstall")) { Add-UiHandler $e.FrameGenOptiInstall "Click" "Invoke-UiOptiScalerInstall" }
+    if ($e.ContainsKey("FrameGenOptiSetup")) { Add-UiHandler $e.FrameGenOptiSetup "Click" "Invoke-UiOptiScalerSetup" }
+    if ($e.ContainsKey("FrameGenOptiRemove")) { Add-UiHandler $e.FrameGenOptiRemove "Click" "Invoke-UiOptiScalerRemove" }
+    if ($e.ContainsKey("FrameGenMfgFetch")) { Add-UiHandler $e.FrameGenMfgFetch "Click" "Invoke-UiAddonFetch" }
+    if ($e.ContainsKey("FrameGenStreamlineFetch")) { Add-UiHandler $e.FrameGenStreamlineFetch "Click" "Invoke-UiAddonFetch" }
+    if ($e.ContainsKey("FrameGenMfgRemove")) { Add-UiHandler $e.FrameGenMfgRemove "Click" "Invoke-UiMfgUnlockerRemove" }
+    if ($e.ContainsKey("FrameGenAddonsGuide")) { Add-UiHandler $e.FrameGenAddonsGuide "Click" "Invoke-UiAddonsGuide" }
+    if ($e.ContainsKey("FrameGenAddonsRefresh")) { Add-UiHandler $e.FrameGenAddonsRefresh "Click" "Invoke-UiAddonsRefresh" }
     if ($e.ContainsKey("GameSettingsResetAll")) { Add-UiHandler $e.GameSettingsResetAll "Click" "Invoke-UiGameSettingsResetAll" }
     if ($e.ContainsKey("GamePageSegmentHost")) { Add-UiHandler $e.GamePageSegmentHost "SizeChanged" "Invoke-UiGamePageSegmentSized" }
 
@@ -2978,6 +3164,9 @@ function Ensure-GameSettingsUi($App) {
         $labelKey = [string](Get-CatalogProp $r "label" $key)
         $vals = @(Get-CatalogProp $r "values" @())
         $live = [bool](Get-CatalogProp $r "live" $false)
+        $isIni = [string](Get-CatalogProp $r "store" "switch") -eq "ini"
+        $shownKey = if ($isIni) { [string](Get-CatalogProp $r "iniKey" $key) } else { $key }
+        $unsetTip = if ($isIni) { "$shownKey = default: the game's own value" } else { "$key unset: the profile's value, else the switch's default" }
         $options = @(New-GameSettingOptionLabels $vals)
         $usePills = ($options.Count -gt 0) -and ($options.Count -le $pillMax)
 
@@ -3001,7 +3190,7 @@ function Ensure-GameSettingsUi($App) {
         $name.TextWrapping = "Wrap"
         $about = [string](Get-CatalogProp $r "about" "")
         $tech = [string](Get-CatalogProp $r "tech" "")
-        $tip = "$key"
+        $tip = "$shownKey"
         if ($tech -ne "") { $tip += "`n" + $tech }
         if ($live) { $tip += " (live in-game)" }
         $name.ToolTip = $tip
@@ -3052,7 +3241,7 @@ function Ensure-GameSettingsUi($App) {
                 $rb.Tag = $opt.Value
                 $rb.FontSize = 12
                 $rb.Padding = New-Object System.Windows.Thickness 8, 5, 8, 5
-                $rb.ToolTip = if ($opt.Value -eq "") { "$key unset: the profile's value, else the switch's default" } elseif ([string]$opt.Tip -ne "") { "$($opt.Tip)`n$key=$($opt.Value)" } else { "$key=$($opt.Value)" }
+                $rb.ToolTip = if ($opt.Value -eq "") { $unsetTip } elseif ([string]$opt.Tip -ne "") { "$($opt.Tip)`n$shownKey=$($opt.Value)" } else { "$shownKey=$($opt.Value)" }
                 if ($optFirst) { $rb.IsChecked = $true; $optFirst = $false }
                 Add-UiHandler $rb "Checked" "Invoke-UiGameSettingSegmentChecked"
                 [void]$segButtons.Children.Add($rb)
@@ -3077,12 +3266,12 @@ function Ensure-GameSettingsUi($App) {
             $combo.HorizontalAlignment = "Left"
             $combo.MinWidth = 180
             $combo.Tag = $key
-            $combo.ToolTip = $key
+            $combo.ToolTip = $shownKey
             foreach ($opt in $options) {
                 $item = New-Object System.Windows.Controls.ComboBoxItem
                 $item.Content = $opt.Label
                 $item.Tag = $opt.Value
-                $item.ToolTip = if ($opt.Value -eq "") { "$key unset: the profile's value, else the switch's default" } elseif ([string]$opt.Tip -ne "") { "$($opt.Tip)`n$key=$($opt.Value)" } else { "$key=$($opt.Value)" }
+                $item.ToolTip = if ($opt.Value -eq "") { $unsetTip } elseif ([string]$opt.Tip -ne "") { "$($opt.Tip)`n$shownKey=$($opt.Value)" } else { "$shownKey=$($opt.Value)" }
                 [void]$combo.Items.Add($item)
             }
             if ($combo.Items.Count -gt 0) { $combo.SelectedIndex = 0 }
@@ -3121,6 +3310,10 @@ function Set-GameF1PageVisible($App, [string]$Page, [switch]$AnimatePill) {
     # The Shaders category shows the NVIDIA shader heap panel above its switches.
     if ($App.El.ContainsKey("ShaderHeapPanel")) { $App.El.ShaderHeapPanel.Visibility = $(if ($isHeap) { "Visible" } else { "Collapsed" }) }
     if ($isHeap) { Update-ShaderHeapPanel $App }
+    # Frame gen shows its add-ons (OptiScaler, MFG Unlocker, Streamline) above its switches.
+    $isFg = $Page -eq (Get-FrameGenAddonsPageKey)
+    if ($App.El.ContainsKey("FrameGenAddonsPanel")) { $App.El.FrameGenAddonsPanel.Visibility = $(if ($isFg) { "Visible" } else { "Collapsed" }) }
+    if ($isFg) { try { Update-FrameGenAddonsPanel $App } catch { } }
     if ($App.El.ContainsKey("GamePageSegmentButtons")) {
         foreach ($child in @($App.El.GamePageSegmentButtons.Children)) {
             if ($child -is [System.Windows.Controls.RadioButton] -and [string]$child.Tag -eq $Page) {
@@ -3227,8 +3420,20 @@ function Load-GameSettingsIntoUi($App) {
     $App.Loading = $true
     try {
         $base = Get-RecommendedTable $App.Settings
+        $App.IniValues = @{}
+        try { $App.IniValues = Read-GameSettingsIni (Get-GameSettingsIniPath $App.Folders) } catch { }
         foreach ($key in @($App.GameF1Controls.Keys)) {
             $entry = $App.GameF1Controls[$key]
+            if ([string](Get-CatalogProp $entry.Row "store" "switch") -eq "ini") {
+                # An in-game option: what settings.ini holds now ("" = default or no line).
+                $iniKey = [string](Get-CatalogProp $entry.Row "iniKey" "")
+                $now = if ($App.IniValues.ContainsKey($iniKey)) { [string]$App.IniValues[$iniKey] } else { "" }
+                Set-GameSettingHidden $entry ""
+                Set-GameSettingValue $entry $now
+                $text = if ([string]$entry.Held -ne "") { "In settings.ini: $($entry.Held)" } else { "Default (the game's own)" }
+                Set-GameSettingDefaultLabel $entry $text
+                continue
+            }
             $value = Get-SwitchValue $App.Settings $key
             $same = Get-GameSettingSameAsDefault $entry $base $key
             if ($base.Contains($key) -and $value -ceq [string]$base[$key]) { $value = "" }   # the recommendation itself: shown on its own choice
@@ -3253,6 +3458,7 @@ function Read-GameSettingsFromUi($App) {
     $base = Get-RecommendedTable $App.Settings
     foreach ($key in @($App.GameF1Controls.Keys)) {
         $entry = $App.GameF1Controls[$key]
+        if ([string](Get-CatalogProp $entry.Row "store" "switch") -eq "ini") { continue }   # settings.ini rows: Read-IniSettingsFromUi
         $want = Get-GameSettingValue $entry
         $now = Get-SwitchValue $App.Settings $key
         $nowChoice = if ($now -ne "" -and $entry.Contains("Row")) { Resolve-GameSettingChoice $entry.Row $now } else { $null }
@@ -3262,6 +3468,39 @@ function Read-GameSettingsFromUi($App) {
         if ($want -cne $now) { $changes[$key] = $want }
     }
     $changes
+}
+
+function Read-IniSettingsFromUi($App) {
+    # The settings.ini rows whose choice differs from the file as it was loaded (option key -> value;
+    # "" = back to default), and each key's section.
+    $changes = [ordered]@{}
+    $sections = @{}
+    $held = if ($null -ne $App.IniValues) { $App.IniValues } else { @{} }
+    foreach ($key in @($App.GameF1Controls.Keys)) {
+        $entry = $App.GameF1Controls[$key]
+        if ([string](Get-CatalogProp $entry.Row "store" "switch") -ne "ini") { continue }
+        $iniKey = [string](Get-CatalogProp $entry.Row "iniKey" "")
+        $want = Get-GameSettingValue $entry
+        $now = if ($held.ContainsKey($iniKey)) { [string]$held[$iniKey] } else { "" }
+        if ($want -cne $now) { $changes[$iniKey] = $want; $sections[$iniKey] = [string](Get-CatalogProp $entry.Row "section" "picture") }
+    }
+    [pscustomobject]@{ Changes = $changes; Sections = $sections }
+}
+
+function Save-UiIniSettings($App, $Ini) {
+    # Writes the settings.ini rows' changes; asks first while the game runs (F10 writes the file too).
+    # Returns the number of options written, or -1 when the user kept the file as it is.
+    if (@($Ini.Changes.Keys).Count -eq 0) { return 0 }
+    $running = @()
+    try { $running = @(Get-RunningRuntimeProcesses) } catch { }
+    if ($running.Count -gt 0) {
+        $answer = Show-RebarDialog -Title "The game is running" -Kind "question" -Buttons @("Save anyway", "Cancel") `
+            -Message "rebar.exe is running. Its F10 menu writes settings.ini too, and a change saved there later can put these lines back. Most in-game options also take effect only when the game reads the file. Save to settings.ini anyway?"
+        if ($answer -ne "Save anyway") { return -1 }
+    }
+    $n = Save-GameSettingsIni (Get-GameSettingsIniPath $App.Folders) $Ini.Changes $Ini.Sections
+    foreach ($k in @($Ini.Changes.Keys)) { $App.IniValues[$k] = [string]$Ini.Changes[$k] }
+    $n
 }
 function Update-VisibleGameSettingPills($App, [switch]$Animate) {
     foreach ($key in @($App.GameF1Controls.Keys)) {
@@ -3292,8 +3531,22 @@ function Invoke-UiGameF1PageChecked($App, $Control, $Info) {
 
 function Invoke-GameSettingsRevert($App, [string]$Page) {
     # Back to the profile's recommendation for every row of the page ("" = every page).
+    # A page of settings.ini rows puts its options back to default in the file instead; "every page"
+    # (Reset all) is the switches only, so the in-game menu's file is changed only page by page.
     $n = 0
+    if ($Page -ne "" -and (Test-IniGamePage $Page)) {
+        $changes = [ordered]@{}; $sections = @{}
+        $held = if ($null -ne $App.IniValues) { $App.IniValues } else { @{} }
+        foreach ($r in @(Get-GameSettingRows)) {
+            if ([string]$r.page -cne $Page) { continue }
+            $k = [string]$r.iniKey
+            if ($held.ContainsKey($k) -and [string]$held[$k] -ne "") { $changes[$k] = ""; $sections[$k] = [string]$r.section }
+        }
+        $done = Save-UiIniSettings $App ([pscustomobject]@{ Changes = $changes; Sections = $sections })
+        return [Math]::Max(0, $done)
+    }
     foreach ($r in @(Get-GameSettingRows)) {
+        if ([string](Get-CatalogProp $r "store" "switch") -eq "ini") { continue }
         if ($Page -ne "" -and [string]$r.page -cne $Page) { continue }
         if ((Get-SwitchValue $App.Settings ([string]$r.key)) -cne "") { Set-SwitchValue $App.Settings ([string]$r.key) ""; $n++ }
     }
@@ -3366,14 +3619,17 @@ function Invoke-UiGameSettingSegmentSized($App, $Control, $Info) {
 function Invoke-UiGameSettingsSave($App, $Control, $Info) {
     Ensure-GameSettingsUi $App
     $changes = Read-GameSettingsFromUi $App
+    $ini = Read-IniSettingsFromUi $App
     try {
         foreach ($key in @($changes.Keys)) { Set-SwitchValue $App.Settings $key ([string]$changes[$key]) }
         Save-AppSettings $App
         Set-SwitchGrid $App
         Update-PlayDerived $App
-        if ($App.El.ContainsKey("GameSettingsSave")) { Set-SaveButtonState $App $App.El.GameSettingsSave "ok" }
-        if ($App.El.ContainsKey("GameSettingsStatus")) { $App.El.GameSettingsStatus.Text = "Saved ($(@($changes.Keys).Count) changed)." }
-        Set-Status $App "Game settings saved." "ok"
+        $iniDone = Save-UiIniSettings $App $ini
+        $iniNote = if ($iniDone -lt 0) { " settings.ini was left as it is." } elseif (@($ini.Changes.Keys).Count -gt 0) { " $(@($ini.Changes.Keys).Count) in settings.ini." } else { "" }
+        if ($App.El.ContainsKey("GameSettingsSave")) { Set-SaveButtonState $App $App.El.GameSettingsSave $(if ($iniDone -lt 0) { "idle" } else { "ok" }) }
+        if ($App.El.ContainsKey("GameSettingsStatus")) { $App.El.GameSettingsStatus.Text = "Saved ($(@($changes.Keys).Count + [Math]::Max(0, @($ini.Changes.Keys).Count * [int]($iniDone -ge 0))) changed).$iniNote" }
+        Set-Status $App "Game settings saved.$iniNote" "ok"
     } catch {
         if ($App.El.ContainsKey("GameSettingsSave")) { Set-SaveButtonState $App $App.El.GameSettingsSave "error" }
         if ($App.El.ContainsKey("GameSettingsStatus")) { $App.El.GameSettingsStatus.Text = "Could not save." }

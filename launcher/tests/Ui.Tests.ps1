@@ -517,6 +517,50 @@ Assert-equal "Reset all" ([string]$e.GameSettingsResetAll.Content) "Options row 
 $app.Animate = $true
 $confirmDlg = New-RebarDialogWindow -Title "Reset Memory" -Message "Reset?" -Kind "question" -Buttons @("Reset category", "Cancel")
 Assert-True (Test-UiBrushIsFlowing $confirmDlg.Root.TryFindResource("Sunset")) "dialog Primary Sunset is a flowing brush, not the static Theme copy"
+# ---------------------------------------------------------------- Game page: settings.ini rows, the add-ons panel, recommend
+foreach ($name in @("FrameGenAddonsPanel", "FrameGenOptiText", "FrameGenOptiInstall", "FrameGenOptiMultiplier", "FrameGenOptiSetup", "FrameGenOptiRemove", "FrameGenMfgText", "FrameGenMfgFetch", "FrameGenMfgRemove", "FrameGenStreamlineText", "FrameGenStreamlineFetch", "FrameGenAddonsRefresh", "FrameGenAddonsGuide", "GameRebarRecommend")) {
+    Assert-True $e.ContainsKey($name) "Main.xaml names $name"
+}
+Assert-Equal "mfg" ([string]$e.FrameGenMfgFetch.Tag) "the MFG fetch button carries its runtime id"
+Assert-Equal "streamline" ([string]$e.FrameGenStreamlineFetch.Tag) "the Streamline fetch button carries its runtime id"
+Set-GameF1PageVisible $app "frame-generation"
+Assert-Equal "Visible" ([string]$e.FrameGenAddonsPanel.Visibility) "the add-ons panel shows on the frame generation page"
+Assert-True ([string]$e.FrameGenOptiText.Text -ne "") "and says what it found"
+Set-GameF1PageVisible $app "picture"
+Assert-Equal "Collapsed" ([string]$e.FrameGenAddonsPanel.Visibility) "and only there"
+$oldDataDir = [string]$app.Folders.DataDir
+$iniData = [IO.Path]::Combine($root, "ini-data")
+$app.Folders.DataDir = $iniData
+try {
+    $iniRow = @($gameRows | Where-Object { [string]$_.store -eq "ini" -and @($_.values).Count -ge 2 }) | Select-Object -First 1
+    Assert-True ($null -ne $iniRow) "the Game page has settings.ini rows"
+    Assert-True $app.GameF1Controls.ContainsKey([string]$iniRow.key) "with a control"
+    Load-GameSettingsIntoUi $app
+    $iniValue = [string]@($iniRow.values)[1].value
+    Set-GameSettingValue $app.GameF1Controls[[string]$iniRow.key] $iniValue
+    Invoke-UiGameSettingsSave $app $null $null
+    $iniPath = Get-GameSettingsIniPath $app.Folders
+    Assert-True ([IO.File]::Exists($iniPath)) "saving an in-game row writes settings.ini under the data folder"
+    Assert-Equal $iniValue ([string](Read-GameSettingsIni $iniPath)[[string]$iniRow.iniKey]) "with the value picked"
+    Assert-True ([IO.File]::ReadAllText($iniPath).Contains("[" + [string]$iniRow.section + "]")) "in its section"
+    Assert-Equal "" (Get-SwitchValue $app.Settings ([string]$iniRow.key)) "and not as a switch"
+    Assert-False ((Get-GameEnvironment $app.Settings $app.Folders).Contains([string]$iniRow.key)) "nor in the launch environment"
+    # recommend: the runner's text is shown; Apply runs it again with --apply and reloads the file
+    $script:recCalls = New-Object System.Collections.Generic.List[bool]
+    $app.RecommendRunner = { param($apply) $script:recCalls.Add($apply); "fov_third_on_foot: 75 -> 90 (wide screen)" }
+    $app.DialogAnswers.Enqueue("Apply")
+    Invoke-UiRebarRecommend $app $null $null
+    Assert-Equal "False,True" ($script:recCalls -join ",") "Recommend asks rebar.exe, then applies with --apply"
+    $script:recCalls.Clear()
+    $app.DialogAnswers.Enqueue("Cancel")
+    Invoke-UiRebarRecommend $app $null $null
+    Assert-Equal "False" ($script:recCalls -join ",") "Cancel applies nothing"
+    $app.RecommendRunner = { param($apply) "" }
+    $app.DialogAnswers.Enqueue("OK")
+    Invoke-UiRebarRecommend $app $null $null
+    Assert-Equal 0 $app.DialogAnswers.Count "an empty answer is reported, not offered"
+    $app.Remove("RecommendRunner")
+} finally { $app.Folders.DataDir = $oldDataDir; Load-GameSettingsIntoUi $app }
 # ---------------------------------------------------------------- Tools page: Runtimes (read only) and no fetch commands
 $oldRtScript = $env:REBAR_LAUNCHER_RUNTIMES_SCRIPT
 $env:REBAR_LAUNCHER_RUNTIMES_SCRIPT = [IO.Path]::Combine($root, "no-get-runtimes.ps1")
