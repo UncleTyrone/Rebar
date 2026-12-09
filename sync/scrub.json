@@ -1,0 +1,798 @@
+{
+ "guard": "KD88IVthLXowLTldKSh2aWN0b3J5fHJldmljdG9yeXxkYXJuZXJ8eGNsfGNuZnxmb3hob3VuZHxsb25ncm9hZHxjdXRlYm9vdHl8bG9ib21menx0b2xpbWFubHx0cnVzdG5vMXx0eXIwbnN1cnxndGFodWJ8YW1lcmljYXNsYXVuY2hlcnxsMXhyeXplfHN0b3JtaWNrfG1yc3R1ZmZuc3R1ZmZ8aWNlYm9lcmcwMHx0cmluaXR5Zm9yZXZlcjE1fHN0YXRpY21hbjI1Nnxjb29sX2ZveHxzbGF0ZWZpZWxkfGxhcnAtYW1kfHJlYmFyLWFtZHx2aWRhLWxhcnB8dmlkYS1yZWJhcikoPyFbYS16MC05XSk=",
+ "rules": {
+  "apps/larp/src/hooks.rs": [
+   {
+    "n": 1,
+    "hash": "8af84bd3676cdcb98e6c",
+    "with": [
+     "/// The native output profile. Verify the mode, scale"
+    ]
+   },
+   {
+    "n": 2,
+    "hash": "f5667c97983e7ad70b87",
+    "with": [
+     "        assert_eq!(ui_pool_bytes_for(2560, 1440), 0x05E0_0000); // 94 MiB (exact 1440p)",
+     "        assert_eq!(ui_pool_bytes_for(3840, 2160), 0x0800_0000); // 128 MiB (exact 4K S)"
+    ]
+   },
+   {
+    "n": 2,
+    "hash": "2d36bb3d46442872f49c",
+    "with": [
+     "/// Ported 2026-12-06 (GPL-3.0-or-later):"
+    ]
+   }
+  ],
+  "apps/larp/src/mods.rs": [
+   {
+    "n": 3,
+    "hash": "f2f13f5a624ebb385f37",
+    "with": []
+   }
+  ],
+  "apps/larp/src/nvprofile.rs": [
+   {
+    "n": 1,
+    "hash": "03de778a9d7627b580f6",
+    "with": []
+   }
+  ],
+  "apps/larp/src/run.rs": [
+   {
+    "n": 1,
+    "hash": "ad0657d0fc66e1c1a8fb",
+    "with": [
+     "/// another build, every run on an RTX 5060 Laptop that ended at"
+    ]
+   }
+  ],
+  "crates/larp-game/src/hooks.rs": [
+   {
+    "n": 2,
+    "hash": "c8b00d7daf7ef1515b67",
+    "with": [
+     "/// from another build (GPL-3.0-or-later; ported 2026-12-06):"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "4103c61443c0e0d3325f",
+    "with": [
+     "/// The places and globals come from earlier research; the code here is ours."
+    ]
+   }
+  ],
+  "crates/larp-game/src/prompts/font.rs": [
+   {
+    "n": 2,
+    "hash": "e9c5d3379519bde3ffa8",
+    "with": []
+   }
+  ],
+  "crates/larp-game/src/prompts/hook.rs": [
+   {
+    "n": 1,
+    "hash": "33006e35e2cd8278af4a",
+    "with": [
+     "        \"memory:${:016X},{},0:larp:{name}\","
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "cde00ea9a4828678458b",
+    "with": [
+     "                tag: \"larp:our.movie\","
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "e373f68aec3479e6d211",
+    "with": [
+     "        assert_eq!(ours.tag, \"larp:our.movie\");"
+    ]
+   }
+  ],
+  "crates/larp-gpu/src/descriptor/host.rs": [
+   {
+    "n": 2,
+    "hash": "0f363f67fe2687efb774",
+    "with": [
+     "/// the stride; 0 for any other view."
+    ]
+   },
+   {
+    "n": 2,
+    "hash": "df958b39494e9fe1b5ac",
+    "with": []
+   },
+   {
+    "n": 1,
+    "hash": "d1daf306809b5051c668",
+    "with": [
+     "    /// mark leaves the stride as it was."
+    ]
+   }
+  ],
+  "crates/larp-gpu/src/descriptor/host/stripes.rs": [
+   {
+    "n": 2,
+    "hash": "9cece35ddf95398159bc",
+    "with": [
+     "// The mapping is fixed for each heap's entire lifetime. Every"
+    ]
+   }
+  ],
+  "crates/larp-gpu/src/draw.rs": [
+   {
+    "n": 1,
+    "hash": "bf25e218f942ee0b0a4d",
+    "with": [
+     "    /// Draw the legacy frontend projection on its authored canvas."
+    ]
+   }
+  ],
+  "crates/larp-gpu/src/hdr.rs": [
+   {
+    "n": 2,
+    "hash": "9830abe8df914b178aa6",
+    "with": []
+   },
+   {
+    "n": 1,
+    "hash": "55eeb9cfc4c11be76adb",
+    "with": []
+   },
+   {
+    "n": 1,
+    "hash": "74b2d35c6421c83472b0",
+    "with": []
+   },
+   {
+    "n": 1,
+    "hash": "e44075fd5dfdc1735471",
+    "with": []
+   }
+  ],
+  "crates/larp-gpu/src/host.rs": [
+   {
+    "n": 1,
+    "hash": "da1d8a5944d1d7e8c769",
+    "with": [
+     "// Prove that each destination is written"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "37e9beb0b0805456dd45",
+    "with": []
+   }
+  ],
+  "crates/larp-gpu/src/hudless.rs": [
+   {
+    "n": 1,
+    "hash": "280e5b4471cb66552b1a",
+    "with": [
+     "//! copy."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "4c988cb1bf8acd20fe59",
+    "with": [
+     "/// blake3's first 16 hex digits)."
+    ]
+   }
+  ],
+  "crates/larp-gpu/src/overlay.rs": [
+   {
+    "n": 1,
+    "hash": "d6dd69ab5e0fd8076a09",
+    "with": [
+     "/// buffer."
+    ]
+   }
+  ],
+  "crates/larp-gpu/src/overlay/painted.rs": [
+   {
+    "n": 2,
+    "hash": "8b6637bc3b5845ab65d8",
+    "with": [
+     "//! overlay blends over the output. The drawing is the author's own."
+    ]
+   }
+  ],
+  "crates/larp-gpu/src/overlay/painted/canvas.rs": [
+   {
+    "n": 1,
+    "hash": "ed3beee9efb7d007cc48",
+    "with": [
+     "// The author's own panel."
+    ]
+   }
+  ],
+  "crates/larp-gpu/src/overlay/painted/paint.rs": [
+   {
+    "n": 1,
+    "hash": "f58440aa1eddc3bba867",
+    "with": [
+     "// The author's own panels: the palette."
+    ]
+   }
+  ],
+  "crates/larp-gpu/src/pipeline/make.rs": [
+   {
+    "n": 1,
+    "hash": "d45f9e4284833c8baf28",
+    "with": [
+     "/// the title's programs."
+    ]
+   }
+  ],
+  "crates/larp-gpu/src/pipeline/samplers.rs": [
+   {
+    "n": 2,
+    "hash": "9bf6751d7858ffc428c5",
+    "with": [
+     "//! Its Wine version is larpcity/larp #1008."
+    ]
+   }
+  ],
+  "crates/larp-gpu/src/slfg.rs": [
+   {
+    "n": 2,
+    "hash": "010be5552b22e52873bf",
+    "with": [
+     "//! frame generation backend, the path that shows"
+    ]
+   }
+  ],
+  "crates/larp-gpu/src/watch.rs": [
+   {
+    "n": 2,
+    "hash": "f61f62930b77d1d2456d",
+    "with": [
+     "/// elsewhere; `0`: off): a write fault that opens a block within that time of"
+    ]
+   },
+   {
+    "n": 2,
+    "hash": "eb36f364a70ccc136777",
+    "with": [
+     "/// copy took alone (the title shows one page wherever it has nothing, at thousands of"
+    ]
+   }
+  ],
+  "crates/larp-hle/src/mapmouse.rs": [
+   {
+    "n": 3,
+    "hash": "d2135810d2e0460fd410",
+    "with": [
+     "//! The map hooks and the map's share of its UI mouse"
+    ]
+   }
+  ],
+  "crates/larp-hle/src/modules/bink.rs": [
+   {
+    "n": 5,
+    "hash": "c9a2f8ff3e6519c34847",
+    "with": []
+   }
+  ],
+  "crates/larp-hle/src/modules/dstorage.rs": [
+   {
+    "n": 1,
+    "hash": "0a3d129733d084b59d91",
+    "with": []
+   },
+   {
+    "n": 2,
+    "hash": "76b25d2d0cd46cf9653d",
+    "with": [
+     "/// `THREAD_PRIORITY_BELOW_NORMAL`. An explicit `LARP_DSTORAGE_WORKERS`",
+     "/// stays uncapped by RAM (`clamp(1, 64)`)."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "855ccefb091dca25849c",
+    "with": []
+   }
+  ],
+  "crates/larp-hle/src/modules/gameinput.rs": [
+   {
+    "n": 2,
+    "hash": "7fa827526e81e952b351",
+    "with": []
+   }
+  ],
+  "crates/larp-hle/src/modules/gameinput/haptics.rs": [
+   {
+    "n": 2,
+    "hash": "4d1093e7d9a09df29820",
+    "with": [
+     "//! played on the controller's actuators. Windows only."
+    ]
+   }
+  ],
+  "crates/larp-hle/src/modules/gameinput/mouse.rs": [
+   {
+    "n": 1,
+    "hash": "22a33628ac0b28bbc9d1",
+    "with": []
+   },
+   {
+    "n": 1,
+    "hash": "c8980355acd7cd52fa75",
+    "with": [
+     "    // and bindings.ini button names (A, X, Y, B, LB, RB, LS, RS, Menu, View, DpadUp, MoveUp, ...),"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "b588ca37d7e13fbeff68",
+    "with": []
+   },
+   {
+    "n": 1,
+    "hash": "87fbb84e44d69c78e83c",
+    "with": []
+   },
+   {
+    "n": 1,
+    "hash": "4f1609231959309b5f60",
+    "with": []
+   },
+   {
+    "n": 1,
+    "hash": "c8641703db40c1de0d70",
+    "with": []
+   },
+   {
+    "n": 1,
+    "hash": "11d444fb7f0da4feff06",
+    "with": [
+     "/// Raw Input deltas; centre-lock matches FPS relative-mouse behaviour (#1063)."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "402e93aa0af390026faf",
+    "with": [
+     "/// Converts raw mouse counts into a responsive right-stick vector using a"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "f73e5021e989dd7b2b9a",
+    "with": [
+     "        // Exponential smoothing (~20 ms tau)"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "6347e41b1f516292c9aa",
+    "with": [
+     "    // Radial deadzone clear (0.24 floor, linear to 1.0) preserving exact angle."
+    ]
+   }
+  ],
+  "crates/larp-hle/src/modules/gameinput/playstation.rs": [
+   {
+    "n": 1,
+    "hash": "8e3b5babd176f293bb8c",
+    "with": [
+     "/// like). `None`: the pad's"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "bc4df395ec62f8696397",
+    "with": [
+     "        // already), 2 L2, 3 R2, 4 the light bar."
+    ]
+   }
+  ],
+  "crates/larp-hle/src/modules/gameinput/ps5_trigger.rs": [
+   {
+    "n": 1,
+    "hash": "cddbc338697d9826e1af",
+    "with": []
+   }
+  ],
+  "crates/larp-hle/src/modules/lifecycle.rs": [
+   {
+    "n": 1,
+    "hash": "e24c8165fcfc69beb31f",
+    "with": [
+     "// Constrained-before-quiesced delivery. A desktop host"
+    ]
+   }
+  ],
+  "crates/larp-hle/src/modules/mod.rs": [
+   {
+    "n": 1,
+    "hash": "be6d71da6319819dfe26",
+    "with": []
+   }
+  ],
+  "crates/larp-hle/src/modules/theme.rs": [
+   {
+    "n": 1,
+    "hash": "b1b193de3a195e22ab57",
+    "with": [
+     "//! dark, `0` leaves the window alone."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "35977e07a63beb7c8eb0",
+    "with": []
+   }
+  ],
+  "crates/larp-hle/src/modules/xgamesave.rs": [
+   {
+    "n": 1,
+    "hash": "59db8848c115b6c4f86b",
+    "with": [
+     "/// The recovery rule: establish a readable version before pruning"
+    ]
+   }
+  ],
+  "crates/larp-hle/src/mousehook.rs": [
+   {
+    "n": 2,
+    "hash": "3f86a4a4695a0c25c846",
+    "with": [
+     "//! The look hook and the radial"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "44b5e4e15621c8093355",
+    "with": [
+     "/// Radians per mouse count at `sensitivity = 1.0`."
+    ]
+   }
+  ],
+  "crates/larp-hle/src/settings/look.rs": [
+   {
+    "n": 1,
+    "hash": "d2610110e00591063d0b",
+    "with": [
+     "//! The settings menu's new look: the whole"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "69249785eaab9d4324e4",
+    "with": [
+     "/// The sizes of the new look's text: kept value, message key, scale."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "803e2796ecbb5b5031f6",
+    "with": [
+     "            // The value, its place in the list (\"1 / 4\"), then both arrows at the right."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "6f76bd81c37c5c556d60",
+    "with": [
+     "    // The tab bar: a narrow strip over the list's width, each tab a light see-through"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "cf0c7a6456921a262018",
+    "with": [
+     "    /// A picture of the look in `LARP_MENU_SHOT` (a .ppm file)."
+    ]
+   }
+  ],
+  "crates/larp-hle/src/settings/menu.rs": [
+   {
+    "n": 1,
+    "hash": "4dcbc12d9311297cf464",
+    "with": [
+     "/// The default: a fifth of the game shows through."
+    ]
+   }
+  ],
+  "crates/larp-hle/src/vehicle.rs": [
+   {
+    "n": 2,
+    "hash": "93a450dddf5f13f4057a",
+    "with": [
+     "//! The seat read from the"
+    ]
+   }
+  ],
+  "crates/larp-loader/src/callhook.rs": [
+   {
+    "n": 3,
+    "hash": "536659ec950e1cd04e58",
+    "with": [
+     "//! The call hook for the native mouse camera",
+     "//! (`larp_hle::mousehook`)."
+    ]
+   }
+  ],
+  "crates/larp-loader/src/hooks.rs": [
+   {
+    "n": 1,
+    "hash": "356e8186340796215e9e",
+    "with": [
+     "/// its thread leaves before it counts."
+    ]
+   }
+  ],
+  "crates/larp-shader/src/emit/buffer_tests.rs": [
+   {
+    "n": 2,
+    "hash": "0ec8a1b7922f892b2fcb",
+    "with": [
+     "//! Typed buffer accesses as the console's buffer unit makes them:"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "46c6a1e3bff79217ad93",
+    "with": [
+     "//!   (`lower.rs` `norm_quotient`, `exact_norm`). The"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "75c9f83eb8f718f8bf62",
+    "with": [
+     "//!   `shader.rs` `VIEW_INTEGER`)."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "d4704538dfec2dedbbb2",
+    "with": [
+     "    /// crashed the test process)."
+    ]
+   }
+  ],
+  "crates/larp-shader/src/emit/lower.rs": [
+   {
+    "n": 2,
+    "hash": "b3214aba65216af5543a",
+    "with": [
+     "/// It also enables the NVIDIA float forms of [`host_float_bits`]."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "520776ef65cedded1f6e",
+    "with": [
+     "        // NVIDIA native FMax/FMin."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "cec41fa6734deeeba999",
+    "with": [
+     "        // Native clamp for med3(x, lo_const, hi_const)."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "eb736b9c424b0f6abcf8",
+    "with": [
+     "        // NVIDIA host float fast-path:"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "03ddacc9fcf1adfc238b",
+    "with": [
+     "    /// `first_thread_init` (`water_shading:CS_TransmissionVolumetrics_Tiled`,"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "6c3e735546ae7a74a8e6",
+    "with": [
+     "            // colour's alpha)."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "588e1528f5b094cd0327",
+    "with": [
+     "    /// code below."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "45329a3805b328dc8b2d",
+    "with": [
+     "    /// AMD `amdxc64` (RX 9060 XT / 9070 / 9070 XT) crash fix:"
+    ]
+   },
+   {
+    "n": 2,
+    "hash": "fad54e1d368871c1c371",
+    "with": [
+     "                // integer, zero- or sign-extended (the face network keeps its tensors in"
+    ]
+   }
+  ],
+  "crates/larp-shader/src/emit/shader.rs": [
+   {
+    "n": 1,
+    "hash": "165c7f41c10c6be17586",
+    "with": [
+     "/// views)."
+    ]
+   }
+  ],
+  "crates/larp-shader/src/ir.rs": [
+   {
+    "n": 2,
+    "hash": "817f34c6ea1a0fa24d0d",
+    "with": [
+     "/// to the lanes on the way ([`site_pairs`])."
+    ]
+   },
+   {
+    "n": 2,
+    "hash": "a93a909698d5cca9c082",
+    "with": [
+     "/// left out and the code goes on there."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "17a16a1430884d8f9404",
+    "with": [
+     "    // Water mosaic fix (`water_shading:CS_TransmissionVolumetrics_Tiled`):"
+    ]
+   },
+   {
+    "n": 2,
+    "hash": "338dfc12eb1ed4e5729a",
+    "with": [
+     "/// added, for a phi may pass through the ones before it."
+    ]
+   },
+   {
+    "n": 2,
+    "hash": "d23292494146b9291a79",
+    "with": [
+     "/// In [`Reg`] order, which is also index order, a sparse register-set walk:",
+     "/// most blocks use only a"
+    ]
+   }
+  ],
+  "crates/larp-shader/src/ir/tests.rs": [
+   {
+    "n": 1,
+    "hash": "971d015bdfb7d28862b9",
+    "with": [
+     "//! The tiled cascade shadow programs' three cases,"
+    ]
+   }
+  ],
+  "crates/larp-shader/src/lib.rs": [
+   {
+    "n": 2,
+    "hash": "149545ddde2c3c9b8ccb",
+    "with": [
+     "/// rebuild that changed no file here keeps them."
+    ]
+   }
+  ],
+  "tools/descriptor_locks.rs": [
+   {
+    "n": 2,
+    "hash": "481b1a6c83c512e881f7",
+    "with": [
+     "// Compare the actual Larp 64-stripe map with the 1024/16384 caps."
+    ]
+   }
+  ],
+  "docs/environment-variables.md": [
+   {
+    "n": 1,
+    "hash": "e3f553b974482f3faf65",
+    "with": [
+     "| `LARP_MFG_UNLOCKER` | `0`, `1` *(or `true`, `on`)* | `0` | Enables the built-in native MFG unlocker (`2x`–`6x` on RTX 40 Ada with DLSS-G 310.1+/310.7+ / OTA `.bin` and RTX 50 Blackwell) and loads an external `winmm.dll` / `MFGUnlocker.dll` from `<exe>\\mfg\\`, `<exe>\\..\\mfg\\`, `%LOCALAPPDATA%\\larp\\{mfg,mfg-unlocker}\\`, or `<exe>\\winmm.dll` before D3D12/Streamline init if present (also the `F10` **MFG Unlocker** toggle). With `LARP_FG_BACKEND` unset, picks `streamline` automatically when both an external unlocker DLL and Streamline files are found; skips loading the external DLL if Streamline files are missing to avoid NGX `0xBAD00001`. On RTX 20/30, an external unlocker's NGX detours can break DLSS SuperSampling (`0xBAD00004`, `#818`/`#1080`) while Streamline FG still works; a one-shot warning is logged. Setup: [setup-and-quickstart.md](setup-and-quickstart.md#6-mfg-unlocker-and-streamline-dlss-frame-generation). |"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "208735374bb9b865d989",
+    "with": [
+     "| `LARP_MOUSE_CAMERA` | `direct`, `1`, `native` / `stick`, `0`, `off` | `direct` (when MnK is on) | Direct 1:1 mouse camera (no stick deadzone/smoothing, automatic fallback in menus/wheels/non-1.0.2.1 builds). Set to `stick` or `0` to restore right-stick mouse emulation; `LARP_MOUSE_CAMERA_SENS` sets radians per mouse count (default `0.0015`). |"
+    ]
+   }
+  ],
+  "docs/faq.md": [
+   {
+    "n": 1,
+    "hash": "82152c567dc4cff3fd25",
+    "with": [
+     "- **Why manual Profile Inspector failed for many people:** Early guides told users to add another program's exe in step 10 instead of **`larp.exe`**! Adding any other exe leaves `larp.exe` at the default 512 MiB heap (our startup `[advisor]` warns you if `larp.exe` is still at 512 MiB)."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "f97c3aa8d387f36a20f7",
+    "with": [
+     "  4. Click **Add application to current profile** and select **`Larp\\bin\\larp.exe`**."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "f2bc41742228074346d5",
+    "with": [
+     "- **Crashed on launch after copying:** Do **NOT** copy `settings.ini` or `temp\\` from another build — only copy the **`saves`** and **`storage`** folders! Delete `Larp\\data\\7952987A\\settings.ini` if you accidentally copied another port's settings file."
+    ]
+   },
+   {
+    "n": 3,
+    "hash": "a1ece3a9cd3177714ece",
+    "with": [
+     "### 9. What if I don't trust prebuilt `.exe` files?"
+    ]
+   }
+  ],
+  "docs/releases.md": [
+   {
+    "n": 1,
+    "hash": "ba7a1c027821feec22c7",
+    "with": [
+     "**LarpCity** releases are on [GitHub](https://github.com/larpcity/larp/releases) and mirrored (same files) on the [LarpCity mirror on Codeberg](https://codeberg.org/gamingwithhomie/larp/releases). Current LarpCity builds show `LarpCity vX.Y.Z` after the game's title in the window's title bar (LarpCity releases before v1.2.4 showed `larp NN fps` with no version; a build you compile yourself shows `LarpCity dev`)."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "5c7cd5d3ea973d910b2c",
+    "with": [
+     "The FULL zip is the whole package (`configure.cmd`, `series-x.cmd`, `series-s.cmd`, `bin\\larp.exe`, `bin\\dlss\\`, `bin\\fsr\\`, `bin\\D3D12\\`, `bin\\shader-replace\\`). **It is LarpCity's own complete package: no other package is needed, and no game files are included** — you supply your own game folder."
+    ]
+   }
+  ],
+  "docs/setup-and-quickstart.md": [
+   {
+    "n": 1,
+    "hash": "4a7b0029249392d8630e",
+    "with": [
+     "## 4. Migrating Game Saves"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "649d18da9c2b77bb4fc8",
+    "with": [
+     "Saves from another install use the same Xbox save container format — **as long as you copy BOTH `saves` and `storage` into the exact folder level**:"
+    ]
+   },
+   {
+    "n": 2,
+    "hash": "b3cc16b444e414e3f253",
+    "with": [
+     "   - the `data\\7952987A\\` folder of the install you are moving from"
+    ]
+   },
+   {
+    "n": 31,
+    "hash": "aaff4df91b5cb8a00253",
+    "with": []
+   },
+   {
+    "n": 2,
+    "hash": "64faacdf993c88bb81de",
+    "with": []
+   }
+  ]
+ }
+}

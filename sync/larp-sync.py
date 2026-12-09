@@ -16,7 +16,7 @@ Rebar's own engine changes are patches in sync/patches/*.patch (unified diffs ag
 in larp's names, applied in name order before CUT and the renaming). A patch that does not apply
 stops the sync: update the patch, never the renamed files.
 """
-import io, os, pathlib, shutil, subprocess, sys, tarfile, tempfile
+import base64, hashlib, io, json, os, pathlib, re, shutil, subprocess, sys, tarfile, tempfile
 
 # Fixed text rules, applied in order. URLs first so the identifier rule cannot mangle them.
 # Literals whose byte length matters (fixed-size arrays and slices): the replacement has the same
@@ -47,10 +47,6 @@ BINARY_SUFFIXES = {".png", ".ico", ".jpg", ".jpeg", ".gif", ".bin", ".dll", ".ex
 # do not exist or would credit the wrong project. They pass through every text rule untouched.
 # Longest first (a longer name may contain a shorter one).
 KEEP = [
-    "MrStuffnStuff/larp-amd-linux",  # a third-party repository (credits in README.md)
-    "larp-amd-linux",                # third-party forks named in the credits and in code comments
-    "larp-amd",
-    "VIda-LARP",
     "@larpcity/",                    # GitHub team handles of larp's organisation (.github/CODEOWNERS)
     "codeberg.org/api/v1/repos/gamingwithhomie/larp",  # larp's Codeberg mirror (the API form, in mirror.yml)
     "codeberg.org/gamingwithhomie/larp",  # larp's Codeberg mirror: there is none for Rebar
@@ -90,6 +86,55 @@ CUT = {
         "\n",
     ],
 }
+
+
+# SCRUB (sync/scrub.json, owner's decision 2026-12-08): other projects are never named in Rebar.
+# Each rule replaces a block of whole lines of one larp file (by larp's path, larp's text, after the
+# patches and CUT, before renaming). A rule names its block by a hash of its lines, so the file never
+# spells out what it removes; a rule whose lines larp changed matches nothing and is reported. Then the
+# guard (a pattern stored base64-encoded in the same file) checks every text file: a name still there
+# stops the sync with its file and line, so a rule can be added (make one with sync/scrub-rule.py).
+SCRUB_FILE = pathlib.Path(__file__).resolve().parent / "scrub.json"
+SCRUB = json.loads(SCRUB_FILE.read_text(encoding="utf-8"))
+GUARD = re.compile(base64.b64decode(SCRUB["guard"]).decode("utf-8"))
+SCRUB_USED = set()
+GUARD_HITS = []
+
+
+def block_hash(lines) -> str:
+    return hashlib.sha256("
+".join(lines).encode("utf-8")).hexdigest()[:20]
+
+
+def scrub(rel: str, s: str) -> str:
+    rules = SCRUB["rules"].get(rel)
+    crlf = "
+" in s
+    lines = s.replace("
+", "
+").split("
+")
+    if rules:
+        for k, r in enumerate(rules):
+            n, out, i = r["n"], [], 0
+            while i < len(lines):
+                if i + n <= len(lines) and block_hash(lines[i:i + n]) == r["hash"]:
+                    out.extend(r["with"])
+                    i += n
+                    SCRUB_USED.add((rel, k))
+                else:
+                    out.append(lines[i])
+                    i += 1
+            lines = out
+    for i, line in enumerate(lines, 1):
+        m = GUARD.search(line.lower())
+        if m:
+            GUARD_HITS.append(f"{rel}:{i}: {m.group(0)}")
+    s = "
+".join(lines)
+    return s.replace("
+", "
+") if crlf else s
 
 
 def rename_text(s: str, rel: str = "") -> str:
@@ -172,7 +217,7 @@ def convert(rel: str, data: bytes) -> bytes:
             s = s.replace("\r\n", "\n").replace(block, "").replace("\n", "\r\n")
         else:
             s = s.replace(block, "")
-    return rename_text(s, rel).encode("utf-8")
+    return rename_text(scrub(rel, s), rel).encode("utf-8")
 
 
 def main() -> int:
@@ -189,6 +234,12 @@ def main() -> int:
                 raw[m.name] = t.extractfile(m).read()
     patched = apply_patches(raw)
     wanted = {rename_path(name): convert(name, data) for name, data in raw.items()}
+    if GUARD_HITS:
+        raise SystemExit("larp-sync: other projects are named in larp's text; add rules to sync/scrub.json "
+                         "(sync/scrub-rule.py):
+  " + "
+  ".join(GUARD_HITS))
+    unused = sum(len(v) for v in SCRUB["rules"].values()) - len(SCRUB_USED)
     # Remove what larp no longer has, then write.
     for dp, dn, fn in os.walk(dest):
         dn[:] = [d for d in dn if d != ".git"]
@@ -209,7 +260,8 @@ def main() -> int:
             continue
         if not os.listdir(dp) and pathlib.Path(dp) != dest:
             os.rmdir(dp)
-    print(f"larp {sha[:8]} -> {dest}: {len(wanted)} files" + (f", patched: {', '.join(patched)}" if patched else ""))
+    print(f"larp {sha[:8]} -> {dest}: {len(wanted)} files" + (f", patched: {', '.join(patched)}" if patched else "")
+          + (f", {unused} scrub rules matched nothing (larp changed those lines)" if unused else ""))
     return 0
 
 
