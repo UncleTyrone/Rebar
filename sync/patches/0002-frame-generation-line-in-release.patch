@@ -1,8 +1,8 @@
 diff --git a/crates/larp-gpu/src/dlssfg.rs b/crates/larp-gpu/src/dlssfg.rs
-index 00676d0..07a5e41 100644
+index bc8d0d4..f765416 100644
 --- a/crates/larp-gpu/src/dlssfg.rs
 +++ b/crates/larp-gpu/src/dlssfg.rs
-@@ -2491,7 +2491,6 @@ fn pacer() {
+@@ -2454,7 +2454,6 @@ fn pacer() {
  
  /// The report's line (diagnostics builds): what was counted since the last;
  /// none for a stretch it was off all through.
@@ -10,7 +10,7 @@ index 00676d0..07a5e41 100644
  pub(crate) fn report(frames: f64) {
      static LAST: Mutex<Option<Instant>> = Mutex::new(None);
      let seconds = held(&LAST).replace(Instant::now()).map_or(0.0, |last| last.elapsed().as_secs_f64());
-@@ -2511,7 +2510,7 @@ pub(crate) fn report(frames: f64) {
+@@ -2474,7 +2473,7 @@ pub(crate) fn report(frames: f64) {
          );
      }
      let (presented, title) = (take(&PRESENTED), take(&TITLE_FRAMES));
@@ -20,11 +20,11 @@ index 00676d0..07a5e41 100644
           it, {:.1} of the title's frames; per frame of the title {:.2} input copies, {:.2} presented as they are \
           for no submitted dispatch, {:.2} for no camera, {:.2} read back at once, {:.2} failed with DLSS and \
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index 73d99b4..37fd74a 100644
+index e53c46e..c7a65a7 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
-@@ -15170,6 +15170,14 @@ impl Meter {
-                 tracing::info!("{line}");
+@@ -15098,6 +15098,14 @@ impl Meter {
+                 tracing::info!("{}", card_memory_line(groups));
              }
              crate::reflex::line();
 +            // Frame generation's figures in every build: what was generated and
@@ -39,10 +39,10 @@ index 73d99b4..37fd74a 100644
              crate::shadow::memory_line();
              crate::descriptor::fill_line();
 diff --git a/crates/larp-gpu/src/slfg.rs b/crates/larp-gpu/src/slfg.rs
-index a3ce7bd..0978819 100644
+index 456dd28..6a6c842 100644
 --- a/crates/larp-gpu/src/slfg.rs
 +++ b/crates/larp-gpu/src/slfg.rs
-@@ -1040,6 +1040,11 @@ pub(crate) fn after_present() {
+@@ -1039,6 +1039,11 @@ pub(crate) fn after_present() {
      // SAFETY: a structure to fill, no options.
      let code = unsafe { get_state(&viewport, &mut state, std::ptr::null()) };
      if code != 0 {
@@ -54,7 +54,7 @@ index a3ce7bd..0978819 100644
          return;
      }
      FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
-@@ -1113,7 +1118,7 @@ pub(crate) fn line(frames: f64) {
+@@ -1112,7 +1117,7 @@ pub(crate) fn line(frames: f64) {
      if presents == 0 {
          return;
      }
