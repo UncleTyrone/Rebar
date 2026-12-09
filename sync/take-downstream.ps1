@@ -116,7 +116,12 @@ function Invoke-Steps($State) {
         $step = @($State.steps)[[int]$State.next]
         if (-not $State.started) {
             Write-Host ('Merging ' + $step.label + '...')
-            & git -C $dir @rr merge --no-ff --no-commit -m $step.message $step.ref 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -match 'CONFLICT|Automatic merge|Already up to date|rerere|Resolved' } | Select-Object -First 12 | ForEach-Object { Write-Host ('  ' + $_) }
+            # The whole output first: cutting the pipeline short (Select-Object -First) would stop git mid-merge.
+            $mo = @(& git -C $dir @rr merge --no-ff --no-commit -m $step.message $step.ref 2>&1 | ForEach-Object { "$_" })
+            $mc = @($mo | Where-Object { $_ -match '^CONFLICT' }).Count
+            $mo | Where-Object { $_ -match 'Resolved|Recorded|Staged' } | ForEach-Object { Write-Host ('  ' + $_) }
+            if ($mc -gt 0) { Write-Host ('  git: ' + $mc + ' conflict(s)') }
+            if (Test-Path -LiteralPath (Join-Path (& git -C $dir rev-parse --absolute-git-dir) 'index.lock')) { throw 'git left index.lock in the work tree; the merge did not finish.' }
             $State.started = $true
             Save-State $State
         } else {
