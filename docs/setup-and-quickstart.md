@@ -102,14 +102,13 @@ Right after the counter reaches 100%, the title lands on its idle screen, which 
 
 ---
 
-## 4. Migrating Game Saves (Darner / VIctory / FoxHound ↔ Rebar)
+## 4. Migrating Game Saves
 
-Saves are **100% compatible** across Darner, VIctory, FoxHound, and Rebar because they all use the same Xbox save container format — **as long as you copy BOTH `saves` and `storage` into the exact folder level**:
+Saves from another install use the same Xbox save container format — **as long as you copy BOTH `saves` and `storage` into the exact folder level**:
 
 1. **Close the game completely.**
 2. Open your source save directory:
-   - **Darner:** `%LOCALAPPDATA%\darner\data\7952987A\`
-   - **VIctory / FoxHound:** `%LOCALAPPDATA%\victory\data\7952987A\`
+   - the `data\7952987A\` folder of the install you are moving from
 3. Copy **both** the **`saves`** folder and the **`storage`** folder.
 4. Paste both folders into the active data directory's `7952987A` folder:
    - **Bundled-launcher example** (`series-s.cmd` / `series-x.cmd`): `Rebar\data\7952987A\saves\` and `Rebar\data\7952987A\storage\`, because those launchers set `REBAR_DATA_DIR` to the package's `data` folder.
@@ -119,37 +118,6 @@ Saves are **100% compatible** across Darner, VIctory, FoxHound, and Rebar becaus
 
 > [!IMPORTANT]
 > If you only copy `saves` without `storage`, or accidentally create an extra nested folder (`Rebar\data\7952987A\7952987A\saves`), the game will treat the profile as empty, start from scratch, and overwrite it! Always keep a backup copy first.
-
----
-
-## 5. Using `rebar` Inside AmericasLauncher (Optional)
-
-Rebar does not require an external launcher, but if you want to build and launch Rebar from **AmericasLauncher** (credit to `u/xI_AM_AFRICAx`):
-
-1. Close **AmericasLauncher**.
-2. Open `<AmericasLauncher>\Data\runners.json` in Notepad.
-3. Add a comma `,` after the last `}` entry before the closing `]`, and add:
-   ```json
-   {
-     "id": "rebar",
-     "name": "Rebar",
-     "gitUrl": "https://github.com/UncleTyrone/Rebar.git",
-     "dependencies": [
-       { "name": "Git", "wingetId": "Git.Git", "check": "command:git" },
-       { "name": "Visual Studio Build Tools (C++)", "wingetId": "Microsoft.VisualStudio.2022.BuildTools", "check": "vsbuildtools" },
-       { "name": "Rust (rustup)", "wingetId": "Rustlang.Rustup", "check": "command:rustup" }
-     ],
-     "buildCommands": [
-       "cargo build --release -p rebar"
-     ],
-     "exe": "target\\release\\rebar.exe",
-     "launchArgs": "run \"{gameExe}\" --execute",
-     "notes": "Rebar build of rebar (github.com/UncleTyrone/Rebar). Not CNF's original rebar or another fork.",
-     "recommended": {}
-   }
-   ```
-4. To skip the intro video as the package's `series-x.cmd` / `series-s.cmd` do, end `launchArgs` with ` -- -skipToIIS`: `"launchArgs": "run \"{gameExe}\" --execute -- -skipToIIS"` (everything after `--` goes to the game). Leave it out to keep the intro.
-5. Note that when launching outside `Rebar\bin\`, you must also point `REBAR_SHADER_REPLACE`, `REBAR_DLSS_PATH`, and `REBAR_FSR_PATH` to the folders from the Rebar runtime package.
 
 ---
 
@@ -172,8 +140,6 @@ On RTX 40 Ada and RTX 50 Blackwell, `REBAR_MFG_UNLOCKER=1` enables rebar's built
    - `<exe dir>\..\mfg\` (for example `Rebar\mfg\`)
    - `%LOCALAPPDATA%\rebar\mfg\`
    - `%LOCALAPPDATA%\rebar\mfg-unlocker\`
-   - `%LOCALAPPDATA%\darner\mfg\`
-   - `%LOCALAPPDATA%\darner\mfg-unlocker\`
    - then `<exe dir>\winmm.dll` (beside `rebar.exe`)
 
    Or set `REBAR_MFG_UNLOCKER_DLL` to the full path of that DLL (this alone is enough; `REBAR_MFG_UNLOCKER=1` is then not required). A `winmm.dll` beside `rebar.exe` is also the delay-loaded proxy; if that file is already loaded, it is reused as the unlocker.

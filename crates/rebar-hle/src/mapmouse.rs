@@ -2,9 +2,7 @@
 //! preferred base `0x140000000`), with mouse and keyboard on (not
 //! `REBAR_CONTROLS=pad`; `REBAR_MAP_MOUSE=0` turns this part off).
 //!
-//! Ported from Darner (`crates/darner-hle/src/mousehook.rs` and
-//! `modules/gameinput.rs`, GPL-3.0, TrustNo1, git.gtahub.st/trustno1/Darner,
-//! release v2026.12.04.01): the map hooks and the map's share of its UI mouse
+//! The map hooks and the map's share of its UI mouse
 //! state.
 //!
 //! While the map is open the mouse is let go (`gameinput::mouse` releases

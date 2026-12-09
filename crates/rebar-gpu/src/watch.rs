@@ -565,8 +565,7 @@ struct Guards {
 
 /// How long a block the title writes again soon after it was guarded is
 /// left open (`REBAR_GUARD_HOT=<ms>`; 20 under Wine unless set, off
-/// elsewhere; `0`: off). Ported from the Darner fork (`DARNER_GUARD_HOT`,
-/// commit de5c6f678): a write fault that opens a block within that time of
+/// elsewhere; `0`: off): a write fault that opens a block within that time of
 /// its guarding makes it rest that long unguarded. Meanwhile every
 /// guarding of a range holding it reports it written (it is not clean), so
 /// its copy takes it at every refresh: no write is missed, with no fault and
@@ -613,8 +612,7 @@ static GUARDS: Mutex<Guards> = Mutex::new(Guards {
 // block is guarded, and per alias when it is written.
 
 /// A page shown at more addresses than this is guarded at the address a
-/// copy took alone (the fork larp-amd's bound, c6dc4d8c:
-/// the title shows one page wherever it has nothing, at thousands of
+/// copy took alone (the title shows one page wherever it has nothing, at thousands of
 /// addresses, and guarding all of them would be thousands of protection
 /// changes for a page nothing writes).
 pub(crate) const MANY_VIEWS: usize = 64;
