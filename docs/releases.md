@@ -10,7 +10,7 @@
 | **AMD test** | `vX.Y.Z-amd - Windows (AMD Radeon) [Pre-release Test]` (marked **Pre-release**) | AMD Radeon on Windows — includes AMD-specific shader/heap/compiler fixes (`REBAR_NO_LIVE_QUADS`, `REBAR_HEAP_FIRST_LANE`, `REBAR_COMPILER_GUARD`, `REBAR_ANTILAG2`, `REBAR_LOOP_EXIT`, `REBAR_EVEN_PACING`). **AMD users should use this one, not the NVIDIA Stable `rebar.exe`.** |
 | **Linux test** | `vX.Y.Z - Linux/Proton [Test]` (marked **Pre-release**, when shipped ahead of Stable) | Linux / SteamOS / Proton + `vkd3d-proton` users testing early Linux/RADV fixes |
 | **Previous** | the two releases below the current pair | Rollback/bisecting only. **Don't use these for playing.** |
-| **Archive** | *(not on the Releases page)* | Older builds (`v1.0.6`–`v1.0.11`, the date-based `Enhanced` builds, the DualSense test build, stock `1c2a608`) were removed from the Releases page to keep it readable. Their **git tags and source remain** in the repo (e.g. tag `v1c2a608-stock-original`, branch `stock-original`) — build from the tag if you ever need one. |
+| **Archive** | *(not on the Releases page)* | Older builds (`v1.0.6`–`v1.0.11`, the date-based `Enhanced` builds, the DualSense test build) were removed from the Releases page to keep it readable. Their **git tags and source remain** in the repo — build from the tag if you ever need one. |
 
 Version numbers are `MAJOR.MINOR.PATCH`: patch = fixes, minor = new features, major = breaking changes.
 
