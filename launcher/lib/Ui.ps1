@@ -1855,7 +1855,7 @@ function Connect-RebarHandlers($App) {
     if ($e.ContainsKey("D3d12Status")) { Add-UiHandler $e.D3d12Status "Click" "Invoke-UiD3d12Click" }
     if ($e.ContainsKey("ShaderStatus")) { Add-UiHandler $e.ShaderStatus "Click" "Invoke-UiShaderStatusClick" }
     if ($e.ContainsKey("WarmupCancel")) { Add-UiHandler $e.WarmupCancel "Click" "Invoke-UiWarmupCancel" }
-    foreach ($nav in "NavPlay", "NavSetup", "NavGame", "NavGameFiles", "NavTools", "NavLogs", "NavSettings") {
+    foreach ($nav in "NavPlay", "NavSetup", "NavSaves", "NavGame", "NavGameFiles", "NavTools", "NavLogs", "NavSettings") {
         if ($e.ContainsKey($nav)) { Add-UiHandler $e[$nav] "Checked" "Invoke-UiNavChecked" }
     }
     if ($e.ContainsKey("SetupRefresh")) { Add-UiHandler $e.SetupRefresh "Click" "Invoke-UiSetupRefresh" }
@@ -1864,6 +1864,7 @@ function Connect-RebarHandlers($App) {
     if ($e.ContainsKey("SetupSaveRefresh")) { Add-UiHandler $e.SetupSaveRefresh "Click" "Invoke-UiSetupSaveRefresh" }
     if ($e.ContainsKey("SetupSaveBrowse")) { Add-UiHandler $e.SetupSaveBrowse "Click" "Invoke-UiSetupSaveBrowse" }
     if ($e.ContainsKey("SetupSaveImport")) { Add-UiHandler $e.SetupSaveImport "Click" "Invoke-UiSetupSaveImport" }
+    if ($e.ContainsKey("SavesPageOpen")) { Add-UiHandler $e.SavesPageOpen "Click" "Invoke-UiSavesPageOpen" }
     if ($e.ContainsKey("UpdateCheck")) { Add-UiHandler $e.UpdateCheck "Click" "Invoke-UiUpdateCheck" }
     if ($e.ContainsKey("UpdateOpen")) { Add-UiHandler $e.UpdateOpen "Click" "Invoke-UiUpdateOpen" }
     if ($e.ContainsKey("GameSettingsSave")) { Add-UiHandler $e.GameSettingsSave "Click" "Invoke-UiGameSettingsSave" }
@@ -2467,6 +2468,7 @@ function Get-PageNames {
     [ordered]@{
         Play = "NavPlay"
         Setup = "NavSetup"
+        Saves = "NavSaves"
         Game = "NavGame"
         GameFiles = "NavGameFiles"
         Tools = "NavTools"
@@ -2564,6 +2566,7 @@ function Complete-PageLoad($App, [string]$Name) {
     switch ($Name) {
         "Play" { Update-SegmentPill $App "Console" }
         "Setup" { Update-PcSetupView $App }
+        "Saves" { Update-SavesView $App }
         "Game" { Update-GameSettingsView $App }
         "GameFiles" { Set-CheckView $App }
         "Tools" { Update-ToolsView $App; Update-RuntimeSdkStatus $App; Update-SegmentPill $App "Profile" }
@@ -5325,7 +5328,8 @@ function Update-PcSetupView($App) {
 
 function Update-PcSetupSavePicker($App, [string]$Extra = "") {
     if (-not $App.El.ContainsKey("SetupSavePicker")) { return }
-    $sources = @(Find-PcSetupSaveSources ([string]$App.Folders.DataDir) $Extra)
+    $current = [string]$App.Folders.DataDir
+    $sources = @(Find-PcSetupSaveSources $current $Extra)
     $App.PcSetupSaveSources = $sources
     $picker = $App.El.SetupSavePicker
     $picker.Items.Clear()
@@ -5338,10 +5342,54 @@ function Update-PcSetupSavePicker($App, [string]$Extra = "") {
         $count++
     }
     if ($count -gt 0) { $picker.SelectedIndex = 0 }
-    if ($App.El.ContainsKey("SetupSaveStatus")) {
-        $App.El.SetupSaveStatus.Text = if ($count -eq 0) { "No other installs with story saves were found." } else { "$count source(s) found." }
+    $status = if ($count -eq 0) { "No other installs with story saves were found." } else { "$count source(s) found." }
+    if ([string]$Extra -ne "") {
+        $resolved = Resolve-SaveDataDir $Extra
+        $cur = ""
+        try { if ($current -ne "") { $cur = [IO.Path]::GetFullPath($current).TrimEnd('\') } } catch { }
+        if ($null -ne $resolved) {
+            $res = $resolved
+            try { $res = [IO.Path]::GetFullPath($resolved).TrimEnd('\') } catch { }
+            if ($cur -ne "" -and [string]::Equals($res, $cur, [StringComparison]::OrdinalIgnoreCase)) {
+                $status = "That folder is this install's data folder. Pick another install (for example %LOCALAPPDATA%\larp\data), or Browse to its data / title / saves folder."
+            }
+        } elseif ($count -eq 0) {
+            $status = "No story saves under that folder. Browse the other install's data folder, the title id folder, or the saves folder."
+        }
     }
+    if ($App.El.ContainsKey("SetupSaveStatus")) { $App.El.SetupSaveStatus.Text = $status }
     if ($App.El.ContainsKey("SetupSaveImport")) { $App.El.SetupSaveImport.IsEnabled = $count -gt 0 }
+}
+
+function Update-SavesView($App) {
+    $data = [string]$App.Folders.DataDir
+    $title = Get-PcSetupTitleId
+    $saves = if ($data -ne "") { [IO.Path]::Combine($data, $title, "saves") } else { "" }
+    if ($App.El.ContainsKey("SavesPageDataPath")) {
+        $App.El.SavesPageDataPath.Text = if ($data -ne "") { $data } else { "(set Data folder in Settings)" }
+    }
+    if ($App.El.ContainsKey("SavesPageSavesPath")) {
+        $App.El.SavesPageSavesPath.Text = if ($saves -ne "") { $saves } else { "-" }
+    }
+    if ($App.El.ContainsKey("SavesPageSlotStatus")) {
+        $story = Get-StorySaveSlots $saves
+        $App.El.SavesPageSlotStatus.Text = if ([int]$story.Slots -le 0) {
+            "No story save slots in this install yet."
+        } else {
+            $when = if ($null -ne $story.Newest) { ([datetime]$story.Newest).ToLocalTime().ToString("yyyy-MM-dd HH:mm") } else { "?" }
+            "{0} story save slot(s); newest {1}." -f [int]$story.Slots, $when
+        }
+    }
+    Update-PcSetupSavePicker $App
+    if ($App.El.ContainsKey("BackupOn")) {
+        $App.Loading = $true
+        try {
+            $App.El.BackupOn.IsChecked = [bool]$App.Settings.BackupOn
+            $App.El.BackupKeep.Text = [string]$App.Settings.BackupKeep
+            $App.El.BackupKeep.IsEnabled = [bool]$App.Settings.BackupOn
+        } finally { $App.Loading = $false }
+        Update-BackupPicker $App
+    }
 }
 
 function Invoke-UiSetupRefresh($App, $Control, $Info) {
@@ -5434,9 +5482,14 @@ function Invoke-UiSetupSaveRefresh($App, $Control, $Info) {
 
 function Invoke-UiSetupSaveBrowse($App, $Control, $Info) {
     $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
-    $dlg.Description = "Choose another install's data folder (or its parent)"
+    $dlg.Description = "Choose another install's data folder, title id folder, or saves folder"
     if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
     Update-PcSetupSavePicker $App ([string]$dlg.SelectedPath)
+}
+
+function Invoke-UiSavesPageOpen($App, $Control, $Info) {
+    $saves = [IO.Path]::Combine([string]$App.Folders.DataDir, (Get-PcSetupTitleId), "saves")
+    Open-UiFolder $App $saves -Create -What "saves folder"
 }
 
 function Invoke-UiSetupSaveImport($App, $Control, $Info) {

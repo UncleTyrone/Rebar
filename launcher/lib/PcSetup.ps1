@@ -506,32 +506,89 @@ function Get-StorySaveSlots([string]$SavesDir) {
     [pscustomobject]@{ Slots = $slots; Newest = $(if ($slots -gt 0) { $newest } else { $null }) }
 }
 
+function Resolve-SaveDataDir([string]$Path) {
+    # Normalizes a browsed path to the data folder that holds <titleId>\saves.
+    # Accepts the data folder, the title folder, the saves folder, or a parent that contains data\.
+    if ([string]$Path -eq "" -or -not [IO.Directory]::Exists($Path)) { return $null }
+    $title = Get-PcSetupTitleId
+    $full = $Path
+    try { $full = [IO.Path]::GetFullPath($Path).TrimEnd('\') } catch { return $null }
+    $name = [IO.Path]::GetFileName($full)
+    if ([IO.Directory]::Exists([IO.Path]::Combine($full, $title, "saves"))) { return $full }
+    if ([string]::Equals($name, $title, [StringComparison]::OrdinalIgnoreCase) -and
+        [IO.Directory]::Exists([IO.Path]::Combine($full, "saves"))) {
+        return [IO.Path]::GetDirectoryName($full)
+    }
+    if ([string]::Equals($name, "saves", [StringComparison]::OrdinalIgnoreCase)) {
+        $titleDir = [IO.Path]::GetDirectoryName($full)
+        if ([string]::Equals([IO.Path]::GetFileName($titleDir), $title, [StringComparison]::OrdinalIgnoreCase) -and
+            [int](Get-StorySaveSlots $full).Slots -gt 0) {
+            return [IO.Path]::GetDirectoryName($titleDir)
+        }
+    }
+    $nested = [IO.Path]::Combine($full, "data")
+    if ([IO.Directory]::Exists([IO.Path]::Combine($nested, $title, "saves"))) { return $nested }
+    $null
+}
+
 function Find-PcSetupSaveSources([string]$CurrentDataDir, [string]$Extra = "") {
     # Other installs' data folders that hold story saves. CurrentDataDir is left out.
+    # Scans every %LOCALAPPDATA%\<app>\data (and one level deeper) so larp and any other
+    # layer's AppData tree are found without naming them in source.
     $title = Get-PcSetupTitleId
     $candidates = New-Object System.Collections.Generic.List[object]
+    $add = {
+        param($dir, $label)
+        if ([string]$dir -eq "") { return }
+        $candidates.Add([pscustomobject]@{ Dir = $dir; Label = $label })
+    }
     $local = [Environment]::GetFolderPath("LocalApplicationData")
     if ($local -ne "") {
-        $candidates.Add([pscustomobject]@{ Dir = [IO.Path]::Combine($local, "larp", "data"); Label = "AppData larp data" })
-        $candidates.Add([pscustomobject]@{ Dir = [IO.Path]::Combine($local, "rebar", "data"); Label = "AppData rebar data" })
+        & $add ([IO.Path]::Combine($local, "larp", "data")) "AppData larp"
+        & $add ([IO.Path]::Combine($local, "rebar", "data")) "AppData rebar"
         try {
             foreach ($entry in [IO.Directory]::GetDirectories($local)) {
-                $name = [IO.Path]::GetFileName($entry).ToLowerInvariant()
-                if ($name -notmatch 'larp|americas|gta|rebar') { continue }
-                foreach ($sub in [IO.Directory]::GetDirectories($entry)) {
-                    $candidates.Add([pscustomobject]@{ Dir = [IO.Path]::Combine($sub, "data"); Label = [IO.Path]::GetFileName($entry) })
-                    try {
-                        foreach ($deeper in [IO.Directory]::GetDirectories($sub)) {
-                            $candidates.Add([pscustomobject]@{ Dir = [IO.Path]::Combine($deeper, "data"); Label = [IO.Path]::GetFileName($entry) })
-                        }
-                    } catch { }
-                }
+                $appName = [IO.Path]::GetFileName($entry)
+                & $add ([IO.Path]::Combine($entry, "data")) ("AppData " + $appName)
+                try {
+                    foreach ($sub in [IO.Directory]::GetDirectories($entry)) {
+                        & $add ([IO.Path]::Combine($sub, "data")) ("AppData " + $appName)
+                    }
+                } catch { }
             }
         } catch { }
     }
+    foreach ($root in @("C:\Rebar", "D:\Rebar", "C:\Larp", "D:\Larp")) {
+        & $add ([IO.Path]::Combine($root, "data")) $root
+    }
     if ([string]$Extra -ne "") {
-        $candidates.Add([pscustomobject]@{ Dir = $Extra; Label = "Chosen folder" })
-        $candidates.Add([pscustomobject]@{ Dir = [IO.Path]::Combine($Extra, "data"); Label = "Chosen folder" })
+        $resolved = Resolve-SaveDataDir $Extra
+        if ($null -ne $resolved) {
+            & $add $resolved "Chosen folder"
+        } else {
+            & $add $Extra "Chosen folder"
+            & $add ([IO.Path]::Combine($Extra, "data")) "Chosen folder"
+            # Walk a few levels under the browse root for <title>\saves.
+            try {
+                $stack = New-Object System.Collections.Generic.Queue[object]
+                $stack.Enqueue([pscustomobject]@{ Path = $Extra; Depth = 0 })
+                $seenWalk = @{}
+                while ($stack.Count -gt 0) {
+                    $node = $stack.Dequeue()
+                    $p = [string]$node.Path
+                    if ($p -eq "" -or -not [IO.Directory]::Exists($p)) { continue }
+                    $key = $p.ToLowerInvariant()
+                    if ($seenWalk.ContainsKey($key)) { continue }
+                    $seenWalk[$key] = $true
+                    $hit = Resolve-SaveDataDir $p
+                    if ($null -ne $hit) { & $add $hit "Chosen folder"; continue }
+                    if ([int]$node.Depth -ge 3) { continue }
+                    foreach ($child in [IO.Directory]::GetDirectories($p)) {
+                        $stack.Enqueue([pscustomobject]@{ Path = $child; Depth = ([int]$node.Depth + 1) })
+                    }
+                }
+            } catch { }
+        }
     }
     $current = ""
     try { if ([string]$CurrentDataDir -ne "") { $current = [IO.Path]::GetFullPath($CurrentDataDir).TrimEnd('\') } } catch { }
@@ -573,20 +630,33 @@ function Copy-PcSetupTree([string]$From, [string]$To) {
 }
 
 function Import-PcSetupSaves([string]$SourceDataDir, [string]$DestDataDir) {
-    # Copies story saves from SourceDataDir into DestDataDir after moving the current saves aside.
+    # Copies story saves (and storage, when present) from SourceDataDir into DestDataDir
+    # after moving the current saves aside.
     $title = Get-PcSetupTitleId
-    $from = [IO.Path]::Combine($SourceDataDir, $title, "saves")
+    $srcRoot = Resolve-SaveDataDir $SourceDataDir
+    if ($null -eq $srcRoot) { $srcRoot = $SourceDataDir }
+    $from = [IO.Path]::Combine($srcRoot, $title, "saves")
     if (-not [IO.Directory]::Exists($from)) { throw "No saves in $SourceDataDir" }
     $titleDir = [IO.Path]::Combine($DestDataDir, $title)
     if (-not [IO.Directory]::Exists($titleDir)) { [void](New-Item -ItemType Directory -Force -Path $titleDir) }
     $to = [IO.Path]::Combine($titleDir, "saves")
     $note = ""
+    $stamp = { [datetime]::UtcNow.ToString("yyyyMMdd-HHmmss-fff") }
     if ([IO.Directory]::Exists($to)) {
-        $stamp = [int]([datetime]::UtcNow - [datetime]'1970-01-01').TotalSeconds
-        $backup = [IO.Path]::Combine($titleDir, "saves-backup-$stamp")
+        $backup = [IO.Path]::Combine($titleDir, ("saves-backup-" + (& $stamp)))
         [IO.Directory]::Move($to, $backup)
         $note = " Your previous saves were kept in $backup."
     }
     $copied = Copy-PcSetupTree $from $to
+    $fromStorage = [IO.Path]::Combine($srcRoot, $title, "storage")
+    $toStorage = [IO.Path]::Combine($titleDir, "storage")
+    if ([IO.Directory]::Exists($fromStorage)) {
+        if ([IO.Directory]::Exists($toStorage)) {
+            $backup = [IO.Path]::Combine($titleDir, ("storage-backup-" + (& $stamp)))
+            [IO.Directory]::Move($toStorage, $backup)
+            $note += " Previous storage kept in $backup."
+        }
+        $copied += Copy-PcSetupTree $fromStorage $toStorage
+    }
     "Imported $copied save files.$note"
 }

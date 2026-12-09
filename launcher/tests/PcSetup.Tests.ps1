@@ -67,19 +67,37 @@ $srcData = [IO.Path]::Combine($dir, "other", "data")
 $slot = [IO.Path]::Combine($srcData, (Get-PcSetupTitleId), "saves", "p1", "t", "SARC0001")
 [void](New-Item -ItemType Directory -Force -Path $slot)
 [IO.File]::WriteAllText([IO.Path]::Combine($slot, "0"), "save")
+$srcStorage = [IO.Path]::Combine($srcData, (Get-PcSetupTitleId), "storage", "bin")
+[void](New-Item -ItemType Directory -Force -Path $srcStorage)
+[IO.File]::WriteAllText([IO.Path]::Combine($srcStorage, "a"), "storage")
 $destData = [IO.Path]::Combine($dir, "mine", "data")
 [void](New-Item -ItemType Directory -Force -Path $destData)
 $found = @(Find-PcSetupSaveSources $destData $srcData)
 Assert-True ($found.Count -ge 1) "find_saves sees the other install"
 Assert-True ($found[0].Slots -ge 1) "story slots are counted"
+$savesBrowse = [IO.Path]::Combine($srcData, (Get-PcSetupTitleId), "saves")
+Assert-equal $srcData (Resolve-SaveDataDir $savesBrowse) "browsing the saves folder resolves to the data folder"
+Assert-equal $srcData (Resolve-SaveDataDir ([IO.Path]::Combine($srcData, (Get-PcSetupTitleId)))) "browsing the title folder resolves to the data folder"
+$foundSaves = @(Find-PcSetupSaveSources $destData $savesBrowse)
+Assert-True ($foundSaves.Count -ge 1) "find_saves works when Browse picks the saves folder"
+$foreignApp = [IO.Path]::Combine($dir, "foreign-app", "data")
+$foreignSlot = [IO.Path]::Combine($foreignApp, (Get-PcSetupTitleId), "saves", "p1", "SARC0002")
+[void](New-Item -ItemType Directory -Force -Path $foreignSlot)
+[IO.File]::WriteAllText([IO.Path]::Combine($foreignSlot, "0"), "x")
+# LocalAppData scan is live; Extra still finds a non-larp/rebar tree by browse.
+$foundForeign = @(Find-PcSetupSaveSources $destData $foreignApp)
+Assert-True (@($foundForeign | Where-Object { $_.DataDir -eq ([IO.Path]::GetFullPath($foreignApp).TrimEnd('\')) }).Count -ge 1) "browse finds a non-larp AppData-style data folder"
 $ownSlot = [IO.Path]::Combine($destData, (Get-PcSetupTitleId), "saves", "old")
 [void](New-Item -ItemType Directory -Force -Path $ownSlot)
 [IO.File]::WriteAllText([IO.Path]::Combine($ownSlot, "x"), "old")
 $msg = Import-PcSetupSaves $srcData $destData
 Assert-True ($msg -match 'Imported') "import reports a count"
 Assert-True ([IO.Directory]::Exists([IO.Path]::Combine($destData, (Get-PcSetupTitleId), "saves", "p1"))) "imported tree is there"
+Assert-True ([IO.Directory]::Exists([IO.Path]::Combine($destData, (Get-PcSetupTitleId), "storage", "bin"))) "storage is imported with saves"
 $backups = @([IO.Directory]::GetDirectories([IO.Path]::Combine($destData, (Get-PcSetupTitleId))) | Where-Object { [IO.Path]::GetFileName($_) -like "saves-backup-*" })
 Assert-equal 1 $backups.Count "previous saves were backed up"
+$msgFromSaves = Import-PcSetupSaves $savesBrowse $destData
+Assert-True ($msgFromSaves -match 'Imported') "import accepts a saves-folder path"
 
 $a = ConvertTo-RebarSemVer "1.2.5"
 $b = ConvertTo-RebarSemVer "v1.3.0"

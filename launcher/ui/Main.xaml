@@ -140,6 +140,7 @@
           <StackPanel>
             <RadioButton x:Name="NavPlay" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE768;" Content="Play" IsChecked="True"/>
             <RadioButton x:Name="NavSetup" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE7B8;" Content="PC Setup"/>
+            <RadioButton x:Name="NavSaves" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE8B7;" Content="Saves"/>
             <RadioButton x:Name="NavGame" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE771;" Content="Game Settings"/>
             <RadioButton x:Name="NavGameFiles" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE9D5;" Content="Hash Check"/>
             <RadioButton x:Name="NavTools" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE90F;" Content="Build &amp; Tools"/>
@@ -521,21 +522,76 @@
                   <StackPanel x:Name="SetupCheckRows"/>
                 </DockPanel>
               </HeaderedContentControl>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
 
-              <HeaderedContentControl Style="{StaticResource Card}" Header="Import saves" Margin="0,16,0,0"
-                                      Tag="Copies story saves from another install's data folder after backing up the current ones.">
+        <!-- ======================================================== Saves -->
+        <Grid x:Name="PageSaves" Visibility="Collapsed">
+          <Grid.RenderTransform><TranslateTransform/></Grid.RenderTransform>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <StackPanel Margin="2,0,0,16">
+            <TextBlock Style="{StaticResource PageTitle}" Text="Saves"/>
+            <TextBlock Style="{StaticResource PageLede}" Text="Import story saves from larp or another install, back them up before each launch, and open the active saves folder."/>
+          </StackPanel>
+          <ScrollViewer x:Name="PageSavesScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,0,-18,0" Padding="0,0,10,0"
+                        CanContentScroll="False" PanningMode="VerticalOnly">
+            <StackPanel>
+              <HeaderedContentControl Style="{StaticResource Card}" Header="This install"
+                                      Tag="Active data and saves folders for the title id used by Rebar.">
+                <StackPanel>
+                  <TextBlock Style="{StaticResource Caption}" FontSize="11" Text="Data folder"/>
+                  <TextBlock x:Name="SavesPageDataPath" Style="{StaticResource Mono}" Margin="0,4,0,10" TextWrapping="Wrap"
+                             Text="-" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                  <TextBlock Style="{StaticResource Caption}" FontSize="11" Text="Saves folder"/>
+                  <DockPanel Margin="0,4,0,0">
+                    <Button x:Name="SavesPageOpen" DockPanel.Dock="Right" Content="Open saves" Padding="12,0" Margin="8,0,0,0"
+                            ToolTip="Open the active saves folder"/>
+                    <TextBlock x:Name="SavesPageSavesPath" Style="{StaticResource Mono}" VerticalAlignment="Center" TextWrapping="Wrap"
+                               Text="-" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+                  </DockPanel>
+                  <TextBlock x:Name="SavesPageSlotStatus" Style="{StaticResource Caption}" Margin="0,10,0,0" TextWrapping="Wrap" Text=""/>
+                </StackPanel>
+              </HeaderedContentControl>
+
+              <HeaderedContentControl Style="{StaticResource Card}" Header="Import from another install" Margin="0,16,0,0"
+                                      Tag="Copies story saves and storage from another data folder after backing up the current ones.">
                 <StackPanel>
                   <TextBlock Style="{StaticResource Caption}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,10"
-                             Text="Looks under %LOCALAPPDATA% for other installs that hold story saves, then copies them into this Data folder. Your current saves are moved aside first."/>
+                             Text="Scans %LOCALAPPDATA% for larp, Rebar, and any other install that keeps this title's saves, plus folders you browse. Browse may be the data folder, the title id folder, or the saves folder itself. Your current saves (and storage) are moved aside first."/>
                   <ComboBox x:Name="SetupSavePicker" MinHeight="36" Height="36" FontSize="12"
                             ToolTip="Other install data folders with story saves"/>
                   <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                     <Button x:Name="SetupSaveRefresh" Content="Find saves" MinHeight="30" Height="30" Padding="12,0" FontSize="12"/>
                     <Button x:Name="SetupSaveBrowse" Content="Browse..." MinHeight="30" Height="30" Padding="12,0" FontSize="12" Margin="8,0,0,0"
-                            ToolTip="Pick another data folder to scan"/>
+                            ToolTip="Pick a data folder, title folder, or saves folder to scan"/>
                     <Button x:Name="SetupSaveImport" Style="{StaticResource Primary}" Content="Import selected" MinHeight="30" Height="30" Padding="14,0" FontSize="12" Margin="8,0,0,0"/>
                   </StackPanel>
                   <TextBlock x:Name="SetupSaveStatus" Style="{StaticResource Caption}" Margin="0,10,0,0" TextWrapping="Wrap" Text=""/>
+                </StackPanel>
+              </HeaderedContentControl>
+
+              <HeaderedContentControl Style="{StaticResource Card}" Header="Save backups" Margin="0,16,0,0">
+                <StackPanel>
+                  <CheckBox x:Name="BackupOn" VerticalAlignment="Center">
+                    <StackPanel>
+                      <TextBlock Text="Back up saves before each launch" FontWeight="SemiBold"/>
+                      <TextBlock Style="{StaticResource Caption}" FontSize="11" Margin="0,2,0,0" Text="Copies your save folder before launch when something changed."/>
+                    </StackPanel>
+                  </CheckBox>
+                  <StackPanel Orientation="Horizontal" Margin="54,8,0,0">
+                    <TextBlock Style="{StaticResource Caption}" Text="Keep the newest"/>
+                    <TextBox x:Name="BackupKeep" Width="60" Margin="10,0" Padding="6,0" HorizontalContentAlignment="Center"/>
+                    <TextBlock Style="{StaticResource Caption}" Text="backups (1 to 50)"/>
+                  </StackPanel>
+                  <TextBlock Style="{StaticResource Caption}" FontSize="11" Margin="54,10,0,0" Text="Restore a backup into the saves folder. Close the game first."/>
+                  <DockPanel Margin="54,10,0,0">
+                    <Button x:Name="BackupRestore" DockPanel.Dock="Right" Content="Restore selected" Padding="12,0" Margin="8,0,0,0"/>
+                    <ComboBox x:Name="BackupPicker" MinHeight="32" Height="32" FontSize="12"/>
+                  </DockPanel>
                 </StackPanel>
               </HeaderedContentControl>
             </StackPanel>
@@ -1346,32 +1402,7 @@
               </Grid>
 
               <Grid x:Name="GuardRow" Margin="0,16,0,0">
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="5*"/>
-                  <ColumnDefinition Width="18"/>
-                  <ColumnDefinition Width="6*"/>
-                </Grid.ColumnDefinitions>
-                <HeaderedContentControl Style="{StaticResource Card}" Header="Save backups">
-                  <StackPanel>
-                    <CheckBox x:Name="BackupOn" VerticalAlignment="Center">
-                      <StackPanel>
-                        <TextBlock Text="Back up saves before each launch" FontWeight="SemiBold"/>
-                        <TextBlock Style="{StaticResource Caption}" FontSize="11" Margin="0,2,0,0" Text="Copies your save folder before launch when something changed."/>
-                      </StackPanel>
-                    </CheckBox>
-                    <StackPanel Orientation="Horizontal" Margin="54,8,0,0">
-                      <TextBlock Style="{StaticResource Caption}" Text="Keep the newest"/>
-                      <TextBox x:Name="BackupKeep" Width="60" Margin="10,0" Padding="6,0" HorizontalContentAlignment="Center"/>
-                      <TextBlock Style="{StaticResource Caption}" Text="backups (1 to 50)"/>
-                    </StackPanel>
-                    <TextBlock Style="{StaticResource Caption}" FontSize="11" Margin="54,10,0,0" Text="Restore a backup into the saves folder. Close the game first."/>
-                    <DockPanel Margin="54,10,0,0">
-                      <Button x:Name="BackupRestore" DockPanel.Dock="Right" Content="Restore selected" Padding="12,0" Margin="8,0,0,0"/>
-                      <ComboBox x:Name="BackupPicker" MinHeight="32" Height="32" FontSize="12"/>
-                    </DockPanel>
-                  </StackPanel>
-                </HeaderedContentControl>
-                <HeaderedContentControl Grid.Column="2" Style="{StaticResource Card}" Header="Machine locks"
+                <HeaderedContentControl Style="{StaticResource Card}" Header="Machine locks"
                                         Tag="Blocks Launch and Preload while any listed lock file exists.">
                   <DockPanel>
                     <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
