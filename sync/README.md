@@ -111,7 +111,7 @@ a merge conflict can only come from larp editing the same spot:
 
 **Version.** larp's `Cargo.toml` says `version = "0.1.0"` and its releases exist only as git tags, so Rebar sets
 `[workspace.package] version` in `Cargo.toml` (and the matching `rebar*` entries in `Cargo.lock`) to the larp
-release it has taken (now `1.2.6-rc.2`, tag `v1.2.6-rc.2`). The launcher (status bar), `rebar.exe --version`,
+release it has taken (now `1.3.0`, tag `v1.3.0`). The launcher (status bar), `rebar.exe --version`,
 the `builds\rebar-<version>-release` folder and `launcher\tests\Core.Tests.ps1` all read that one number. After taking
 a new larp release tag (`git fetch upstream --tags`), set the number, run `cargo build --release -p rebar` once so
 `Cargo.lock` follows (`build.ps1` uses `--locked`), then `build.ps1`. A merge can conflict there only if larp edits
