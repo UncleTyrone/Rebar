@@ -30,6 +30,9 @@ TEXT_RULES = [
     ("gamingwithhomie/larp", "UncleTyrone/Rebar"),
     # Before the general Larp->Rebar rule: "LarpCity" would otherwise become "RebarCity".
     ("LarpCity", "Rebar"),
+    # Before the general rule: the log header's first column is 15 wide (apps/larp/src/header.rs),
+    # and "rebar" is one letter longer than "larp", so it takes one space less.
+    ("larp           build", "rebar          build"),
     ("larp", "rebar"),
     ("LARP", "REBAR"),
     ("Larp", "Rebar"),
