@@ -26,6 +26,25 @@ $reg = "`r`nHKEY_LOCAL_MACHINE\SYSTEM\...\GraphicsDrivers`r`n    HwSchMode    RE
 Assert-equal "0x2" (ConvertFrom-RegQueryValue $reg "HwSchMode") "reg query lines are parsed"
 Assert-equal ([uint32]2) (ConvertFrom-RegDword "0x2") "dword hex is read"
 
+# GPU preference value name is the full exe path; spaces must round-trip (Start-Process reg.exe does not).
+$gpuPrefDir = New-TempDir "gpupref space"
+$gpuPrefExe = [IO.Path]::Combine($gpuPrefDir, "rebar.exe")
+[IO.File]::WriteAllText($gpuPrefExe, "x")
+$gpuPrefSub = "Software\Microsoft\DirectX\UserGpuPreferences"
+try {
+    Set-HkcuStringValue $gpuPrefSub $gpuPrefExe "GpuPreference=2;"
+    Assert-equal "GpuPreference=2;" (Get-HkcuStringValue $gpuPrefSub $gpuPrefExe) "HKCU string values keep a path with spaces"
+    $gpuPrefCheck = Get-PcSetupGpuPrefCheck 2 $gpuPrefExe
+    Assert-equal "ok" $gpuPrefCheck.Status "High performance GPU preference is detected for a spaced path"
+    $gpuPrefMsg = Invoke-PcSetupFix -Id "gpupref" -Exe $gpuPrefExe
+    Assert-True ($gpuPrefMsg -match 'High performance') "gpupref fix reports success with a spaced path"
+} finally {
+    try {
+        $k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($gpuPrefSub, $true)
+        if ($null -ne $k) { try { $k.DeleteValue($gpuPrefExe, $false) } finally { $k.Dispose() } }
+    } catch { }
+}
+
 $dir = New-TempDir "pcsetup"
 $game = [IO.Path]::Combine($dir, "game")
 [void](New-Item -ItemType Directory -Force -Path $game)

@@ -69,6 +69,28 @@ function Get-RegValueText([string]$Key, [string]$Name) {
     } catch { $null }
 }
 
+function Get-HkcuStringValue([string]$SubKey, [string]$Name) {
+    # Registry value names that are file paths (spaces) cannot go through Start-Process
+    # reg.exe ArgumentList safely; read them through the .NET hive instead.
+    try {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($SubKey)
+        if ($null -eq $key) { return $null }
+        try {
+            $raw = $key.GetValue($Name)
+            if ($null -eq $raw) { return $null }
+            return [string]$raw
+        } finally { $key.Dispose() }
+    } catch { $null }
+}
+
+function Set-HkcuStringValue([string]$SubKey, [string]$Name, [string]$Data) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($SubKey)
+    if ($null -eq $key) { throw "Windows refused the registry write." }
+    try {
+        $key.SetValue($Name, $Data, [Microsoft.Win32.RegistryValueKind]::String)
+    } finally { $key.Dispose() }
+}
+
 function Get-RunningImageNames {
     $names = New-Object System.Collections.Generic.List[string]
     try {
@@ -246,7 +268,7 @@ function Get-PcSetupGpuPrefCheck([int]$AdapterCount, [string]$Exe) {
         return New-PcSetupCheck -Id "gpupref" -Title $title -Status "info" `
             -Detail "Choose a rebar.exe build on Play first."
     }
-    $val = Get-RegValueText "HKCU\Software\Microsoft\DirectX\UserGpuPreferences" $Exe
+    $val = Get-HkcuStringValue "Software\Microsoft\DirectX\UserGpuPreferences" $Exe
     if ($null -ne $val -and $val -match 'GpuPreference=2') {
         return New-PcSetupCheck -Id "gpupref" -Title $title -Status "ok" -Detail "Set to High performance."
     }
@@ -450,11 +472,13 @@ function Invoke-PcSetupFix {
         }
         "gpupref" {
             if ([string]$Exe -eq "" -or -not [IO.File]::Exists($Exe)) { throw "No rebar.exe to set the GPU preference for." }
-            $p = Start-Process -FilePath "reg.exe" -ArgumentList @(
-                "add", "HKCU\Software\Microsoft\DirectX\UserGpuPreferences",
-                "/v", $Exe, "/t", "REG_SZ", "/d", "GpuPreference=2;", "/f"
-            ) -Wait -PassThru -WindowStyle Hidden
-            if ($null -eq $p -or $p.ExitCode -ne 0) { throw "Windows refused the GPU preference." }
+            # Value name is the full exe path; Start-Process reg.exe ArgumentList drops
+            # quoting on spaces (e.g. D:\GTA 6\...), so the write never matches the check.
+            try {
+                Set-HkcuStringValue "Software\Microsoft\DirectX\UserGpuPreferences" $Exe "GpuPreference=2;"
+            } catch {
+                throw "Windows refused the GPU preference."
+            }
             return "rebar.exe now runs on the High performance GPU."
         }
         "driver" {
