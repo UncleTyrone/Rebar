@@ -230,7 +230,7 @@ impl<'a> InMemory<'a> {
 /// title's screen stayed black (Series 1.0.2.1, measured).
 fn address_text(movie: &[u8], name: &str) -> Option<CString> {
     CString::new(format!(
-        "memory:${:016X},{},0:darner:{name}",
+        "memory:${:016X},{},0:rebar:{name}",
         movie.as_ptr().addr(),
         movie.len()
     ))
@@ -532,7 +532,7 @@ mod tests {
             Some(InMemory {
                 address: movie.as_ptr().addr(),
                 len: 9,
-                tag: "darner:our.movie",
+                tag: "rebar:our.movie",
             })
         );
     }
@@ -650,7 +650,7 @@ mod tests {
         let served = ask(3, &name, &one);
         assert_eq!(served.len(), 1);
         let ours = InMemory::parse(&served[0]).unwrap();
-        assert_eq!(ours.tag, "darner:our.movie");
+        assert_eq!(ours.tag, "rebar:our.movie");
         assert_ne!(ours.address, icons.as_ptr().addr());
         // Only a movie loaded by a movie is answered with the copy.
         assert_eq!(ask(2, &name, &one), [""; 0]);

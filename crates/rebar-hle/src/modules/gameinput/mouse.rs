@@ -40,7 +40,6 @@ pub fn controls_mode() -> ControlsMode {
     static MODE: OnceLock<ControlsMode> = OnceLock::new();
     *MODE.get_or_init(|| {
         let v = std::env::var("REBAR_CONTROLS")
-            .or_else(|_| std::env::var("DARNER_CONTROLS"))
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase();
@@ -895,7 +894,7 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
     };
 
     // Supports both rebar controls.ini names (sprint, jump, enter_vehicle, ...)
-    // and Darner bindings.ini names (A, X, Y, B, LB, RB, LS, RS, Menu, View, DpadUp, MoveUp, ...),
+    // and bindings.ini button names (A, X, Y, B, LB, RB, LS, RS, Menu, View, DpadUp, MoveUp, ...),
     // including comma-separated multi-key binds (e.g. `A = Shift, Enter`).
     let mut buttons: Vec<(u8, u32)> = Vec::new();
     let mut push_bind = |names: &[&str], default: u8, bit: u32| {
@@ -1051,19 +1050,15 @@ fn store() -> &'static Mutex<LiveStore> {
     static STORE: OnceLock<Mutex<LiveStore>> = OnceLock::new();
     STORE.get_or_init(|| {
         let mut sens = std::env::var("REBAR_MOUSE_SENS")
-            .or_else(|_| std::env::var("DARNER_MOUSE_SENS"))
             .ok()
             .and_then(|s| s.trim().parse::<f32>().ok())
             .filter(|v| v.is_finite() && *v > 0.05)
             .unwrap_or(1.0);
         let mut invert_y = std::env::var("REBAR_MOUSE_INVERT_Y")
-            .or_else(|_| std::env::var("DARNER_MOUSE_INVERT_Y"))
             .is_ok_and(|v| v.trim() == "1");
         let mut wheel_inv = std::env::var("REBAR_WHEEL_SCROLL_INVERT")
-            .or_else(|_| std::env::var("DARNER_WHEEL_SCROLL_INVERT"))
             .is_ok_and(|v| v.trim() == "1");
         let mut auto_center = std::env::var("REBAR_VEHICLE_AUTO_CENTER")
-            .or_else(|_| std::env::var("DARNER_VEHICLE_AUTO_CENTER"))
             .ok()
             .and_then(|v| AutoCenterMode::parse(&v))
             .unwrap_or(AutoCenterMode::On);
@@ -2428,7 +2423,7 @@ fn clear_raw_input_hwnd(hwnd: usize) -> bool {
 
 /// Pins the OS cursor to a 1×1 clip at the client centre while captured.
 /// Full-client `ClipCursor` lets the pointer ride the edges and stalls relative
-/// Raw Input deltas; centre-lock matches Darner/FPS relative-mouse behaviour (#1063).
+/// Raw Input deltas; centre-lock matches FPS relative-mouse behaviour (#1063).
 #[cfg(windows)]
 fn clip_cursor_to_client_center(hwnd: windows_sys::Win32::Foundation::HWND) {
     use windows_sys::Win32::Foundation::{POINT, RECT};
@@ -2906,7 +2901,7 @@ static LOOK_FILTER: Mutex<LookFilter> = Mutex::new(LookFilter {
     last_motion: None,
 });
 
-/// Converts raw mouse counts into a responsive right-stick vector using Darner's
+/// Converts raw mouse counts into a responsive right-stick vector using a
 /// velocity-filtered radial deadzone-clear curve (`0.24 + 0.76 * len.min(1.0)`).
 /// Clearing the game's ~0.24 right-stick deadzone radially preserves exact aim
 /// direction while keeping slow and fast mouse sweeps responsive (Issues #11, #30).
@@ -2930,7 +2925,7 @@ fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32)
             f.vy = 0.0;
             return (0.0, 0.0);
         }
-        // Exponential smoothing (~20 ms tau, matching Darner's mnk.rs)
+        // Exponential smoothing (~20 ms tau)
         let weight = 1.0 - (-dt / 0.020).exp();
         // Scale so `sensitivity = 1.0` maps ~800 counts/sec to full stick deflection
         // (responsive PC-like feel; scales linearly with `sensitivity` in controls.ini).
@@ -2947,7 +2942,7 @@ fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32)
     if length <= 0.001 {
         return (0.0, 0.0);
     }
-    // Darner radial deadzone clear (0.24 floor, linear to 1.0) preserving exact angle.
+    // Radial deadzone clear (0.24 floor, linear to 1.0) preserving exact angle.
     let gain = (0.24 + 0.76 * length.min(1.0)) / length;
     ((vx * gain).clamp(-1.0, 1.0), (vy * gain).clamp(-1.0, 1.0))
 }

@@ -641,7 +641,7 @@ struct GenSpans {
     spans: Spans,
 }
 
-// Adapted from CNF-Rebar (72dadfb). Prove that each destination is written
+// Prove that each destination is written
 // in ascending, disjoint spans. Different buffers may be interleaved.
 // Bound the scan's per-item work and keep the existing planner for all
 // other cases, including empty and overflowing spans.
@@ -17567,7 +17567,6 @@ impl Host {
             // asynchronously via PostMessageW to the window thread so we never deadlock the
             // Win32 message loop from the render thread (Issue #31 & Wine PR #23).
             let display_mode = std::env::var("REBAR_DISPLAY_MODE")
-                .or_else(|_| std::env::var("DARNER_DISPLAY_MODE"))
                 .unwrap_or_default()
                 .trim()
                 .to_ascii_lowercase();

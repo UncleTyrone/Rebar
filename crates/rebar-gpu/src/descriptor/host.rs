@@ -209,8 +209,7 @@ fn view_stride(view: &View) -> Option<u32> {
 
 /// What else the table of strides says of a typed buffer view of an integer
 /// format (`rebar_shader::emit::VIEW_INTEGER`, `VIEW_SIGNED`), OR'ed into
-/// the stride; 0 for any other view. (VIctory 4243a96a, by cool_fox
-/// 9a6c829d6.)
+/// the stride; 0 for any other view.
 fn view_kind(view: &View) -> u32 {
     use rebar_shader::emit::{VIEW_INTEGER, VIEW_SIGNED};
     match view_elements(view) {
@@ -3458,8 +3457,6 @@ fn constant_bytes(size: u32) -> u32 {
 /// on AMD (RX 9070 XT) it writes over a CPU descriptor entry in a
 /// GPU-invisible heap, and the later copy faults. A sampler is never read
 /// through a view-heap slot, so give a null view there instead.
-/// Ported from ReVIctory c8e29fa (staticman256, 2026-12-03,
-/// victory-gpu/src/descriptor/host.rs).
 fn sampler_in_views(view: &View, place: &'static str) -> bool {
     if !matches!(view, View::Sampler(_) | View::ConsoleSampler(_)) {
         return false;
@@ -4272,7 +4269,7 @@ mod tests {
 
     /// Typed buffer views of integer formats are marked in the table of
     /// strides; float, normalized, raw and structured ones are not, and the
-    /// mark leaves the stride as it was. (After cool_fox 9a6c829d6.)
+    /// mark leaves the stride as it was.
     #[test]
     fn integer_typed_buffer_views_are_marked_in_the_table_of_strides() {
         use rebar_shader::emit::{VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS};

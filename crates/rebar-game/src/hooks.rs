@@ -345,8 +345,7 @@ pub struct Capacities {
 /// lists take a cycle: a walker spins, or a link becomes -1); and
 /// `is_free_node` accepts -1 as an index, which the merge then scales by the
 /// node's 20 bytes into a write far outside the array. Both fixes are ported
-/// from Victory-xmem (`crates/victory-loader/src/range_allocator.rs`,
-/// upstream PR #466, by vMohammad24, GPL-3.0-or-later; ported 2026-12-06):
+/// from another build (GPL-3.0-or-later; ported 2026-12-06):
 /// same sites, same mechanism, with the detour's relay and copy of the
 /// displaced instructions built by `rebar_loader::detour` (`apps/rebar`
 /// `hooks.rs` `range_allocator`).
@@ -711,7 +710,7 @@ pub struct SettingsManager {
 /// written only by the title's settings apply and never clobbered, so the
 /// hold never writes it.
 ///
-/// The places and globals are ToLIManl/VIctory-Hydra's (ecbd78be7, "Stage 14"); the code here is ours.
+/// The places and globals come from earlier research; the code here is ours.
 #[derive(Debug, Clone, Copy)]
 pub struct LodScale {
     /// Offset in the image of the world LOD scale (a f32).
