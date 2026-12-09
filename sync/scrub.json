@@ -670,6 +670,14 @@
      "/// In [`Reg`] order, which is also index order, a sparse register-set walk:",
      "/// most blocks use only a"
     ]
+   },
+   {
+    "n": 2,
+    "hash": "bbf2f51483f27e6e1084",
+    "with": [
+     "/// to the lanes on the way ([`site_pairs`]). Those are looked for only with `flows` (each",
+     "/// instruction's way on): [`build`]"
+    ]
    }
   ],
   "crates/larp-shader/src/ir/tests.rs": [
@@ -799,6 +807,15 @@
     "n": 2,
     "hash": "64faacdf993c88bb81de",
     "with": []
+   }
+  ],
+  "crates/larp-gpu/src/dlssfg.rs": [
+   {
+    "n": 1,
+    "hash": "964ca1545e63a8c311ab",
+    "with": [
+     "    /// Leave camera motion to the title's vectors. Using the"
+    ]
    }
   ]
  }
