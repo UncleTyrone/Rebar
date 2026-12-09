@@ -234,16 +234,19 @@ Rebar follows larp through a sync that is a pure function of the larp commit it 
 <p align="center"><img src="docs/images/readme/banner-history.png" alt="Release History" width="100%"></p>
 
 ### Rebar versions
-Rebar's version is the larp release it has taken. Each Rebar version has that larp release's changes plus [What's Added in Rebar](#whats-added-in-rebar). Rebar ships one `rebar.exe` for every card: the AMD, Linux and Intel Arc lines below are larp's separate packages, and Rebar carries larp's `main`, which is the Windows NVIDIA line.
+Rebar's version is the larp release it has taken. Each Rebar version has that larp release's changes plus [What's Added in Rebar](#whats-added-in-rebar). Rebar is built from larp's `main`, the Windows NVIDIA line. The AMD, Linux and Intel Arc releases below come from larp's own branches for those cards and are listed so the history is complete; Rebar has what of them larp has merged into `main`.
 
-| Rebar | Taken from larp | Notes |
+| Rebar | Taken from larp | What Rebar added while this was the version |
 |---|---|---|
-| **1.3.0** | `v1.3.0` + larp `main` (`#2811`, `#432`) | The scoped shader cache, plus the two fixes larp's v1.3.0 lacks; Streamline frame generation pacing in the launcher |
-| 1.2.6-rc.2 | `v1.2.6-rc.2` | One-file release; the launcher does everything; README redone |
-| 1.2.5 | `v1.2.5` | Engine patches 0001-0003; recommendations; shader heap from the launcher |
-| 1.2.5-rc.1 | `v1.2.5-rc.1` | |
-| 1.2.4 | `v1.2.4` | Rebar's name in the window title and the log |
-| 1.2.3 | `v1.2.3` | First version that follows larp's tags |
+| **1.3.0** | `v1.3.0` + larp `main` (`#2811`, `#432`) | larp's release tag merged with larp's `main`, so the two fixes larp's v1.3.0 lacks are in; the log header keeps its column with the longer name; this README's history and sync sections |
+| 1.2.6-rc.2 | `v1.2.6-rc.2` | No first-start "not a stable release" notice; **Block (admin)** and **Check** report in launcher popups; Rebar's own README (logo, banners, screenshots, the one-file release) |
+| 1.2.5 | `v1.2.5` | Engine patches `0002` (frame generation figures in release logs) and `0003` (the `60 FPS 120 FG` line); the FPS overlay option; Streamline frame generation with `REBAR_SL_BUFFERS=8` (smooth multi frame generation); frame generation recommended as a floor; runtime downloads run by the launcher itself; Game Settings in plain words |
+| 1.2.5-rc.1 | `v1.2.5-rc.1` | Engine patch `0001` (uncapped frame rate); recommendations for this PC as popups; the NVIDIA shader heap raised from the launcher and checked at Launch; Game Settings in categories; the frame-rate row to 240 and Unlimited; the frame generation multiplier; larp's PR and Radicle workflows left out; larp tags pushed by the sync |
+| 1.2.4 | `v1.2.4` | Boots straight into the intro; the startup music volume remembered; runtimes fetched from the Tools page; the network block packed into the exe; Rebar's own mirror workflow |
+| 1.2.3 | `v1.2.3` | The first version that follows larp's tags. A release is `rebar.exe` alone (launcher, reference files, fetchers and shaders packed in); no console flash on a double-click; the window shows before start-up work; `LarpCity` becomes `Rebar` |
+| (before 1.2.3) | larp `3a4c0c7` and later | The first renamed larp; the WPF launcher reading larp's switches live; the icon and version info; `bat\Rebar.bat` / `Runtimes.bat`; `scripts\get\` fetchers; `build.ps1` / `verify.ps1`; `sync\larp-sync.py` and `take-larp.ps1` |
+
+Rebar has not published a GitHub release yet: build `rebar.exe` with `scriptsuilduild.ps1` ([Building from Source](#building-from-source)).
 
 ### larp releases
 `#` numbers are [larp's](https://github.com/larpcity/larp) issues and pull requests. larp's notes write switches as `LARP_*`; in Rebar they are `REBAR_*`. "Cache" is the shader cache impact compared with the release before.
