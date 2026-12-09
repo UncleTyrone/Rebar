@@ -240,6 +240,71 @@ function Get-SwitchNamePattern { '^(REBAR_[A-Z0-9_]+|--[a-z][a-z0-9-]*)$' }
 
 function Test-SwitchName([string]$Name) { $Name -cmatch (Get-SwitchNamePattern) }
 
+function Get-OwnedPackCatalog {
+    # Launcher-only rows (Game Settings) composed into REBAR_OWNED at launch.
+    [ordered]@{
+        REBAR_OWNED_PACK_ULTIMATE = [pscustomobject]@{
+            StoreId = "9PN4LLBR8RCH"
+            Help    = "Tell the store layer you own the Ultimate Edition add-on so its extra content unlocks."
+        }
+        REBAR_OWNED_PACK_VICE_CITY = [pscustomobject]@{
+            StoreId = "9PLVSSH8849X"
+            Help    = "Tell the store layer you own the Vice City story pack add-on so its content unlocks."
+        }
+    }
+}
+
+function Get-LauncherOnlySwitches {
+    $m = [ordered]@{}
+    foreach ($k in @(Get-OwnedPackCatalog).Keys) { $m[$k] = "is composed into REBAR_OWNED at launch" }
+    $m
+}
+
+function Test-SwitchWordOn([string]$Value) {
+    $v = ([string]$Value).Trim().ToLowerInvariant()
+    $v -in @("1", "on", "true", "yes")
+}
+
+function Test-SwitchWordOff([string]$Value) {
+    $v = ([string]$Value).Trim().ToLowerInvariant()
+    $v -eq "" -or $v -in @("0", "off", "false", "no")
+}
+
+function Get-OwnedIdsFromOwnedValue([string]$Value) {
+    @(($Value -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
+}
+
+function Get-OwnedIdsFromPackRows($Grid) {
+    $ids = New-Object System.Collections.Generic.List[string]
+    foreach ($k in @(Get-OwnedPackCatalog).Keys) {
+        if ($Grid.Contains($k) -and (Test-SwitchWordOn ([string]$Grid[$k]))) {
+            [void]$ids.Add([string](Get-OwnedPackCatalog)[$k].StoreId)
+        }
+    }
+    $ids.ToArray()
+}
+
+function Sync-OwnedPackRow($Settings) {
+    # Keeps REBAR_OWNED in the grid aligned with the pack toggles when any pack row is set.
+    $grid = Get-GridTable $Settings
+    $packKeys = @(Get-OwnedPackCatalog).Keys
+    $anyPackRow = @($packKeys | Where-Object { $grid.Contains($_) }).Count -gt 0
+    if (-not $anyPackRow) { return }
+    $ids = @(Get-OwnedIdsFromPackRows $grid)
+    $value = if ($ids.Count -gt 0) { $ids -join "," } else { "" }
+    $rows = New-Object System.Collections.Generic.List[object]
+    $found = $false
+    foreach ($r in @($Settings.Switches)) {
+        $name = ([string]$r.Name).Trim()
+        if ($name -ceq "REBAR_OWNED") {
+            if ($value -ne "") { $rows.Add((New-SwitchRow $name $value)) }
+            $found = $true
+        } else { $rows.Add($r) }
+    }
+    if (-not $found -and $value -ne "") { $rows.Add((New-SwitchRow "REBAR_OWNED" $value)) }
+    $Settings.Switches = $rows.ToArray()
+}
+
 # ---------------------------------------------------------------- profiles and the effective switch list
 
 function Get-ProfileFlagMap($Reference) {
@@ -441,6 +506,17 @@ function Test-PresetModified($Settings) {
 
 function Get-SwitchValue($Settings, [string]$Name) {
     $g = Get-GridTable $Settings
+    $packs = Get-OwnedPackCatalog
+    if ($packs.Contains($Name)) {
+        if ($g.Contains($Name)) { return [string]$g[$Name] }
+        if ($g.Contains("REBAR_OWNED")) {
+            $id = [string]$packs[$Name].StoreId
+            foreach ($part in @(Get-OwnedIdsFromOwnedValue ([string]$g["REBAR_OWNED"]))) {
+                if ($part -ceq $id) { return "1" }
+            }
+        }
+        return "0"
+    }
     if ($g.Contains($Name)) { return [string]$g[$Name] }
     ""
 }
@@ -461,6 +537,7 @@ function Set-SwitchValue($Settings, [string]$Name, [string]$Value) {
     }
     if (-not $found -and $want -ne "") { $rows.Add((New-SwitchRow $Name $want)) }
     $Settings.Switches = $rows.ToArray()
+    if ((Get-OwnedPackCatalog).Contains($Name)) { Sync-OwnedPackRow $Settings }
 }
 
 # ---------------------------------------------------------------- the settings record
@@ -525,6 +602,7 @@ function Get-SettingsProblems($Settings) {
     # Every reason the settings cannot be launched, as plain sentences; empty when they are fine.
     $problems = New-Object System.Collections.Generic.List[string]
     $reserved = Get-ReservedSwitches
+    $launcherOnly = Get-LauncherOnlySwitches
     $pattern = Get-SwitchNamePattern
     $ref = Get-Reference
     $flags = Get-ProfileFlagMap $ref
@@ -540,6 +618,10 @@ function Get-SettingsProblems($Settings) {
             continue
         }
         if ($reserved.Contains($name)) { $problems.Add("Switch row ${row}: $name $($reserved[$name]), so it cannot be set here."); continue }
+        if ($launcherOnly.Contains($name) -and $value -ne "" -and -not (Test-SwitchWordOn $value) -and -not (Test-SwitchWordOff $value)) {
+            $problems.Add("Switch row ${row}: $name is on or off.")
+            continue
+        }
         if ($seen.ContainsKey($name)) { $problems.Add("Switch row ${row}: $name is already set in row $($seen[$name])."); continue }
         $seen[$name] = $row
         if ($name.StartsWith("--")) {
@@ -737,9 +819,14 @@ function Get-GameEnvironment($Settings, $Folders, [switch]$NoRuntimes) {
     # The FPS overlay is the rates alone, "60 FPS 120 FG": no frame time or 1 % low after them.
     if ($Settings.Contains("FpsOverlay") -and [bool]$Settings.FpsOverlay) { $envs["REBAR_PANEL_SMALL_DETAIL"] = "0" }
     $reserved = Get-ReservedSwitches
+    $launcherOnly = Get-LauncherOnlySwitches
+    $grid = Get-GridTable $Settings
+    $packIds = @(Get-OwnedIdsFromPackRows $grid)
+    $hasPackRows = @((Get-OwnedPackCatalog).Keys | Where-Object { $grid.Contains($_) }).Count -gt 0
     foreach ($r in @($Settings.Switches)) {
         $name = ([string]$r.Name).Trim(); $value = ([string]$r.Value).Trim()
-        if ($name -eq "" -or $name.StartsWith("--") -or $reserved.Contains($name)) { continue }
+        if ($name -eq "" -or $name.StartsWith("--") -or $reserved.Contains($name) -or $launcherOnly.Contains($name)) { continue }
+        if ($name -ceq "REBAR_OWNED" -and $hasPackRows) { continue }
         if ($value -match '%REBAR_(ROOT|GAME_DIR)%') {
             $path = Resolve-RowValue $value $Folders
             if (-not ([IO.File]::Exists($path) -or [IO.Directory]::Exists($path))) { continue }
@@ -747,6 +834,7 @@ function Get-GameEnvironment($Settings, $Folders, [switch]$NoRuntimes) {
         }
         $envs[$name] = $value
     }
+    if ($packIds.Count -gt 0) { $envs["REBAR_OWNED"] = $packIds -join "," }
     if ([string]$Folders.FidelityFxDir -ne "") { $envs["REBAR_FSR_PATH"] = [string]$Folders.FidelityFxDir }
     # A vendor runtime folder that exists where rebar.exe does not look (%LOCALAPPDATA%\rebar\dlss,
     # <Rebar folder>\bin\fsr, ...) gets its documented switch for this launch; a switch the profile,
@@ -1045,6 +1133,8 @@ function Get-SwitchChoiceSpec {
             (& $c "pt-BR" "Portuguese (Brazil)"), (& $c "ru" "Russian"), (& $c "tr" "Turkish"), (& $c "zh-CN" "Chinese (Simplified)"), (& $c "zh-TW" "Chinese (Traditional)"))
         REBAR_NO_MODS = & $s "Loads the .dll and .asi files in the mods folder, or skips them." "load mods" @(
             (& $c "0" "Load mods"), (& $c "1" "Skip mods"))
+        REBAR_OWNED_PACK_ULTIMATE = & $s (Get-OwnedPackCatalog)["REBAR_OWNED_PACK_ULTIMATE"].Help "off" @($off, $on)
+        REBAR_OWNED_PACK_VICE_CITY = & $s (Get-OwnedPackCatalog)["REBAR_OWNED_PACK_VICE_CITY"].Help "off" @($off, $on)
         REBAR_TRAINER = & $s "Lets the Z-ROX trainer talk to the game." "off" @($off, $on)
         # Audio
         REBAR_DSP_REVERB = & $s "The game's convolution reverb. Off passes the sound through without it: for comparing audio stutter, but it changes the sound." "on" @(
@@ -1100,10 +1190,14 @@ function Get-SwitchChoiceSpec {
             (& $c "0" "Off" "off,false,no"))
         REBAR_RESIDENCY_ALIAS_POOL = & $s "On cards with less than 10 GB, keeps the game's render targets at high priority so Windows does not move them off the card (an 8 GB card fell to a few frames a second without it). Needs Video memory priorities on." "on" @(
             (& $c "0" "Off" "off,false,no"))
+        REBAR_SUBRENDER_WORKERS = & $s "Extra recording threads the title can use for parallel render work (its build has five). Six to eight can help busy scenes; five leaves the title as compiled." "the title's own (5)" @(
+            (& $c "5" "5 (title default)"), (& $c "6" "6"), (& $c "7" "7"), (& $c "8" "8"))
         REBAR_DSTORAGE_WORKERS = & $s "Threads that decompress the game's data. More loads faster but takes memory; the default is set by your processors and memory." "set by your PC" @(
             (& $c "4" "4"), (& $c "6" "6"), (& $c "8" "8"), (& $c "12" "12"), (& $c "16" "16"), (& $c "24" "24"))
         REBAR_DSTORAGE_STAGING_MB = & $s "The buffer the game's data is staged in, in MB. Larger can help fast NVMe drives." "32 MB" @(
             (& $c "32" "32 MB"), (& $c "64" "64 MB"), (& $c "128" "128 MB"), (& $c "256" "256 MB"))
+        REBAR_DSTORAGE_CACHE_GB = & $s "The most decoded DirectStorage data kept on disk in the cache folder (GiB). Zero means no cap." "256 GiB" @(
+            (& $c "0" "Unlimited"), (& $c "64" "64 GiB"), (& $c "128" "128 GiB"), (& $c "256" "256 GiB"), (& $c "512" "512 GiB"))
         REBAR_KEPT_MIPS_MB = & $s "Memory kept for texture levels not in use, so a revisited area does not read them again. Off keeps none." "set by your card" @(
             (& $c "0" "Off"), (& $c "128" "128 MB"), (& $c "256" "256 MB"), (& $c "512" "512 MB"), (& $c "1024" "1024 MB"))
         REBAR_HOST_RAM_FLOOR_MB = & $s "The least free system memory for making a new copy of game data on the card; below it the copy stays in system memory." "768 MB" @(
@@ -1183,7 +1277,9 @@ function Get-SwitchRowNames {
         REBAR_WHEEL_SCROLL_INVERT = "Invert mouse wheel"; REBAR_MAP_MOUSE = "Mouse on the map"; REBAR_VEHICLE_AUTO_CENTER = "Car camera re-centers"
         REBAR_STICK_DRAG_RANGE = "Puzzle drag range"; REBAR_DS_TRIGGERS = "DualSense triggers"; REBAR_DS_TRIGGER_STRENGTH = "DualSense trigger strength"
         REBAR_DS_HAPTICS = "DualSense haptics"; REBAR_DS_LIGHTBAR = "DualSense light bar"; REBAR_DS_TOUCHPAD = "DualSense touchpad"
-        REBAR_SKIP_BINK = "Skip movies"; REBAR_NO_MODS = "Mods"; REBAR_PRELOAD_THREADS = "Shader compile threads"
+        REBAR_SKIP_BINK = "Skip movies"; REBAR_NO_MODS = "Mods"
+        REBAR_OWNED_PACK_ULTIMATE = "Ultimate Edition add-on"; REBAR_OWNED_PACK_VICE_CITY = "Vice City story pack"
+        REBAR_PRELOAD_THREADS = "Shader compile threads"
         REBAR_PIPELINE_HOLD_PRIORITY = "First compile priority"; REBAR_PIPELINE_BLOBS = "Keep compiled shaders on disk"; REBAR_WARM_MANIFEST = "Compiled shader index"
         REBAR_QUAD_PREWARM = "Prewarm fade-in shaders"; REBAR_KEEP_DRAWN_PIPELINES = "Keep drawn shaders in memory"; REBAR_KEEP_GRAPHICS_PIPELINES = "Keep all shaders in memory"
         REBAR_NVIDIA_SHADOW_REPLACE = "NVIDIA shadow shader"; REBAR_KEEP_WORLD_LOAD = "Keep world-load shaders"; REBAR_TITLE_MEMORY = "Memory the game sees"
@@ -1201,8 +1297,11 @@ function Get-SwitchRowNames {
         REBAR_XMA_REFILL = "XMA refill"; REBAR_PIPELINE_WAIT_MS = "Wait for new shaders"
         REBAR_QUAD_VARIANT_WAIT = "Wait for fade-in shaders"; REBAR_PIPELINE_BLOBS_MEMORY_MB = "Shaders kept in memory"; REBAR_MESH_EDGE_FLAGS = "Mesh edge flags"
         REBAR_LAZY_PIPELINES = "Lazy pipeline compile"; REBAR_WAIT_PIPELINES = "Wait for pipelines"
-        REBAR_OPT_FENCE_WAIT = "Sleeping wait for the card"; REBAR_RESIDENCY_ALIAS_POOL = "Render target priority"; REBAR_DSTORAGE_WORKERS = "Decompression threads"
-        REBAR_DSTORAGE_STAGING_MB = "Staging buffer"; REBAR_KEPT_MIPS_MB = "Unused texture levels"; REBAR_HOST_RAM_FLOOR_MB = "Free memory floor"
+        REBAR_OPT_FENCE_WAIT = "Sleeping wait for the card"; REBAR_RESIDENCY_ALIAS_POOL = "Render target priority"
+        REBAR_SUBRENDER_WORKERS = "Recording threads"; REBAR_DSTORAGE_WORKERS = "Decompression threads"
+        REBAR_DSTORAGE_STAGING_MB = "Staging buffer"; REBAR_DSTORAGE_CACHE_GB = "DirectStorage disk cache"
+        REBAR_KEPT_MIPS_MB = "Unused texture levels"; REBAR_HOST_RAM_FLOOR_MB = "Free memory floor"
+        REBAR_MNK_BINDINGS = "bindings.ini path"; REBAR_DLSS_INT8_DIR = "DLSS INT8 package folder"
         REBAR_OWNERLESS_VIEWS = "Ownerless view cap"; REBAR_WAIT_SPIN_US = "Spin before waits"; REBAR_GUARD_HOT = "Hot memory window"
         REBAR_WEATHER_FIX = "Weather fix"; REBAR_ALLOW_NO_RT = "Cards without ray tracing"; REBAR_RT = "Ray tracing"; REBAR_RT_FAST_TRACE = "Fast ray trace"
         REBAR_TITLE_WATCHDOG = "Game watchdog"; REBAR_MNK = "Mouse and keyboard pad"
@@ -1224,7 +1323,8 @@ function Get-PortedSwitchKeys {
         "REBAR_DEPTH_OF_FIELD", "REBAR_VIGNETTE", "REBAR_AIM_VIGNETTE", "REBAR_DARK_EDGES", "REBAR_HEAT_HAZE",
         "REBAR_OVERLAY_THEME", "REBAR_TITLE_DENOISERS", "REBAR_MNK",
         "REBAR_AUDIO_ASYNC", "REBAR_AUDIO_PRIORITY", "REBAR_AUDIO_BUFFER_MS", "REBAR_XMA_HOLD_MS", "REBAR_XMA_REFILL",
-        "REBAR_LAZY_PIPELINES", "REBAR_WAIT_PIPELINES", "REBAR_RT", "REBAR_RT_FAST_TRACE"
+        "REBAR_LAZY_PIPELINES", "REBAR_WAIT_PIPELINES", "REBAR_RT", "REBAR_RT_FAST_TRACE",
+        "REBAR_SUBRENDER_WORKERS", "REBAR_OWNED_PACK_ULTIMATE", "REBAR_OWNED_PACK_VICE_CITY"
     )
 }
 
@@ -1332,10 +1432,11 @@ function Get-GameGroups {
     @(
         [pscustomobject]@{ id = "display"; title = "Display"; blurb = "Output size, window, frame-rate cap, HDR, ultrawide and brightness."; keys = @(
                 "REBAR_RESOLUTION", "REBAR_DISPLAY_MODE", "REBAR_ULTRAWIDE", "REBAR_FRAME_RATE", "REBAR_HDR", "REBAR_HDR_PAPER_WHITE", "REBAR_HDR_MAX_NITS", "REBAR_EXPOSURE",
-                "REBAR_NO_TEARING", "REBAR_STRETCH", "REBAR_BORDERLESS_STRETCH", "REBAR_DARK_TITLE") },
+                "REBAR_NO_TEARING", "REBAR_STRETCH", "REBAR_BORDERLESS_STRETCH", "REBAR_BORDERLESS_COMPOSED", "REBAR_BORDERLESS_EXACT", "REBAR_DARK_TITLE") },
         [pscustomobject]@{ id = "upscaling"; title = "Upscaling"; blurb = "DLSS, FSR or DittoSR, Ray Reconstruction, sharpening filter, INT8 and mip bias."; keys = @(
                 "REBAR_UPSCALER", "REBAR_UPSCALER_SCALE", "REBAR_SHARPENING", "REBAR_SHARPENER", "REBAR_RR", "REBAR_RR_PRESET", "REBAR_DLSS_PRESET",
-                "REBAR_DLSS_INT8", "REBAR_DLSS_INT8_FG", "REBAR_MIP_BIAS", "REBAR_FSR_AUTO_EXPOSURE", "REBAR_FSR_PRE_EXPOSURE", "REBAR_TITLE_DENOISERS") },
+                "REBAR_DLSS_INT8", "REBAR_DLSS_INT8_FG", "REBAR_DLSS_INT8_DIR", "REBAR_MIP_BIAS", "REBAR_FSR_AUTO_EXPOSURE", "REBAR_FSR_PRE_EXPOSURE", "REBAR_TITLE_DENOISERS",
+                "REBAR_RR_CAMERA", "REBAR_RR_TRANSLATION", "REBAR_RR_HIT", "REBAR_RR_PROBE") },
         [pscustomobject]@{ id = "frame-generation"; title = "Frame gen"; always = $true; blurb = "Frame generation (DLSS, FSR, MFG), its multiplier, NVIDIA Reflex latency, and the add-ons it can use (OptiScaler, MFG Unlocker, Streamline)."; keys = @(
                 "REBAR_FRAME_GENERATION", "REBAR_FRAME_GENERATOR", "REBAR_REFLEX", "REBAR_REFLEX_SLEEP", "REBAR_FG_HUDLESS", "REBAR_FG_BACKEND", "REBAR_SL_BUFFERS", "REBAR_MFG_UNLOCKER",
                 "REBAR_FG_PACE_MADE", "REBAR_STREAMLINE_VERIFY", "REBAR_SLFG_NO_CAMERA") },
@@ -1343,29 +1444,33 @@ function Get-GameGroups {
                 "REBAR_TEXTURE_DETAIL", "REBAR_HUD_PLACEMENT", "REBAR_HUD_SCALE", "REBAR_FIRST_PERSON",
                 "REBAR_DEPTH_OF_FIELD", "REBAR_VIGNETTE", "REBAR_AIM_VIGNETTE", "REBAR_DARK_EDGES", "REBAR_HEAT_HAZE", "REBAR_OVERLAY_THEME") },
         [pscustomobject]@{ id = "controls"; title = "Controls"; blurb = "Keyboard and mouse or a pad, button prompts, mouse feel and driving, and the DualSense: adaptive triggers, haptics, light bar and touchpad."; keys = @(
-                "REBAR_CONTROLS", "REBAR_MNK", "REBAR_PROMPTS", "REBAR_MOUSE_SENS", "REBAR_ADS_SENS", "REBAR_MOUSE_INVERT_Y", "REBAR_MOUSE_CAMERA", "REBAR_WALK_SCALE",
+                "REBAR_CONTROLS", "REBAR_DUALSENSE", "REBAR_MNK", "REBAR_MNK_BINDINGS", "REBAR_PROMPTS", "REBAR_MOUSE_SENS", "REBAR_ADS_SENS", "REBAR_MOUSE_INVERT_Y", "REBAR_MOUSE_CAMERA", "REBAR_WALK_SCALE",
                 "REBAR_LMB_MELEE", "REBAR_WHEEL_SCROLL_INVERT", "REBAR_MAP_MOUSE", "REBAR_KEYBOARD_DRIVING", "REBAR_VEHICLE_AUTO_CENTER", "REBAR_STICK_DRAG_RANGE",
                 "REBAR_WALK_KEY", "REBAR_FLIGHT_MOUSE",
                 "REBAR_DS_TRIGGERS", "REBAR_DS_TRIGGER_STRENGTH", "REBAR_DS_TRIGGER_RUMBLE", "REBAR_DS_HAPTICS", "REBAR_HAPTICS_GAIN_DB", "REBAR_DS_LIGHTBAR", "REBAR_DS_TOUCHPAD") },
-        [pscustomobject]@{ id = "startup"; title = "Startup"; blurb = "Intro and videos, language, mods and trainer."; keys = @(
-                "REBAR_SKIP_INTRO", "REBAR_SKIP_BINK", "REBAR_LANGUAGE", "REBAR_NO_MODS", "REBAR_TRAINER") },
+        [pscustomobject]@{ id = "startup"; title = "Startup"; blurb = "Intro and videos, language, store add-ons you own, mods and trainer."; keys = @(
+                "REBAR_SKIP_INTRO", "REBAR_SKIP_BINK", "REBAR_LANGUAGE", "REBAR_OWNED_PACK_ULTIMATE", "REBAR_OWNED_PACK_VICE_CITY", "REBAR_NO_MODS", "REBAR_TRAINER") },
         [pscustomobject]@{ id = "shaders"; title = "Shaders"; always = $true; blurb = "The NVIDIA driver's shader heap for rebar.exe (set in the driver once, with administrator rights; too small and runs end with 0x887A0005), then how shaders are compiled and kept."; keys = @(
                 "REBAR_PRELOAD_THREADS", "REBAR_PIPELINE_HOLD_PRIORITY", "REBAR_PIPELINE_BLOBS", "REBAR_WARM_MANIFEST", "REBAR_QUAD_PREWARM",
                 "REBAR_KEEP_DRAWN_PIPELINES", "REBAR_KEEP_GRAPHICS_PIPELINES", "REBAR_NVIDIA_SHADOW_REPLACE", "REBAR_PIPELINE_WAIT_MS", "REBAR_QUAD_VARIANT_WAIT",
                 "REBAR_PIPELINE_BLOBS_MEMORY_MB", "REBAR_LAZY_PIPELINES", "REBAR_WAIT_PIPELINES") },
         [pscustomobject]@{ id = "performance"; title = "Performance"; blurb = "World loading, memory (the game's sound kept in memory too), streaming, waits and copy optimisations."; keys = @(
                 "REBAR_KEEP_WORLD_LOAD", "REBAR_AUDIO_LOCK", "REBAR_TITLE_MEMORY", "REBAR_RESIDENCY_PRIORITY", "REBAR_RESIDENCY_ALIAS_POOL", "REBAR_OPT_FENCE_WAIT",
-                "REBAR_DSTORAGE_WORKERS", "REBAR_DSTORAGE_STAGING_MB", "REBAR_KEPT_MIPS_MB", "REBAR_HOST_RAM_FLOOR_MB", "REBAR_OWNERLESS_VIEWS",
+                "REBAR_SUBRENDER_WORKERS", "REBAR_DSTORAGE_WORKERS", "REBAR_DSTORAGE_STAGING_MB", "REBAR_DSTORAGE_CACHE_GB", "REBAR_KEPT_MIPS_MB", "REBAR_HOST_RAM_FLOOR_MB", "REBAR_OWNERLESS_VIEWS",
+                "REBAR_ALIAS_SHARE", "REBAR_CARD_WAIT", "REBAR_COALESCE_SENDS", "REBAR_COLD_SKIP", "REBAR_CULL_FIRST", "REBAR_DIRTY_4K", "REBAR_DRIVER_CACHE_TRIM", "REBAR_FILLED_LEVELS",
+                "REBAR_HEAP_COALESCE", "REBAR_HEAP_SCATTER", "REBAR_LIGHT_REFRESH", "REBAR_PLACE_MOVE", "REBAR_PRIORITY_BOOST", "REBAR_SEND_AS_PREPARED", "REBAR_SEND_AS_PREPARED_PARTS",
+                "REBAR_SWEEP", "REBAR_VIEW_SHAPES", "REBAR_VIEW_STRIPES",
                 "REBAR_TEXTURE_AT_CACHE", "REBAR_COPY_MEMO", "REBAR_FAST_HEAP_TABLES", "REBAR_OPT_COPY_BATCH", "REBAR_OPT_VIEW_MIRROR",
                 "REBAR_OPT_LIST_REUSE", "REBAR_OPT_RELEASE_HELD", "REBAR_DESCRIPTOR_STRIPES", "REBAR_WAIT_SPIN_US", "REBAR_GUARD_HOT") },
         [pscustomobject]@{ id = "workarounds"; title = "Fixes"; blurb = "Fixes for the game (its stuck weather, its reverb and audio, its watchdog, ray tracing) and for particular cards and systems: NVIDIA, AMD, Wine."; keys = @(
                 "REBAR_WEATHER_FIX", "REBAR_DSP_REVERB", "REBAR_AUDIO_ASYNC", "REBAR_AUDIO_PRIORITY", "REBAR_AUDIO_BUFFER_MS", "REBAR_XMA_HOLD_MS", "REBAR_XMA_REFILL",
                 "REBAR_TITLE_WATCHDOG", "REBAR_CVV", "REBAR_HOST_FLOAT", "REBAR_AMD_GLASS_PREPASS", "REBAR_ALLOW_NO_RT", "REBAR_RT", "REBAR_RT_FAST_TRACE",
+                "REBAR_F16_NATIVE", "REBAR_INTERP_HIGH_HALF", "REBAR_MESH_EXACT",
                 "REBAR_WINE_NO_SPARSE", "REBAR_WORKER_STACK_MB") },
         [pscustomobject]@{ id = "diagnostics"; title = "Debug"; blurb = "Logs, captures and debug layers for reports; leave them off to play."; keys = @(
                 "REBAR_DLSS_LOG", "REBAR_HAPTICS_LOG", "REBAR_PAD_EFFECTS_LOG", "REBAR_NO_ADVISOR", "REBAR_SESSION_WATCH", "REBAR_STALL_S", "REBAR_CARD_TIMES",
                 "REBAR_LOOP_REPORT", "REBAR_GPU_TIMING", "REBAR_STACKS_AT_KILL", "REBAR_MEMORY_ORPHANS", "REBAR_D3D12_DEBUG", "REBAR_AGILITY", "REBAR_BYTE_VIEWS",
-                "REBAR_NAME_OBJECTS", "REBAR_RT_WHOLE", "REBAR_CAPTURE_WORLD", "REBAR_DUMP_TARGETS", "REBAR_PIX", "REBAR_PIX_MARKERS", "REBAR_MESH_EDGE_FLAGS") },
+                "REBAR_NAME_OBJECTS", "REBAR_RT_WHOLE", "REBAR_CAPTURE_WORLD", "REBAR_CAPTURE_SCENE", "REBAR_CAPTURE_FULLRES", "REBAR_DUMP_TARGETS", "REBAR_PIX", "REBAR_PIX_MARKERS", "REBAR_MESH_EDGE_FLAGS") },
         [pscustomobject]@{ id = "other"; title = "Other"; blurb = "Documented switches not yet in a category."; keys = @() },
         [pscustomobject]@{ id = "ingame-view"; title = "In-game"; ini = $true; blurb = "The in-game menu's own options that no switch sets: field of view on foot and in vehicles, vignette, film grain, lens flares, motion blur, anti-aliasing, gamma. Saved to settings.ini, as F10 saves them."; keys = @() },
         [pscustomobject]@{ id = "ingame-quality"; title = "Quality"; ini = $true; blurb = "The game's own quality settings (shadows, lighting, water, textures, ray tracing, detail distances), which the console build has no menu for. The game reads each, but what it changes on a PC is not tested yet. Saved to settings.ini."; keys = @() }

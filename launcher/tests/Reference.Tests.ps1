@@ -40,6 +40,7 @@ $mouse = @($ref.Catalog.Rows | Where-Object { $_.key -ceq "REBAR_MOUSE_CAMERA" }
 Assert-True ($mouse.Count -eq 1 -and @($mouse[0].choices).Count -ge 2 -and [string]$mouse[0].about -ne "") "a row has its values, default and description (REBAR_MOUSE_CAMERA)"
 Assert-True (@($ref.Catalog.Commands | Where-Object { $_.command -match '^nv-profile' }).Count -ge 1 -and @($ref.Catalog.Commands | Where-Object { $_.command -match '^zip-logs' }).Count -eq 1) "the CLI table gives the commands"
 Assert-True (@($ref.Catalog.CliFlags | Where-Object { $_.name -eq "--stream-budget" -and $_.takesValue }).Count -eq 1) "and the run flags that take a value"
+Assert-True (@($ref.Catalog.CliFlags | Where-Object { $_.name -eq "--card-budget" -and $_.takesValue }).Count -eq 1) "and card-budget is documented like stream-budget"
 Assert-Equal "off,2x,3x,4x,5x,6x" (@(Get-ChoiceTokens '`off`, `2x`..`6x` (or `0`..`6`)') -join ",") "a range with a unit is its steps; a range of plain numbers stays out (REBAR_FRAME_GENERATION)"
 Assert-Equal "" (@(Get-ChoiceTokens '`-2.0` .. `+2.0`') -join ",") "a written range of numbers is not a choice"
 Assert-Equal "1x" (@(Get-ChoiceTokens '`1x`, `2x`..`9y`') -join ",") "different units on the two ends: not expanded"
