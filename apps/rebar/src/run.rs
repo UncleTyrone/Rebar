@@ -137,77 +137,65 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
-    // On-screen button prompts (PC keyboard key caps, PlayStation, or stock Xbox):
-    //   REBAR_PROMPTS env var overrides; otherwise `Prompts` in `bindings.ini`
-    //   (`auto` selects PC keyboard key caps whenever `bindings.ini` is active).
-    // Live auto follows the last input device (KBM / PlayStation / Xbox).
+
+    // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
+    // and PC Keyboard key-cap prompts:
+    //   REBAR_PROMPTS=auto (default):
+    //     REBAR_CONTROLS=auto: follow the last device used, prompts already on
+    //       screen included (key caps after a key or the mouse; PlayStation
+    //       symbols after a DualSense/DS4; stock Xbox prompts after another
+    //       pad). Until anything is used, as below.
+    //     otherwise, chosen once at start:
+    //       REBAR_CONTROLS=mnk                      -> keyboard key caps
+    //       a DualSense/DS4 pad is connected       -> PlayStation prompts
+    //       REBAR_CONTROLS=pad, or an XInput pad    -> stock Xbox prompts
+    //       no controller at all                   -> keyboard key caps
+    //   REBAR_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
+    //   REBAR_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
+    //   REBAR_PROMPTS=xbox: keep stock Xbox prompts
     {
         use rebar_game::prompts::Style;
-        use rebar_hle::modules::gameinput::mnk::{self, PromptMode};
-        enum SelectedPrompts {
-            Auto,
-            Fixed(Style),
-            Off,
-        }
-        let selected = match prompts_asked(std::env::var_os("REBAR_PROMPTS").as_deref()) {
-            PromptsAsked::Xbox => SelectedPrompts::Off,
-            PromptsAsked::Forced(style) => SelectedPrompts::Fixed(style),
-            PromptsAsked::Auto => match (mnk::enabled(), mnk::prompt_mode()) {
-                (true, PromptMode::Auto) => SelectedPrompts::Auto,
-                (true, PromptMode::Keys) => SelectedPrompts::Fixed(Style::KeyCaps),
-                (true, PromptMode::PlayStation) => SelectedPrompts::Fixed(Style::PlayStation),
-                (true, PromptMode::Xbox) => SelectedPrompts::Off,
-                (false, _) => SelectedPrompts::Auto,
-            },
+        let asked = prompts_asked(std::env::var_os("REBAR_PROMPTS").as_deref());
+        let at_start = match asked {
+            PromptsAsked::Auto => auto_prompt_style(),
+            PromptsAsked::Xbox => None,
+            PromptsAsked::Forced(style) => Some(style),
         };
-        if mnk::enabled() {
-            rebar_game::prompts::use_bound_keys(mnk::bound_keys());
-        }
-        if let Some(b) = rebar_game::identify(&hash) {
-            match selected {
-                SelectedPrompts::Auto => {
-                    // One-shot start style from REBAR_PROMPTS=auto helpers; live
-                    // pick below still follows the last input device.
-                    let at_start = auto_prompt_style();
-                    let pick: rebar_game::prompts::hook::Pick = Box::new(move || {
-                        use rebar_hle::modules::gameinput::LastInput;
-                        match rebar_hle::modules::gameinput::last_input() {
-                            None => at_start,
-                            Some(LastInput::KeyboardMouse) => Some(Style::KeyCaps),
-                            Some(LastInput::PlayStationPad) => Some(Style::PlayStation),
-                            Some(LastInput::Pad) => None,
-                        }
-                    });
-                    // SAFETY: image is mapped and no title threads run yet.
-                    match unsafe {
-                        rebar_game::prompts::hook::install(
-                            &image,
-                            b.key_prompts,
-                            vec![Style::KeyCaps, Style::PlayStation],
-                            pick,
-                        )
-                    } {
-                        Ok(()) => println!(
-                            "prompts        live auto (KBM / PlayStation / Xbox): hook placed"
-                        ),
-                        Err(refused) => println!("prompts        live auto: {refused}"),
-                    }
+        let live = asked == PromptsAsked::Auto
+            && rebar_hle::modules::gameinput::mouse::controls_mode()
+                == rebar_hle::modules::gameinput::mouse::ControlsMode::Auto;
+        let plan: Option<(Vec<Style>, rebar_game::prompts::hook::Pick, &str)> = if live {
+            Some((
+                vec![Style::KeyCaps, Style::PlayStation],
+                Box::new(move || {
+                    follow_last_input(rebar_hle::modules::gameinput::last_input(), at_start)
+                }),
+                "Following the last device used",
+            ))
+        } else {
+            at_start.map(|style| {
+                let label = match style {
+                    Style::PlayStation => "PlayStation symbols",
+                    Style::KeyCaps => "Keyboard key caps",
+                };
+                let pick: rebar_game::prompts::hook::Pick = Box::new(move || Some(style));
+                (vec![style], pick, label)
+            })
+        };
+        if let Some((styles, pick, label)) = plan {
+            if styles.contains(&Style::KeyCaps)
+                && rebar_hle::modules::gameinput::mouse::mnk_enabled()
+            {
+                rebar_game::prompts::use_bound_keys(
+                    rebar_hle::modules::gameinput::mouse::bound_keys(),
+                );
+            }
+
+            if let Some(b) = build {
+                match unsafe { rebar_game::prompts::hook::install(&image, b.key_prompts, styles, pick) } {
+                    Ok(()) => println!("prompts        {label}: hook placed"),
+                    Err(refused) => println!("prompts        {label}: {refused}"),
                 }
-                SelectedPrompts::Fixed(style) => {
-                    let label = match style {
-                        Style::PlayStation => "PlayStation symbols",
-                        Style::KeyCaps => "Keyboard key caps",
-                    };
-                    let pick: rebar_game::prompts::hook::Pick = Box::new(move || Some(style));
-                    // SAFETY: image is mapped and no title threads run yet.
-                    match unsafe {
-                        rebar_game::prompts::hook::install(&image, b.key_prompts, vec![style], pick)
-                    } {
-                        Ok(()) => println!("prompts        {label}: hook placed"),
-                        Err(refused) => println!("prompts        {label}: {refused}"),
-                    }
-                }
-                SelectedPrompts::Off => {}
             }
         }
         rebar_hle::modules::gameinput::install_dualsense_triggers();
@@ -288,8 +276,7 @@ pub fn run(
     crate::hooks::global_tables(&hash, image.base());
     crate::hooks::descriptor_tables(&hash, image.base());
     crate::hooks::wcheap_final(&hash, image.base());
-    let rr_at_start = dlss(&hash, &image)?;
-    apply_denoiser_patches(&hash, image.base(), rr_at_start);
+    dlss(&hash, &image)?;
     if rebar_hle::modules::d3d12x::virtual_hud()
         && let Some(mode) = rebar_game::hooks::hooks(&hash).and_then(|hooks| hooks.upscaler_mode)
         && let Some(&output) = rebar_core::NATIVE_OUTPUT.get()
@@ -302,17 +289,7 @@ pub fn run(
     crate::hooks::settings(&hash, image.base());
     crate::hooks::lod_scale(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
-    crate::hooks::aim_vignette(&hash, image.base());
-    // The vignette switch (F10), before the title runs.
-    // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { rebar_hle::screenfx::install(&hash, image.base()) };
-    // The gameplay camera's field of view (F10), before the title runs.
-    // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { rebar_hle::fov::install(&hash, image.base()) };
     crate::hooks::rain_height_range(&hash, image.base());
-    // The stuck weather (the `weather_fix` option, build 1.0.2.1 only), before the title runs.
-    // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { rebar_hle::weather::install(&hash, image.base(), image.info().size_of_image as usize) };
     // The mouse on the world map (build 1.0.2.1 only), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { rebar_hle::mapmouse::install(image.base()) };
@@ -482,26 +459,27 @@ fn bvh_builder(image: &rebar_loader::LoadedImage, hash: &str) -> Result<()> {
 /// detoured to the FidelityFX path. Everything is checked first (the build's
 /// hooks, the imports, NGX, AMD's runtime and DittoSR's on the host device);
 /// each one missing is said, and with none the title is left as it is.
-fn dlss(hash: &str, image: &rebar_loader::LoadedImage) -> Result<bool> {
+fn dlss(hash: &str, image: &rebar_loader::LoadedImage) -> Result<()> {
     use rebar_hle::dlss;
     const DLL: &str = "amd_fidelityfx_loader_xbox";
     let mode = rebar_game::hooks::hooks(hash).and_then(|h| h.upscaler_mode);
     if !dlss::wanted() {
         if let Some(mode) = mode {
-            crate::hooks::upscaler_fallback(image.base(), &mode);
+            crate::hooks::upscaler_mode_pick_only(image.base(), &mode);
         }
-        return Ok(false);
+        return Ok(());
     }
     let not_used = |why: &str| {
         println!("dlss           not used: {why}");
         dlss::not_used(why);
         if let Some(mode) = mode {
-            crate::hooks::upscaler_fallback(image.base(), &mode);
+            crate::hooks::upscaler_mode_pick_only(image.base(), &mode);
         }
     };
     let Some(mode) = mode else {
-        not_used("no hooks for this build (the upscaler's pick)");
-        return Ok(false);
+        println!("dlss           not used: no hooks for this build (the upscaler's pick)");
+        dlss::not_used("no hooks for this build (the upscaler's pick)");
+        return Ok(());
     };
     let imports = [
         ("ffxCreateContext", dlss::create_context as *const () as usize),
@@ -511,7 +489,7 @@ fn dlss(hash: &str, image: &rebar_loader::LoadedImage) -> Result<bool> {
     ];
     if let Some((missing, _)) = imports.iter().find(|(symbol, _)| image.bound_import(DLL, symbol).is_none()) {
         not_used(&format!("no import {missing}"));
-        return Ok(false);
+        return Ok(());
     }
     // Each upscaler readied by itself: one missing leaves the other.
     let mut ready = false;
@@ -540,7 +518,7 @@ fn dlss(hash: &str, image: &rebar_loader::LoadedImage) -> Result<bool> {
         if let Some(hint) = std::env::current_exe().ok().as_deref().and_then(Path::parent).and_then(runtimes_hint) {
             println!("dlss           {hint}");
         }
-        return Ok(false);
+        return Ok(());
     }
     // The imports first: only the FidelityFX path calls them, and it is not
     // taken until the pick is detoured. The console's FidelityFX code is
@@ -549,50 +527,16 @@ fn dlss(hash: &str, image: &rebar_loader::LoadedImage) -> Result<bool> {
         image.hook_import(DLL, symbol, entry)?;
         tracing::debug!("hook: {symbol} (REBAR_UPSCALER)");
     }
-    let hooked = crate::hooks::upscaler_mode(image.base(), &mode);
-    if hooked {
+    if crate::hooks::upscaler_mode(image.base(), &mode) {
         // Frame generation goes by the upscaler dispatch's inputs.
         crate::hooks::camera_source(hash, image.base());
-        // Each generator's answer: DLSS's where Streamline is set up,
-        // AMD's where its runtime loads (`rebar_hle::ffx::prepare`).
+        // Each generator's answer: NGX's where DLSS's prepare made it
+        // ready, AMD's where its runtime loads (`rebar_hle::ffx::prepare`).
         for line in rebar_hle::dlssfg::prepare() {
             println!("dlss           {line}");
         }
     }
-    Ok(hooked && dlss::rr_at_start() && rebar_hle::rr::asked())
-}
-
-fn apply_denoiser_patches(hash: &str, base: usize, _rr_active: bool) {
-    let Some(build) = rebar_game::identify(hash) else {
-        return;
-    };
-    let setting = std::env::var("REBAR_TITLE_DENOISERS").unwrap_or_default();
-    let setting = setting.trim();
-    // Keep the title's reflection & shadow denoisers intact by default even
-    // when Ray Reconstruction is active: disabling the reflection spatial
-    // filters causes car-window red/salmon reflection artifacts and up to
-    // 16-34% reflective-scene GPU regressions (PR #930 A/B). Explicit opt-in
-    // remains available via `REBAR_TITLE_DENOISERS=0` or `=reflections`.
-    let (why, lists): (&str, &[&[rebar_game::CodePatch]]) = if setting == "0" {
-        ("REBAR_TITLE_DENOISERS=0", &[build.denoiser_filters, build.denoiser_histories])
-    } else if setting.eq_ignore_ascii_case("reflections") {
-        ("REBAR_TITLE_DENOISERS=reflections", &[build.denoiser_filters])
-    } else {
-        ("", &[])
-    };
-    let mut patched = 0usize;
-    for list in lists {
-        for p in *list {
-            // SAFETY: checked `expect` bytes inside the mapped title image before title threads start.
-            match unsafe { rebar_loader::patch(base + p.rva, p.expect, p.write) } {
-                Ok(()) => patched += 1,
-                Err(e) => tracing::warn!(patch = p.name, rva = format_args!("{:#x}", p.rva), "{why}: denoiser patch skipped: {e}"),
-            }
-        }
-    }
-    if patched > 0 {
-        println!("dlss           {why}: patched {patched} title denoiser site(s)");
-    }
+    Ok(())
 }
 
 /// What to say where neither the `fsr` nor the `dlss` folder is in
@@ -872,6 +816,26 @@ fn auto_prompt_style() -> Option<rebar_game::prompts::Style> {
     style
 }
 
+/// What `REBAR_PROMPTS=auto` shows under `REBAR_CONTROLS=auto` for the last
+/// device used: key caps for the keyboard and mouse, PlayStation symbols for
+/// a native DualSense/DS4, and for another pad (XInput or SDL, which do not
+/// say what it is) PlayStation symbols when a PlayStation pad was there at
+/// start, else the stock Xbox prompts (`None`). `at_start` until anything is
+/// used.
+fn follow_last_input(
+    last: Option<rebar_hle::modules::gameinput::LastInput>,
+    at_start: Option<rebar_game::prompts::Style>,
+) -> Option<rebar_game::prompts::Style> {
+    use rebar_game::prompts::Style;
+    use rebar_hle::modules::gameinput::LastInput;
+    match last {
+        None => at_start,
+        Some(LastInput::KeyboardMouse) => Some(Style::KeyCaps),
+        Some(LastInput::PlayStationPad) => Some(Style::PlayStation),
+        Some(LastInput::Pad) => (at_start == Some(Style::PlayStation)).then_some(Style::PlayStation),
+    }
+}
+
 /// [`auto_prompt_style`]'s choice; the pad checks are asked only when needed
 /// (an empty XInput slot is slow to answer).
 fn pick_prompt_style(
@@ -894,7 +858,8 @@ fn pick_prompt_style(
 
 #[cfg(test)]
 mod prompt_style_tests {
-    use super::{PromptsAsked, pick_prompt_style, prompts_asked};
+    use super::{PromptsAsked, follow_last_input, pick_prompt_style, prompts_asked};
+    use rebar_hle::modules::gameinput::LastInput;
     use rebar_game::prompts::Style;
     use rebar_hle::modules::gameinput::mouse::ControlsMode;
     use std::ffi::OsStr;
@@ -936,6 +901,30 @@ mod prompt_style_tests {
     fn xbox_pad_or_pad_mode_keeps_xbox_prompts() {
         assert_eq!(pick_prompt_style(ControlsMode::Auto, || false, || true), None);
         assert_eq!(pick_prompt_style(ControlsMode::Pad, || false, || false), None);
+    }
+
+    #[test]
+    fn auto_prompts_follow_the_last_device_used() {
+        for at_start in [None, Some(Style::KeyCaps), Some(Style::PlayStation)] {
+            assert_eq!(follow_last_input(None, at_start), at_start, "nothing used yet");
+            assert_eq!(
+                follow_last_input(Some(LastInput::KeyboardMouse), at_start),
+                Some(Style::KeyCaps),
+                "{at_start:?}"
+            );
+            assert_eq!(
+                follow_last_input(Some(LastInput::PlayStationPad), at_start),
+                Some(Style::PlayStation),
+                "{at_start:?}"
+            );
+        }
+        // Started on key caps with no pad, then picked up an Xbox pad.
+        assert_eq!(follow_last_input(Some(LastInput::Pad), Some(Style::KeyCaps)), None);
+        assert_eq!(follow_last_input(Some(LastInput::Pad), None), None);
+        assert_eq!(
+            follow_last_input(Some(LastInput::Pad), Some(Style::PlayStation)),
+            Some(Style::PlayStation)
+        );
     }
 
     #[test]
@@ -1082,7 +1071,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
 /// by writing to address 0 (`+0x23cf683`, which reads as a crash); rebar
 /// feeds the heartbeat while a draw waits for its pipeline, but a stall
 /// elsewhere (stream-in, a long driver call) still trips it. In
-/// a prior port every run on an RTX 5060 Laptop that ended at
+/// another build, every run on an RTX 5060 Laptop that ended at
 /// `+0x23cf683` had stood 30 s with its frames stopped first. The flag is
 /// set again every half second, as the title may clear it while it starts.
 /// Off by default: with it a real hang stays a hang instead of ending.
