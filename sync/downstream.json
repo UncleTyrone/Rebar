@@ -1,0 +1,105 @@
+{
+  "about": "The downstream project Rebar also follows (sync/take-downstream.ps1). Its URL and the patterns below are base64 so this file names no project. Its history is mirrored with the same trees and authors, the root given `base` as parent, messages cleaned by `message_rules`; paths under `drop` are never taken.",
+  "source": "aHR0cHM6Ly9naXRodWIuY29tL3NrdXphLW9zcy92b2RrYS5naXQ=",
+  "branch": "main",
+  "base": "85b5b41a99d7685823ce43854b5f524f3109f536",
+  "drop": [
+    "launcher/",
+    ".github/ISSUE_TEMPLATE/",
+    ".github/assets/",
+    ".github/workflows/",
+    "scripts/",
+    "CHANGELOG.md",
+    "README.md"
+  ],
+  "message_rules": [
+    {
+      "find": "XCg/XHMqZ2l0aHViXC5jb20vb3V0Y29tZS9WSS1VbHRyYXdpZGVbXlxzLCldKlwpPw==",
+      "with": ""
+    },
+    {
+      "find": "VkktVWx0cmF3aWRl",
+      "with": "an ultrawide mod"
+    },
+    {
+      "find": "WmlaYzMgVkktUGF0Y2g=",
+      "with": "a community patch"
+    },
+    {
+      "find": "VkktUGF0Y2g=",
+      "with": "a community patch"
+    },
+    {
+      "find": "RGFybmVyIHZbMC05Ll0r",
+      "with": "another port"
+    },
+    {
+      "find": "RGFybmVy",
+      "with": "another port"
+    },
+    {
+      "find": "XGJWSWRhXGI=",
+      "with": "another port"
+    },
+    {
+      "find": "Z2l0XC5ndGFodWJcLnN0",
+      "with": "a second"
+    },
+    {
+      "find": "Z3RhaHVi",
+      "with": "a second"
+    },
+    {
+      "find": "dXBzdHJlYW0gY25mIHNyY18z",
+      "with": "a larp snapshot"
+    },
+    {
+      "find": "XGJjbmZcYg==",
+      "with": "another port"
+    },
+    {
+      "find": "RG93bmhpbGwgUmV2aXZlZC1zdHlsZQ==",
+      "with": "new"
+    },
+    {
+      "find": "RG93bmhpbGwgUmV2aXZlZA==",
+      "with": "another launcher"
+    },
+    {
+      "find": "XGJESFJcYg==",
+      "with": "new"
+    },
+    {
+      "find": "PHZvZGthIGRpcj4=",
+      "with": "<exe dir>"
+    },
+    {
+      "find": "dm9ka2FcLmV4ZSdz",
+      "with": "the exe's"
+    },
+    {
+      "find": "dm9ka2FcLmV4ZQ==",
+      "with": "the exe"
+    },
+    {
+      "find": "Vk9ES0EgViBhcHAgaWNvbg==",
+      "with": "app icon"
+    },
+    {
+      "find": "cmVicmFuZCB0byBWT0RLQSBieSBza3V6YQ==",
+      "with": "rebrand (skuza)"
+    },
+    {
+      "find": "Vk9ES0Encw==",
+      "with": "the downstream's"
+    },
+    {
+      "find": "XGJWT0RLQVxi",
+      "with": "downstream"
+    },
+    {
+      "find": "XGJ2b2RrYVxi",
+      "with": "downstream"
+    }
+  ]
+}

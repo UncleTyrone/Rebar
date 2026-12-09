@@ -1,0 +1,190 @@
+<#
+.SYNOPSIS
+  Take new larp commits and new downstream commits into Rebar in one command (see sync/README.md).
+
+.DESCRIPTION
+  Rebar follows larp and one downstream project (sync/downstream.json; its URL is base64 there). The
+  "combined line" is larp under larp's names with the downstream's changes merged in; Rebar's main is
+  that line renamed (sync/larp-sync.py), exactly as it was larp renamed before.
+
+  1. fetches larp (`upstream`) and the downstream (into refs/downstream/source, no remote, no tags);
+  2. mirrors the downstream's new commits (sync/downstream.py mirror): same trees and authors, larp's
+     commit it started from as the root's parent, messages cleaned, a Downstream-Commit trailer each;
+  3. in a work tree outside the repository, starting at the combined commit main has taken last, merges
+     larp's new commits, then the downstream's (git rerere on, so a conflict resolved once is resolved
+     again by itself). Paths the downstream never gives (sync/downstream.json "drop") are put back as
+     the combined line has them.
+     A merge git cannot finish stops here: the work tree is left with the merge staged, the files with
+     conflicts are listed, and the exit code is 2. Resolve them in that work tree (edit, no markers
+     left), then run this again with -Continue. -Abort drops the merge and the work tree.
+  4. hands the new combined commit to sync/take-larp.ps1 (-Ref <it> -Combined), which renames it and
+     merges it into main as before (and handles larp's tags).
+
+.PARAMETER LarpRef
+  The larp ref to merge: `upstream/main` (default), or a tag or PR head.
+
+.PARAMETER Continue
+  After resolving the listed conflicts in the work tree: finish that merge and go on.
+
+.PARAMETER Abort
+  Drop the merge in progress and its work tree.
+
+.PARAMETER NoFetch
+  Fetch neither larp nor the downstream, and push no tags.
+
+.PARAMETER NoPushTags
+  Passed to take-larp.ps1: fetch larp's tags but push none to origin.
+
+.EXAMPLE
+  powershell -NoProfile -ExecutionPolicy Bypass -File sync\take-downstream.ps1
+  powershell -NoProfile -ExecutionPolicy Bypass -File sync\take-downstream.ps1 -Continue
+#>
+param(
+    [string]$LarpRef = 'upstream/main',
+    [switch]$Continue,
+    [switch]$Abort,
+    [switch]$NoFetch,
+    [switch]$NoPushTags
+)
+
+$ErrorActionPreference = 'Continue'   # native git writes progress to stderr; failures are caught by exit code
+$repo = Split-Path -Parent $PSScriptRoot
+$py = (Get-Command python -ErrorAction Stop).Source
+$helper = Join-Path $PSScriptRoot 'downstream.py'
+
+function G {
+    # git in the repository; returns the output lines, throws on a non-zero exit
+    $out = & git -C $repo @args 2>&1
+    if ($LASTEXITCODE -ne 0) { throw ('git ' + ($args -join ' ') + ' failed: ' + (($out | Out-String).Trim())) }
+    return ,@($out | ForEach-Object { "$_" })
+}
+
+function Invoke-Helper {
+    & $py -I $helper @args
+    return $LASTEXITCODE
+}
+
+$gitDir = (G rev-parse --path-format=absolute --git-common-dir)[0].Trim()
+$stateFile = Join-Path $gitDir 'rebar-downstream.json'
+$rr = @('-c', 'rerere.enabled=true', '-c', 'rerere.autoupdate=true')
+
+function Save-State($State) { $State | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $stateFile -Encoding ASCII }
+function Read-State { if (Test-Path -LiteralPath $stateFile) { Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json } else { $null } }
+
+function Remove-WorkTree([string]$Dir) {
+    if ($Dir -and (Test-Path -LiteralPath $Dir)) { & git -C $repo worktree remove --force $Dir 2>&1 | Out-Null }
+    & git -C $repo worktree prune 2>&1 | Out-Null
+}
+
+if ($Abort) {
+    $s = Read-State
+    if ($null -eq $s) { Write-Host 'No downstream merge in progress.'; exit 0 }
+    & git -C $s.dir merge --abort 2>&1 | Out-Null
+    Remove-WorkTree $s.dir
+    Remove-Item -LiteralPath $stateFile -Force
+    Write-Host ('Dropped the merge in progress and its work tree ' + $s.dir + '.')
+    exit 0
+}
+
+if ((G rev-parse --abbrev-ref HEAD)[0] -eq 'HEAD') { throw 'Check out a branch first (main, or the branch of a pull request).' }
+if ((G status --porcelain --untracked-files=no).Count -gt 0) { throw 'The branch has uncommitted changes to tracked files; commit or discard them first.' }
+
+function Get-Config {
+    $c = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'downstream.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $c | Add-Member -NotePropertyName url -NotePropertyValue ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$c.source)))
+    $c
+}
+
+function Get-LastCombined {
+    # The commit main took last (larp's, or the combined line's): the second parent of the renamed commit
+    # merged by the latest "Merge larp-upstream" merge.
+    $m = G log --first-parent --merges -n 1 --grep '^Merge larp-upstream' --format=%P HEAD
+    if ($m.Count -eq 0 -or -not $m[0].Trim()) { throw 'No "Merge larp-upstream" merge on main.' }
+    $renamed = $m[0].Trim().Split(' ')[1]
+    $p = (G log -1 --format=%P $renamed)[0].Trim().Split(' ')
+    if ($p.Count -lt 2) { throw ('The renamed commit ' + $renamed.Substring(0, 8) + ' has no larp parent.') }
+    $p[1]
+}
+
+function Test-Ancestor([string]$A, [string]$B) { & git -C $repo merge-base --is-ancestor $A $B; return $LASTEXITCODE -eq 0 }
+
+function Invoke-Steps($State) {
+    # Runs the merges from $State.next on; returns $true when all are done, $false when one stopped.
+    $dir = [string]$State.dir
+    while ([int]$State.next -lt @($State.steps).Count) {
+        $step = @($State.steps)[[int]$State.next]
+        if (-not $State.started) {
+            Write-Host ('Merging ' + $step.label + '...')
+            & git -C $dir @rr merge --no-ff --no-commit -m $step.message $step.ref 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -match 'CONFLICT|Automatic merge|Already up to date|rerere|Resolved' } | Select-Object -First 12 | ForEach-Object { Write-Host ('  ' + $_) }
+            $State.started = $true
+            Save-State $State
+        } else {
+            # -Continue: stage each listed file that has no conflict markers left.
+            $u = @(& git -C $dir diff --name-only --diff-filter=U 2>$null | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+            foreach ($f in $u) {
+                $full = Join-Path $dir $f
+                if (-not (Test-Path -LiteralPath $full)) { & git -C $dir rm -q --cached -- $f 2>&1 | Out-Null; continue }
+                if (-not (Select-String -LiteralPath $full -Pattern '^(<{7}|>{7}) ' -Quiet)) { & git -C $dir add -- $f 2>&1 | Out-Null }
+            }
+        }
+        [void](Invoke-Helper resolve $dir)
+        $code = Invoke-Helper report $dir
+        if ($code -ne 0) {
+            Write-Host ''
+            Write-Host ('Stopped in ' + $step.label + '. Resolve the files above in ' + $dir)
+            Write-Host 'then run: powershell -NoProfile -ExecutionPolicy Bypass -File sync\take-downstream.ps1 -Continue'
+            Write-Host '(or -Abort to drop it). A file resolved here is resolved again by itself next time (git rerere).'
+            exit 2
+        }
+        $o = & git -C $dir @rr commit -q --no-verify -m $step.message 2>&1
+        if ($LASTEXITCODE -ne 0) { throw ('commit of ' + $step.label + ' failed: ' + (($o | Out-String).Trim())) }
+        $State.next = [int]$State.next + 1
+        $State.started = $false
+        Save-State $State
+    }
+    $true
+}
+
+$state = Read-State
+if ($Continue) {
+    if ($null -eq $state) { throw 'No downstream merge in progress (nothing to continue).' }
+} else {
+    if ($null -ne $state) { throw ('A downstream merge is in progress in ' + $state.dir + ': -Continue or -Abort it first.') }
+    $cfg = Get-Config
+    if (-not $NoFetch) {
+        Write-Host 'Fetching upstream (larpcity/larp)...'
+        [void](G fetch upstream)
+        Write-Host 'Fetching the downstream...'
+        [void](G fetch --no-tags $cfg.url ('+refs/heads/' + $cfg.branch + ':refs/downstream/source'))
+    }
+    if ((Invoke-Helper mirror $repo 'refs/downstream/source' 'refs/downstream/mirror') -ne 0) { throw 'Mirroring the downstream failed.' }
+    $larp = (G rev-parse --verify ($LarpRef + '^{commit}'))[0].Trim()
+    $mirror = (G rev-parse --verify 'refs/downstream/mirror^{commit}')[0].Trim()
+    $start = Get-LastCombined
+    $steps = @()
+    if (-not (Test-Ancestor $larp $start)) {
+        $subj = (G log -1 --format=%s $larp)[0]
+        $steps += [pscustomobject]@{ ref = $larp; label = ('larp ' + $larp.Substring(0, 8)); message = ('Merge larp {0} ({1})' -f $larp.Substring(0, 8), $subj) }
+    }
+    if (-not (Test-Ancestor $mirror $start)) {
+        $subj = (G log -1 --format=%s $mirror)[0]
+        $steps += [pscustomobject]@{ ref = $mirror; label = ('downstream ' + $mirror.Substring(0, 8)); message = ('Merge downstream {0} ({1})' -f $mirror.Substring(0, 8), $subj) }
+    }
+    if ($steps.Count -eq 0) { Write-Host ('Up to date: main has larp {0} and the downstream {1}.' -f $larp.Substring(0, 8), $mirror.Substring(0, 8)); exit 0 }
+    $dir = Join-Path $env:TEMP 'rebar-downstream'
+    Remove-WorkTree $dir
+    [void](G worktree add --detach $dir $start)
+    $state = [pscustomobject]@{ dir = $dir; start = $start; steps = $steps; next = 0; started = $false; noPushTags = [bool]$NoPushTags; noFetch = [bool]$NoFetch }
+    Save-State $state
+}
+
+[void](Invoke-Steps $state)
+$combined = (& git -C $state.dir rev-parse HEAD 2>$null | Select-Object -First 1).Trim()
+Remove-WorkTree $state.dir
+Remove-Item -LiteralPath $stateFile -Force
+Write-Host ('Combined commit ' + $combined.Substring(0, 8) + '; renaming it into main...')
+$args2 = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'take-larp.ps1'), '-Ref', $combined, '-Combined')
+if ($state.noPushTags) { $args2 += '-NoPushTags' }
+if ($state.noFetch) { $args2 += '-NoFetch' }
+& powershell @args2
+exit $LASTEXITCODE

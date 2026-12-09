@@ -1,5 +1,5 @@
 {
- "guard": "KD88IVthLXowLTldKSh2aWN0b3J5fHJldmljdG9yeXxkYXJuZXJ8eGNsfGNuZnxmb3hob3VuZHxsb25ncm9hZHxjdXRlYm9vdHl8bG9ib21menx0b2xpbWFubHx0cnVzdG5vMXx0eXIwbnN1cnxndGFodWJ8YW1lcmljYXNsYXVuY2hlcnxsMXhyeXplfHN0b3JtaWNrfG1yc3R1ZmZuc3R1ZmZ8aWNlYm9lcmcwMHx0cmluaXR5Zm9yZXZlcjE1fHN0YXRpY21hbjI1Nnxjb29sX2ZveHxzbGF0ZWZpZWxkfGxhcnAtYW1kfHJlYmFyLWFtZHx2aWRhLWxhcnB8dmlkYS1yZWJhcnxzdG9jay1vcmlnaW5hbHwxYzJhNjA4KSg/IVthLXowLTldKQ==",
+ "guard": "KD88IVthLXowLTldKSh2aWN0b3J5fHZvZGthfHZpLXVsdHJhd2lkZXx2aS1wYXRjaHxkb3duaGlsbCByZXZpdmVkfHJldmljdG9yeXxkYXJuZXJ8eGNsfGNuZnxmb3hob3VuZHxsb25ncm9hZHxjdXRlYm9vdHl8bG9ib21menx0b2xpbWFubHx0cnVzdG5vMXx0eXIwbnN1cnxndGFodWJ8YW1lcmljYXNsYXVuY2hlcnxsMXhyeXplfHN0b3JtaWNrfG1yc3R1ZmZuc3R1ZmZ8aWNlYm9lcmcwMHx0cmluaXR5Zm9yZXZlcjE1fHN0YXRpY21hbjI1Nnxjb29sX2ZveHxzbGF0ZWZpZWxkfGxhcnAtYW1kfHJlYmFyLWFtZHx2aWRhLWxhcnB8dmlkYS1yZWJhcnxzdG9jay1vcmlnaW5hbHwxYzJhNjA4KSg/IVthLXowLTldKQ==",
  "rules": {
   "apps/larp/src/hooks.rs": [
    {
@@ -804,6 +804,40 @@
     "n": 2,
     "hash": "64faacdf993c88bb81de",
     "with": []
+   }
+  ],
+  "crates/larp-hle/src/weather.rs": [
+   {
+    "n": 1,
+    "hash": "f10a79bd03f1fd9b66b1",
+    "with": [
+     "//! are FIocker's (PR 3744), after \"Weather fix\" 3.3 of a community patch by ZiZc3,"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "e56fc6e353c2f39164a7",
+    "with": [
+     "/// cycle (by hash), and a name for the log (the community patch's mapping)."
+    ]
+   }
+  ],
+  "docs/troubleshooting-and-crashes.md": [
+   {
+    "n": 1,
+    "hash": "563c1f6f1d82ddcb796d",
+    "with": [
+     "  3. For **21:9 / 32:9 Ultrawide**, use `resolution = 3440x1440` or `5120x1440`."
+    ]
+   }
+  ],
+  "docs/weather.md": [
+   {
+    "n": 1,
+    "hash": "bbf8d49351922845d74b",
+    "with": [
+     "- \"Weather fix\" of a community patch by ZiZc3, TaPiOn- and idarius: the story flags and"
+    ]
    }
   ]
  }

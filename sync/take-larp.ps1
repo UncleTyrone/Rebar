@@ -21,6 +21,10 @@
 
   Only those tags are pushed (owner's decision, 2026-12-07); branches never are. Rebar's own engine changes are sync/patches (see sync/README.md).
 
+  With a downstream (sync/downstream.json) this hands the work to sync/take-downstream.ps1, which merges
+  larp and the downstream into the combined line and calls this again with -Combined: renaming larp
+  alone would drop the downstream's changes.
+
 .PARAMETER Ref
   The larp ref to take: `upstream/main` (default), or a PR head such as `refs/pull/123/head` fetched by hand.
 
@@ -33,6 +37,9 @@
 .PARAMETER NoMerge
   Stop after the renamed commit: print its id and leave the work tree for inspection (no tags pushed).
 
+.PARAMETER Combined
+  -Ref is a commit of the combined line (larp with the downstream merged in), made by take-downstream.ps1.
+
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File sync\take-larp.ps1
 #>
@@ -40,7 +47,8 @@ param(
     [string]$Ref = 'upstream/main',
     [switch]$NoFetch,
     [switch]$NoPushTags,
-    [switch]$NoMerge
+    [switch]$NoMerge,
+    [switch]$Combined
 )
 
 $ErrorActionPreference = 'Continue'   # native git writes progress to stderr; failures are caught by exit code
@@ -54,8 +62,16 @@ function G {
 }
 
 if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'larp-sync.py'))) { throw 'sync\larp-sync.py not found.' }
-if ((G rev-parse --abbrev-ref HEAD)[0] -ne 'main') { throw 'Check out main first.' }
-if ((G status --porcelain --untracked-files=no).Count -gt 0) { throw 'main has uncommitted changes to tracked files; commit or discard them first.' }
+if (-not $Combined -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'downstream.json'))) {
+    if ($NoMerge) { throw '-NoMerge is not available with a downstream; run sync	ake-downstream.ps1.' }
+    $fwd = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'take-downstream.ps1'), '-LarpRef', $Ref)
+    if ($NoFetch) { $fwd += '-NoFetch' }
+    if ($NoPushTags) { $fwd += '-NoPushTags' }
+    & powershell @fwd
+    exit $LASTEXITCODE
+}
+if ((G rev-parse --abbrev-ref HEAD)[0] -eq 'HEAD') { throw 'Check out a branch first (main, or the branch of a pull request).' }
+if ((G status --porcelain --untracked-files=no).Count -gt 0) { throw 'The branch has uncommitted changes to tracked files; commit or discard them first.' }
 
 function Get-NameGuard {
     # The guard of sync/scrub.json (base64, see SCRUB in sync/larp-sync.py): a larp tag whose name it
