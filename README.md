@@ -66,7 +66,7 @@ The launcher also tells you, before a launch, what is missing and what it costs 
 | **[Releases: One File](#releases)** | What a release contains (`rebar.exe` alone), what the launcher downloads and where, where your data lives, updating |
 | **[What's Added in Rebar](#whats-added-in-rebar)** | Launcher (including PC Setup), the combined performance engine line, engine patches, packaging |
 | **[The Sync Program](#the-sync-program)** | How `sync\take-downstream.ps1` / `take-larp.ps1` take larp and the performance fork: combined merges, rename, patches, scrub, checks |
-| **[Release History](#release-history)** | Every Rebar version and every larp release from v1.1.12 to v1.3.1-rc.3-test1 (NVIDIA, AMD, Linux and Intel Arc), with older ones below |
+| **[Release History](#release-history)** | Every Rebar version and every larp release from v1.1.12 to v1.3.1-rc.3 (NVIDIA, AMD, Linux and Intel Arc), with older ones below |
 | **[Setup, Quick Start & Save Migration](docs/setup-and-quickstart.md)** | Required `Rebar\` folder structure, `nv-profile`, VRAM presets (`series-s` vs `series-x`), laptop iGPU fix, save transfers, [MFG Unlocker + Streamline](docs/setup-and-quickstart.md#6-mfg-unlocker-and-streamline-dlss-frame-generation) |
 | **[Troubleshooting, Exit Codes & Crash Offsets](docs/troubleshooting-and-crashes.md)** | Instant fixes for `-2005270523`, `-1073741819` (AMD), `-1073740791` (`WaterTarget`), `-2147483645` (`+0x3e42541`, `+0x247af2d`, etc.) |
 | **[Controls, Mouse & Keyboard, DualSense & Mods](docs/controls-and-input.md)** | Raw Input mouse capture, default PC action-game keys, custom [`controls.example.ini`](docs/controls.example.ini), native DualSense USB/BT, `mods\` loader |
@@ -155,7 +155,7 @@ Patches are unified diffs against the **combined** tip in larp's names (not pure
 - **Frame generation pacing.** Launcher recommends Streamline (`REBAR_FG_BACKEND=streamline`) on RTX 40/50 and puts `REBAR_SL_BUFFERS=8` in profiles so multi-frame generation shows generated frames (owner-tested 6x on an RTX 5080).
 
 ### Where this build sits vs stock larp
-Rebar tracks larp's **`main` continuously** (not only release tags), renamed, plus the combined performance merges. Version string remains **1.3.1-rc.3-test1** (workspace version = the larp release line taken). On top of that tag's features (weather fix, recommend settings, MFG/OptiScaler detection, MnK fixes, residency fix default, phone-at-wheel Ctrl, alias pool `#4585`, …) you also get every later `main` fix that has been synced (blank start variables leave F10's choice via `env_chooses`, staged-descriptor clear on retire `#5145`, zip-logs pipeline folder, and so on) and the performance line above. `verify.ps1` / `build.ps1` / launcher SelfTest are the green bar.
+Rebar tracks larp's **`main` continuously** (not only release tags), renamed, plus the combined performance merges. Version string is **1.3.1-rc.3** (workspace version = the larp release line taken). On top of that release's features (weather fix, recommend settings, MFG/OptiScaler detection, MnK fixes, residency fix default, phone-at-wheel Ctrl, alias pool `#4585`, …) you also get every later `main` fix that has been synced (blank start variables leave F10's choice via `env_chooses`, staged-descriptor clear on retire `#5145`, zip-logs pipeline folder, and so on) and the performance line above. `verify.ps1` / `build.ps1` / launcher SelfTest are the green bar.
 
 ### Release and packaging
 - **A release is `rebar.exe` alone** ([Releases: One File](#releases)). The launcher, larp's reference launch files, the runtime download scripts and the compiled replacement shaders are packed into the exe and unpacked under `%LOCALAPPDATA%\rebar`. A shader folder that ships beside the exe, a dev tree or an explicit `REBAR_SHADER_REPLACE` still wins.
@@ -203,7 +203,7 @@ Since 2026-12-09 Rebar's `main` is the **combined line** renamed: larp under lar
 - **Rename** (`larp-sync.py`): `larp`→`rebar`, `LARP`→`REBAR`, URLs→`UncleTyrone/Rebar`; `DROP` / `CUT` / `SCRUB` as before; scrub fails the sync (and `verify.ps1`) if another project is named.
 - **Patches** (`sync/patches/NNNN-*.patch`): against the **combined** tree in larp names; regenerate when `check-patches` fails after a tip move.
 - **Rebar-owned paths** (sync never overwrites): `launcher/`, `bat/`, `scripts/build/`, `scripts/get/`, `sync/`, `apps/rebar/build_rebar.rs`, `build_winres.rs`, `src/launcher_ui.rs`, `.github/workflows/rebar-mirror.yml`, this README and `docs/images/`, plus the marked lines in `build.rs` / `main.rs` and `AGENTS.md` section 0.
-- **Version.** Workspace version = the larp release line taken (**1.3.1-rc.3-test1**).
+- **Version.** Workspace version = the larp release line taken (**1.3.1-rc.3**).
 - **Tags.** `take-larp` / `take-downstream` push larp tags origin lacks (never forced) unless `-NoPushTags`.
 - **Checks after a sync:** `scrub-check.py`, `check-patches.ps1`, `verify.ps1`, `build.ps1`, `launcher\Rebar.ps1 -SelfTest`. Confirm `git rev-list --left-right --count upstream/main...main` is `0` on the left.
 
@@ -217,7 +217,7 @@ Rebar's version is the larp release it has taken. Each Rebar version has that la
 
 | Rebar | Taken from larp | What Rebar added while this was the version |
 |---|---|---|
-| **1.3.1-rc.3-test1** | `v1.3.1-rc.3-test1` + continuous `main` (combined tip through `#5145` / blank `env_chooses`, 0 behind `upstream/main`) | Combined performance engine line on every sync; WPF **PC Setup** (Apply all, High performance GPU, save import); prepare-shaders tool; MnK / screen-effect / RR / ultrawide / audio / heap-path rows; `take-downstream` hardening (drop only on downstream step, patches + `check-patches`, rr-cache, `-Continue`); patches against the combined tip |
+| **1.3.1-rc.3** | `v1.3.1-rc.3` line + continuous `main` (combined tip through `#5145` / blank `env_chooses`, 0 behind `upstream/main`) | Combined performance engine line on every sync; WPF **PC Setup** / **Saves**; prepare-shaders; MnK / screen-effect / RR / ultrawide / audio / heap-path rows; `take-downstream` hardening; patches against the combined tip |
 | 1.3.0 | `v1.3.0` + larp `main` (`#2811`, `#432`) | larp's release tag merged with larp's `main`, so the two fixes larp's v1.3.0 lacks are in; the log header keeps its column with the longer name; this README's history and sync sections |
 | 1.2.6-rc.2 | `v1.2.6-rc.2` | No first-start "not a stable release" notice; **Block (admin)** and **Check** report in launcher popups; Rebar's own README (logo, banners, screenshots, the one-file release) |
 | 1.2.5 | `v1.2.5` | Engine patches `0002` (frame generation figures in release logs) and `0003` (the `60 FPS 120 FG` line); the FPS overlay option; Streamline frame generation with `REBAR_SL_BUFFERS=8` (smooth multi frame generation); frame generation recommended as a floor; runtime downloads run by the launcher itself; Game Settings in plain words |
