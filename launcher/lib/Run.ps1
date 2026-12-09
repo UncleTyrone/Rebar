@@ -11,11 +11,15 @@ function Format-Elapsed([TimeSpan]$Span) {
 }
 
 function Get-FpsFromLogText([string]$Text) {
-    # The last "19.6 fps, 51.0 ms/frame" figure (rebar_gpu::host's frame line) in a piece of game.log, or "".
+    # The last fps / ms/frame figure in a piece of game.log or play.log, or "".
+    # Accepts "19.6 fps, 51.0 ms/frame" and the looser "19.6 fps" / "51.0 ms/frame" forms.
     $plain = $Text -replace "$([char]27)\[[0-9;]*m", ""
-    $found = [regex]::Matches($plain, "([0-9.]+ fps, [0-9.]+ ms/frame)")
+    $found = [regex]::Matches($plain, "([0-9.]+)\s*fps(?:,\s*([0-9.]+)\s*ms/frame)?", [Text.RegularExpressions.RegexOptions]::IgnoreCase)
     if ($found.Count -eq 0) { return "" }
-    $found[$found.Count - 1].Groups[1].Value
+    $last = $found[$found.Count - 1]
+    $fps = $last.Groups[1].Value
+    if ($last.Groups[2].Success) { return "$fps fps, $($last.Groups[2].Value) ms/frame" }
+    "$fps fps, 0 ms/frame"
 }
 
 function Get-ShownFpsFromLogText([string]$Text) {
@@ -468,6 +472,18 @@ function Update-Run($State) {
     if (Test-FpsLogged $State.Settings) {
         $tail = Read-LogTail $State.LastLog
         $fps = Get-FpsFromLogText $tail
+        # Also follow play.log (session watch under DataDir, or beside the run) when game.log has none.
+        if ($fps -eq "") {
+            foreach ($cand in @(
+                    $(if ([string]$State.Dir -ne "") { [IO.Path]::Combine([string]$State.Dir, "play.log") } else { "" }),
+                    $(if ($null -ne $State.Folders -and [string]$State.Folders.DataDir -ne "") { [IO.Path]::Combine([string]$State.Folders.DataDir, "play.log") } else { "" })
+                )) {
+                if ($cand -eq "" -or -not [IO.File]::Exists($cand)) { continue }
+                $tail2 = Read-LogTail $cand
+                $fps = Get-FpsFromLogText $tail2
+                if ($fps -ne "") { $tail = $tail2; break }
+            }
+        }
         if ($fps -ne "") { $State.Fps = $fps; $State.ShownFps = Get-ShownFpsFromLogText $tail }
     }
     if ($State.Settings.GuardOn -and $State.AvailableGB -lt $State.Settings.GuardGB) {

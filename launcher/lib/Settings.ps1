@@ -1,4 +1,4 @@
-# lib/Settings.ps1: the launcher's settings model, layered on the live reference (Reference.ps1).
+﻿# lib/Settings.ps1: the launcher's settings model, layered on the live reference (Reference.ps1).
 #
 # A profile (a larp .bat file) is the recommendation. The launcher keeps only what the user changed
 # against it:
@@ -915,6 +915,9 @@ function Get-SwitchChoiceSpec {
             (& $c "1" "Never tear" "on,true,yes"))
         REBAR_STRETCH = & $s "On a window that is not 16:9, keep the picture's shape with black bars, or stretch it to fill." "keep shape (black bars)" @(
             (& $c "0" "Keep shape (black bars)"), (& $c "1" "Stretch to fill"))
+        REBAR_BORDERLESS_STRETCH = & $s "In borderless mode under Wine (or when set), stretch the picture to fill the monitor instead of letterboxing." "letterbox (except Wine)" @(
+            (& $c "1" "Stretch to fill" "on,true,yes"))
+        REBAR_ULTRAWIDE = & $s "Loads the bundled ultrawide mod so the game renders at your monitor's own aspect (21:9, 32:9) with the HUD and menus fitted. Options in ultrawide\uw-options.ini beside rebar.exe." "off" @($off, $on)
         REBAR_DARK_TITLE = & $s "The colour of the window's title bar." "follow Windows" @(
             (& $c "auto" "Follow Windows"), (& $c "1" "Dark"), (& $c "0" "Light"))
         # Upscaling
@@ -926,10 +929,27 @@ function Get-SwitchChoiceSpec {
             (& $c "0" "Off" "off,false,no"))
         REBAR_SHARPENING = & $s "Sharpening of the upscaled picture: FSR's own under FSR, NVIDIA Image Scaling under DLSS, none with the game's own upscaler. F10 changes it while playing." "off" @(
             (& $c "0" "Off" "off"), (& $c "0.1" "10%"), (& $c "0.2" "20%"), (& $c "0.3" "30%"), (& $c "0.4" "40%"), (& $c "0.5" "50%"), (& $c "0.6" "60%"), (& $c "0.7" "70%"), (& $c "0.8" "80%"), (& $c "0.9" "90%"), (& $c "1" "100%" "1.0"))
+        REBAR_SHARPENER = & $s "Which sharpening filter runs after DLSS: RCAS avoids halos and damps RT grain (default); CAS adds extra micro-contrast." "RCAS" @(
+            (& $c "rcas" "RCAS"), (& $c "cas" "CAS"))
+        REBAR_RR = & $s "NVIDIA DLSS Ray Reconstruction in place of the title's spatial RT denoisers. Needs nvngx_dlssd.dll in the runtimes." "off" @($off, $on)
+        REBAR_RR_PRESET = & $s "DLSS Ray Reconstruction quality preset when Ray Reconstruction is on." "quality" @(
+            (& $c "quality" "Quality"), (& $c "balanced" "Balanced"), (& $c "performance" "Performance"), (& $c "ultra performance" "Ultra performance"))
         REBAR_DLSS_PRESET = & $s "Which DLSS model the upscaler asks NVIDIA for. M is the newest transformer model; J, K and L are earlier ones. Read at start." "M" @(
-            (& $c "J" "J"), (& $c "K" "K"), (& $c "L" "L"), (& $c "M" "M"))
+            (& $c "J" "J"), (& $c "K" "K"), (& $c "L" "L"), (& $c "M" "M"), (& $c "A" "A"), (& $c "B" "B"), (& $c "C" "C"), (& $c "D" "D"), (& $c "E" "E"))
+        REBAR_DLSS_INT8 = & $s "Hardware INT8 Tensor Core kernels for DLSS SR and Ray Reconstruction on RTX 20/30 (dlssg_sm86). Off keeps stock FP16." "off" @(
+            (& $c "0" "Off (stock FP16)" "off,false,no"),
+            (& $c "auto-precision" "Auto Precision (INT8)"),
+            (& $c "auto-performance" "Auto Performance (INT8 2:4)"),
+            (& $c "m-int8" "Preset M Precision (INT8)"),
+            (& $c "m-perf" "Preset M Performance (INT8 2:4)"),
+            (& $c "l-int8" "Preset L Precision (INT8)"),
+            (& $c "l-perf" "Preset L Performance (INT8 2:4)"))
+        REBAR_DLSS_INT8_FG = & $s "When DLSS INT8 is on, whether its package also does frame generation (the MFG Unlocker is then not loaded; the two crash together)." "automatic" @(
+            (& $c "1" "On" "on,true,yes"), (& $c "0" "Off" "off,false,no"))
         REBAR_FSR_PRE_EXPOSURE = & $s "AMD FSR only, experimental: the exposure FSR is told the picture has. Leave it at the default unless FSR's picture is too dark or too bright." "the game's own" @(
             (& $c "0.25" "0.25"), (& $c "0.5" "0.5"), (& $c "1.0" "1.0"), (& $c "2.0" "2.0"))
+        REBAR_MIP_BIAS = & $s "Optional texture LOD bias added to the title's samplers. Negative values make textures sharper; auto follows the render-to-display ratio." "off (the title's own)" @(
+            (& $c "auto" "Auto"), (& $c "-1.5" "-1.5"), (& $c "-1.0" "-1.0"), (& $c "-0.5" "-0.5"), (& $c "0" "0"), (& $c "0.5" "+0.5"), (& $c "1.0" "+1.0"))
         # Frame generation
         REBAR_FRAME_GENERATION = & $s "How many frames are shown for each frame the game renders. Higher is smoother; needs an upscaler of the layer's (DLSS, FSR or DittoSR)." "off" @(
             (& $c "off" "Off" "0"), (& $c "2x" "2x" "1,2"), (& $c "3x" "3x" "3"), (& $c "4x" "4x" "4"), (& $c "5x" "5x" "5"), (& $c "6x" "6x" "6"))
@@ -959,9 +979,25 @@ function Get-SwitchChoiceSpec {
         REBAR_HUD_SCALE = & $s "Experimental: the radar's size." "100%" @(
             (& $c "50%" "50%"), (& $c "75%" "75%"), (& $c "100%" "100%"), (& $c "125%" "125%"), (& $c "150%" "150%"))
         REBAR_FIRST_PERSON = & $s "The game's own first-person view (F7 in game switches it too)." "off" @($off, $on)
+        REBAR_DEPTH_OF_FIELD = & $s "Depth of field (circle of confusion). Off keeps distant scenes and backgrounds sharp. Applies on the next start for translated shaders." "on" @(
+            (& $c "0" "Off" "off,false,no"), (& $c "1" "On" "on,true,yes"))
+        REBAR_VIGNETTE = & $s "Corner darkening of the finished picture. Off removes it (translated composite on next start)." "on" @(
+            (& $c "0" "Off" "off,false,no"), (& $c "1" "On" "on,true,yes"))
+        REBAR_AIM_VIGNETTE = & $s "Extra dark vignette when aiming or driving fast (build 1.0.2.1). Off removes it." "on" @(
+            (& $c "0" "Off" "off,false,no"), (& $c "1" "On" "on,true,yes"))
+        REBAR_DARK_EDGES = & $s "Dark top/bottom/side screen gradients in the PostFX composite. Off removes them; re-enable if blocky artifacts appear." "on" @(
+            (& $c "0" "Off" "off,false,no"), (& $c "1" "On" "on,true,yes"))
+        REBAR_HEAT_HAZE = & $s "Heat shimmer distortion in early composite and scattering. Off skips it while keeping sky/atmosphere." "on" @(
+            (& $c "0" "Off" "off,false,no"), (& $c "1" "On" "on,true,yes"))
+        REBAR_OVERLAY_THEME = & $s "Colour theme of the in-game F9 / F10 overlay." "the built-in theme" @(
+            (& $c "ember" "Ember"), (& $c "obsidian" "Obsidian"), (& $c "paper" "Paper"), (& $c "zinc" "Zinc"), (& $c "chalk" "Chalk"))
+        REBAR_TITLE_DENOISERS = & $s "The title's own temporal reflection/GI denoisers. Off disables them (Ray Reconstruction usually replaces them); reflections keeps filter passes only." "on" @(
+            (& $c "0" "Off" "off"), (& $c "reflections" "Reflections only"), (& $c "1" "On" "on"))
         # Controls
         REBAR_CONTROLS = & $s "Mouse and keyboard, a controller, or automatic (mouse and keyboard until a controller is used)." "automatic" @(
             (& $c "auto" "Automatic"), (& $c "mnk" "Mouse and keyboard"), (& $c "pad" "Controller"))
+        REBAR_MNK = & $s "Mouse and keyboard as a pad (bindings.ini). Off disables MnK even when Controls is Automatic or Mouse and keyboard." "on" @(
+            (& $c "0" "Off" "off,false,no"), (& $c "1" "On" "on,true,yes"))
         REBAR_PROMPTS = & $s "Which button icons the game shows." "automatic" @(
             (& $c "auto" "Automatic"), (& $c "keys" "Keyboard keys"), (& $c "xbox" "Xbox"), (& $c "playstation" "PlayStation"))
         REBAR_MOUSE_SENS = & $s "Mouse look speed, as a multiplier." "1.0" @(
@@ -1013,9 +1049,19 @@ function Get-SwitchChoiceSpec {
         # Audio
         REBAR_DSP_REVERB = & $s "The game's convolution reverb. Off passes the sound through without it: for comparing audio stutter, but it changes the sound." "on" @(
             (& $c "0" "Off" "off,false,no"))
+        REBAR_AUDIO_ASYNC = & $s "Opus decode and DSP convolution on dedicated threads (default on). Off puts that work back on the title's threads." "on" @(
+            (& $c "0" "Off" "off,false,no"), (& $c "1" "On" "on,true,yes"))
+        REBAR_AUDIO_PRIORITY = & $s "Raises the priority of the audio mixer thread." "on" @($off, $on)
+        REBAR_AUDIO_BUFFER_MS = & $s "Audio lead buffer in milliseconds (60 to 500)." "60" @(
+            (& $c "60" "60 ms"), (& $c "80" "80 ms"), (& $c "100" "100 ms"), (& $c "150" "150 ms"), (& $c "200" "200 ms"), (& $c "300" "300 ms"), (& $c "500" "500 ms"))
+        REBAR_XMA_HOLD_MS = & $s "How long XMA voices hold buffered audio, in milliseconds." "50" @(
+            (& $c "50" "50 ms"), (& $c "100" "100 ms"), (& $c "200" "200 ms"), (& $c "500" "500 ms"))
+        REBAR_XMA_REFILL = & $s "Refills XMA audio rings earlier to avoid dropouts." "off" @($off, $on)
         # Shaders
         REBAR_PRELOAD_THREADS = & $s "How many processors compile shaders in the background. More is faster but each uses about 0.5 GB of memory while compiling." "set by your processors and memory" @(
             (& $c "low" "Low (a quarter)"), (& $c "medium" "Medium (half)" "med"), (& $c "high" "High (three quarters)"), (& $c "full" "Full (all)" "max"))
+        REBAR_LAZY_PIPELINES = & $s "Skip eager preloading of listed pipelines. A developer/benchmark shortcut: keep Off for normal play to avoid 2-8 s single-threaded compile freezes." "off" @($off, $on)
+        REBAR_WAIT_PIPELINES = & $s "Force synchronous waits for pipelines even on depth-tested world draws." "off" @($off, $on)
         REBAR_PIPELINE_HOLD_PRIORITY = & $s "Priority of the shader compiling while the game waits at its menu the first time. Normal is about 3% faster but slows everything else on the PC." "below normal" @(
             (& $c "below" "Below normal"), (& $c "normal" "Normal"))
         REBAR_PIPELINE_BLOBS = & $s "Keeps compiled shaders on disk so later starts are fast. Off compiles everything again every run (a workaround for Linux with AMD)." "on" @(
@@ -1071,6 +1117,10 @@ function Get-SwitchChoiceSpec {
         # Fixes
         REBAR_WEATHER_FIX = & $s "Experimental: fixes the game's stuck weather (expired weather holds, weather locks that scripts leave behind) and sets the season of the story chapter reached. Weather still changes slowly, on the game's own schedule. Game build 1.0.2.1 only; read at start. Also F10 and settings.ini (weather_fix); a value here wins." "off" @($off, $on)
         REBAR_ALLOW_NO_RT = & $s "Starts the game on a card without DirectX ray tracing, which rebar otherwise refuses (exit code 78). Expect stalls or a crash in 3D scenes." "off" @($off, $on)
+        REBAR_RT = & $s "Host ray tracing. Off keeps DXR bindings valid against an empty TLAS (broken lighting / bloom); only for GPUs without DXR." "hardware" @(
+            (& $c "hardware" "Hardware"), (& $c "off" "Off" "0"))
+        REBAR_RT_FAST_TRACE = & $s "Faster host ray-trace path. Turn it off only to compare." "on" @(
+            (& $c "0" "Off" "off"), (& $c "1" "On" "on"))
         REBAR_TITLE_WATCHDOG = & $s "Quiets the game's 30-second watchdog, so a long stall is not ended as a crash at +0x23cf683. A real hang then stays a hang. Game build 1.0.2.1." "left alone" @(
             (& $c "0" "Quiet the watchdog"))
         REBAR_HOST_FLOAT = & $s "NVIDIA only, opt-in: faster float forms in the translated shaders. Shaders are translated again once for it." "off" @($off, $on)
@@ -1122,8 +1172,11 @@ function Get-NotRunSwitches {
 function Get-SwitchRowNames {
     # Plain names for the Game Settings rows whose switch name reads badly as words.
     @{
-        REBAR_NO_TEARING = "Tearing"; REBAR_STRETCH = "Picture shape"; REBAR_DARK_TITLE = "Title bar"
+        REBAR_NO_TEARING = "Tearing"; REBAR_STRETCH = "Picture shape"; REBAR_BORDERLESS_STRETCH = "Borderless stretch"
+        REBAR_ULTRAWIDE = "Ultrawide"; REBAR_DARK_TITLE = "Title bar"
         REBAR_UPSCALER_SCALE = "Upscaler quality"; REBAR_FSR_AUTO_EXPOSURE = "FSR auto exposure"
+        REBAR_SHARPENER = "Sharpening filter"; REBAR_RR = "Ray Reconstruction"; REBAR_RR_PRESET = "Ray Reconstruction preset"
+        REBAR_DLSS_INT8 = "DLSS INT8"; REBAR_DLSS_INT8_FG = "DLSS INT8 frame generation"; REBAR_MIP_BIAS = "Texture mip bias"
         REBAR_FG_HUDLESS = "HUD out of generated frames"; REBAR_FG_BACKEND = "Frame generation backend"; REBAR_SL_BUFFERS = "Streamline buffers"
         REBAR_MFG_UNLOCKER = "Multi frame generation unlocker"; REBAR_PROMPTS = "Button prompts"; REBAR_MOUSE_SENS = "Mouse sensitivity"
         REBAR_ADS_SENS = "Aiming sensitivity"; REBAR_MOUSE_INVERT_Y = "Invert mouse Y"; REBAR_WALK_SCALE = "Walk speed"; REBAR_LMB_MELEE = "Left click punches"
@@ -1143,15 +1196,36 @@ function Get-SwitchRowNames {
         REBAR_SHARPENING = "Sharpening"; REBAR_DLSS_PRESET = "DLSS model preset"; REBAR_FSR_PRE_EXPOSURE = "FSR pre-exposure"
         REBAR_FG_PACE_MADE = "Pace from the made frame"; REBAR_STREAMLINE_VERIFY = "Check Streamline's signature"; REBAR_SLFG_NO_CAMERA = "Streamline without camera"
         REBAR_WALK_KEY = "Walk key"; REBAR_FLIGHT_MOUSE = "Fly with the mouse"; REBAR_HAPTICS_GAIN_DB = "DualSense haptics strength"
-        REBAR_DS_TRIGGER_RUMBLE = "DualSense trigger rumble"; REBAR_DSP_REVERB = "Reverb"; REBAR_PIPELINE_WAIT_MS = "Wait for new shaders"
+        REBAR_DS_TRIGGER_RUMBLE = "DualSense trigger rumble"; REBAR_DSP_REVERB = "Reverb"; REBAR_AUDIO_ASYNC = "Async audio threads"
+        REBAR_AUDIO_PRIORITY = "Audio thread priority"; REBAR_AUDIO_BUFFER_MS = "Audio buffer"; REBAR_XMA_HOLD_MS = "XMA hold"
+        REBAR_XMA_REFILL = "XMA refill"; REBAR_PIPELINE_WAIT_MS = "Wait for new shaders"
         REBAR_QUAD_VARIANT_WAIT = "Wait for fade-in shaders"; REBAR_PIPELINE_BLOBS_MEMORY_MB = "Shaders kept in memory"; REBAR_MESH_EDGE_FLAGS = "Mesh edge flags"
+        REBAR_LAZY_PIPELINES = "Lazy pipeline compile"; REBAR_WAIT_PIPELINES = "Wait for pipelines"
         REBAR_OPT_FENCE_WAIT = "Sleeping wait for the card"; REBAR_RESIDENCY_ALIAS_POOL = "Render target priority"; REBAR_DSTORAGE_WORKERS = "Decompression threads"
         REBAR_DSTORAGE_STAGING_MB = "Staging buffer"; REBAR_KEPT_MIPS_MB = "Unused texture levels"; REBAR_HOST_RAM_FLOOR_MB = "Free memory floor"
         REBAR_OWNERLESS_VIEWS = "Ownerless view cap"; REBAR_WAIT_SPIN_US = "Spin before waits"; REBAR_GUARD_HOT = "Hot memory window"
-        REBAR_WEATHER_FIX = "Weather fix"; REBAR_ALLOW_NO_RT = "Cards without ray tracing"; REBAR_TITLE_WATCHDOG = "Game watchdog"
+        REBAR_WEATHER_FIX = "Weather fix"; REBAR_ALLOW_NO_RT = "Cards without ray tracing"; REBAR_RT = "Ray tracing"; REBAR_RT_FAST_TRACE = "Fast ray trace"
+        REBAR_TITLE_WATCHDOG = "Game watchdog"; REBAR_MNK = "Mouse and keyboard pad"
+        REBAR_DEPTH_OF_FIELD = "Depth of field"; REBAR_VIGNETTE = "Vignette (switch)"; REBAR_AIM_VIGNETTE = "Aim vignette"
+        REBAR_DARK_EDGES = "Dark edges"; REBAR_HEAT_HAZE = "Heat haze"; REBAR_OVERLAY_THEME = "Overlay theme"
+        REBAR_TITLE_DENOISERS = "Title denoisers"
         REBAR_HOST_FLOAT = "NVIDIA float fast paths"; REBAR_WORKER_STACK_MB = "Compile thread stack (Wine)"; REBAR_CARD_TIMES = "GPU timings"
         REBAR_STALL_S = "Stall watcher"; REBAR_SESSION_WATCH = "Session watch"; REBAR_AGILITY = "D3D12 runtime"; REBAR_BYTE_VIEWS = "Buffer views"
     }
+}
+
+function Get-PortedSwitchKeys {
+    # Switches the launcher exposes before they land in docs/environment-variables.md via sync.
+    # Get-GameSettingRows adds a row for each that has a Get-SwitchChoiceSpec entry and is not
+    # already documented.
+    @(
+        "REBAR_ULTRAWIDE", "REBAR_BORDERLESS_STRETCH", "REBAR_SHARPENER", "REBAR_RR", "REBAR_RR_PRESET",
+        "REBAR_DLSS_INT8", "REBAR_DLSS_INT8_FG", "REBAR_MIP_BIAS",
+        "REBAR_DEPTH_OF_FIELD", "REBAR_VIGNETTE", "REBAR_AIM_VIGNETTE", "REBAR_DARK_EDGES", "REBAR_HEAT_HAZE",
+        "REBAR_OVERLAY_THEME", "REBAR_TITLE_DENOISERS", "REBAR_MNK",
+        "REBAR_AUDIO_ASYNC", "REBAR_AUDIO_PRIORITY", "REBAR_AUDIO_BUFFER_MS", "REBAR_XMA_HOLD_MS", "REBAR_XMA_REFILL",
+        "REBAR_LAZY_PIPELINES", "REBAR_WAIT_PIPELINES", "REBAR_RT", "REBAR_RT_FAST_TRACE"
+    )
 }
 
 function Get-GenericSwitchChoices($Choices) {
@@ -1218,6 +1292,27 @@ function Get-GameSettingRows {
         if ($values.Count -lt 2) { continue }
         $rows.Add([pscustomobject]@{ key = $key; page = $(if ($groupOf.ContainsKey($key)) { $groupOf[$key] } else { "other" }); label = $(if ($names.Contains($key)) { [string]$names[$key] } else { Format-SwitchLabel $key }); about = $about; tech = $tech; values = $values.ToArray(); live = $false; defaultText = $defaultText; defaultValue = [string]$defaultValue; store = "switch" })
     }
+    # Switches the launcher knows ahead of the environment-variables.md sync.
+    $have = @{}
+    foreach ($r in $rows) { $have[[string]$r.key] = $true }
+    foreach ($key in @(Get-PortedSwitchKeys)) {
+        if ($have.ContainsKey($key) -or $reserved.Contains($key) -or $notRun -contains $key) { continue }
+        if (-not $specs.Contains($key)) { continue }
+        $spec = $specs[$key]
+        $values = New-Object System.Collections.Generic.List[object]
+        $values.Add([pscustomobject]@{ value = ""; label = "Default"; aliases = @(); tip = "" })
+        foreach ($c in @($spec.Choices)) { $values.Add($c) }
+        if ($values.Count -lt 2) { continue }
+        $defaultText = [string]$spec.Default
+        $defaultValue = [string](@($spec.Choices | Where-Object { [string]$_.label -ieq $defaultText }) | Select-Object -First 1 | ForEach-Object { $_.value })
+        $rows.Add([pscustomobject]@{
+                key = $key; page = $(if ($groupOf.ContainsKey($key)) { $groupOf[$key] } else { "other" })
+                label = $(if ($names.Contains($key)) { [string]$names[$key] } else { Format-SwitchLabel $key })
+                about = [string]$spec.Help; tech = "Launcher-known switch (engine docs arrive via sync)."
+                values = $values.ToArray(); live = $false; defaultText = $defaultText; defaultValue = [string]$defaultValue; store = "switch"
+            })
+        $have[$key] = $true
+    }
     # The in-game options no switch sets: rows of settings.ini, after the switches' pages.
     foreach ($r in @(Get-IniSettingRows)) { $rows.Add($r) }
     # By category, then in the category's own order (what you change most first).
@@ -1235,18 +1330,20 @@ function Get-GameGroups {
     # The Game Settings categories, in the order of their chips, each with its switches in the
     # order they are shown. A documented switch named in no category goes to "other", last.
     @(
-        [pscustomobject]@{ id = "display"; title = "Display"; blurb = "Output size, window, frame-rate cap, HDR and brightness."; keys = @(
-                "REBAR_RESOLUTION", "REBAR_DISPLAY_MODE", "REBAR_FRAME_RATE", "REBAR_HDR", "REBAR_HDR_PAPER_WHITE", "REBAR_HDR_MAX_NITS", "REBAR_EXPOSURE",
-                "REBAR_NO_TEARING", "REBAR_STRETCH", "REBAR_DARK_TITLE") },
-        [pscustomobject]@{ id = "upscaling"; title = "Upscaling"; blurb = "DLSS, FSR or DittoSR, the resolution it renders at, its sharpening and the DLSS model."; keys = @(
-                "REBAR_UPSCALER", "REBAR_UPSCALER_SCALE", "REBAR_SHARPENING", "REBAR_DLSS_PRESET", "REBAR_FSR_AUTO_EXPOSURE", "REBAR_FSR_PRE_EXPOSURE") },
+        [pscustomobject]@{ id = "display"; title = "Display"; blurb = "Output size, window, frame-rate cap, HDR, ultrawide and brightness."; keys = @(
+                "REBAR_RESOLUTION", "REBAR_DISPLAY_MODE", "REBAR_ULTRAWIDE", "REBAR_FRAME_RATE", "REBAR_HDR", "REBAR_HDR_PAPER_WHITE", "REBAR_HDR_MAX_NITS", "REBAR_EXPOSURE",
+                "REBAR_NO_TEARING", "REBAR_STRETCH", "REBAR_BORDERLESS_STRETCH", "REBAR_DARK_TITLE") },
+        [pscustomobject]@{ id = "upscaling"; title = "Upscaling"; blurb = "DLSS, FSR or DittoSR, Ray Reconstruction, sharpening filter, INT8 and mip bias."; keys = @(
+                "REBAR_UPSCALER", "REBAR_UPSCALER_SCALE", "REBAR_SHARPENING", "REBAR_SHARPENER", "REBAR_RR", "REBAR_RR_PRESET", "REBAR_DLSS_PRESET",
+                "REBAR_DLSS_INT8", "REBAR_DLSS_INT8_FG", "REBAR_MIP_BIAS", "REBAR_FSR_AUTO_EXPOSURE", "REBAR_FSR_PRE_EXPOSURE", "REBAR_TITLE_DENOISERS") },
         [pscustomobject]@{ id = "frame-generation"; title = "Frame gen"; always = $true; blurb = "Frame generation (DLSS, FSR, MFG), its multiplier, NVIDIA Reflex latency, and the add-ons it can use (OptiScaler, MFG Unlocker, Streamline)."; keys = @(
                 "REBAR_FRAME_GENERATION", "REBAR_FRAME_GENERATOR", "REBAR_REFLEX", "REBAR_REFLEX_SLEEP", "REBAR_FG_HUDLESS", "REBAR_FG_BACKEND", "REBAR_SL_BUFFERS", "REBAR_MFG_UNLOCKER",
                 "REBAR_FG_PACE_MADE", "REBAR_STREAMLINE_VERIFY", "REBAR_SLFG_NO_CAMERA") },
-        [pscustomobject]@{ id = "picture"; title = "Picture"; blurb = "Texture detail, HUD placement and size, first-person view."; keys = @(
-                "REBAR_TEXTURE_DETAIL", "REBAR_HUD_PLACEMENT", "REBAR_HUD_SCALE", "REBAR_FIRST_PERSON") },
+        [pscustomobject]@{ id = "picture"; title = "Picture"; blurb = "Texture detail, HUD, first-person, postFX (DoF, vignette, dark edges, heat haze) and overlay theme."; keys = @(
+                "REBAR_TEXTURE_DETAIL", "REBAR_HUD_PLACEMENT", "REBAR_HUD_SCALE", "REBAR_FIRST_PERSON",
+                "REBAR_DEPTH_OF_FIELD", "REBAR_VIGNETTE", "REBAR_AIM_VIGNETTE", "REBAR_DARK_EDGES", "REBAR_HEAT_HAZE", "REBAR_OVERLAY_THEME") },
         [pscustomobject]@{ id = "controls"; title = "Controls"; blurb = "Keyboard and mouse or a pad, button prompts, mouse feel and driving, and the DualSense: adaptive triggers, haptics, light bar and touchpad."; keys = @(
-                "REBAR_CONTROLS", "REBAR_PROMPTS", "REBAR_MOUSE_SENS", "REBAR_ADS_SENS", "REBAR_MOUSE_INVERT_Y", "REBAR_MOUSE_CAMERA", "REBAR_WALK_SCALE",
+                "REBAR_CONTROLS", "REBAR_MNK", "REBAR_PROMPTS", "REBAR_MOUSE_SENS", "REBAR_ADS_SENS", "REBAR_MOUSE_INVERT_Y", "REBAR_MOUSE_CAMERA", "REBAR_WALK_SCALE",
                 "REBAR_LMB_MELEE", "REBAR_WHEEL_SCROLL_INVERT", "REBAR_MAP_MOUSE", "REBAR_KEYBOARD_DRIVING", "REBAR_VEHICLE_AUTO_CENTER", "REBAR_STICK_DRAG_RANGE",
                 "REBAR_WALK_KEY", "REBAR_FLIGHT_MOUSE",
                 "REBAR_DS_TRIGGERS", "REBAR_DS_TRIGGER_STRENGTH", "REBAR_DS_TRIGGER_RUMBLE", "REBAR_DS_HAPTICS", "REBAR_HAPTICS_GAIN_DB", "REBAR_DS_LIGHTBAR", "REBAR_DS_TOUCHPAD") },
@@ -1255,14 +1352,15 @@ function Get-GameGroups {
         [pscustomobject]@{ id = "shaders"; title = "Shaders"; always = $true; blurb = "The NVIDIA driver's shader heap for rebar.exe (set in the driver once, with administrator rights; too small and runs end with 0x887A0005), then how shaders are compiled and kept."; keys = @(
                 "REBAR_PRELOAD_THREADS", "REBAR_PIPELINE_HOLD_PRIORITY", "REBAR_PIPELINE_BLOBS", "REBAR_WARM_MANIFEST", "REBAR_QUAD_PREWARM",
                 "REBAR_KEEP_DRAWN_PIPELINES", "REBAR_KEEP_GRAPHICS_PIPELINES", "REBAR_NVIDIA_SHADOW_REPLACE", "REBAR_PIPELINE_WAIT_MS", "REBAR_QUAD_VARIANT_WAIT",
-                "REBAR_PIPELINE_BLOBS_MEMORY_MB") },
+                "REBAR_PIPELINE_BLOBS_MEMORY_MB", "REBAR_LAZY_PIPELINES", "REBAR_WAIT_PIPELINES") },
         [pscustomobject]@{ id = "performance"; title = "Performance"; blurb = "World loading, memory (the game's sound kept in memory too), streaming, waits and copy optimisations."; keys = @(
                 "REBAR_KEEP_WORLD_LOAD", "REBAR_AUDIO_LOCK", "REBAR_TITLE_MEMORY", "REBAR_RESIDENCY_PRIORITY", "REBAR_RESIDENCY_ALIAS_POOL", "REBAR_OPT_FENCE_WAIT",
                 "REBAR_DSTORAGE_WORKERS", "REBAR_DSTORAGE_STAGING_MB", "REBAR_KEPT_MIPS_MB", "REBAR_HOST_RAM_FLOOR_MB", "REBAR_OWNERLESS_VIEWS",
                 "REBAR_TEXTURE_AT_CACHE", "REBAR_COPY_MEMO", "REBAR_FAST_HEAP_TABLES", "REBAR_OPT_COPY_BATCH", "REBAR_OPT_VIEW_MIRROR",
                 "REBAR_OPT_LIST_REUSE", "REBAR_OPT_RELEASE_HELD", "REBAR_DESCRIPTOR_STRIPES", "REBAR_WAIT_SPIN_US", "REBAR_GUARD_HOT") },
-        [pscustomobject]@{ id = "workarounds"; title = "Fixes"; blurb = "Fixes for the game (its stuck weather, its reverb, its watchdog) and for particular cards and systems: NVIDIA, AMD, Wine."; keys = @(
-                "REBAR_WEATHER_FIX", "REBAR_DSP_REVERB", "REBAR_TITLE_WATCHDOG", "REBAR_CVV", "REBAR_HOST_FLOAT", "REBAR_AMD_GLASS_PREPASS", "REBAR_ALLOW_NO_RT",
+        [pscustomobject]@{ id = "workarounds"; title = "Fixes"; blurb = "Fixes for the game (its stuck weather, its reverb and audio, its watchdog, ray tracing) and for particular cards and systems: NVIDIA, AMD, Wine."; keys = @(
+                "REBAR_WEATHER_FIX", "REBAR_DSP_REVERB", "REBAR_AUDIO_ASYNC", "REBAR_AUDIO_PRIORITY", "REBAR_AUDIO_BUFFER_MS", "REBAR_XMA_HOLD_MS", "REBAR_XMA_REFILL",
+                "REBAR_TITLE_WATCHDOG", "REBAR_CVV", "REBAR_HOST_FLOAT", "REBAR_AMD_GLASS_PREPASS", "REBAR_ALLOW_NO_RT", "REBAR_RT", "REBAR_RT_FAST_TRACE",
                 "REBAR_WINE_NO_SPARSE", "REBAR_WORKER_STACK_MB") },
         [pscustomobject]@{ id = "diagnostics"; title = "Debug"; blurb = "Logs, captures and debug layers for reports; leave them off to play."; keys = @(
                 "REBAR_DLSS_LOG", "REBAR_HAPTICS_LOG", "REBAR_PAD_EFFECTS_LOG", "REBAR_NO_ADVISOR", "REBAR_SESSION_WATCH", "REBAR_STALL_S", "REBAR_CARD_TIMES",

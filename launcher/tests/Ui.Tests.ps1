@@ -26,7 +26,7 @@ try {
 
 $main = ConvertFrom-RebarXaml -Path ([IO.Path]::Combine($appRoot, "ui\Main.xaml")) -ThemePath $theme
 Assert-True ($main.Root -is [System.Windows.Window]) "Main.xaml loads as a Window"
-foreach ($name in "Root", "PlayBgLayer", "PlayBgRect", "Launch", "Stop", "BuildPicker", "ContainPill", "NavGame", "PageGame", "GameSettingsRows", "GameSettingsSave", "GameSettingsReset", "GameSettingsResetAll", "GamePageSegmentButtons", "GamePageSegmentHost", "GamePageSegmentPill", "PresetPicker", "RuntimeSdkCard", "RuntimeRows", "RuntimeSdkRefresh", "ToolCommandPicker", "CheckRows", "RunsList", "SwitchGrid", "Folder_Root", "D3d12Status", "D3d12Dot", "D3d12Text", "PlayKeepLogs", "CheckBrowseGame", "PreloadBrowseGame", "AdvancedFoldersExpander", "ShaderStatus", "ShaderDot", "ShaderText", "WarmupHost", "WarmupBuild", "WarmupStep", "WarmupBar", "WarmupDetail", "WarmupElapsed", "WarmupCancel", "LogsDirBox", "LogsDirBrowse", "LogsDirSave", "LogsDirStatus") {
+foreach ($name in "Root", "PlayBgLayer", "PlayBgRect", "Launch", "Stop", "BuildPicker", "ContainPill", "NavSetup", "PageSetup", "SetupCheckRows", "SetupRefresh", "SetupSavePicker", "SetupSaveImport", "NavGame", "PageGame", "GameSettingsRows", "GameSettingsSave", "GameSettingsReset", "GameSettingsResetAll", "GamePageSegmentButtons", "GamePageSegmentHost", "GamePageSegmentPill", "PresetPicker", "RuntimeSdkCard", "RuntimeRows", "RuntimeSdkRefresh", "ToolCommandPicker", "CheckRows", "RunsList", "SwitchGrid", "Folder_Root", "D3d12Status", "D3d12Dot", "D3d12Text", "PlayKeepLogs", "CheckBrowseGame", "PreloadBrowseGame", "AdvancedFoldersExpander", "ShaderStatus", "ShaderDot", "ShaderText", "WarmupHost", "WarmupBuild", "WarmupStep", "WarmupBar", "WarmupDetail", "WarmupElapsed", "WarmupCancel", "LogsDirBox", "LogsDirBrowse", "LogsDirSave", "LogsDirStatus", "LogsLiveElapsed", "LogsLiveFps", "UpdateCheck", "UpdateOpen", "CommunityLinkRows") {
     Assert-True ($main.Names.ContainsKey($name)) "Main.xaml has $name"
 }
 foreach ($gone in "RayTracing", "ResolutionPicker", "DlssPicker", "BorderlessFullscreen", "CopySteam", "ApplySafeMode", "PreloadShaders", "ShowHud", "QuietMode", "RecordPipelines", "ToolGetDlss", "ToolGetFsr", "ToolGetD3d12", "ToolClearShaders", "RuntimePullDlss", "RuntimePullFsr", "RuntimePullD3d12", "RuntimePullMfg", "RuntimeSdkPullMissing", "GamePresetSegmentButtons") {
@@ -838,6 +838,22 @@ try {
 }
 Invoke-UiBackupsOpen $app $null $null
 Assert-Equal ([IO.Path]::Combine($root, "save-backups")) $app.Opened[$app.Opened.Count - 1] "Backups folder opens <work>\save-backups"
+
+# ---------------------------------------------------------------- PC Setup + updates / community
+
+Show-Page $app "Setup"
+Assert-equal "Setup" $app.Page "Nav Setup opens the PC Setup page"
+Assert-True ($e.SetupCheckRows.Children.Count -ge 3) "PC Setup lists checks"
+Update-CommunityLinks $app
+Assert-True ($e.CommunityLinkRows.Children.Count -ge 2) "Community links are listed"
+$app.UpdateInfo = [pscustomobject]@{
+    CurrentVersion = "1.0.0"; LatestVersion = "1.0.0"; UpdateAvailable = $false
+    ReleaseName = "test"; ReleaseUrl = "https://github.com/UncleTyrone/Rebar/releases/latest"
+    Notes = "n"; AssetUrl = $null; AssetSize = $null; ChecksumsUrl = $null; Source = "GitHub"; Error = ""
+}
+Update-UpdatePanel $app
+Assert-True ($e.UpdateLatest.Text -match 'Up to date') "update panel shows up to date"
+Assert-True ((Get-PageNames).Contains("Setup")) "Setup is a nav page"
 
 # ---------------------------------------------------------------- settings
 

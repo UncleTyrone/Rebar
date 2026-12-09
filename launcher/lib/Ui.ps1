@@ -1639,6 +1639,7 @@ function New-RebarWindow {
         GameF1Page = "picture"; GameF1Topic = ""; GameF1TopicPage = ""; GameF1Controls = @{}; GameF1Built = $false; ShaderHeapView = $null; IniValues = @{}
         DefaultsReset = $false
         HostExe = ""
+        UpdateInfo = $null; PcSetupChecks = @(); PcSetupSaveSources = @()
     }
     $script:RebarApp = $app
 
@@ -1854,9 +1855,16 @@ function Connect-RebarHandlers($App) {
     if ($e.ContainsKey("D3d12Status")) { Add-UiHandler $e.D3d12Status "Click" "Invoke-UiD3d12Click" }
     if ($e.ContainsKey("ShaderStatus")) { Add-UiHandler $e.ShaderStatus "Click" "Invoke-UiShaderStatusClick" }
     if ($e.ContainsKey("WarmupCancel")) { Add-UiHandler $e.WarmupCancel "Click" "Invoke-UiWarmupCancel" }
-    foreach ($nav in "NavPlay", "NavGame", "NavGameFiles", "NavTools", "NavLogs", "NavSettings") {
+    foreach ($nav in "NavPlay", "NavSetup", "NavGame", "NavGameFiles", "NavTools", "NavLogs", "NavSettings") {
         if ($e.ContainsKey($nav)) { Add-UiHandler $e[$nav] "Checked" "Invoke-UiNavChecked" }
     }
+    if ($e.ContainsKey("SetupRefresh")) { Add-UiHandler $e.SetupRefresh "Click" "Invoke-UiSetupRefresh" }
+    if ($e.ContainsKey("SetupZipLogs")) { Add-UiHandler $e.SetupZipLogs "Click" "Invoke-UiSetupZipLogs" }
+    if ($e.ContainsKey("SetupSaveRefresh")) { Add-UiHandler $e.SetupSaveRefresh "Click" "Invoke-UiSetupSaveRefresh" }
+    if ($e.ContainsKey("SetupSaveBrowse")) { Add-UiHandler $e.SetupSaveBrowse "Click" "Invoke-UiSetupSaveBrowse" }
+    if ($e.ContainsKey("SetupSaveImport")) { Add-UiHandler $e.SetupSaveImport "Click" "Invoke-UiSetupSaveImport" }
+    if ($e.ContainsKey("UpdateCheck")) { Add-UiHandler $e.UpdateCheck "Click" "Invoke-UiUpdateCheck" }
+    if ($e.ContainsKey("UpdateOpen")) { Add-UiHandler $e.UpdateOpen "Click" "Invoke-UiUpdateOpen" }
     if ($e.ContainsKey("GameSettingsSave")) { Add-UiHandler $e.GameSettingsSave "Click" "Invoke-UiGameSettingsSave" }
     if ($e.ContainsKey("GameSettingsReload")) { Add-UiHandler $e.GameSettingsReload "Click" "Invoke-UiGameSettingsReload" }
     if ($e.ContainsKey("GameSettingsOpenFile")) { Add-UiHandler $e.GameSettingsOpenFile "Click" "Invoke-UiGameSettingsOpenFile" }
@@ -2456,6 +2464,7 @@ function Invoke-UiCaptionClose($App, $Control, $Info) { $App.Window.Close() }
 function Get-PageNames {
     [ordered]@{
         Play = "NavPlay"
+        Setup = "NavSetup"
         Game = "NavGame"
         GameFiles = "NavGameFiles"
         Tools = "NavTools"
@@ -2552,10 +2561,11 @@ function Complete-PageLoad($App, [string]$Name) {
 
     switch ($Name) {
         "Play" { Update-SegmentPill $App "Console" }
+        "Setup" { Update-PcSetupView $App }
         "Game" { Update-GameSettingsView $App }
         "GameFiles" { Set-CheckView $App }
         "Tools" { Update-ToolsView $App; Update-RuntimeSdkStatus $App; Update-SegmentPill $App "Profile" }
-        "Logs" { Update-LogsView $App }
+        "Logs" { Update-LogsView $App; Update-LiveTelemetry $App }
         "Settings" { Set-SettingsView $App }
     }
 
@@ -4079,21 +4089,26 @@ function Update-RunView($App) {
     $r = $App.Run
     $e = $App.El
     if ($null -eq $r) { return }
-    if ($null -ne $r.Clock) { $e.RunTimer.Text = Format-Elapsed $r.Clock.Elapsed }
+    $elapsed = ""
+    if ($null -ne $r.Clock) {
+        $elapsed = Format-Elapsed $r.Clock.Elapsed
+        $e.RunTimer.Text = $elapsed
+    }
     if ($r.PrivateGB -gt 0) { $e.MemPrivate.Text = "{0:N1} GB" -f $r.PrivateGB }
     if ($r.PeakPrivate -gt 0) { $e.PeakMem.Text = "{0:N1} GB" -f $r.PeakPrivate }
     if ($r.AvailableGB -gt 0) { $e.MemFree.Text = "{0:N1} GB" -f $r.AvailableGB }
-    if (-not [bool]$r.Settings.KeepLogs) { $e.Fps.Text = "-"; $e.FpsNote.Text = "needs Save run logs" }
-    elseif (-not (Test-FpsLogged $r.Settings)) { $e.Fps.Text = "-"; $e.FpsNote.Text = "needs Log level info" }
+    if (-not [bool]$r.Settings.KeepLogs) { $e.Fps.Text = "-"; $e.FpsNote.Text = $(if ($elapsed -ne "") { "$elapsed · needs Save run logs" } else { "needs Save run logs" }) }
+    elseif (-not (Test-FpsLogged $r.Settings)) { $e.Fps.Text = "-"; $e.FpsNote.Text = $(if ($elapsed -ne "") { "$elapsed · needs Log level info" } else { "needs Log level info" }) }
     elseif ([string]$r.Fps -match '^([0-9.]+) fps, ([0-9.]+) ms/frame$') {
         # The title's frames; with frame generation, what is shown in brackets (as the F9 panel).
-        $e.Fps.Text = $Matches[1]; $e.FpsNote.Text = "$($Matches[2]) ms per frame"
+        $e.Fps.Text = $Matches[1]; $e.FpsNote.Text = $(if ($elapsed -ne "") { "$elapsed · $($Matches[2]) ms/frame" } else { "$($Matches[2]) ms per frame" })
         if ([string]$r.ShownFps -match '^([0-9.]+) (.+)$') {
             $e.Fps.Text = "{0} ({1:N0})" -f $e.Fps.Text, [double]$Matches[1]
             $e.FpsNote.Text += "; {0:N0} shown with {1} frame generation" -f [double]$Matches[1], $Matches[2]
         }
     }
-    else { $e.Fps.Text = "-"; $e.FpsNote.Text = "waiting for the log" }
+    else { $e.Fps.Text = "-"; $e.FpsNote.Text = $(if ($elapsed -ne "") { "$elapsed · waiting for the log" } else { "waiting for the log" }) }
+    Update-LiveTelemetry $App
 }
 
 function Invoke-UiRunTick($App, $Control, $Info) {
@@ -4106,6 +4121,7 @@ function Invoke-UiRunTick($App, $Control, $Info) {
             if ($r.Completed) { Complete-RunView $App }
         } else {
             Update-Memory $App
+            Update-LiveTelemetry $App
         }
         Update-LockState $App
     } catch {
@@ -5203,6 +5219,260 @@ function Complete-DumpLogs($App, $Result, [string]$ErrorText) {
 
 # ---------------------------------------------------------------- Settings
 
+function Update-LiveTelemetry($App) {
+    # Elapsed + FPS on Play and Logs while a run is active.
+    $r = $App.Run
+    $e = $App.El
+    $running = $null -ne $r -and $r.Started -and -not $r.Completed
+    $elapsed = "0:00:00"
+    if ($running -and $null -ne $r.Clock) { $elapsed = Format-Elapsed $r.Clock.Elapsed }
+    if ($e.ContainsKey("LogsLiveElapsed")) { $e.LogsLiveElapsed.Text = $elapsed }
+    if ($e.ContainsKey("LogsLiveFps")) {
+        if ($running -and [string]$r.Fps -match '^([0-9.]+) fps') { $e.LogsLiveFps.Text = "$($Matches[1]) FPS" }
+        elseif ($running) { $e.LogsLiveFps.Text = "-" }
+        else { $e.LogsLiveFps.Text = "-" }
+    }
+    if ($e.ContainsKey("LogsLiveNote")) {
+        if (-not $running) { $e.LogsLiveNote.Text = "no run" }
+        elseif ([string]$r.Fps -match '^([0-9.]+) fps, ([0-9.]+) ms/frame$') { $e.LogsLiveNote.Text = "$($Matches[2]) ms/frame" }
+        else { $e.LogsLiveNote.Text = "waiting for the log" }
+    }
+}
+
+function Get-PcSetupStatusBrush($App, [string]$Status) {
+    switch ($Status) {
+        "ok" { Get-UiBrush $App "Ok" }
+        "warn" { Get-UiBrush $App "Orange" }
+        "bad" { Get-UiBrush $App "Bad" }
+        default { Get-UiBrush $App "Muted" }
+    }
+}
+
+function Update-PcSetupView($App) {
+    if (-not $App.El.ContainsKey("SetupCheckRows")) { return }
+    $rowsHost = $App.El.SetupCheckRows
+    $rowsHost.Children.Clear()
+    $facts = Get-HardwareFacts
+    $exe = [string]$App.Settings.Exe
+    $heap = -1
+    if ($exe -ne "" -and [IO.File]::Exists($exe) -and (Test-NvidiaGpu ([string]$facts.Gpu))) {
+        try { $heap = Get-UiNvHeapMb $App $facts } catch { $heap = -1 }
+    }
+    $checks = @(Get-PcSetupChecks -Folders $App.Folders -Settings $App.Settings -HeapMb $heap -Facts $facts)
+    $App.PcSetupChecks = $checks
+    foreach ($c in $checks) {
+        $row = New-Object System.Windows.Controls.Border
+        $row.Padding = New-Object System.Windows.Thickness 0, 0, 0, 12
+        $grid = New-Object System.Windows.Controls.Grid
+        $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = [System.Windows.GridLength]::Auto
+        $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = New-Object System.Windows.GridLength 1, ([System.Windows.GridUnitType]::Star)
+        $c2 = New-Object System.Windows.Controls.ColumnDefinition; $c2.Width = [System.Windows.GridLength]::Auto
+        [void]$grid.ColumnDefinitions.Add($c0); [void]$grid.ColumnDefinitions.Add($c1); [void]$grid.ColumnDefinitions.Add($c2)
+        $dot = New-Object System.Windows.Shapes.Rectangle
+        $dot.Width = 8; $dot.Height = 8; $dot.Margin = New-Object System.Windows.Thickness 0, 4, 10, 0
+        $dot.VerticalAlignment = "Top"
+        $dot.Fill = Get-PcSetupStatusBrush $App ([string]$c.Status)
+        [System.Windows.Controls.Grid]::SetColumn($dot, 0)
+        $text = New-Object System.Windows.Controls.StackPanel
+        $title = New-Object System.Windows.Controls.TextBlock
+        $title.Text = [string]$c.Title; $title.FontWeight = "SemiBold"; $title.FontSize = 12
+        $detail = New-Object System.Windows.Controls.TextBlock
+        $detail.Text = [string]$c.Detail; $detail.TextWrapping = "Wrap"; $detail.FontSize = 11
+        $detail.Foreground = Get-UiBrush $App "Muted"; $detail.Margin = New-Object System.Windows.Thickness 0, 2, 0, 0
+        [void]$text.Children.Add($title); [void]$text.Children.Add($detail)
+        [System.Windows.Controls.Grid]::SetColumn($text, 1)
+        [void]$grid.Children.Add($dot); [void]$grid.Children.Add($text)
+        if ([string]$c.Fix -ne "") {
+            $btn = New-Object System.Windows.Controls.Button
+            $btn.Content = [string]$c.Fix
+            $btn.Padding = New-Object System.Windows.Thickness 10, 0, 10, 0
+            $btn.Margin = New-Object System.Windows.Thickness 10, 0, 0, 0
+            $btn.MinHeight = 28; $btn.Height = 28; $btn.FontSize = 11
+            $btn.Tag = [string]$c.Id
+            $btn.ToolTip = $(if ($c.Admin) { "Needs administrator rights" } else { [string]$c.Fix }) + $(if ($c.Reboot) { " (restart Windows after)" } else { "" })
+            Add-UiHandler $btn "Click" "Invoke-UiSetupFix"
+            [System.Windows.Controls.Grid]::SetColumn($btn, 2)
+            [void]$grid.Children.Add($btn)
+        }
+        $row.Child = $grid
+        [void]$rowsHost.Children.Add($row)
+    }
+    Update-PcSetupSavePicker $App
+}
+
+function Update-PcSetupSavePicker($App, [string]$Extra = "") {
+    if (-not $App.El.ContainsKey("SetupSavePicker")) { return }
+    $sources = @(Find-PcSetupSaveSources ([string]$App.Folders.DataDir) $Extra)
+    $App.PcSetupSaveSources = $sources
+    $picker = $App.El.SetupSavePicker
+    $picker.Items.Clear()
+    $picker.DisplayMemberPath = "Label"
+    $count = 0
+    foreach ($s in $sources) {
+        $when = if ($null -ne $s.Newest) { ([datetime]$s.Newest).ToLocalTime().ToString("yyyy-MM-dd") } else { "?" }
+        $label = "{0} - {1} slots - {2} - {3}" -f [string]$s.Label, [int]$s.Slots, $when, [string]$s.DataDir
+        [void]$picker.Items.Add([pscustomobject]@{ Label = $label; DataDir = [string]$s.DataDir })
+        $count++
+    }
+    if ($count -gt 0) { $picker.SelectedIndex = 0 }
+    if ($App.El.ContainsKey("SetupSaveStatus")) {
+        $App.El.SetupSaveStatus.Text = if ($count -eq 0) { "No other installs with story saves were found." } else { "$count source(s) found." }
+    }
+    if ($App.El.ContainsKey("SetupSaveImport")) { $App.El.SetupSaveImport.IsEnabled = $count -gt 0 }
+}
+
+function Invoke-UiSetupRefresh($App, $Control, $Info) {
+    Update-PcSetupView $App
+    Set-Status $App "PC Setup checks refreshed." "info"
+}
+
+function Invoke-UiSetupFix($App, $Control, $Info) {
+    $id = [string]$Control.Tag
+    if ($id -eq "") { return }
+    if ($id -eq "preset") {
+        $facts = Get-HardwareFacts
+        $rec = Get-RecommendedPcPreset ([double]$facts.VramGb)
+        if ($null -eq $rec) { Set-Status $App "No preset change recommended for this VRAM." "info"; return }
+        $App.Settings.Console = [string]$rec.Console
+        if ([string]$rec.Texture -ne "default") { Set-SwitchValue $App.Settings "REBAR_TEXTURE_DETAIL" "2" }
+        Save-RebarSettings $App.Settings $App.SettingsPath
+        Set-PlayView $App
+        Update-PcSetupView $App
+        Set-Status $App "Applied recommended Series S settings for this VRAM." "ok"
+        return
+    }
+    try {
+        $facts = Get-HardwareFacts
+        $heap = 2048
+        $opt = @(Get-ShaderHeapOptions (Get-Reference) $facts.VramGb) | Where-Object { $_.Recommended } | Select-Object -First 1
+        if ($null -ne $opt) { $heap = [int]$opt.Mb }
+        $msg = Invoke-PcSetupFix -Id $id -Exe ([string]$App.Settings.Exe) -HeapMb $heap -ApplyNvHeap {
+            param($mb) Set-UiNvShaderHeap $App ([int]$mb)
+        }
+        Update-PcSetupView $App
+        Set-Status $App $msg "ok"
+    } catch {
+        Set-Status $App $_.Exception.Message "bad"
+    }
+}
+
+function Invoke-UiSetupZipLogs($App, $Control, $Info) {
+    Show-Page $App "Tools"
+    if ($App.El.ContainsKey("ToolCommandPicker") -and $null -ne $App.ToolByLabel) {
+        foreach ($label in @($App.ToolByLabel.Keys)) {
+            $row = $App.ToolByLabel[$label]
+            if ([string]$row.Name -match 'zip-logs') {
+                $App.El.ToolCommandPicker.SelectedItem = $label
+                break
+            }
+        }
+    }
+    Set-Status $App "Pick zip-logs on Build and Tools, then Run." "info"
+}
+
+function Invoke-UiSetupSaveRefresh($App, $Control, $Info) {
+    Update-PcSetupSavePicker $App
+    Set-Status $App "Looked for other install saves." "info"
+}
+
+function Invoke-UiSetupSaveBrowse($App, $Control, $Info) {
+    $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+    $dlg.Description = "Choose another install's data folder (or its parent)"
+    if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+    Update-PcSetupSavePicker $App ([string]$dlg.SelectedPath)
+}
+
+function Invoke-UiSetupSaveImport($App, $Control, $Info) {
+    $item = $App.El.SetupSavePicker.SelectedItem
+    if ($null -eq $item) { Set-Status $App "Choose a save source first." "warn"; return }
+    $src = [string]$item.DataDir
+    $dest = [string]$App.Folders.DataDir
+    $answer = Show-RebarDialog -Title "Import saves?" -Kind "question" -Buttons @("Import", "Cancel") `
+        -Message "Import story saves from:`r`n$src`r`n`r`ninto:`r`n$dest`r`n`r`nCurrent saves are moved aside first."
+    if ($answer -ne "Import") { return }
+    try {
+        $msg = Import-PcSetupSaves $src $dest
+        if ($App.El.ContainsKey("SetupSaveStatus")) { $App.El.SetupSaveStatus.Text = $msg }
+        Set-Status $App $msg "ok"
+    } catch {
+        Set-Status $App $_.Exception.Message "bad"
+    }
+}
+
+function Update-CommunityLinks($App) {
+    if (-not $App.El.ContainsKey("CommunityLinkRows")) { return }
+    $rowsHost = $App.El.CommunityLinkRows
+    $keep = @($rowsHost.Children | Select-Object -First 1)
+    $rowsHost.Children.Clear()
+    foreach ($k in $keep) { [void]$rowsHost.Children.Add($k) }
+    foreach ($link in @(Get-RebarCommunityLinks)) {
+        $btn = New-Object System.Windows.Controls.Button
+        $btn.Content = "{0}  -  {1}" -f [string]$link.Title, [string]$link.Detail
+        $btn.HorizontalContentAlignment = "Left"
+        $btn.Margin = New-Object System.Windows.Thickness 0, 8, 0, 0
+        $btn.Padding = New-Object System.Windows.Thickness 10, 6, 10, 6
+        $btn.Tag = [string]$link.Url
+        $btn.ToolTip = [string]$link.Url
+        Add-UiHandler $btn "Click" "Invoke-UiCommunityLink"
+        [void]$rowsHost.Children.Add($btn)
+    }
+}
+
+function Invoke-UiCommunityLink($App, $Control, $Info) {
+    $url = [string]$Control.Tag
+    if ($url -eq "") { return }
+    try { Start-Process $url } catch { Set-Status $App $_.Exception.Message "bad" }
+}
+
+function Update-UpdatePanel($App) {
+    if (-not $App.El.ContainsKey("UpdateCurrent")) { return }
+    $info = $App.UpdateInfo
+    $ver = Get-RebarVersion
+    $App.El.UpdateCurrent.Text = "Installed: Rebar $ver"
+    if ($null -eq $info) {
+        $App.El.UpdateLatest.Text = "Not checked yet."
+        $App.El.UpdateNotes.Text = "Checks GitHub releases/latest for UncleTyrone/Rebar only."
+        return
+    }
+    if ([string]$info.Error -ne "") {
+        $App.El.UpdateLatest.Text = "Could not check: $($info.Error)"
+        $App.El.UpdateNotes.Text = ""
+        return
+    }
+    if ([bool]$info.UpdateAvailable) {
+        $App.El.UpdateLatest.Text = "Update available: $($info.LatestVersion) ($($info.ReleaseName))"
+    } else {
+        $App.El.UpdateLatest.Text = "Up to date (latest $($info.LatestVersion))."
+    }
+    $notes = [string]$info.Notes
+    if ($notes.Length -gt 280) { $notes = $notes.Substring(0, 280).Trim() + "..." }
+    $App.El.UpdateNotes.Text = $notes
+}
+
+function Invoke-UiUpdateCheck($App, $Control, $Info) {
+    Set-Status $App "Checking GitHub for updates..." "info"
+    $info = Get-RebarUpdateInfo (Get-RebarVersion)
+    $App.UpdateInfo = $info
+    Update-UpdatePanel $App
+    if ([string]$info.Error -ne "") { Set-Status $App "Update check failed: $($info.Error)" "bad"; return }
+    if ([bool]$info.UpdateAvailable) { Set-Status $App "Rebar $($info.LatestVersion) is available." "ok" }
+    else { Set-Status $App "Rebar $($info.CurrentVersion) is up to date." "ok" }
+}
+
+function Invoke-UiUpdateOpen($App, $Control, $Info) {
+    if ($null -eq $App.UpdateInfo) { $App.UpdateInfo = Get-RebarUpdateInfo (Get-RebarVersion) }
+    try {
+        if ($null -ne $App.UpdateInfo -and [bool]$App.UpdateInfo.UpdateAvailable -and [string]$App.UpdateInfo.AssetUrl -ne "") {
+            Open-RebarReleaseAsset $App.UpdateInfo
+        } else {
+            Open-RebarReleasePage $App.UpdateInfo
+        }
+        Set-Status $App "Opened the Rebar release page." "info"
+    } catch {
+        Set-Status $App $_.Exception.Message "bad"
+    }
+}
+
 function Set-SettingsView($App) {
     $e = $App.El
     $s = $App.Settings
@@ -5233,6 +5503,8 @@ function Set-SettingsView($App) {
     $e.FoldersProblems.Foreground = Get-UiBrush $App "Dim"
     Update-PlayFolderBoxes $App
     Update-BackupPicker $App
+    Update-CommunityLinks $App
+    Update-UpdatePanel $App
 }
 
 function Invoke-UiSafetyChanged($App, $Control, $Info) {

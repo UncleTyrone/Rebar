@@ -139,6 +139,7 @@
         <DockPanel Margin="16,18,14,18">
           <StackPanel>
             <RadioButton x:Name="NavPlay" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE768;" Content="Play" IsChecked="True"/>
+            <RadioButton x:Name="NavSetup" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE7B8;" Content="PC Setup"/>
             <RadioButton x:Name="NavGame" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE771;" Content="Game Settings"/>
             <RadioButton x:Name="NavGameFiles" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE9D5;" Content="Hash Check"/>
             <RadioButton x:Name="NavTools" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE90F;" Content="Build &amp; Tools"/>
@@ -174,7 +175,7 @@
           </Grid.RowDefinitions>
           <StackPanel Margin="2,0,0,16">
             <TextBlock Style="{StaticResource PageTitle}" Text="Play"/>
-            <TextBlock Style="{StaticResource PageLede}" Text="Choose a build, set your game folder, and launch. Picture and display options are under Game Settings."/>
+            <TextBlock Style="{StaticResource PageLede}" Text="Choose a build, set your game folder, and launch. Picture and display options are under Game Settings. PC Setup checks the usual crash causes."/>
           </StackPanel>
           <ScrollViewer x:Name="PagePlayScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,0,-18,0" Padding="0,0,10,0"
                         CanContentScroll="False" PanningMode="VerticalOnly">
@@ -257,9 +258,9 @@
                     </Border>
                     <Border Grid.Row="2" Grid.Column="2" Style="{StaticResource Well}" Padding="12,10">
                       <StackPanel>
-                        <TextBlock Style="{StaticResource Label}" Text="FPS" FontSize="10" Margin="0,0,0,2"/>
+                        <TextBlock Style="{StaticResource Label}" Text="LIVE / FPS" FontSize="10" Margin="0,0,0,2"/>
                         <TextBlock x:Name="Fps" Text="-" FontFamily="{StaticResource DisplayFont}" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource Text}"/>
-                        <TextBlock x:Name="FpsNote" Style="{StaticResource Caption}" FontSize="10.5" Text="ms/frame" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="FpsNote" Style="{StaticResource Caption}" FontSize="10.5" Text="elapsed / ms/frame" TextTrimming="CharacterEllipsis"/>
                       </StackPanel>
                     </Border>
                   </Grid>
@@ -490,6 +491,51 @@
                 </HeaderedContentControl>
               </Grid>
 
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
+
+        <!-- ======================================================== PC Setup -->
+        <Grid x:Name="PageSetup" Visibility="Collapsed">
+          <Grid.RenderTransform><TranslateTransform/></Grid.RenderTransform>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <StackPanel Margin="2,0,0,16">
+            <TextBlock Style="{StaticResource PageTitle}" Text="PC Setup"/>
+            <TextBlock Style="{StaticResource PageLede}" Text="Checks the usual causes of crashes and slowdowns, with one-click Fix where Windows or the driver can be changed from here."/>
+          </StackPanel>
+          <ScrollViewer x:Name="PageSetupScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,0,-18,0" Padding="0,0,10,0"
+                        CanContentScroll="False" PanningMode="VerticalOnly">
+            <StackPanel>
+              <HeaderedContentControl Style="{StaticResource Card}" Header="Checks">
+                <DockPanel>
+                  <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,12,0,0">
+                    <Button x:Name="SetupRefresh" Content="Re-check" MinHeight="30" Height="30" Padding="12,0" FontSize="12"/>
+                    <Button x:Name="SetupZipLogs" Content="Zip logs" MinHeight="30" Height="30" Padding="12,0" FontSize="12" Margin="8,0,0,0"
+                            ToolTip="Runs rebar.exe zip-logs for a shareable evidence zip (same as Tools)."/>
+                  </StackPanel>
+                  <StackPanel x:Name="SetupCheckRows"/>
+                </DockPanel>
+              </HeaderedContentControl>
+
+              <HeaderedContentControl Style="{StaticResource Card}" Header="Import saves" Margin="0,16,0,0"
+                                      Tag="Copies story saves from another install's data folder after backing up the current ones.">
+                <StackPanel>
+                  <TextBlock Style="{StaticResource Caption}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,10"
+                             Text="Looks under %LOCALAPPDATA% for other installs that hold story saves, then copies them into this Data folder. Your current saves are moved aside first."/>
+                  <ComboBox x:Name="SetupSavePicker" MinHeight="36" Height="36" FontSize="12"
+                            ToolTip="Other install data folders with story saves"/>
+                  <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                    <Button x:Name="SetupSaveRefresh" Content="Find saves" MinHeight="30" Height="30" Padding="12,0" FontSize="12"/>
+                    <Button x:Name="SetupSaveBrowse" Content="Browse..." MinHeight="30" Height="30" Padding="12,0" FontSize="12" Margin="8,0,0,0"
+                            ToolTip="Pick another data folder to scan"/>
+                    <Button x:Name="SetupSaveImport" Style="{StaticResource Primary}" Content="Import selected" MinHeight="30" Height="30" Padding="14,0" FontSize="12" Margin="8,0,0,0"/>
+                  </StackPanel>
+                  <TextBlock x:Name="SetupSaveStatus" Style="{StaticResource Caption}" Margin="0,10,0,0" TextWrapping="Wrap" Text=""/>
+                </StackPanel>
+              </HeaderedContentControl>
             </StackPanel>
           </ScrollViewer>
         </Grid>
@@ -973,7 +1019,16 @@
           </Grid.RowDefinitions>
           <StackPanel Margin="2,0,0,16">
             <TextBlock Style="{StaticResource PageTitle}" Text="Logs"/>
-            <TextBlock Style="{StaticResource PageLede}" Text="Past runs on this PC. Dump a redacted zip when you need to share evidence."/>
+            <TextBlock Style="{StaticResource PageLede}" Text="Past runs on this PC. Dump a redacted zip when you need to share evidence. Live FPS while the game runs is below."/>
+            <Border Style="{StaticResource Well}" Margin="0,10,0,0" Padding="12,8">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Style="{StaticResource Label}" Text="LIVE" FontSize="10" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                <TextBlock x:Name="LogsLiveElapsed" Text="0:00:00" FontFamily="{StaticResource DisplayFont}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <TextBlock Style="{StaticResource Caption}" Text="  |  " VerticalAlignment="Center"/>
+                <TextBlock x:Name="LogsLiveFps" Text="-" FontFamily="{StaticResource DisplayFont}" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <TextBlock x:Name="LogsLiveNote" Style="{StaticResource Caption}" FontSize="11" Margin="10,0,0,0" VerticalAlignment="Center" Text="no run"/>
+              </StackPanel>
+            </Border>
           </StackPanel>
           <Border Grid.Row="1" Style="{StaticResource Well}" Margin="0,0,0,14" Padding="14,12">
             <StackPanel>
@@ -1079,10 +1134,36 @@
           </Grid.RowDefinitions>
           <StackPanel Margin="2,0,0,16">
             <TextBlock Style="{StaticResource PageTitle}" Text="Settings"/>
-            <TextBlock Style="{StaticResource PageLede}" Text="Folders, safety options, switch grid, and save backups for this launcher."/>
+            <TextBlock Style="{StaticResource PageLede}" Text="Folders, updates, community links, safety options, switch grid, and save backups."/>
           </StackPanel>
           <ScrollViewer x:Name="PageSettingsScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,0,-18,0" Padding="0,0,10,0">
             <StackPanel>
+              <Grid Margin="0,0,0,16">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="18"/>
+                  <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <HeaderedContentControl Style="{StaticResource Card}" Header="Updates">
+                  <StackPanel>
+                    <TextBlock x:Name="UpdateCurrent" Style="{StaticResource Caption}" FontSize="12" Text="Checking..."/>
+                    <TextBlock x:Name="UpdateLatest" Style="{StaticResource Caption}" FontSize="12" Margin="0,4,0,0" Text=""/>
+                    <TextBlock x:Name="UpdateNotes" Style="{StaticResource Caption}" FontSize="11" Margin="0,8,0,0" TextWrapping="Wrap" MaxHeight="72" Text=""/>
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                      <Button x:Name="UpdateCheck" Content="Check for updates" MinHeight="30" Height="30" Padding="12,0" FontSize="12"
+                              ToolTip="Query GitHub releases/latest for UncleTyrone/Rebar"/>
+                      <Button x:Name="UpdateOpen" Style="{StaticResource Primary}" Content="Open release" MinHeight="30" Height="30" Padding="12,0" FontSize="12" Margin="8,0,0,0"
+                              ToolTip="Open the release page or download the FULL zip"/>
+                    </StackPanel>
+                  </StackPanel>
+                </HeaderedContentControl>
+                <HeaderedContentControl Grid.Column="2" Style="{StaticResource Card}" Header="Community">
+                  <StackPanel x:Name="CommunityLinkRows">
+                    <TextBlock Style="{StaticResource Caption}" FontSize="11" TextWrapping="Wrap"
+                               Text="Fluxer chat, GitHub Discussions for questions, and Issues for bugs with zip-logs."/>
+                  </StackPanel>
+                </HeaderedContentControl>
+              </Grid>
               <HeaderedContentControl Style="{StaticResource Card}" Header="Folders">
                 <StackPanel>
                   <Grid x:Name="FolderRows">
