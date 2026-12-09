@@ -577,6 +577,62 @@ const SAMPLES_PER_BLOCK: usize = BLOCK_BYTES / 2;
 /// Error status: the input ran out.
 const INPUT_INVALID: u32 = 4;
 
+/// XMA decode ahead / thread priority (downstream crackling cure).
+/// `LARP_AUDIO_PRIORITY` and `LARP_AUDIO_BUFFER_MS` default on (60 ms lead).
+struct Tuning {
+    priority: bool,
+    lead_ms: u32,
+}
+
+fn tuning() -> &'static Tuning {
+    static TUNING: OnceLock<Tuning> = OnceLock::new();
+    TUNING.get_or_init(|| {
+        let enabled =
+            |name| !std::env::var(name).is_ok_and(|value| matches!(value.trim(), "0" | "off"));
+        let millis = |name, default, max| {
+            let Ok(value) = std::env::var(name) else {
+                return default;
+            };
+            match value.trim() {
+                "off" => 0,
+                "1" | "on" => default,
+                value => match value.parse::<u32>() {
+                    Ok(ms) => ms.min(max),
+                    Err(_) => {
+                        tracing::warn!(name, value, default, "XMA: invalid duration, using the default");
+                        default
+                    }
+                },
+            }
+        };
+        Tuning {
+            priority: enabled("LARP_AUDIO_PRIORITY"),
+            lead_ms: millis("LARP_AUDIO_BUFFER_MS", 60, 500),
+        }
+    })
+}
+
+/// Requests time-critical priority and MMCSS Pro Audio for the calling thread.
+fn raise_for_audio() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+    };
+
+    // SAFETY: the pseudo-handle refers to the calling thread.
+    let critical = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) != 0 };
+    let mmcss = crate::host::function("avrt.dll", "AvSetMmThreadCharacteristicsW").is_some_and(|address| {
+        type SetCharacteristics = unsafe extern "system" fn(*const u16, *mut u32) -> *mut c_void;
+        // SAFETY: the resolved System32 export has this signature. The class
+        // name is NUL-terminated and the registration lasts for this thread.
+        unsafe {
+            let set: SetCharacteristics = std::mem::transmute(address);
+            let mut index = 0;
+            !set(windows_sys::w!("Pro Audio"), &mut index).is_null()
+        }
+    });
+    tracing::info!(critical, mmcss, "XMA decoder thread priority (LARP_AUDIO_PRIORITY)");
+}
+
 /// The marker in an overlap buffer: a tag, the channel count, three bytes
 /// unused, then the key of the carry we keep for it.
 const CARRY_TAG: [u8; 4] = *b"VXO2";
@@ -986,9 +1042,22 @@ impl Xma {
 /// Decode and publish at most one output block. The mixer can advance its
 /// read position throughout decoding; shared words are read from a snapshot.
 fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
+    let tuning = tuning();
     let mut decoding = DecoderContext::new(context, ring);
     let size = decoding.field(0, 22, 5);
-    if size == 0 || decoding.field(1, 31, 1) == 0 {
+    if size == 0 {
+        return false;
+    }
+    // Decode ahead of publication (`LARP_AUDIO_BUFFER_MS`, default 60 ms).
+    if tuning.lead_ms != 0 {
+        let want = decoding.rate() as usize * tuning.lead_ms as usize / 1000 * decoding.channels();
+        for _ in 0..2 {
+            if voice.pcm.len() >= want || !decode(&mut decoding, voice) {
+                break;
+            }
+        }
+    }
+    if decoding.field(1, 31, 1) == 0 {
         return false;
     }
     // Preserve complete-block publication and the bounded empty-step guard
@@ -1252,11 +1321,15 @@ fn wake_decoder() {
         decoder_thread(std::thread::Builder::new()
             .name("larp XMA decoder".into())
             .spawn(move || {
-                #[cfg(windows)]
-                if priority != 0 {
-                    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
-                    // SAFETY: this thread's own priority.
-                    unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+                if tuning().priority {
+                    raise_for_audio();
+                } else {
+                    #[cfg(windows)]
+                    if priority != 0 {
+                        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+                        // SAFETY: this thread's own priority.
+                        unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+                    }
                 }
                 let mut busy = Vec::new();
                 loop {

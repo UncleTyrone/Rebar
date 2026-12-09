@@ -14,6 +14,8 @@
 //!   log and the run summary say which `winmm.dll` was loaded and from where).
 //! - `LARP_HOST_NAME=<file name>` (`host_name`): the main module goes by that name while all of
 //!   the above load, for mods that only start in a host program they know.
+//! - `LARP_ULTRAWIDE=1` (the launcher's Ultrawide toggle): starts the built-in
+//!   ultrawide mod (`larp-ultrawide`), options in `ultrawide\uw-options.ini`.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -45,6 +47,36 @@ fn load_library(_path: &Path) -> Result<(), u32> {
 
 /// Whether an external MFG Unlocker DLL was loaded.
 #[allow(dead_code)]
+
+/// Starts the built-in ultrawide mod ([`larp_ultrawide`]) when
+/// `LARP_ULTRAWIDE=1`, its options in `ultrawide\uw-options.ini` beside the
+/// executable. `game_dir` is the title's folder (its version check).
+pub fn start_ultrawide(game_dir: Option<&Path>) {
+    if !std::env::var("LARP_ULTRAWIDE").is_ok_and(|v| v.trim() == "1") {
+        return;
+    }
+    let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|d| d.join("ultrawide")))
+    else {
+        return;
+    };
+    let started = larp_ultrawide::start(dir, game_dir.map(Path::to_path_buf));
+    let res = started
+        .res
+        .map_or("the title's own".to_string(), |(w, h)| format!("{w}x{h}"));
+    tracing::info!(
+        res = %res,
+        patching = started.patching,
+        ini = %started.ini.display(),
+        "ultrawide on"
+    );
+    eprintln!(
+        "Ultrawide on: {res} resolution; options in {}.",
+        started.ini.display()
+    );
+}
+
 pub fn mfg_loaded() -> bool {
     larp_hle::mfg::external_loaded()
 }
@@ -108,7 +140,7 @@ fn mfg_candidates() -> Vec<PathBuf> {
         dirs.push(local.join("larp").join("mfg"));
         dirs.push(local.join("larp").join("mfg-unlocker"));
         dirs.push(local.join("darner").join("mfg"));
-        // Darner's packaged layout uses `mfg-unlocker\` (not only `mfg\`).
+        // A packaged layout uses `mfg-unlocker\` (not only `mfg\`).
         dirs.push(local.join("darner").join("mfg-unlocker"));
     }
     let mut candidates: Vec<PathBuf> = dirs
@@ -305,7 +337,7 @@ pub fn load_mfg() {
 /// external unlocker nothing is done.
 fn note_fg_tools() {
     let found = crate::fgtools::found();
-    let unlocker = larp_hle::mfg::external_loaded();
+    let unlocker = mfg_loaded();
     if found.optiscaler.is_none() && !unlocker {
         return;
     }

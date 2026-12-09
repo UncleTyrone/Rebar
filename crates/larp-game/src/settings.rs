@@ -51,6 +51,11 @@ pub enum Target {
     HdrPeakNits,
     HudPlacement,
     HudScale,
+    /// Which sharpening filter runs on DLSS output (`larp_gpu::sharpen`):
+    /// 0 AMD RCAS (default), 1 AMD CAS.
+    Sharpener,
+    /// DLSS Ray Reconstruction: 0 off, 1 on.
+    RayReconstruction,
     /// The pictures frame generation makes to each of the title's frames
     /// (`larp_gpu::dlssfg`): 0 none, 1 to 5.
     FrameGeneration,
@@ -83,10 +88,16 @@ pub enum Target {
     /// Display language for the layer's menu, overlay and advisor
     /// (`larp_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
+    /// One of the title's screen effects ([`ScreenEffect`]): 0 left out, 1 kept (the
+    /// title's own look).
+    ScreenEffect(ScreenEffect),
     /// A size, two u32 fields of the title's settings block: the width at
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
     OutputSize { width_at: usize, height_at: usize },
+    /// How the presentation window is shown (`larp_gpu::ask_display_mode`):
+    /// 0 windowed, 1 borderless fullscreen (default; Alt+Enter toggles).
+    DisplayMode,
 }
 
 impl Target {
@@ -98,7 +109,9 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
-            Target::Sharpening => Some("off"),
+            Target::Sharpening => Some("0.2"),
+            Target::RayReconstruction => Some("off"),
+            Target::Sharpener => Some("rcas"),
             Target::Exposure => Some("0.0 EV"),
             Target::HdrOutput => Some("off"),
             Target::HdrPaperWhite => Some("150 nits"),
@@ -115,6 +128,8 @@ impl Target {
             Target::Vignette | Target::FilmGrain | Target::LensFlares => Some("on"),
             Target::Fov(_) => Some("the title's own"),
             Target::WeatherFix => Some("off"),
+            Target::ScreenEffect(_) => Some("on"),
+            Target::DisplayMode => Some("borderless"),
         }
     }
 
@@ -143,7 +158,11 @@ impl Target {
             | Target::FilmGrain
             | Target::LensFlares
             | Target::Fov(_)
-            | Target::Language => false,
+            | Target::Language
+            | Target::Sharpener
+            | Target::RayReconstruction
+            | Target::ScreenEffect(_)
+            | Target::DisplayMode => false,
         }
     }
 }
@@ -155,6 +174,28 @@ pub enum FovView {
     ThirdVehicle,
     FirstOnFoot,
     FirstVehicle,
+}
+
+/// One of the title's screen effects the layer can leave out ([`Target::ScreenEffect`]),
+/// in the title's shaders as they are translated. The rows of [`SETTINGS`] set
+/// [`ScreenEffect::DepthOfField`] and [`ScreenEffect::HeatHaze`]; the vignette, the
+/// darker one when aiming or moving fast and the dark screen edges are left out by
+/// the `vignette` row ([`Target::Vignette`], `larp_hle::screenfx`), so no row sets
+/// those three here and they stay as the title draws them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenEffect {
+    /// Depth of field: the circle of confusion made 0 (`larp_gpu::shader_cache`).
+    DepthOfField,
+    /// The vignette of the final composite (`larp_gpu::shader_cache`).
+    Vignette,
+    /// The darker vignette when aiming or moving fast.
+    AimVignette,
+    /// The screen gradient behind the dark screen edges, in the composite and the
+    /// local-exposure grid (`larp_gpu::shader_cache`).
+    DarkEdges,
+    /// Heat-haze shimmer distortion in `PS_EarlyComposite_HeatHaze_*` and
+    /// `CS_*ApplyDiffusionInScattering_HeatHaze` (`larp_gpu::shader_cache`).
+    HeatHaze,
 }
 
 /// A size as one number, a [`Choice`]'s value for [`Target::OutputSize`]:
@@ -190,7 +231,8 @@ pub enum When {
     /// effect at once.
     Reset,
     /// At the next start, for the reason given: the field's only reader
-    /// runs once.
+    /// runs once. An option declared so is given at the launch alone
+    /// ([`Setting::at_launch`]).
     Start(&'static str),
 }
 
@@ -213,10 +255,11 @@ pub struct Choice {
     pub value: f64,
 }
 
-/// One option of the file and the menu.
+/// One option: of the file and the menu, or given at the launch alone
+/// ([`Setting::at_launch`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Setting {
-    /// The file's key (ours, not the title's).
+    /// The file's key (ours, not the title's); the option's name in the log.
     pub key: &'static str,
     pub page: Page,
     pub label: &'static str,
@@ -229,6 +272,24 @@ pub struct Setting {
     /// the file.
     pub env: Option<&'static str>,
 }
+
+impl Setting {
+    /// Whether the option is given at the launch alone, by its environment
+    /// variable: the output size, which the launcher passes through
+    /// `LARP_RESOLUTION` instead of writing into `settings.ini`.
+    pub const fn at_launch(&self) -> bool {
+        matches!(self.target, Target::OutputSize { .. })
+    }
+}
+
+/// An option given at the launch alone has a variable to be given by.
+const _: () = {
+    let mut i = 0;
+    while i < SETTINGS.len() {
+        assert!(!SETTINGS[i].at_launch() || SETTINGS[i].env.is_some());
+        i += 1;
+    }
+};
 
 const fn c(text: &'static str, value: f64) -> Choice {
     Choice { text, value }
@@ -305,7 +366,8 @@ pub fn renamed_key(key: &str) -> Option<&'static str> {
     RENAMED_KEYS.iter().find(|(old, _)| *old == key).map(|&(_, new)| new)
 }
 
-/// Every option, in the order of the file and the menu. Left out of the
+/// Every option: those of the file and the menu in their order there, and
+/// the one given at the launch alone. Left out of the
 /// title's graphics, advanced graphics and video parts: what the layer's
 /// presentation decides on this host (adapter and output, the other
 /// resolutions, refresh rate, the window, triple buffering) and the HDR
@@ -360,6 +422,16 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_RESOLUTION"),
     },
     Setting {
+        key: "display_mode",
+        page: Page::Picture,
+        label: "Window mode",
+        about: "Borderless: fills the whole monitor with Direct Flip and instant Alt+Tab (default). Windowed: standard movable window with a frame. Alt+Enter toggles while playing.",
+        target: Target::DisplayMode,
+        choices: &[c("borderless", 1.0), c("windowed", 0.0)],
+        when: When::Now,
+        env: Some("LARP_DISPLAY_MODE"),
+    },
+    Setting {
         key: "frame_rate",
         page: Page::Picture,
         label: "Frame-rate cap",
@@ -403,7 +475,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_sharpening",
         page: Page::Picture,
         label: "Upscaler sharpening",
-        about: "Sharpening of the upscaled picture: FSR's own under FSR, NVIDIA Image Scaling's under DLSS, none with the title's own upscaler. DittoSR sharpens by its own dittosr.ini (sharpness). The title's own sharpening never runs with an upscaler.",
+        about: "Sharpening of the upscaled picture: FSR's own RCAS under FSR, AMD RCAS or CAS (the DLSS sharpener row) under DLSS, none with the title's own upscaler. DittoSR sharpens by its own dittosr.ini (sharpness). The title's own sharpening never runs with an upscaler.",
         target: Target::Sharpening,
         choices: &[
             c("off", 0.0),
@@ -514,6 +586,26 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_HDR_MAX_NITS"),
     },
     Setting {
+        key: "upscaler_sharpener",
+        page: Page::Picture,
+        label: "DLSS sharpener",
+        about: "Sharpening filter used with DLSS: AMD RCAS (anti-ringing + denoise, default) or AMD CAS (contrast-adaptive micro-contrast). Switches live.",
+        target: Target::Sharpener,
+        choices: &[c("rcas", 0.0), c("cas", 1.0)],
+        when: When::Now,
+        env: Some("LARP_SHARPENER"),
+    },
+    Setting {
+        key: "ray_reconstruction",
+        page: Page::Picture,
+        label: "Ray Reconstruction",
+        about: "Use DLSS to denoise ray-traced reflections and shadows. Requires nvngx_dlssd.dll. The title's spatial filters are configured at startup.",
+        target: Target::RayReconstruction,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("LARP_RR"),
+    },
+    Setting {
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
@@ -562,6 +654,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Start("host GPU upload buffers are chosen once at device startup"),
         env: Some("LARP_CVV"),
+    },
+    Setting {
+        key: "depth_of_field",
+        page: Page::Picture,
+        label: "Depth of field",
+        about: "Experimental. Off: no depth-of-field blur, everything stays in focus.",
+        target: Target::ScreenEffect(ScreenEffect::DepthOfField),
+        choices: SWITCH,
+        when: When::Start("the title's shaders are translated with it once, at start"),
+        env: Some("LARP_DEPTH_OF_FIELD"),
     },
     Setting {
         key: "first_person",
@@ -616,6 +718,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Start("the hook is placed once, before the title starts"),
         env: Some("LARP_WEATHER_FIX"),
+    },
+    Setting {
+        key: "heat_haze",
+        page: Page::Picture,
+        label: "Heat haze",
+        about: "Experimental. Off: skips heat shimmer distortion while keeping sky and atmosphere intact.",
+        target: Target::ScreenEffect(ScreenEffect::HeatHaze),
+        choices: SWITCH,
+        when: When::Start("the title's shaders are translated with it once, at start"),
+        env: Some("LARP_HEAT_HAZE"),
     },
     Setting {
         key: "scaling_mode",
@@ -893,6 +1005,58 @@ mod renamed_tests {
                 .collect();
             let tail = tail.trim_matches('_');
             assert_eq!(s.key, format!("texture_distance_{tail}"), "{}", s.label);
+        }
+    }
+}
+
+#[cfg(test)]
+mod screen_effect_tests {
+    use super::*;
+
+    fn lines(text: &str, width: usize) -> usize {
+        let mut lines = 1;
+        let mut col = 0;
+        for word in text.split_whitespace() {
+            let w = word.chars().count();
+            if col > 0 && col + 1 + w <= width {
+                col += 1 + w;
+            } else {
+                if col > 0 {
+                    lines += 1;
+                }
+                col = w;
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn every_key_is_in_the_table_once() {
+        for (n, s) in SETTINGS.iter().enumerate() {
+            assert!(SETTINGS[n + 1..].iter().all(|o| o.key != s.key), "{}", s.key);
+            if let Some(env) = s.env {
+                assert!(SETTINGS[n + 1..].iter().all(|o| o.env != Some(env)), "{env}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_screen_effects_keep_the_titles_look_unless_asked() {
+        // The vignette, also when aiming or moving fast, and the dark screen edges are the
+        // `vignette` row's ([`Target::Vignette`], `picture_effect_tests`).
+        let keys = ["depth_of_field", "heat_haze"];
+        for key in keys {
+            let s = SETTINGS.iter().find(|s| s.key == key).expect(key);
+            assert!(matches!(s.target, Target::ScreenEffect(_)), "{key}");
+            assert_eq!(s.page, Page::Picture, "{key}");
+            assert_eq!(s.choices, SWITCH, "{key}");
+            assert_eq!(s.target.layer_default(), Some("on"), "{key}");
+            assert!(!s.target.in_block(), "{key}");
+            assert!(!s.at_launch(), "{key}");
+            assert!(matches!(s.when, When::Start(_)), "{key}");
+            assert_eq!(s.env, Some(format!("LARP_{}", key.to_ascii_uppercase()).as_str()), "{key}");
+            assert!(s.about.starts_with("Experimental"), "{key}");
+            assert!(lines(s.about, 74) <= 2, "{key}: {}", s.about);
         }
     }
 }

@@ -776,7 +776,7 @@ impl<'a> GraphicsStates<'a> {
     pub(crate) fn get(&mut self, raw: &'a [u8]) -> (Arc<GraphicsState>, &str) {
         let (state, described) = self.0.entry(raw).or_insert_with(|| {
             let built = decode_graphics_state(raw);
-            let desc = built.describe();
+            let desc = built.describe().to_string();
             (Arc::new(built), desc)
         });
         (Arc::clone(state), described.as_str())

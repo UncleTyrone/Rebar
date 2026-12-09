@@ -137,42 +137,77 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(());
     }
-
-    // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
-    // and PC Keyboard key-cap prompts:
-    //   LARP_PROMPTS=auto (default), chosen once at start:
-    //     LARP_CONTROLS=mnk                      -> keyboard key caps
-    //     a DualSense/DS4 pad is connected       -> PlayStation prompts
-    //     LARP_CONTROLS=pad, or an XInput pad    -> stock Xbox prompts
-    //     no controller at all                   -> keyboard key caps
-    //   LARP_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
-    //   LARP_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
-    //   LARP_PROMPTS=xbox: keep stock Xbox prompts
+    // On-screen button prompts (PC keyboard key caps, PlayStation, or stock Xbox):
+    //   LARP_PROMPTS env var overrides; otherwise `Prompts` in `bindings.ini`
+    //   (`auto` selects PC keyboard key caps whenever `bindings.ini` is active).
+    // Live auto follows the last input device (KBM / PlayStation / Xbox).
     {
-        let style = match prompts_asked(std::env::var_os("LARP_PROMPTS").as_deref()) {
-            PromptsAsked::Auto => auto_prompt_style(),
-            PromptsAsked::Xbox => None,
-            PromptsAsked::Forced(style) => Some(style),
+        use larp_game::prompts::Style;
+        use larp_hle::modules::gameinput::mnk::{self, PromptMode};
+        enum SelectedPrompts {
+            Auto,
+            Fixed(Style),
+            Off,
+        }
+        let selected = match prompts_asked(std::env::var_os("LARP_PROMPTS").as_deref()) {
+            PromptsAsked::Xbox => SelectedPrompts::Off,
+            PromptsAsked::Forced(style) => SelectedPrompts::Fixed(style),
+            PromptsAsked::Auto => match (mnk::enabled(), mnk::prompt_mode()) {
+                (true, PromptMode::Auto) => SelectedPrompts::Auto,
+                (true, PromptMode::Keys) => SelectedPrompts::Fixed(Style::KeyCaps),
+                (true, PromptMode::PlayStation) => SelectedPrompts::Fixed(Style::PlayStation),
+                (true, PromptMode::Xbox) => SelectedPrompts::Off,
+                (false, _) => SelectedPrompts::Auto,
+            },
         };
-        if let Some(style) = style {
-            let label = match style {
-                larp_game::prompts::Style::PlayStation => "PlayStation symbols",
-                larp_game::prompts::Style::KeyCaps => "Keyboard key caps",
-            };
-            
-            if style == larp_game::prompts::Style::KeyCaps
-                && larp_hle::modules::gameinput::mouse::mnk_enabled()
-            {
-                larp_game::prompts::use_bound_keys(
-                    larp_hle::modules::gameinput::mouse::bound_keys(),
-                );
-            }
-            
-            if let Some(b) = build {
-                match unsafe { larp_game::prompts::hook::install(&image, b.key_prompts, style) } {
-                    Ok(()) => println!("prompts        {label}: hook placed"),
-                    Err(refused) => println!("prompts        {label}: {refused}"),
+        if mnk::enabled() {
+            larp_game::prompts::use_bound_keys(mnk::bound_keys());
+        }
+        if let Some(b) = larp_game::identify(&hash) {
+            match selected {
+                SelectedPrompts::Auto => {
+                    // One-shot start style from LARP_PROMPTS=auto helpers; live
+                    // pick below still follows the last input device.
+                    let at_start = auto_prompt_style();
+                    let pick: larp_game::prompts::hook::Pick = Box::new(move || {
+                        use larp_hle::modules::gameinput::LastInput;
+                        match larp_hle::modules::gameinput::last_input() {
+                            None => at_start,
+                            Some(LastInput::KeyboardMouse) => Some(Style::KeyCaps),
+                            Some(LastInput::PlayStationPad) => Some(Style::PlayStation),
+                            Some(LastInput::Pad) => None,
+                        }
+                    });
+                    // SAFETY: image is mapped and no title threads run yet.
+                    match unsafe {
+                        larp_game::prompts::hook::install(
+                            &image,
+                            b.key_prompts,
+                            vec![Style::KeyCaps, Style::PlayStation],
+                            pick,
+                        )
+                    } {
+                        Ok(()) => println!(
+                            "prompts        live auto (KBM / PlayStation / Xbox): hook placed"
+                        ),
+                        Err(refused) => println!("prompts        live auto: {refused}"),
+                    }
                 }
+                SelectedPrompts::Fixed(style) => {
+                    let label = match style {
+                        Style::PlayStation => "PlayStation symbols",
+                        Style::KeyCaps => "Keyboard key caps",
+                    };
+                    let pick: larp_game::prompts::hook::Pick = Box::new(move || Some(style));
+                    // SAFETY: image is mapped and no title threads run yet.
+                    match unsafe {
+                        larp_game::prompts::hook::install(&image, b.key_prompts, vec![style], pick)
+                    } {
+                        Ok(()) => println!("prompts        {label}: hook placed"),
+                        Err(refused) => println!("prompts        {label}: {refused}"),
+                    }
+                }
+                SelectedPrompts::Off => {}
             }
         }
         larp_hle::modules::gameinput::install_dualsense_triggers();
@@ -225,6 +260,7 @@ pub fn run(
     larp_loader::report_crashes();
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     larp_hle::modules::kernel::report_host_aborts();
+    larp_hle::modules::kernel::save_pipelines_on_console_close();
     larp_hle::runtime::use_console_timers();
     // Every thread's stack when the title stops for good (the stall observer).
     larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks);
@@ -243,13 +279,17 @@ pub fn run(
     crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
     crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::streamed_final(&hash, image.base());
+    larp_hle::mouselook::install_for(&hash, image.base());
+    larp_hle::vehicle::install_for(&hash, image.base());
+    larp_hle::native_actions::install_for(&hash, image.base());
     crate::hooks::render_phases(&hash, image.base());
     crate::hooks::render_phases_create(&hash, image.base());
     crate::hooks::reflex(&hash, image.base());
     crate::hooks::global_tables(&hash, image.base());
     crate::hooks::descriptor_tables(&hash, image.base());
     crate::hooks::wcheap_final(&hash, image.base());
-    dlss(&hash, &image)?;
+    let rr_at_start = dlss(&hash, &image)?;
+    apply_denoiser_patches(&hash, image.base(), rr_at_start);
     if larp_hle::modules::d3d12x::virtual_hud()
         && let Some(mode) = larp_game::hooks::hooks(&hash).and_then(|hooks| hooks.upscaler_mode)
         && let Some(&output) = larp_core::NATIVE_OUTPUT.get()
@@ -262,6 +302,7 @@ pub fn run(
     crate::hooks::settings(&hash, image.base());
     crate::hooks::lod_scale(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
+    crate::hooks::aim_vignette(&hash, image.base());
     // The vignette switch (F10), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::screenfx::install(&hash, image.base()) };
@@ -441,27 +482,26 @@ fn bvh_builder(image: &larp_loader::LoadedImage, hash: &str) -> Result<()> {
 /// detoured to the FidelityFX path. Everything is checked first (the build's
 /// hooks, the imports, NGX, AMD's runtime and DittoSR's on the host device);
 /// each one missing is said, and with none the title is left as it is.
-fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
+fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<bool> {
     use larp_hle::dlss;
     const DLL: &str = "amd_fidelityfx_loader_xbox";
     let mode = larp_game::hooks::hooks(hash).and_then(|h| h.upscaler_mode);
     if !dlss::wanted() {
         if let Some(mode) = mode {
-            crate::hooks::upscaler_mode_pick_only(image.base(), &mode);
+            crate::hooks::upscaler_fallback(image.base(), &mode);
         }
-        return Ok(());
+        return Ok(false);
     }
     let not_used = |why: &str| {
         println!("dlss           not used: {why}");
         dlss::not_used(why);
         if let Some(mode) = mode {
-            crate::hooks::upscaler_mode_pick_only(image.base(), &mode);
+            crate::hooks::upscaler_fallback(image.base(), &mode);
         }
     };
     let Some(mode) = mode else {
-        println!("dlss           not used: no hooks for this build (the upscaler's pick)");
-        dlss::not_used("no hooks for this build (the upscaler's pick)");
-        return Ok(());
+        not_used("no hooks for this build (the upscaler's pick)");
+        return Ok(false);
     };
     let imports = [
         ("ffxCreateContext", dlss::create_context as *const () as usize),
@@ -471,7 +511,7 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
     ];
     if let Some((missing, _)) = imports.iter().find(|(symbol, _)| image.bound_import(DLL, symbol).is_none()) {
         not_used(&format!("no import {missing}"));
-        return Ok(());
+        return Ok(false);
     }
     // Each upscaler readied by itself: one missing leaves the other.
     let mut ready = false;
@@ -500,7 +540,7 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
         if let Some(hint) = std::env::current_exe().ok().as_deref().and_then(Path::parent).and_then(runtimes_hint) {
             println!("dlss           {hint}");
         }
-        return Ok(());
+        return Ok(false);
     }
     // The imports first: only the FidelityFX path calls them, and it is not
     // taken until the pick is detoured. The console's FidelityFX code is
@@ -509,16 +549,50 @@ fn dlss(hash: &str, image: &larp_loader::LoadedImage) -> Result<()> {
         image.hook_import(DLL, symbol, entry)?;
         tracing::debug!("hook: {symbol} (LARP_UPSCALER)");
     }
-    if crate::hooks::upscaler_mode(image.base(), &mode) {
+    let hooked = crate::hooks::upscaler_mode(image.base(), &mode);
+    if hooked {
         // Frame generation goes by the upscaler dispatch's inputs.
         crate::hooks::camera_source(hash, image.base());
-        // Each generator's answer: NGX's where DLSS's prepare made it
-        // ready, AMD's where its runtime loads (`larp_hle::ffx::prepare`).
+        // Each generator's answer: DLSS's where Streamline is set up,
+        // AMD's where its runtime loads (`larp_hle::ffx::prepare`).
         for line in larp_hle::dlssfg::prepare() {
             println!("dlss           {line}");
         }
     }
-    Ok(())
+    Ok(hooked && dlss::rr_at_start() && larp_hle::rr::asked())
+}
+
+fn apply_denoiser_patches(hash: &str, base: usize, _rr_active: bool) {
+    let Some(build) = larp_game::identify(hash) else {
+        return;
+    };
+    let setting = std::env::var("LARP_TITLE_DENOISERS").unwrap_or_default();
+    let setting = setting.trim();
+    // Keep the title's reflection & shadow denoisers intact by default even
+    // when Ray Reconstruction is active: disabling the reflection spatial
+    // filters causes car-window red/salmon reflection artifacts and up to
+    // 16-34% reflective-scene GPU regressions (PR #930 A/B). Explicit opt-in
+    // remains available via `LARP_TITLE_DENOISERS=0` or `=reflections`.
+    let (why, lists): (&str, &[&[larp_game::CodePatch]]) = if setting == "0" {
+        ("LARP_TITLE_DENOISERS=0", &[build.denoiser_filters, build.denoiser_histories])
+    } else if setting.eq_ignore_ascii_case("reflections") {
+        ("LARP_TITLE_DENOISERS=reflections", &[build.denoiser_filters])
+    } else {
+        ("", &[])
+    };
+    let mut patched = 0usize;
+    for list in lists {
+        for p in *list {
+            // SAFETY: checked `expect` bytes inside the mapped title image before title threads start.
+            match unsafe { larp_loader::patch(base + p.rva, p.expect, p.write) } {
+                Ok(()) => patched += 1,
+                Err(e) => tracing::warn!(patch = p.name, rva = format_args!("{:#x}", p.rva), "{why}: denoiser patch skipped: {e}"),
+            }
+        }
+    }
+    if patched > 0 {
+        println!("dlss           {why}: patched {patched} title denoiser site(s)");
+    }
 }
 
 /// What to say where neither the `fsr` nor the `dlss` folder is in
@@ -1008,7 +1082,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
 /// by writing to address 0 (`+0x23cf683`, which reads as a crash); larp
 /// feeds the heartbeat while a draw waits for its pipeline, but a stall
 /// elsewhere (stream-in, a long driver call) still trips it. In
-/// VIctory-NVIDIA every run on an RTX 5060 Laptop that ended at
+/// a prior port every run on an RTX 5060 Laptop that ended at
 /// `+0x23cf683` had stood 30 s with its frames stopped first. The flag is
 /// set again every half second, as the title may clear it while it starts.
 /// Off by default: with it a real hang stays a hang instead of ending.

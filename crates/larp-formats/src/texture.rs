@@ -2297,4 +2297,200 @@ mod tests {
             "only {checked} random descriptions were valid"
         );
     }
+
+    #[test]
+    fn odd_bc_mips_accept_the_exact_tiled_prefix() {
+        for element_bytes in [8, 16] {
+            let d = desc(
+                Dimension::Tex2d,
+                [517, 269, 1],
+                8,
+                element_bytes,
+                4,
+                Swizzle::SW_4KB_D,
+            );
+            verify_layout(d, 17);
+
+            let layout = Layout::new(&d).unwrap();
+            // Test both a standard mip and the first mip sharing the tail.
+            for mip in [1, layout.first_tail_mip] {
+                let m = &layout.mips[mip as usize];
+                let row_pitch = m.width as usize * element_bytes as usize + 5;
+                let depth_pitch = row_pitch * m.height as usize;
+                let mut linear = vec![0x3C; depth_pitch];
+                let tiled_len = layout.bytes_from(mip) as usize;
+                assert!(tiled_len < layout.size as usize);
+                let mut tiled = vec![0x5A; tiled_len];
+
+                layout.tile(&mut tiled, mip, 0, &linear, row_pitch, depth_pitch).unwrap();
+                layout.detile(&tiled, mip, 0, &mut linear, row_pitch, depth_pitch).unwrap();
+                assert!(linear.iter().all(|&b| b == 0x3C));
+
+                assert_eq!(
+                    layout.tile(&mut tiled[..tiled_len - 1], mip, 0, &linear, row_pitch, depth_pitch),
+                    Err(Error::TooSmall)
+                );
+                assert_eq!(
+                    layout.detile(&tiled[..tiled_len - 1], mip, 0, &mut linear, row_pitch, depth_pitch),
+                    Err(Error::TooSmall)
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn texture_detile_tile_throughput() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let cases: &[(&str, Desc, usize)] = &[
+            (
+                "4K BC7 SW_64KB_S (16B)",
+                desc(Dimension::Tex2d, [4096, 4096, 1], 1, 16, 4, Swizzle::SW_64KB_S),
+                32,
+            ),
+            (
+                "4K BC1 SW_64KB_S (8B)",
+                desc(Dimension::Tex2d, [4096, 4096, 1], 1, 8, 4, Swizzle::SW_64KB_S),
+                64,
+            ),
+            (
+                "2K RGBA8 SW_64KB_S (4B)",
+                desc(Dimension::Tex2d, [2048, 2048, 1], 1, 4, 1, Swizzle::SW_64KB_S),
+                32,
+            ),
+            (
+                "2K R16 SW_64KB_S (2B)",
+                desc(Dimension::Tex2d, [2048, 2048, 1], 1, 2, 1, Swizzle::SW_64KB_S),
+                64,
+            ),
+            (
+                "2K R8 SW_64KB_S (1B)",
+                desc(Dimension::Tex2d, [2048, 2048, 1], 1, 1, 1, Swizzle::SW_64KB_S),
+                64,
+            ),
+            (
+                "4K BC7 SW_64KB_D (16B)",
+                desc(Dimension::Tex2d, [4096, 4096, 1], 1, 16, 4, Swizzle::SW_64KB_D),
+                32,
+            ),
+            (
+                "2K RGBA8 SW_64KB_D (4B)",
+                desc(Dimension::Tex2d, [2048, 2048, 1], 1, 4, 1, Swizzle::SW_64KB_D),
+                32,
+            ),
+            (
+                "1K BC7 SW_4KB_S (16B)",
+                desc(Dimension::Tex2d, [1024, 1024, 1], 1, 16, 4, Swizzle::SW_4KB_S),
+                256,
+            ),
+        ];
+
+        for &(label, d, iters) in cases {
+            let layout = Layout::new(&d).unwrap();
+            let m = &layout.mips[0];
+            let row_pitch = (m.width as usize * d.element_bytes as usize).next_multiple_of(256);
+            let depth_pitch = row_pitch * m.height as usize;
+            let bytes = m.width as usize * m.height as usize * d.element_bytes as usize;
+            let mut tiled = vec![0u8; layout.size as usize];
+            fill_pattern(&mut tiled, 0xCAFE_BABE);
+            let mut linear = vec![0u8; depth_pitch];
+
+            layout
+                .detile(&tiled, 0, 0, &mut linear, row_pitch, depth_pitch)
+                .unwrap();
+            let t0 = Instant::now();
+            for _ in 0..iters {
+                layout
+                    .detile(
+                        black_box(&tiled),
+                        0,
+                        0,
+                        black_box(&mut linear),
+                        row_pitch,
+                        depth_pitch,
+                    )
+                    .unwrap();
+            }
+            let dt_detile = t0.elapsed();
+
+            layout
+                .tile(&mut tiled, 0, 0, &linear, row_pitch, depth_pitch)
+                .unwrap();
+            let t1 = Instant::now();
+            for _ in 0..iters {
+                layout
+                    .tile(
+                        black_box(&mut tiled),
+                        0,
+                        0,
+                        black_box(&linear),
+                        row_pitch,
+                        depth_pitch,
+                    )
+                    .unwrap();
+            }
+            let dt_tile = t1.elapsed();
+
+            let total_gb = (bytes * iters) as f64 / 1e9;
+            eprintln!(
+                "{label:<25} detile: {:6.2} GB/s ({:6.2} ms/tex) | tile: {:6.2} GB/s ({:6.2} ms/tex)",
+                total_gb / dt_detile.as_secs_f64(),
+                dt_detile.as_secs_f64() * 1e3 / iters as f64,
+                total_gb / dt_tile.as_secs_f64(),
+                dt_tile.as_secs_f64() * 1e3 / iters as f64,
+            );
+        }
+
+        let d = desc(
+            Dimension::Tex2d,
+            [4096, 4096, 1],
+            13,
+            16,
+            4,
+            Swizzle::SW_64KB_S,
+        );
+        let t2 = Instant::now();
+        for _ in 0..100_000 {
+            black_box(Layout::new(black_box(&d)).unwrap());
+        }
+        eprintln!(
+            "Layout::new (4K BC7 13m):  {:6.1} ns/call",
+            t2.elapsed().as_secs_f64() * 1e9 / 100_000.0
+        );
+    }
+
+    #[test]
+    fn thick_3d_mips_pack_whole_slabs_in_order() {
+        let d = desc(Dimension::Tex3d, [128, 128, 64], 8, 4, 1, Swizzle::SW_64KB_S);
+        let layout = Layout::new(&d).unwrap();
+        assert_eq!(layout.block, [32, 32, 16]);
+        assert_eq!(layout.slices, 1);
+        assert_eq!(layout.first_tail_mip, 3);
+        assert_eq!(layout.mips[2].offset, 64 * 1024);
+        assert_eq!(layout.mips[1].offset, 128 * 1024);
+        assert_eq!(layout.mips[0].offset, 640 * 1024);
+        assert_eq!(layout.size, 4736 * 1024);
+        assert_eq!(layout.offset(0, 0, 0, 16).unwrap(), 1664 * 1024);
+        assert_eq!(layout.offset(1, 0, 0, 16).unwrap(), 384 * 1024);
+        for mip in layout.first_tail_mip..d.mips {
+            let tail = layout.mips[mip as usize].tail.unwrap();
+            assert_eq!(layout.offset(mip, 0, 0, 0).unwrap(), u64::from(tail.offset));
+        }
+        verify_layout(d, 0);
+    }
+
+    #[test]
+    fn thick_3d_tail_waits_for_depth_to_fit() {
+        let d = desc(Dimension::Tex3d, [16, 16, 64], 7, 4, 1, Swizzle::SW_64KB_S);
+        let layout = Layout::new(&d).unwrap();
+        assert_eq!(layout.first_tail_mip, 2);
+        assert!(layout.mips[0..2].iter().all(|m| m.tail.is_none()));
+        assert!(layout.mips[2..].iter().all(|m| m.tail.is_some()));
+
+        let no_chain = Layout::new(&Desc { mips: 1, ..d }).unwrap();
+        assert_eq!(no_chain.size, 4 * 64 * 1024);
+        assert_eq!(no_chain.offset(0, 0, 0, 48).unwrap(), 3 * 64 * 1024);
+    }
 }

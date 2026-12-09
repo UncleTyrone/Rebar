@@ -336,6 +336,12 @@ pub struct Capacities {
     /// bytes (three in the placer, one in the page allocation). No other
     /// code names the table.
     pub alias_page_table_uses: [(usize, [u8; 3]); 4],
+    /// The budget of the block the back buffers are carved from
+    /// (`tex_backbuffers_create_q`), Series S then Series X: the `mov
+    /// eax/ecx, imm32` that loads it, its opcode byte and the stock value.
+    /// The title breaks unless the back buffers leave under 2 MiB of it:
+    /// Series X's fits only a 4K output with no UI plane.
+    pub backbuffer_budget: [(usize, u8, u32); 2],
 }
 
 /// The title's 16-bit range allocator, whose two defects are issue #395's:
@@ -345,7 +351,7 @@ pub struct Capacities {
 /// lists take a cycle: a walker spins, or a link becomes -1); and
 /// `is_free_node` accepts -1 as an index, which the merge then scales by the
 /// node's 20 bytes into a write far outside the array. Both fixes are ported
-/// from Victory-xmem (`crates/victory-loader/src/range_allocator.rs`,
+/// from a community allocator (`crates/victory-loader/src/range_allocator.rs`,
 /// upstream PR #466, by vMohammad24, GPL-3.0-or-later; ported 2026-12-06):
 /// same sites, same mechanism, with the detour's relay and copy of the
 /// displaced instructions built by `larp_loader::detour` (`apps/larp`
@@ -711,7 +717,7 @@ pub struct SettingsManager {
 /// written only by the title's settings apply and never clobbered, so the
 /// hold never writes it.
 ///
-/// The places and globals are ToLIManl/VIctory-Hydra's (ecbd78be7, "Stage 14"); the code here is ours.
+/// The places and globals are a community project's (ecbd78be7, "Stage 14"); the code here is ours.
 #[derive(Debug, Clone, Copy)]
 pub struct LodScale {
     /// Offset in the image of the world LOD scale (a f32).
@@ -1373,6 +1379,8 @@ pub struct Hooks {
     pub audio_mix_unlock: Option<AudioMixUnlock>,
     pub spatial_audio_init: Option<SpatialAudioInit>,
     pub first_person: Option<FirstPerson>,
+    /// The aim and speed vignette's two blocks (`apps/larp` `hooks.rs` `aim_vignette`).
+    pub aim_vignette: Option<AimVignette>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
     /// the transient pool's allocator for it: the deferred uploads
@@ -1757,6 +1765,7 @@ const HOOKS: &[Hooks] = &[Hooks {
         // Three pushes and the frame's allocation.
         wc_heap_free: Function { rva: 0x53E_A000, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
         alias_pages: [(0x1D4_88AC, 0xB8, 0x1290), (0x1D4_88B1, 0xBE, 0x2C60)],
+        backbuffer_budget: [(0x247_AD45, 0xB8, 0x0520_0000), (0x247_AD4A, 0xB9, 0x0400_0000)],
         alias_page_table: 0x75E_AEE0,
         alias_page_table_uses: [
             (0x247_3FA1, [0x4C, 0x8D, 0x1D]),
@@ -2119,6 +2128,14 @@ const HOOKS: &[Hooks] = &[Hooks {
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
     }),
+    aim_vignette: Some(AimVignette {
+        guards: [
+            // cmp byte [rip+7700FF6h], 1; jne +27h: SPOTMETER_aiming's block.
+            (0x49_6aaf, &[0x80, 0x3d, 0xf6, 0x0f, 0x70, 0x07, 0x01, 0x75, 0x27]),
+            // test al, 40h; sete cl; or cl, bl; test cl, 1; jne +43h: SPOTMETER_fast's block.
+            (0x49_6b47, &[0xa8, 0x40, 0x0f, 0x94, 0xc1, 0x08, 0xd9, 0xf6, 0xc1, 0x01, 0x75, 0x43]),
+        ],
+    }),
 }];
 
 /// The title's first-person view, which no control of its reaches
@@ -2144,6 +2161,28 @@ pub struct FirstPerson {
     /// that holds the view mode, a u32 at `view_mode_at` in it.
     pub view_state: usize,
     pub view_mode_at: usize,
+}
+
+/// The darker vignette when aiming or moving fast (the `aim_vignette` option,
+/// `apps/larp` `hooks.rs` `aim_vignette`). title+0x49_6970 applies the exposure
+/// spot meter's modifiers by the camera's state: `SPOTMETER_aiming` when aiming
+/// and `SPOTMETER_fast` (or `_vignettefix`) when moving fast. Each brings a black
+/// vignette and moves the spot the exposure is metered on. With the option off
+/// both blocks are skipped: the `jne rel8` ahead of each becomes a `jmp rel8`
+/// with the same displacement.
+#[derive(Debug, Clone, Copy)]
+pub struct AimVignette {
+    /// Offsets in the image of the two blocks' guards, with their bytes, each
+    /// ending in the `jne rel8` (`75 xx`) that skips its block when not taken.
+    pub guards: [(usize, &'static [u8]); 2],
+}
+
+impl AimVignette {
+    /// Offsets in the image of the two guards' `jne rel8`.
+    pub const fn jumps(&self) -> [usize; 2] {
+        let [(aim, a), (fast, f)] = self.guards;
+        [aim + a.len() - 2, fast + f.len() - 2]
+    }
 }
 
 /// The hooks of the build with this BLAKE3 hash, if we have any for it.

@@ -25,7 +25,7 @@ use crate::{HleModule, hle_export};
 
 type Routine = extern "system" fn(quiesced: u8, context: *mut c_void);
 
-// Port of VIctory's constrained-before-quiesced delivery. A desktop host
+// Port of a community constrained-before-quiesced delivery. A desktop host
 // does not deliver the constrained notification on a title window close.
 type Registration = (usize, Routine, usize);
 struct Subscribers {
@@ -341,6 +341,10 @@ extern "system" fn window_proc(
     }
     if larp_gpu::alt_enter(hwnd, message, wparam, lparam) {
         return 0;
+    }
+    // Hybrid KBM (`gameinput::mnk`): buttons, wheel, cursor, menu mouse.
+    if let Some(handled) = larp_gpu::window_input(hwnd, message, wparam, lparam) {
+        return handled;
     }
     if super::gameinput::mouse::handle_window_message(hwnd, message, wparam, lparam) {
         return 0;

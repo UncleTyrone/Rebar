@@ -24,6 +24,8 @@ mod askwhy;
 mod texheap;
 mod barriers;
 mod byteviews;
+mod cullfirst;
+pub mod nvprofile;
 mod pix;
 mod made;
 mod heaps;
@@ -55,6 +57,8 @@ pub mod dlssfg;
 pub mod dof;
 pub mod mfg;
 pub mod slfg;
+pub mod rr;
+pub(crate) mod mip_bias;
 pub mod ffx;
 pub mod fsr;
 mod fsrfg;
@@ -77,6 +81,7 @@ pub mod device;
 mod draw;
 mod perf_flags;
 pub use perf_flags::opt_fence_wait;
+mod drivercache;
 pub mod dxgi;
 pub mod fence;
 pub mod frame;
@@ -104,11 +109,13 @@ pub mod queue;
 mod queues;
 mod record_stats;
 pub mod reflex;
+pub mod streamline;
 pub mod regions;
 mod residency;
 pub mod resource;
 pub mod root;
 pub mod rootsize;
+mod renderopt;
 mod rt;
 mod sampler;
 mod sessionwatch;
@@ -144,8 +151,9 @@ pub mod wcdemand;
 mod writers;
 
 pub use host::{
-    WindowMessageHandler, alt_enter, dispatch_presenter_message, on_alt_enter, on_every_report,
-    on_failure, on_frame_thread, on_presenter_message, on_report, set_borderless,
+    WindowMessageHandler, alt_enter, ask_display_mode, dispatch_presenter_message, display_mode_status,
+    on_alt_enter, on_every_report, on_failure, on_frame_thread, on_presenter_message, on_report,
+    on_window_input, set_borderless, window_input,
 };
 pub use output_mode::{set_default_present_cap, set_present_size};
 pub use hostmem::title_wc_heap;
@@ -217,3 +225,10 @@ pub use watch::{
 };
 
 pub mod hud_layout;
+
+fn enabled_by_default(name: &str) -> bool {
+    !std::env::var(name).is_ok_and(|value| {
+        let value = value.trim();
+        value == "0" || value.eq_ignore_ascii_case("off")
+    })
+}

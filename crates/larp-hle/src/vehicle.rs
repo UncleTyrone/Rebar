@@ -19,9 +19,9 @@
 //!   auto-center update is hooked; while the player is in a vehicle the
 //!   camera is held where the player left it, its springs at rest.
 //!
-//! Ported (reduced) from Darner (`crates/darner-hle/src/mousehook.rs`,
-//! GPL-3.0, TrustNo1; the same upstream as `crate::mousehook`): the seat read from the
-//! title's entity / component state, and the auto-center bypass.
+//! Ported (reduced) from a community mouse/vehicle controls module
+//! (GPL-3.0, TrustNo1; the same upstream as `crate::mousehook`): the seat
+//! read from the title's entity / component state, and the auto-center bypass.
 
 use std::cell::RefCell;
 use std::sync::LazyLock;
@@ -30,7 +30,8 @@ use std::time::Instant;
 
 use larp_loader::callhook::{self, Regs};
 
-use crate::modules::gameinput::mouse::{self, AutoCenterMode};
+use crate::modules::gameinput::mouse;
+pub use mouse::AutoCenterMode;
 
 /// The first 16 hex digits of build 1.0.2.1's BLAKE3 hash.
 const BUILD_1_0_2_1: &str = "b99f876b74d4a77f";
@@ -93,7 +94,7 @@ static BASE: AtomicUsize = AtomicUsize::new(0);
 static AC_AFTER: AtomicUsize = AtomicUsize::new(0);
 static AC_HOOKED: AtomicBool = AtomicBool::new(false);
 static KEYBOARD_DRIVING: AtomicBool = AtomicBool::new(false);
-static AUTO_CENTER_MODE: AtomicU8 = AtomicU8::new(AutoCenterMode::On as u8);
+static AUTO_CENTER_MODE: AtomicU8 = AtomicU8::new(AutoCenterMode::Auto as u8);
 static LAST_MOUSE_MOVE_US: AtomicU64 = AtomicU64::new(0);
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
@@ -173,6 +174,8 @@ pub enum Seat {
     #[default]
     None,
     Driver,
+    /// Boats / watercraft (MnK treats like driving for prompts and stick).
+    BoatDriver,
     AircraftPilot,
     Passenger,
 }
@@ -190,14 +193,36 @@ pub fn keyboard_driving() -> bool {
     KEYBOARD_DRIVING.load(Ordering::Relaxed)
 }
 
+/// Turns keyboard driving on or off live (MnK / F10), once [`install`] has run.
+pub fn set_keyboard_driving(on: bool) {
+    if BASE.load(Ordering::Acquire) != 0 {
+        KEYBOARD_DRIVING.store(on, Ordering::Relaxed);
+    }
+}
+
+/// MnK / bindings.ini entry point used by `apps/larp` (`install_for`): same
+/// as [`install`] on this tree (larp vehicle path via `gameinput::mouse`).
+pub fn install_for(blake3_hex: &str, base: usize) {
+    // SAFETY: call sites run before the title; same contract as [`install`].
+    unsafe { install(blake3_hex, base) }
+}
+
 /// Turns on what `controls.ini` / the environment ask for, if the image is
 /// build 1.0.2.1 (`blake3_hex`).
 ///
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet.
 pub unsafe fn install(blake3_hex: &str, base: usize) {
-    let driving = mouse::keyboard_driving_wanted();
-    let ac_mode = mouse::vehicle_auto_center_mode();
+    // Hybrid bindings.ini stack (`mnk`) when it is on: its vehicle settings
+    // drive keyboard driving and auto-center. Else the mouse/controls.ini path.
+    let (driving, ac_mode) = if let Some(cfg) = crate::modules::gameinput::mnk::vehicle_settings() {
+        (cfg.keyboard_driving, cfg.auto_center)
+    } else {
+        (
+            mouse::keyboard_driving_wanted(),
+            mouse::vehicle_auto_center_mode(),
+        )
+    };
     let hook_auto_center = ac_mode != AutoCenterMode::On || crate::mousehook::active();
     let weapon_read = mouse::weapon_read_wanted();
     let flight_keys = mouse::flight_keys_wanted();
@@ -443,6 +468,11 @@ unsafe fn cinematic_camera_active_in(base: usize) -> (bool, &'static str) {
             (false, "gameplay")
         }
     }
+}
+
+/// Whether a cinematic director is the dominant one (MnK stick routing).
+pub fn is_true_cinematic_camera_active() -> bool {
+    is_cinematic_camera_active()
 }
 
 /// Returns `true` when the title's Cinematic Camera (or another non-gameplay camera
@@ -763,6 +793,39 @@ mod tests {
         assert_eq!(cycle_auto_center(), AutoCenterMode::Auto);
         assert_eq!(cycle_auto_center(), AutoCenterMode::Off);
         assert_eq!(cycle_auto_center(), AutoCenterMode::On);
+    }
+
+    #[test]
+    fn auto_center_hold_resets_springs_and_preserves_internal_pointers() {
+        let mut ac = vec![0u64; 0x40]; // 0x200 bytes, 8-byte aligned
+        let mut out_vec = [9.0f32, 9.0, 9.0, 9.0];
+        let ac_bytes = unsafe {
+            std::slice::from_raw_parts_mut(ac.as_mut_ptr().cast::<u8>(), ac.len() * 8)
+        };
+        let out_ptr = out_vec.as_mut_ptr() as u64;
+        write_u64(ac_bytes, 0xe8, out_ptr);
+        // Sentinel pointers in the +0x138..+0x178 range (including +0x150 and +0x158)
+        // must remain completely untouched so camFollowAutoCenter::Update never dereferences null.
+        let sentinel_150 = 0x0000_0267_3bef_0150u64;
+        let sentinel_158 = 0x0000_0267_3bef_0158u64;
+        write_u64(ac_bytes, 0x150, sentinel_150);
+        write_u64(ac_bytes, 0x158, sentinel_158);
+        ac_bytes[0x178..0x17c].copy_from_slice(&42.0f32.to_ne_bytes());
+        ac_bytes[0x17c..0x180].copy_from_slice(&7.0f32.to_ne_bytes());
+
+        unsafe { hold_auto_center(ac.as_mut_ptr() as u64, 1.25, -0.35) };
+
+        assert_eq!(out_vec, [1.25, -0.35, 0.0, 0.0]);
+        let read_f32 = |off: usize| f32::from_ne_bytes(ac_bytes[off..off + 4].try_into().unwrap());
+        let read_u64 = |off: usize| u64::from_ne_bytes(ac_bytes[off..off + 8].try_into().unwrap());
+        assert_eq!(read_f32(0xf0), 1.25);
+        assert_eq!(read_f32(0xf4), -0.35);
+        assert_eq!(read_f32(0x80), 1.25);
+        assert_eq!(read_f32(0x9c), -0.35);
+        assert_eq!(read_f32(0x178), 0.0);
+        assert_eq!(read_f32(0x17c), 7.0, "+0x17c must stay untouched");
+        assert_eq!(read_u64(0x150), sentinel_150, "+0x150 internal pointer must stay untouched");
+        assert_eq!(read_u64(0x158), sentinel_158, "+0x158 internal pointer must stay untouched");
     }
 
     #[test]
