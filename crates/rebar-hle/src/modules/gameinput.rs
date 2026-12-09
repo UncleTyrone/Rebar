@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ops::Deref;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -26,65 +26,15 @@ use crate::{HleExport, HleModule};
 
 pub mod mouse;
 pub(crate) mod menumouse;
-pub mod mnk;
 mod haptics;
 mod taps;
-pub mod playstation;
+mod playstation;
 mod ps5_trigger;
 mod script;
 mod sdl;
 mod stats;
 #[cfg(any(windows, test))]
 mod touchpad;
-
-pub(crate) use mnk::aim_settings;
-
-/// The F10 settings menu has the input.
-pub(crate) fn f10_open() -> bool {
-    mnk::MENU_OPEN.load(Ordering::Relaxed)
-}
-
-/// Kind of device the player used last (live prompt auto).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LastInput {
-    /// A key, a mouse button/wheel, or deliberate mouse movement.
-    KeyboardMouse,
-    /// An Xbox / generic host pad read through XInput or SDL.
-    Pad,
-    /// A DualSense / DualSense Edge / DualShock 4 read over native HID or SDL.
-    PlayStationPad,
-}
-
-/// [`LastInput`] encoded as a u8; 0 until any input is seen.
-static LAST_INPUT: AtomicU8 = AtomicU8::new(0);
-
-impl LastInput {
-    const fn code(self) -> u8 {
-        match self {
-            Self::KeyboardMouse => 1,
-            Self::Pad => 2,
-            Self::PlayStationPad => 3,
-        }
-    }
-
-    const fn from_code(code: u8) -> Option<Self> {
-        match code {
-            1 => Some(Self::KeyboardMouse),
-            2 => Some(Self::Pad),
-            3 => Some(Self::PlayStationPad),
-            _ => None,
-        }
-    }
-}
-
-pub(crate) fn note_input(input: LastInput) {
-    LAST_INPUT.store(input.code(), Ordering::Relaxed);
-}
-
-/// The kind of device the player used last; `None` until any input is seen.
-pub fn last_input() -> Option<LastInput> {
-    LastInput::from_code(LAST_INPUT.load(Ordering::Relaxed))
-}
 
 /// Whether a PlayStation pad (DualSense, DualSense Edge, or DualShock 4) is connected over HID.
 pub fn playstation_pad_present() -> bool {
@@ -302,6 +252,58 @@ impl PadState {
     }
 }
 
+/// The kind of device the player used last, for prompts that follow it
+/// (`REBAR_PROMPTS=auto`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastInput {
+    /// A key, a mouse button or a mouse movement.
+    KeyboardMouse,
+    /// A host pad read through XInput or SDL, which do not say what it is.
+    Pad,
+    /// A DualSense or DualShock 4 read over native HID.
+    PlayStationPad,
+}
+
+/// [`LastInput`] as a number; 0 until anything is used.
+static LAST_INPUT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+impl LastInput {
+    const fn code(self) -> u8 {
+        match self {
+            Self::KeyboardMouse => 1,
+            Self::Pad => 2,
+            Self::PlayStationPad => 3,
+        }
+    }
+
+    const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::KeyboardMouse),
+            2 => Some(Self::Pad),
+            3 => Some(Self::PlayStationPad),
+            _ => None,
+        }
+    }
+}
+
+fn note_input(input: LastInput) {
+    LAST_INPUT.store(input.code(), Ordering::Relaxed);
+}
+
+/// The kind of device the player used last; `None` until any is used.
+pub fn last_input() -> Option<LastInput> {
+    LastInput::from_code(LAST_INPUT.load(Ordering::Relaxed))
+}
+
+#[cfg(test)]
+#[test]
+fn each_last_device_kind_reads_back_and_nothing_used_reads_as_none() {
+    for input in [LastInput::Pad, LastInput::KeyboardMouse, LastInput::PlayStationPad] {
+        assert_eq!(LastInput::from_code(input.code()), Some(input));
+    }
+    assert_eq!(LastInput::from_code(0), None);
+}
+
 /// A pad of the host's (not the script, not the keyboard) has pressed
 /// something since the start.
 static HOST_PAD_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -403,11 +405,12 @@ impl Packets {
         }
         ACTIVITY.observe(slot, pad, now());
         if pad.pressed() {
+            note_input(LastInput::Pad);
             menumouse::on_pad_activity();
-            if !HOST_PAD_USED.load(Ordering::Relaxed) {
-                HOST_PAD_USED.store(true, Ordering::Relaxed);
-                tracing::debug!(slot, "input: first activity on a host pad");
-            }
+        }
+        if !HOST_PAD_USED.load(Ordering::Relaxed) && pad.pressed() {
+            HOST_PAD_USED.store(true, Ordering::Relaxed);
+            tracing::debug!(slot, "input: first activity on a host pad");
         }
     }
 
@@ -444,11 +447,6 @@ trait Source: Send {
 type Rumbler = Box<dyn FnMut(usize, u16, u16) + Send>;
 
 fn fallback(keys: &[KeyState]) -> PadState {
-    // Hybrid bindings.ini stack (`REBAR_MNK` / bindings.ini Enabled): when it
-    // is on, its sample owns the stand-in pad (menus, native look, wheel).
-    if let Some(pad) = mnk::sample(keys) {
-        return pad;
-    }
     if mouse::mnk_enabled() {
         return mouse::mnk_pad(keys);
     }
@@ -1065,6 +1063,9 @@ impl State {
             pads = pads.map(|p| p.map(|_| PadState::default()));
             keys.clear();
         }
+        if !keys.is_empty() {
+            note_input(LastInput::KeyboardMouse);
+        }
         let any_pad = pads.iter().any(Option::is_some);
         let mapped = !blocked && maps_keys();
         if std::mem::replace(&mut self.mapped, mapped) != mapped {
@@ -1072,15 +1073,7 @@ impl State {
             // must not all become one turn of the camera on hand-off.
             mouse::discard_motion();
         }
-        // `mnk` keeps driving the stand-in pad even while a host pad is in
-        // use (`REBAR_MNK` / bindings.ini): its sample merges on top via
-        // `with_keys` the same way the mouse stack does under `REBAR_CONTROLS=mnk`.
-        let typed = if mapped || mnk::enabled() {
-            fallback(&keys)
-        } else {
-            PadState::default()
-        };
-        stats::host_pads(&pads, now);
+        let typed = if mapped { fallback(&keys) } else { PadState::default() };
         let capture = mapped && mouse::mouse_captured();
         let fallback = (!any_pad).then(PadState::default);
         for (slot, pad) in pads.into_iter().chain([fallback]).enumerate() {
@@ -1166,8 +1159,6 @@ type Out = *mut *const c_void;
 /// The DLL's only export (ordinal 1): the input object, static and shared.
 pub extern "system" fn GameInputCreate(out: *mut This) -> HRESULT {
     tracing::debug!("GameInputCreate: called");
-    // Hybrid KBM window path (buttons, wheel, cursor, menu mouse, native look).
-    rebar_gpu::on_window_input(mnk::window_message);
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -1890,6 +1881,9 @@ mod host {
             if let Some(&(ps_id, ps_pad)) = self.ps_cache.get(empty_before) {
                 ps_slot(slot, ps_id);
                 ACTIVITY.observe(slot, &ps_pad, now());
+                if ps_pad.pressed() {
+                    note_input(LastInput::PlayStationPad);
+                }
                 return Some(ps_pad);
             }
             ps_slot(slot, u64::MAX);
@@ -1992,8 +1986,6 @@ mod host {
 /// open, the buttons that drive it (D-pad, A, B, LB, RB) are held back from the title, so they
 /// move the menu and not the game. The menu writes a heartbeat; one that stops (the menu gone)
 /// ends the hold within a second. Without the switch no page is mapped and nothing changes.
-///
-/// Ported from a community controller-hold patch (Zettrox / Z-ROX), GPL-3.0.
 mod menu_share {
     use super::{A, B, DOWN, LEFT, LEFT_SHOULDER, RIGHT, RIGHT_SHOULDER, UP};
     use std::sync::atomic::{AtomicU32, Ordering};
