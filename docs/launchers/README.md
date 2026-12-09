@@ -2,7 +2,7 @@
 
 Ready-to-use, pure-ASCII `.bat` launchers for the root of a Rebar `Rebar\` runtime folder (next to `bin\`, `controls.ini`, `cache\`, and `data\`).
 
-Each launcher pairs the right input mode (`REBAR_CONTROLS`) with matching on-screen button prompts (`REBAR_PROMPTS`) and writes timestamped logs under `logs\`. The console window of each play launcher is titled `Rebar - Series S/X (...)`; folder, file and `REBAR_*` variable names are unchanged.
+Each launcher pairs the right input mode (`REBAR_CONTROLS`) with matching on-screen button prompts (`REBAR_PROMPTS`) and writes timestamped logs under `logs\`. When the game ends with a code other than `0`, the play launchers run `bin\rebar.exe zip-logs` and print the path of the zip to attach to a report. The console window of each play launcher is titled `Rebar - Series S/X (...)`; folder, file and `REBAR_*` variable names are unchanged.
 
 ## Quick Usage
 
