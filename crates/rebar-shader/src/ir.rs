@@ -306,8 +306,8 @@ pub(crate) fn build_on(
 /// mask it is; otherwise its halves come back as two scalars. A lane that holds other
 /// scalars elsewhere (the compiler reuses lanes) has such pairs all the same, one by one: a
 /// save of a pair into two lanes and the restores that read exactly that save, with no write
-/// to the lanes on the way ([`site_pairs`]). Those are looked for only with `flows` (each
-/// instruction's way on): [`build`]
+/// to the lanes on the way ([`site_pairs`]; ported from our a community patch commit 077f9da, Bruno
+/// Magalhães). Those are looked for only with `flows` (each instruction's way on): [`build`]
 /// gives them on a host of 32-lane waves. Without them every such lane moves one scalar at a
 /// time, as all did before #432.
 fn unspill(
@@ -1140,6 +1140,8 @@ thread_local! {
     static STALL_GUARD_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`note_still_wide`].
     static STILL_WIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`loops_open`].
+    static LOOPS_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether [`without_skips`] leaves out the cautious half of its stall guard (the skips kept
@@ -1164,6 +1166,22 @@ pub(crate) fn without_stall_guard<R>(f: impl FnOnce() -> R) -> (R, bool) {
 /// The program translated under [`without_stall_guard`] is left at 64 lanes all the same.
 pub(crate) fn note_still_wide() {
     STILL_WIDE.set(true);
+}
+
+/// Whether [`without_skips`] leaves out the cautious half of its stall guard
+/// for the program being translated, when it also keeps its left-out branches
+/// as marks ([`gone_on`]): for the programs `emit::by_hash::LOOPS_OPEN` names
+/// ([`with_loops_open`]). Others keep it.
+pub(crate) fn loops_open() -> bool {
+    LOOPS_OPEN.get()
+}
+
+/// Runs `f` with [`loops_open`] for the program being translated on this thread.
+pub(crate) fn with_loops_open<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let before = LOOPS_OPEN.replace(on);
+    let r = f();
+    LOOPS_OPEN.set(before);
+    r
 }
 
 /// Runs `f` with [`gone_on`] for the program being translated on this thread.
@@ -1406,7 +1424,8 @@ fn far_jump_to_end(p: &Program, b: usize) -> bool {
 /// Where the lanes that stay go when block `b` ends in an early-out: `s_cbranch_execz` to a
 /// block that only ends the program, or `s_cbranch_execnz` whose other way is a far jump to
 /// such a block (a program too long for the branch to reach its end). The branch is then
-/// left out and the code goes on there.
+/// left out and the code goes on there. The far jump form is ported from our a community patch commit
+/// 077f9da (Bruno Magalhães).
 fn early_out_continuation(p: &Program, b: usize) -> Option<usize> {
     let Exit::Branch { taken, not_taken } = p.blocks[b].exit else {
         return None;
@@ -1495,7 +1514,7 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
         copy_through_phis(p, &mut copy);
     }
     let root = |v: Value| if deep { follow(&copy, v) } else { v };
-    // Water mosaic fix (`water_shading:CS_TransmissionVolumetrics_Tiled`):
+    // Port of a community patch water mosaic fix (`water_shading:CS_TransmissionVolumetrics_Tiled`):
     // keep `s_cbranch_execz` skips whose skipped region contains a loop that never ends
     // when EXEC is empty (otherwise the watchdog aborts the tile and leaves dark 8x8
     // mosaic slabs on the water surface, Issue #24).
@@ -1673,8 +1692,10 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
         // A loop that provably never ends for a wave with no lane is always guarded. The
         // second test (a region that reads lanes and has any loop at all) is a cautious one
         // that also holds for loops bounded by scalar counters, which end on any wave; it is
-        // left out under `stall_guard_off`.
-        decided_cycle(start.clone()) || !stall_guard_off() && reads_lanes && any_cycle(start)
+        // left out under `stall_guard_off`, and for [`loops_open`] programs that also keep
+        // left-out branches as marks ([`gone_on`]).
+        let cautious = !stall_guard_off() && !(gone_on() && loops_open()) && reads_lanes;
+        decided_cycle(start.clone()) || cautious && any_cycle(start)
     };
     // The region a skip of `b` to `target` leaves out, if it is a pure skip.
     let skipped = |b: usize, target: usize, first: usize| -> Option<Vec<bool>> {
@@ -1818,7 +1839,8 @@ fn single_source(copy: &std::collections::HashMap<Value, Value>, phi: &Phi) -> O
 /// Adds to `copy` the scalar phis that pass one value through (a join of branches none of
 /// which changed it, one after the other, as the console's compiler leaves them): such a phi
 /// is a copy of that value. A phi that merges a real change is not. Repeats until no phi is
-/// added, for a phi may pass through the ones before it.
+/// added, for a phi may pass through the ones before it. Ported from our a community patch commit 077f9da
+/// (Bruno Magalhães).
 fn copy_through_phis(p: &Program, copy: &mut std::collections::HashMap<Value, Value>) {
     let mut added = true;
     while added {
@@ -1867,8 +1889,8 @@ fn contains(set: &RegSet, reg: Reg) -> bool {
     set[i / 64] >> (i % 64) & 1 != 0
 }
 
-/// In [`Reg`] order, which is also index order, a sparse register-set walk:
-/// most blocks use only a
+/// In [`Reg`] order, which is also index order. Ported from a contributor's
+/// sparse register-set walk in a community patch/a community patch: most blocks use only a
 /// handful of the 513 possible registers.
 fn members(set: &RegSet) -> impl Iterator<Item = Reg> + '_ {
     let (mut word, mut bits) = (0, set[0]);

@@ -52,7 +52,7 @@
 //! (GPL-3.0-only; the stale lock and season state machine, the expired
 //! hold), by way of boludoz's port to this build (PR 4458). The hook, the
 //! address checks and the season asked through the title's own function
-//! are FIocker's (PR 3744), after "Weather fix" 3.3 of VI-Patch by ZiZc3,
+//! are FIocker's (PR 3744), after "Weather fix" 3.3 of a community patch by ZiZc3,
 //! TaPiOn- and idarius, who found the story flags and the seasons they
 //! stand for. The forward-only season and the release through the title's
 //! own function follow `sov87/rebar-weather-fix` (GPL-3.0-or-later), which
@@ -147,7 +147,7 @@ const MAX_FLAG_SLOTS: u32 = 65_536;
 const SEASON_HASHES: [u32; SEASONS] = [0x3eac_282a, 0x6a4f_dbc9, 0x91f6_d955, 0x6c51_f409];
 
 /// The chapters, latest first: the story flag, the season set and its
-/// cycle (by hash), and a name for the log (VI-Patch's mapping).
+/// cycle (by hash), and a name for the log (the community patch's mapping).
 const STORY: [(u32, u32, u32, &str); 5] = [
     (0x9817_5b29, 0x6c51_f409, 0xb0f3_4e0c, "autumn, cycle 0"),
     (0x47b0_3a5c, 0x91f6_d955, 0xe402_eeea, "summer, cycle 0"),

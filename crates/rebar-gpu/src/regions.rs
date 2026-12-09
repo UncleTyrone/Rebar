@@ -19,7 +19,8 @@
 
 use std::collections::BTreeMap;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}, fence};
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, fence};
 
 /// What is counted per reservation.
 #[derive(Clone, Copy)]
@@ -146,6 +147,7 @@ enum Owner {
 /// The ranges the GPU owns, by start: (end, who made it the GPU's), paired
 /// with O(1)-maintained per-owner bounds published through a seqlock.
 struct OwnedTable {
+    disjoint: bool,
     map: BTreeMap<usize, (usize, Owner)>,
     pool_count: usize,
     pool_min: usize,
@@ -158,6 +160,7 @@ struct OwnedTable {
 impl OwnedTable {
     const fn new() -> Self {
         Self {
+            disjoint: true,
             map: BTreeMap::new(),
             pool_count: 0,
             pool_min: usize::MAX,
@@ -184,6 +187,10 @@ impl OwnedTable {
             return None;
         };
         self.map.remove(&start);
+        if !self.disjoint {
+            self.recompute_bounds();
+            return Some(end);
+        }
         self.taken_count -= 1;
         if self.taken_count == 0 {
             self.taken_min = usize::MAX;
@@ -211,13 +218,17 @@ impl OwnedTable {
     }
 
     fn recompute_bounds(&mut self) {
+        self.disjoint = true;
         self.pool_count = 0;
         self.pool_min = usize::MAX;
         self.pool_max = 0;
         self.taken_count = 0;
         self.taken_min = usize::MAX;
         self.taken_max = 0;
+        let mut prev_end = 0;
         for (&start, &(end, owner)) in &self.map {
+            self.disjoint &= prev_end <= start && start < end;
+            prev_end = prev_end.max(end);
             match owner {
                 Owner::Pool => {
                     self.pool_count += 1;
@@ -249,12 +260,13 @@ struct OwnedSnapshot {
 /// Writers hold `OwnedIndex::table.write()`, so publishers are strictly
 /// serialized. Readers take zero locks and zero atomic RMWs for the common
 /// cases (single alias pool, zero/single taken buffer, or any query outside
-/// the live pool/taken bounding boxes), falling back to `table.read()` only
-/// when an address falls inside a multi-entry range or during a concurrent
-/// update.
+/// the live pool/taken bounding boxes). An address inside a multi-entry
+/// span, an overlapping table, or a concurrent publish can require the
+/// exact `table.read()` lookup.
 #[repr(align(64))]
 struct OwnedFast {
     seq: AtomicU64,
+    disjoint: AtomicBool,
     pool_count: AtomicUsize,
     pool_min: AtomicUsize,
     pool_max: AtomicUsize,
@@ -267,6 +279,7 @@ impl OwnedFast {
     const fn new() -> Self {
         Self {
             seq: AtomicU64::new(0),
+            disjoint: AtomicBool::new(true),
             pool_count: AtomicUsize::new(0),
             pool_min: AtomicUsize::new(usize::MAX),
             pool_max: AtomicUsize::new(0),
@@ -281,6 +294,7 @@ impl OwnedFast {
         debug_assert_eq!(s & 1, 0);
         self.seq.store(s.wrapping_add(1), Relaxed);
         fence(Release);
+        self.disjoint.store(table.disjoint, Relaxed);
         self.pool_count.store(table.pool_count, Relaxed);
         self.pool_min.store(table.pool_min, Relaxed);
         self.pool_max.store(table.pool_max, Relaxed);
@@ -294,6 +308,9 @@ impl OwnedFast {
     fn snapshot(&self) -> Option<OwnedSnapshot> {
         let s1 = self.seq.load(Acquire);
         if s1 & 1 != 0 {
+            return None;
+        }
+        if !self.disjoint.load(Relaxed) {
             return None;
         }
         let snap = OwnedSnapshot {
@@ -469,7 +486,9 @@ impl OwnedIndex {
 static OWNED: OwnedIndex = OwnedIndex::new();
 /// Whether [`OWNED`] holds a taken buffer (mirrors `OWNED`'s taken count;
 /// diagnostics and tests inspect it directly).
-static ANY_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ANY_TAKEN: AtomicBool = AtomicBool::new(false);
+/// Whether a buffer has ever been taken, for diagnostics.
+static EVER_TAKEN: AtomicBool = AtomicBool::new(false);
 /// Taken buffers now, and their bytes.
 static TAKEN_NOW: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// The frame each taken buffer was taken in, by start: said with what met
@@ -910,7 +929,8 @@ pub(crate) fn take(start: usize, len: usize) -> bool {
     TAKEN_NOW[0].fetch_add(1, Relaxed);
     TAKEN_NOW[1].fetch_add(len as u64, Relaxed);
     OWNED.fast.publish(&owned);
-    ANY_TAKEN.store(true, Release);
+ANY_TAKEN.store(true, Release);
+    EVER_TAKEN.store(true, Relaxed);
     true
 }
 
@@ -1242,7 +1262,10 @@ fn publish_exec_read<const INLINE: usize>(snapshot: &RangeSnapshot<INLINE>, regi
         if h.protect & GPU_EXECUTE_READ == 0 {
             continue;
         }
-        let h_end = h.base.saturating_add(h.len);
+        let Some(h_end) = h.base.checked_add(h.len) else {
+            snapshot.publish(None);
+            return;
+        };
         // Fast path is exact when no other reservation of smaller or equal
         // length overlaps `h`; otherwise fall back to the full `REGIONS` scan.
         let shadowed = regions.iter().enumerate().any(|(j, r)| {
@@ -1868,7 +1891,7 @@ pub(crate) fn log(frames: f64) {
             bytes as f64 / 1e6,
             if refused.is_empty() { "nothing went through title memory".to_owned() } else { refused.join("; ") },
         );
-        if ANY_TAKEN.load(Relaxed) || STALE[0].load(Relaxed) > 0 {
+        if EVER_TAKEN.load(Relaxed) || STALE[0].load(Relaxed) > 0 {
             let frame = [STALE[2].swap(0, Relaxed), STALE[3].swap(0, Relaxed)];
             let readers = stale_readers();
             tracing::debug!(
@@ -2172,6 +2195,30 @@ mod tests {
             assert_eq!(t.taken_max, 0);
         }
         check_all(&idx, &reference);
+    }
+
+    #[test]
+    fn owned_index_overlapping_ranges_use_the_locked_lookup() {
+        let idx = OwnedIndex::new();
+        {
+            let mut table = idx.write();
+            assert!(table.insert_taken(0x2000, 0x3000));
+            table.map.insert(0x1000, (0x4000, Owner::Pool));
+            table.recompute_bounds();
+            idx.fast.publish(&table);
+        }
+
+        assert!(idx.fast.snapshot().is_none());
+        assert!(!idx.owned(0x2800, 0x1000));
+        assert_eq!(idx.pool_range_of(0x2800), None);
+        {
+            let mut table = idx.write();
+            assert_eq!(table.remove_taken(0x2000), Some(0x3000));
+            idx.fast.publish(&table);
+        }
+        assert!(idx.fast.snapshot().is_some());
+        assert!(idx.owned(0x2800, 0x1000));
+        assert_eq!(idx.pool_range_of(0x2800), Some((0x1000, 0x4000)));
     }
 
     #[test]

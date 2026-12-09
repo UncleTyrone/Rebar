@@ -640,7 +640,9 @@ impl Held {
         let held = self.lock();
         match held.get(&f.start) {
             Some((generation, parts)) if *generation == f.generation => {
-                (b - a) - missing(parts, a, b).iter().map(|r| r.1 - r.0).sum::<usize>()
+                let mut bytes = b - a;
+                missing(parts, a, b, |x, y| bytes -= y - x);
+                bytes
             }
             _ => 0,
         }
@@ -681,18 +683,15 @@ fn merge_interval(parts: &mut Vec<(usize, usize)>, a: usize, b: usize) {
 }
 
 /// `[a, b)` without `parts` (in order, apart).
-fn missing(parts: &[(usize, usize)], a: usize, b: usize) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
+fn missing(parts: &[(usize, usize)], a: usize, b: usize, mut visit: impl FnMut(usize, usize)) {
     let mut at = a;
-    for &(x, y) in parts {
-        if y <= at {
-            continue;
-        }
+    let first = parts.partition_point(|&(_, end)| end <= a);
+    for &(x, y) in &parts[first..] {
         if x >= b {
             break;
         }
         if x > at {
-            out.push((at, x));
+            visit(at, x);
         }
         at = at.max(y);
         if at >= b {
@@ -700,9 +699,40 @@ fn missing(parts: &[(usize, usize)], a: usize, b: usize) -> Vec<(usize, usize)> 
         }
     }
     if at < b {
-        out.push((at, b));
+        visit(at, b);
     }
-    out
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::{Class, Final, Held, missing};
+
+    #[test]
+    fn held_ranges_merge_adjacent_parts_and_keep_gaps() {
+        let held = Held::default();
+        let f = Final {
+            start: 0,
+            end: 80,
+            generation: 1,
+            class: Class::Streamed,
+            origin: 0,
+            #[cfg(feature = "diagnostics")]
+            how: "test",
+            #[cfg(feature = "diagnostics")]
+            chain: Default::default(),
+            #[cfg(feature = "diagnostics")]
+            check: Default::default(),
+        };
+        for (a, b) in [(40, 50), (10, 20), (60, 70), (20, 41), (12, 16), (5, 10)] {
+            held.mark(&f, a, b);
+        }
+        let kept = held.lock();
+        let parts = &kept[&f.start].1;
+        assert_eq!(parts.as_slice(), &[(5, 50), (60, 70)]);
+        let mut gaps = Vec::new();
+        missing(parts, 30, 75, |a, b| gaps.push((a, b)));
+        assert_eq!(gaps, [(50, 60), (70, 75)]);
+    }
 }
 
 /// Which reader brings a host copy up to date ([`refresh`]).
@@ -759,18 +789,25 @@ pub(crate) fn refresh(
             }
             let entry = h.entry(f.start).or_insert_with(|| (f.generation, Vec::new()));
             if entry.0 != f.generation {
-                *entry = (f.generation, Vec::new());
+                entry.0 = f.generation;
+                entry.1.clear();
             }
-            let wanted = missing(&entry.1, a, b);
+            #[cfg(feature = "diagnostics")]
+            let mut taking = 0;
+            missing(&entry.1, a, b, |x, y| {
+                upload.push((x, y, f));
+                #[cfg(feature = "diagnostics")]
+                {
+                    taking += y - x;
+                }
+            });
             #[cfg(feature = "diagnostics")]
             {
-                let taking: usize = wanted.iter().map(|r| r.1 - r.0).sum();
                 if taking < b - a {
                     skipped[f.class as usize] += b - a - taking;
                     passed.push(f);
                 }
             }
-            upload.extend(wanted.into_iter().map(|(x, y)| (x, y, f)));
             at = b;
         }
         if at < to {

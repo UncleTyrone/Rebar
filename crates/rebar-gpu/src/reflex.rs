@@ -98,8 +98,46 @@ struct Marker {
 const _: () = assert!(size_of::<SleepMode>() == 44 && size_of::<Marker>() == 88);
 
 /// A structure's version word: its size, and version 1 above it.
-const fn version<T>() -> u32 {
+pub(crate) const fn version<T>() -> u32 {
     size_of::<T>() as u32 | 1 << 16
+}
+
+/// NVAPI's one export, which takes a function's number and returns the
+/// function or null.
+pub(crate) type Query = unsafe extern "C" fn(u32) -> *mut c_void;
+
+/// NVAPI (`nvapi64.dll`), loaded and initialised: its export, for this
+/// module's calls and the driver profile's (`crate::nvprofile`).
+pub(crate) fn interface() -> Result<Query, String> {
+    static QUERY: OnceLock<Result<Query, String>> = OnceLock::new();
+    QUERY
+        .get_or_init(|| {
+            use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+            let name: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
+            // SAFETY: a terminated name.
+            let module = unsafe { LoadLibraryW(name.as_ptr()) };
+            if module.is_null() {
+                return Err("no nvapi64.dll: the card's driver is not NVIDIA's".into());
+            }
+            // SAFETY: a loaded module and a terminated name.
+            let query = unsafe { GetProcAddress(module, c"nvapi_QueryInterface".as_ptr().cast()) }
+                .ok_or("nvapi64.dll has no nvapi_QueryInterface")?;
+            // SAFETY: the export is of that signature.
+            let query: Query = unsafe { std::mem::transmute(query) };
+            // SAFETY: as above.
+            let initialize = unsafe { query(INITIALIZE) };
+            if initialize.is_null() {
+                return Err("NVAPI has no NvAPI_Initialize".into());
+            }
+            // SAFETY: NVAPI's initialisation, which takes nothing.
+            let status =
+                unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(initialize)() };
+            if status != 0 {
+                return Err(format!("NvAPI_Initialize: status {status}"));
+            }
+            Ok(query)
+        })
+        .clone()
 }
 
 /// `NV_LATENCY_MARKER_TYPE`.
@@ -171,7 +209,14 @@ pub fn status() -> String {
 /// which needs Reflex.
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
-    if wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::asked_count() != 0 { Mode::On as u8 } else { wanted }
+    if wanted == Mode::Off as u8
+        && (crate::slfg::live() || crate::streamline::active())
+        && crate::dlssfg::asked_count() != 0
+    {
+        Mode::On as u8
+    } else {
+        wanted
+    }
 }
 
 fn api() -> Option<&'static Api> {
@@ -191,6 +236,22 @@ fn give(wanted: u8) {
         return;
     }
     let on = wanted != Mode::Off as u8;
+    if crate::streamline::active() {
+        // Through the hybrid Streamline SDK (`crate::streamline`): DLSS-G
+        // needs Reflex markers with the mode off too.
+        let given = crate::streamline::reflex_mode(u32::from(wanted));
+        if given {
+            tracing::info!(
+                mode = ?[Mode::Off, Mode::On, Mode::Boost][usize::from(wanted.min(2))],
+                "Reflex: through Streamline; the update thread sleeps before each game tick as it says"
+            );
+        } else {
+            tracing::warn!("Reflex: Streamline refused the mode; no sleep and no markers");
+        }
+        ACTIVE.store(given, Relaxed);
+        GIVEN.store(wanted, Relaxed);
+        return;
+    }
     // Off with NVAPI never loaded: nothing to tell the driver.
     let api = if on { Some(API.get_or_init(load)) } else { API.get() };
     let active = match api {
@@ -347,6 +408,12 @@ static NOT_RUN: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 
 fn mark(api: &Api, frame: u64, kind: Kind) {
+    if crate::streamline::active() {
+        if !crate::streamline::marker(kind as u32, frame) {
+            REFUSED.fetch_add(1, Relaxed);
+        }
+        return;
+    }
     if api.streamline {
         if crate::slfg::pcl_marker(frame, kind as u32) != 0 {
             REFUSED.fetch_add(1, Relaxed);
@@ -390,7 +457,9 @@ pub fn tick_begin() {
     if sleep_enabled() {
         let _zone = rebar_tracy::zone!("Reflex: the driver's sleep before the game tick");
         let before = Instant::now();
-        let refused = if api.streamline {
+        let refused = if crate::streamline::active() {
+            !crate::streamline::reflex_sleep(frame)
+        } else if api.streamline {
             crate::slfg::reflex_sleep(frame) != 0
         } else {
             // SAFETY: the host device.
