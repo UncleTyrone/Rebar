@@ -14,7 +14,7 @@
 copy of the game. It is not affiliated with or endorsed by the game's
 developer or publisher.
 
-> **Questions, Saves & Setup Help:** Use **[GitHub Discussions (Q&A)](https://github.com/UncleTyrone/Rebar/discussions)** or join **[Fluxer](https://fluxer.gg/AIsq2bg7)** (keep **GitHub Issues** for bug reports with `zip-logs`).
+> **Questions, Saves & Setup Help:** Use **[GitHub Discussions (Q&A)](https://github.com/UncleTyrone/Rebar/discussions)** or join **[Fluxer](https://fluxer.gg/ujtj7ikc)** (keep **GitHub Issues** for bug reports with `zip-logs`).
 >
 > **Want to Help Review or Contribute?** Read **[CONTRIBUTING.md](CONTRIBUTING.md)** and check the **[Maintainer & Triage Call (#909)](https://github.com/UncleTyrone/Rebar/discussions/909)**.
 >
@@ -106,7 +106,7 @@ The guides under `docs\` are shared with the upstream project and describe its z
 
 If you hit an issue not covered above, make a log archive: **Logs > Bug zip** in the launcher (it is saved to your Desktop). From a terminal, `rebar.exe zip-logs` does the same. Before sharing, check file names and contents for personal information. The archive masks common Windows and Linux profile paths in text; screenshots are left out unless you tick them in.
 
-Attach the zip along with your GPU, driver version, CPU, RAM, and the console you picked on Play (Series X or Series S) in **[GitHub Issues](https://github.com/UncleTyrone/Rebar/issues)** or our **[Fluxer Community Channel](https://fluxer.gg/AIsq2bg7)**.
+Attach the zip along with your GPU, driver version, CPU, RAM, and the console you picked on Play (Series X or Series S) in **[GitHub Issues](https://github.com/UncleTyrone/Rebar/issues)** or our **[Fluxer Community Channel](https://fluxer.gg/ujtj7ikc)**.
 
 <a name="whats-added-in-rebar"></a><a name="whats-added-in-rebar-up-to-v1111--v1111-amd"></a>
 <p align="center"><img src="docs/images/readme/banner-added.png" alt="What's Added in Rebar" width="100%"></p>
