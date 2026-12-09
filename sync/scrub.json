@@ -145,14 +145,25 @@
     "with": []
    },
    {
-    "n": 1,
-    "hash": "74b2d35c6421c83472b0",
-    "with": []
+    "n": 2,
+    "hash": "882f18a494d598777647",
+    "with": [
+     "//! read here only with nothing asked (or a value the settings do not take)."
+    ]
    },
    {
     "n": 1,
-    "hash": "e44075fd5dfdc1735471",
-    "with": []
+    "hash": "757d9c34da7c3e951ee1",
+    "with": [
+     "            let value = std::env::var(\"LARP_HDR_PAPER_WHITE\").ok();"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "9ab8c90c8e0bc397a9e0",
+    "with": [
+     "        let env_max = std::env::var(\"LARP_HDR_MAX_NITS\").ok();"
+    ]
    }
   ],
   "crates/larp-gpu/src/host.rs": [
@@ -696,16 +707,16 @@
   "docs/environment-variables.md": [
    {
     "n": 1,
-    "hash": "e3f553b974482f3faf65",
+    "hash": "208735374bb9b865d989",
     "with": [
-     "| `LARP_MFG_UNLOCKER` | `0`, `1` *(or `true`, `on`)* | `0` | Enables the built-in native MFG unlocker (`2x`–`6x` on RTX 40 Ada with DLSS-G 310.1+/310.7+ / OTA `.bin` and RTX 50 Blackwell) and loads an external `winmm.dll` / `MFGUnlocker.dll` from `<exe>\\mfg\\`, `<exe>\\..\\mfg\\`, `%LOCALAPPDATA%\\larp\\{mfg,mfg-unlocker}\\`, or `<exe>\\winmm.dll` before D3D12/Streamline init if present (also the `F10` **MFG Unlocker** toggle). With `LARP_FG_BACKEND` unset, picks `streamline` automatically when both an external unlocker DLL and Streamline files are found; skips loading the external DLL if Streamline files are missing to avoid NGX `0xBAD00001`. On RTX 20/30, an external unlocker's NGX detours can break DLSS SuperSampling (`0xBAD00004`, `#818`/`#1080`) while Streamline FG still works; a one-shot warning is logged. Setup: [setup-and-quickstart.md](setup-and-quickstart.md#6-mfg-unlocker-and-streamline-dlss-frame-generation). |"
+     "| `LARP_MOUSE_CAMERA` | `direct`, `1`, `native` / `stick`, `0`, `off` | `direct` (when MnK is on) | Direct 1:1 mouse camera (no stick deadzone/smoothing, automatic fallback in menus/wheels/non-1.0.2.1 builds). Set to `stick` or `0` to restore right-stick mouse emulation; `LARP_MOUSE_CAMERA_SENS` sets radians per mouse count (default `0.0015`). |"
     ]
    },
    {
     "n": 1,
-    "hash": "208735374bb9b865d989",
+    "hash": "240133c3813051522a58",
     "with": [
-     "| `LARP_MOUSE_CAMERA` | `direct`, `1`, `native` / `stick`, `0`, `off` | `direct` (when MnK is on) | Direct 1:1 mouse camera (no stick deadzone/smoothing, automatic fallback in menus/wheels/non-1.0.2.1 builds). Set to `stick` or `0` to restore right-stick mouse emulation; `LARP_MOUSE_CAMERA_SENS` sets radians per mouse count (default `0.0015`). |"
+     "| `LARP_MFG_UNLOCKER` | `0`, `1` *(or `true`, `on`)* | `0` | Enables the built-in native MFG unlocker (`2x`–`6x` on RTX 40 Ada with DLSS-G 310.1+/310.7+ / OTA `.bin` and RTX 50 Blackwell) and loads an external `winmm.dll` / `MFGUnlocker.dll` from `<exe>\\mfg\\`, `<exe>\\..\\mfg\\`, `%LOCALAPPDATA%\\larp\\{mfg,mfg-unlocker}\\`, or `<exe>\\winmm.dll` before D3D12/Streamline init if present (also the `F10` **MFG Unlocker** toggle: **Frames** tab, under *Compatibility mods*). With `LARP_FG_BACKEND` unset, picks `streamline` automatically when both an external unlocker DLL and Streamline files are found; skips loading the external DLL if Streamline files are missing to avoid NGX `0xBAD00001`. On RTX 20/30, an external unlocker's NGX detours can break DLSS SuperSampling (`0xBAD00004`, `#818`/`#1080`) while Streamline FG still works; a one-shot warning is logged. Unset is not `0`: an MFG Unlocker found in larp's own folder (`<exe>\\winmm.dll`, `<exe>\\mfg\\`, `<exe>\\..\\mfg\\`; known by its version resource, not its name) is used as with `1`, and OptiScaler beside `larp.exe` with `FGInput=dlssg` picks the Streamline backend; `0` (`false`, `off`, `no`) keeps an unlocker that was not asked for out. Setup: [setup-and-quickstart.md](setup-and-quickstart.md#6-mfg-unlocker-and-streamline-dlss-frame-generation), [frame-generation.md](frame-generation.md). |"
     ]
    }
   ],
