@@ -27,6 +27,8 @@ BANNERS = {
     "diagnosis": "Fast Self-Diagnosis",
     "bugs": "Reporting Bugs",
     "added": "What's Added in Rebar",
+    "sync": "The Sync Program",
+    "history": "Release History",
     "building": "Building from Source",
     "credits": "Credits & License",
 }

@@ -20,7 +20,6 @@ developer or publisher.
 >
 > **Want to Help Review or Contribute?** Read **[CONTRIBUTING.md](CONTRIBUTING.md)** and check the **[Maintainer & Triage Call (#909)](https://github.com/UncleTyrone/Rebar/discussions/909)**.
 >
-> **Radicle P2P Mirror (backup if GitHub is unavailable):** **`rad:z2nvNqdyYH5xcH1zYiBKDdUS7C2cn`** — browse on **[app.radicle.xyz](https://app.radicle.xyz/nodes/iris.radicle.xyz/rad:z2nvNqdyYH5xcH1zYiBKDdUS7C2cn)** or clone directly via `rad clone rad:z2nvNqdyYH5xcH1zYiBKDdUS7C2cn` / `git clone https://iris.radicle.xyz/z2nvNqdyYH5xcH1zYiBKDdUS7C2cn.git`.
 
 <a name="releases"></a><a name="one-file-rebarexe"></a>
 <p align="center"><img src="docs/images/readme/banner-release.png" alt="Releases: One File" width="100%"></p>
@@ -65,6 +64,9 @@ The launcher also tells you, before a launch, what is missing and what it costs 
 | Guide | What It Covers |
 |---|---|
 | **[Releases: One File](#releases)** | What a release contains (`rebar.exe` alone), what the launcher downloads and where, where your data lives, updating |
+| **[What's Added in Rebar](#whats-added-in-rebar)** | Everything Rebar has on top of larp: the launcher, the engine patches (uncapped frame rate, frame generation figures, the FPS line), frame generation pacing, packaging |
+| **[The Sync Program](#the-sync-program)** | How `sync	ake-larp.ps1` takes larp's changes: the rename, DROP/CUT/KEEP, the patches, the version, tags, checks |
+| **[Release History](#release-history)** | Every Rebar version and every larp release from v1.1.12 to v1.3.0 (NVIDIA, AMD, Linux and Intel Arc), with older ones below |
 | **[Setup, Quick Start & Save Migration](docs/setup-and-quickstart.md)** | Required `Rebar\` folder structure, `nv-profile`, VRAM presets (`series-s` vs `series-x`), laptop iGPU fix, save transfers, AmericasLauncher, [MFG Unlocker + Streamline](docs/setup-and-quickstart.md#6-mfg-unlocker-and-streamline-dlss-frame-generation) |
 | **[Troubleshooting, Exit Codes & Crash Offsets](docs/troubleshooting-and-crashes.md)** | Instant fixes for `-2005270523`, `-1073741819` (AMD), `-1073740791` (`WaterTarget`), `-2147483645` (`+0x3e42541`, `+0x247af2d`, etc.) |
 | **[Controls, Mouse & Keyboard, DualSense & Mods](docs/controls-and-input.md)** | Raw Input mouse capture, default PC action-game keys, custom [`controls.example.ini`](docs/controls.example.ini), native DualSense USB/BT, `mods\` loader |
@@ -72,16 +74,6 @@ The launcher also tells you, before a launch, what is missing and what it costs 
 | **[CLI & Environment Variables Reference](docs/environment-variables.md)** | Every `rebar.exe` command and `REBAR_*` environment switch |
 
 The guides under `docs\` are shared with the upstream project and describe its zipped packages (a `Rebar\` folder with `configure.cmd`, `series-s.cmd`, `series-x.cmd` and `bin\`). With Rebar, the launcher does those steps for you; read the guides for what the switches, controls and crash codes mean.
-
-<a name="original-stock-source-vs-enhanced-fork"></a><a name="original-stock-source-cnf-vs-rebar"></a>
-<p align="center"><img src="docs/images/readme/banner-stock.png" alt="Original Stock Source (CNF) vs. Rebar" width="100%"></p>
-
-Both the **untouched original `rebar` release (`1c2a608`)** and **Rebar** (our enhanced build, the one this README describes) are preserved in this repository:
-
-| Version | Branch / Release | Direct Source ZIP |
-|---|---|---|
-| **Rebar (Recommended)** | [`main`](https://github.com/UncleTyrone/Rebar/tree/main) / [**Latest Release**](https://github.com/UncleTyrone/Rebar/releases/latest) | [Download Rebar Source (.zip)](https://github.com/UncleTyrone/Rebar/archive/refs/heads/main.zip) |
-| **Original Stock `rebar` by CNF (`1c2a608`)** | [`stock-original`](https://github.com/UncleTyrone/Rebar/tree/stock-original) branch / `v1c2a608-stock-original` git tag (archive — not on the Releases page) | [Download Stock Source (.zip)](https://github.com/UncleTyrone/Rebar/archive/refs/tags/v1c2a608-stock-original.zip) |
 
 <a name="5-step-quick-start"></a>
 <p align="center"><img src="docs/images/readme/banner-quick-start.png" alt="5-Step Quick Start" width="100%"></p>
@@ -118,37 +110,546 @@ If you hit an issue not covered above, make a log archive: **Logs > Bug zip** in
 
 Attach the zip along with your GPU, driver version, CPU, RAM, and the console you picked on Play (Series X or Series S) in **[GitHub Issues](https://github.com/UncleTyrone/Rebar/issues)** or our **[Fluxer Community Channel](https://fluxer.gg/AIsq2bg7)**.
 
-<a name="whats-added-in-rebar-up-to-v1111--v1111-amd"></a>
-<p align="center"><img src="docs/images/readme/banner-added.png" alt="What's Added in Rebar (Up to v1.1.11 / v1.1.11-amd)" width="100%"></p>
+<a name="whats-added-in-rebar"></a><a name="whats-added-in-rebar-up-to-v1111--v1111-amd"></a>
+<p align="center"><img src="docs/images/readme/banner-added.png" alt="What's Added in Rebar" width="100%"></p>
 
-*Up to v1.1.11 / v1.1.11-amd.*
+Rebar's engine is [larp](https://github.com/larpcity/larp) under Rebar's names (see [The Sync Program](#the-sync-program)). Everything below is what Rebar has **on top of larp**, so that it does not exist in a larp release.
 
-### Recent Release Highlights
-- **v1.1.11 (Current Stable — Windows NVIDIA + Linux/Proton, Cache: NONE from `v1.1.7`–`v1.1.10`):**
-  - **Hot Drawn-Pipeline Residency (`drawn-pipelines.txt`):** Records only the graphics pipelines actual draws use (zero hot-path lock contention, saved every 20 s and on exit) and keeps that hot subset resident from your 2nd launch onward — eliminating first-use driving hitches on 16–32 GB PCs without needing 64 GB RAM. Includes a built-in 4 GiB Windows commit-headroom OOM guard, `REBAR_PRELOAD=1` skip, and `REBAR_KEEP_DRAWN_PIPELINES=0` opt-out.
-- **v1.1.11-amd (AMD Radeon [Pre-release Test]):**
-  - Includes everything from `v1.1.9` + `v1.1.10` + `v1.1.11` (`#819` float null UAV, `drawn-pipelines.txt`, +12% FPS speedups, direct mouse camera, Series S 4K UI cap, auto TAA bypass with FSR, since reverted) **plus**:
-  - **Pixel-shader `WaveReadLaneFirst` heap-index scalarization (#906, `REBAR_HEAP_FIRST_LANE=1` on Windows AMD):** targets remaining `0x887A0006` low-VA view-heap page faults on RDNA 2/3/4 (`#151`, `#636`, `#430`) without touching compute shaders.
-  - **AMD `amdxc64.dll` compiler-crash survival (#669, `REBAR_COMPILER_GUARD=1`):** catches parallel compiler access violations (`#208`) on worker threads, records bad keys to `warm-bad.txt`, replaces the worker, and caps default AMD workers at 8.
-  - **Opt-in AMD Radeon Anti-Lag 2 (#671, `F10 -> antilag2` or `REBAR_ANTILAG2=1`)** and **Windows-only `REBAR_NO_LIVE_QUADS` gate (#1039)** fixing `#1087` rainbow glass/glow on RDNA 4 under Linux/Proton.
-- **v1.1.10 (Cache: NONE):**
-  - **Direct 1:1 mouse camera ON by default** for KBM (`REBAR_MOUSE_CAMERA=stick` or `0`/`off` to restore right-stick emulation).
-  - **Series S 4K UI overlay swapchain cap (#1071)**, **Series X shorthand sub-4K presets & virtual-HUD UI pool fix (#1024)**, **automatic game TAA bypass with DLSS/FSR/DittoSR (#518, `REBAR_KEEP_GAME_TAA=1` opt-out)** (since reverted: under DLSS/FSR/DittoSR the title runs its FidelityFX path instead of TAA2, so there is no second temporal pass to bypass; `taa` at `default` now keeps the title's own value and `REBAR_KEEP_GAME_TAA` is gone), **Series S mode 7→6 TAA2 fallback & auto-detected `dlss\`/`fsr\` folders (#444)**, **built-in RTX 40/50 MFG Unlocker `2x`–`6x` (#640)**, **F10 Streamline/rebar FG pacing switch (#503)**, **opt-in warmed graphics pipeline residency (#915, `REBAR_KEEP_GRAPHICS_PIPELINES=1`, 64 GB+ RAM)**, **bounded parallel DXC builds (#531)**, and 14 maintainer-merged CPU/memory/stability fixes (`#768`, `#778`, `#805`, `#809`, `#911`, `#914`, `#934`, `#939`, `#940`, `#1095`, `#1096`, `#1106`, `#1111`, `#1127`).
-- **v1.1.9 (Cache: NONE):**
-  - **Measured RTX 3070 Ti A/B speedup:** **+12% median FPS** (`20.9 → 23.4`), **-20% p95** (`60.3 → 48.0 ms`), **-21% p99** (`66.6 → 52.7 ms`), **-41% longest spike** (`714.5 → 420.6 ms`) via once-per-submission buffer uploads, AVX2 shadow diffing, lock-free `RangeSet`, and DirectStorage scratch reuse (`#926`, `#899`, `#820`, `#811`, `#827`, `#868`, `#866`).
-  - **RTX 5090 / Blackwell world-entry crash fix (#819)** (typed null UAVs match float channel formats), **8–12 GB VRAM pressure relief (#887, #641 `REBAR_KEPT_MIPS_MB=512`)**, stale DLSS history reset (`#590`), and opt-in `REBAR_REFLEX_SLEEP=0` (`#871`, `#770`).
-- **v1.1.8 (Cache: NONE):**
-  - Progressive host RAM leak fixed (`#795`, `#826`), 5-second periodic stutters removed (`#464`, `#497`), audio stutter/crackle fixed (`#515`, `#860` `REBAR_AUDIO_LOCK=1`), hybrid-GPU laptop auto-selection (`#852`), DualSense R2 stuck-trigger fix (`#875`), 240Hz+ DSC borderless fix (`#804`), native `5120×1440` (`#508`), reversible F10 performance preset (`#824`), Linux/SteamOS/Proton `#755`/`#738`/`#720`/`#498`, and `v1.1.8-amd` live-quads breakthrough (`#353`/`#430`).
-- **v1.1.7:** driver/adapter/PIX-scoped Windows PSO blobs (`#376`), NVIDIA 616.x 40–139 GB `ptxas` OOM leak fix (`#249`/`#452`), RAM-aware 9/12 pipeline workers (~8% faster cold compile) + blob-writer exit flush, configurable `REBAR_PIPELINE_CACHE_DIR` / `pipeline_cache_dir` (`#512`), MFG Unlocker auto-Streamline backend (`#492`/`#438`/`#473`), per-minute `memory:` diagnostics (`#468`), Agility SDK loader (`#139`), crash stack-dump/watchdog switches (`#140`), full mouse button mapping, and optional Defender cache exclusion `.bat`.
-- **v1.1.3 – v1.1.6:** `#335` BRDF/LUT drop fix, `#240` d16 integer view fix, `#227` dual-heap (1M + 2M) replacement shaders across all channels, `#153` vehicle auto-center & handbrake, `#296` live ultrawide HUD placement/scale, `#247` AMD loop register reduction, `#320`/`#301`/`#306` cross-page shader/readback/hot-path perf, `#309` `REBAR_SKIP_INTRO`/`REBAR_SKIP_BINK`, `#211` frame-82 audio lock fix, BC7 texture decode fix, native `3440×1440`, tabbed `F10` menu + live Controls editor, black ground tiles & save safety fixes.
-- **v1.0.6 – v1.1.2:** FULL ready-to-run zips, FG UI/HUD exclusion, MVFG any-GPU frame gen, Streamline FG, DittoSR, direct 1:1 mouse camera & world-map mouse, first-person view (`F7`), wave64 stall-guard retry, Wine/Proton fixes, phone-call Opus/XMA2 audio fix, custom resolutions (`1440p`/`1080p`/`936p`/`720p`), water mosaic fix, aspect-ratio pillarbox, and 9-language UI localisation.
+### The launcher (Rebar's own)
+- **One program for everything.** `rebar.exe` with no arguments (a double-click) or `rebar.exe launcher` opens a WPF launcher packed into the exe. It has pages for Play, Game Settings, Hash Check, Build & Tools, Logs and Settings ([The Launcher](#the-launcher)). It is linked as a Windows app, so a double-click never flashes a console, and the exe carries the Rebar icon and version info.
+- **Boots straight into a short dusk intro**, with startup music whose volume is remembered. The launcher never paints before the intro starts. Click or press a key to skip it, or untick **Startup intro**.
+- **Game Settings from larp's own switch list.** Every `REBAR_*` switch is read live from larp's `docs/environment-variables.md` and `docs/launchers` (packed in as `reference\`), so a new larp switch appears after the next sync with no Rebar change. Each switch shows plain choices and one line on what it does, in categories (Display, Upscaling, Frame gen, Picture, Controls, DualSense, Startup, Shaders, Performance, Fixes, Debug, Other).
+  - The frame-rate cap row offers 90, 120, 144, 165 and 240, plus **Unlimited**.
+  - The frame generation multiplier (`off`, `2x` to `6x`) can be chosen. larp's range syntax used to hide it.
+- **Recommendations for this PC.** From the GPU, RAM and CPU threads, the launcher recommends:
+  - no frame-rate cap;
+  - preload threads (full where memory allows, medium under 16 GB);
+  - DLSS upscaling and frame generation on RTX cards (at least 4x on RTX 50, 2x on RTX 40);
+  - FSR on AMD.
 
-### Core Built-in Features
-- **11-Language UI Localisation (`--lang` / `REBAR_LANGUAGE` / `F10` Language Menu):** English, Deutsch, Français, Español, Italiano, Polski, Português (Brasil), Русский, Türkçe, 简体中文, and 繁體中文.
-- **Full Mouse & Keyboard + Live `F10 → Controls` Editor (`REBAR_CONTROLS=auto|mnk|pad`):** Raw Input mouse look, direct 1:1 camera, world-map mouse, full mouse-button bindings, keyboard driving toggle, and custom `controls.ini`.
-- **Native DualSense / DualSense Edge / DualShock 4 HID** (USB & Bluetooth) with rumble, lightbar (`REBAR_DS_LIGHTBAR`), adaptive triggers (`REBAR_DS_TRIGGERS=1`), and PlayStation / PC keycap prompts (`REBAR_PROMPTS=auto|playstation|keys|xbox`).
-- **Upscalers & Frame Gen:** DLSS, FSR, DittoSR, MVFG, NVIDIA Streamline FG (`REBAR_FG_BACKEND=streamline`, or picked automatically when `REBAR_MFG_UNLOCKER=1` and the Streamline files are present), Reflex, HDR10 (`REBAR_HDR=1`), live Exposure slider, and `REBAR_MFG_UNLOCKER=1`. The multiplier is chosen in the MFG Unlocker menu (Backspace by default), not only in `F10`. Setup: [docs/setup-and-quickstart.md](docs/setup-and-quickstart.md#6-mfg-unlocker-and-streamline-dlss-frame-generation).
-- **Built-in Tools:** `rebar nv-profile` (auto NVIDIA shader heap without Profile Inspector), `rebar zip-logs` (sanitized log packager), startup hardware/driver advisor, `mods\` DLL/ASI loader, and `REBAR_TRAINER=1`.
+  They come as a numbered queue of popups. **Apply** does it, **Skip** leaves it, and **Ask later** stops and asks the rest next time. Each is asked once, a new or changed recommendation is asked again, and what you set yourself always wins.
+- **NVIDIA shader heap.**
+  - The launcher reads the driver's shader heap with `rebar.exe nv-profile`, which needs no admin rights.
+  - **Use recommended** raises the heap (elevated) when it is below the size for your card, then reads it back.
+  - **Launch** asks while the heap is still too small: **Raise it**, **Play anyway** or **Cancel**.
+- **Runtimes fetched by the launcher.** The launcher downloads the D3D12 Agility SDK, NVIDIA DLSS and Streamline, AMD FSR and the MFG Unlocker itself, in the background. It says when a download starts and when it ends, then refreshes. It keeps asking at start for any runtime your settings use that is still missing. **Build & Tools > Runtimes > Fetch missing** gets them all at any time. Before a launch it warns you what is missing and what that costs, for example that frame generation will not work until Streamline is downloaded.
+- **Network containment.** **Play > Block (admin)** adds firewall rules that block the selected build in and out. It runs hidden and reports in launcher popups (blocking, blocked, already blocked, not blocked), the same way the runtime downloads do. **Check** says whether the build is contained.
+- **Also in the launcher:**
+  - an FPS overlay option, the painted FPS line from the first frame;
+  - a run card with run time, memory, free RAM and FPS;
+  - **Hash Check** of the game files;
+  - save backups before each launch, with **Restore selected**;
+  - **Logs** with each run's log, kept even when run logs are switched on mid-run;
+  - **Bug zip**, a redacted archive saved to your Desktop;
+  - compiling `rebar.exe` from a source folder;
+  - **Export .cmd / .ps1** of your settings.
+
+  The first-start "not a stable release" notice is gone.
+
+### Engine patches carried on every sync (`sync/patches/`)
+- **`0001` Uncapped frame rate.** larp tells the title it has one 60 Hz display, and the title never asks for a frame interval under 16.7 ms. So in larp, `REBAR_FRAME_RATE` above 60 still rendered at most 60 frames a second. With the patch, a cap above 60 shortens the frame clock to `1 / cap` (`1000` means no cap), as Darner's frame-unlocked mode does.
+- **`0002` Frame generation figures in release builds.** larp logs frame generation's per-second figures only in a diagnostics build. Rebar writes them to every build's log at info, every five seconds:
+  - frames generated by DLSS and by FSR;
+  - frames presented;
+  - the title's own frames;
+  - frames presented as they are, and why.
+
+  It also writes Streamline's line (presents per title frame, frames DLSS-G showed, its status), and a one-time warning when DLSS-G's state cannot be read after a present. With these, a player's log shows whether frame generation really shows its frames.
+- **`0003` FPS line.** The painted FPS line (`REBAR_PERF_OVERLAY=mini`) reads `60 FPS 120 FG`, all in white. larp's reads `60 FPS FG 120`, in colour.
+- **Frame generation pacing and stutter.** larp's own DLSS-G pacing judders at 3x and above (larp `#1905`, `#2472`). Rebar's launcher therefore recommends Streamline frame generation (`REBAR_FG_BACKEND=streamline`) on RTX 40 and 50 cards. It also puts `REBAR_SL_BUFFERS=8` in every profile's switches: with Streamline's default of 4 swap chain buffers, multi frame generation showed only the rendered frames. The owner tested it on an RTX 5080: 6x, smooth.
+  - A patch that switched DLSS-G off and on to clear a stall (larp `#2014`) was taken and then reverted. Rebar fixes causes; it does not toggle features to hide them.
+
+### Rebar 1.3.0 compared with larp's v1.3.0
+larp's `v1.3.0` tag sits on its release branch, and two fixes on larp's `main` are not in it. Its own notes list both as known issues. Rebar 1.3.0 is larp's `main` merged with the `v1.3.0` tag, so it has both:
+- **Black flickering textures on NVIDIA fixed** (larp `#2811`, `#433`: stale user data in mesh-shader pipelines).
+- **Tiled shadow programs translate exactly on 32-lane hosts** (larp `#432`, the fix for blocky sun shadows on Linux NVIDIA).
+
+Where the two lines met, Rebar kept both cache keys: NVIDIA user data (`#2811`) and the float mode (`#3354`). It also listed `ir/tests.rs` as test-only, following `#3099`'s rule. The full test suite passes.
+
+### Release and packaging
+- **A release is `rebar.exe` alone** ([Releases: One File](#releases)). The launcher, larp's reference launch files, the runtime download scripts and the compiled replacement shaders are packed into the exe and unpacked under `%LOCALAPPDATA%\rebar`. A shader folder that ships beside the exe, a dev tree or an explicit `REBAR_SHADER_REPLACE` still wins.
+- **`scripts/build/`:**
+  - `build.ps1` builds the release into `builds\rebar-<version>-release\rebar.exe`;
+  - `verify.ps1` runs larp's CI steps, the launcher tests, the diagnostics build and the release build;
+  - `readme-art.py` makes this README's banners and redacted screenshots.
+- **`scripts/get/`** has the runtime fetchers (`get-runtimes.ps1 -Status` / `-Fetch`, and one fetcher each for D3D12 Agility, DLSS and Streamline, FSR and MFG). They are offline-tested and run only when a runtime is not already supplied.
+- **`bat/`** (in the repository, not shipped) has a unified `Rebar.bat` and `Runtimes.bat`:
+  - guided steps 1-4;
+  - KBM or gamepad, with Xbox and PlayStation detection;
+  - a runtimes menu;
+  - a silent `choice`, so nothing beeps.
+
+### Name, CI and repository
+- **Rebar's names everywhere.** `rebar.exe`, `REBAR_*`, the `Rebar` data folder, a window title of `Rebar vX.Y.Z`, and the log line `Rebar ... rebar build vX.Y.Z`. larp's `LarpCity` becomes `Rebar`, never `RebarCity`.
+- **Workflows.** larp's Codeberg mirror, Radicle mirror, PR Guardrails and Related PR Grouper workflows are left out. Rebar's own `rebar-mirror.yml` pushes branches, tags and published releases only to its own mirror.
+- **This README** is Rebar's own: the logo, section banners themed on it, and launcher screenshots.
+
+<details>
+<summary><b>Core features inherited from larp</b></summary>
+
+- **11-language UI** (`--lang` / `REBAR_LANGUAGE` / F10 Language menu): English, Deutsch, Français, Español, Italiano, Polski, Português (Brasil), Русский, Türkçe, 简体中文 and 繁體中文.
+- **Full mouse and keyboard, with a live F10 Controls editor** (`REBAR_CONTROLS=auto|mnk|pad`): Raw Input mouse look, a direct 1:1 camera, world-map mouse, full mouse-button bindings, Modern PC, Classic PC and Custom profiles, keyboard driving, and a custom `controls.ini`.
+- **Native DualSense, DualSense Edge and DualShock 4 HID** over USB and Bluetooth: rumble, light bar (`REBAR_DS_LIGHTBAR`), adaptive triggers (`REBAR_DS_TRIGGERS=1`), and PlayStation or PC key prompts (`REBAR_PROMPTS=auto|playstation|keys|xbox`).
+- **Upscalers and frame generation:**
+  - DLSS, FSR, DittoSR and MVFG;
+  - NVIDIA Streamline frame generation (`REBAR_FG_BACKEND=streamline`);
+  - the built-in MFG Unlocker, 2x-6x on RTX 40 and 50 (`REBAR_MFG_UNLOCKER=1`);
+  - Reflex, AMD Anti-Lag 2 and HDR10 (`REBAR_HDR=1`).
+- **Built-in tools:** `rebar nv-profile` (the NVIDIA shader heap, without Profile Inspector), `rebar zip-logs` (a redacted log archive), a startup hardware and driver advisor, a `mods\` DLL and ASI loader, and `REBAR_TRAINER=1`.
+
+</details>
+
+<a name="the-sync-program"></a>
+<p align="center"><img src="docs/images/readme/banner-sync.png" alt="The Sync Program" width="100%"></p>
+
+Rebar follows larp through a sync that is a pure function of the larp commit it takes. Rebar never edits larp's files by hand. Its own changes are either separate files or patches that are applied again on every sync.
+
+- **One command.** `sync\take-larp.ps1` takes larp's `main`. `-Ref <ref>` takes a tag, a PR head or any larp commit.
+  1. It fetches larp's branches and tags. It names the new tags, and leaves alone, with a warning, any tag whose name Rebar already uses.
+  2. It finds the last larp commit synced, from the latest `Merge larp-upstream` merge. No long-lived sync branch is needed.
+  3. In a temporary work tree under `%TEMP%`, it records larp's real commit as an ancestor (`merge -s ours --no-commit`), so GitHub never shows the fork as "behind".
+  4. `sync/larp-sync.py` renames the larp tree, and the result is committed as `larp <sha> renamed`.
+  5. That commit is merged into `main` as `Merge larp-upstream: larp <sha> (<subject>)`, and the work tree is removed.
+- **What the rename does** (`larp-sync.py`):
+  - Text rules turn `larp` into `rebar`, `LARP` into `REBAR`, `Larp` into `Rebar` and `LarpCity` into `Rebar`, and larp's repository URLs into `UncleTyrone/Rebar`. Paths are renamed the same way.
+  - `KEEP` protects names that must stay as they are: third-party repositories and credits.
+  - `DROP` leaves larp files out entirely: larp's README, its mirror and PR workflows, and the guardrails test.
+  - `CUT` removes exact blocks from a larp file. The sync stops if larp changes such a block.
+  - Binary files are copied as they are.
+- **Engine patches** (`sync/patches/NNNN-*.patch`):
+  - Each is a unified diff against larp, in larp's names, applied in order before the renaming.
+  - A patch that no longer applies stops the sync with git's message. It is then redone against the new larp; the renamed files are never edited.
+  - Patched files keep their line endings.
+- **Rebar's own files**, which the sync never touches: `launcher/`, `bat/`, `scripts/build/`, `scripts/get/`, `sync/`, `apps/rebar/build_rebar.rs`, `build_winres.rs`, `src/launcher_ui.rs`, `.github/workflows/rebar-mirror.yml`, this README and `docs/images/`.
+  - Only three larp files carry Rebar lines: a few marked lines in `apps/rebar/build.rs` and `apps/rebar/src/main.rs`, and section 0 of `AGENTS.md`. Section 0 goes at the top because larp appends at the end.
+  - A merge conflict can therefore only come from larp editing one of those spots.
+- **Version.** larp's `Cargo.toml` says `0.1.0`, and its releases exist only as tags. Rebar sets its workspace version to the larp release it has taken (now **1.3.0**, tag `v1.3.0`). The launcher's status bar, `rebar.exe --version` and the build folder all read that one number.
+- **Tags.** Each larp tag origin lacks is pushed under larp's name. It goes at origin's own `main` once that contains larp's tagged commit, and is never forced. It is never put at larp's commit, because a tag runs the workflows of the commit it names, and larp's tree has larp's mirrors.
+- **Checks after a sync:**
+  - `scripts\build\verify.ps1`: larp's tests, the pipeline-cache identity test, the diagnostics build and the release build;
+  - `scripts\build\build.ps1`;
+  - the launcher's self-test (`launcher\Rebar.ps1 -SelfTest`).
+
+<a name="release-history"></a>
+<p align="center"><img src="docs/images/readme/banner-history.png" alt="Release History" width="100%"></p>
+
+### Rebar versions
+Rebar's version is the larp release it has taken. Each Rebar version has that larp release's changes plus [What's Added in Rebar](#whats-added-in-rebar). Rebar ships one `rebar.exe` for every card: the AMD, Linux and Intel Arc lines below are larp's separate packages, and Rebar carries larp's `main`, which is the Windows NVIDIA line.
+
+| Rebar | Taken from larp | Notes |
+|---|---|---|
+| **1.3.0** | `v1.3.0` + larp `main` (`#2811`, `#432`) | The scoped shader cache, plus the two fixes larp's v1.3.0 lacks; Streamline frame generation pacing in the launcher |
+| 1.2.6-rc.2 | `v1.2.6-rc.2` | One-file release; the launcher does everything; README redone |
+| 1.2.5 | `v1.2.5` | Engine patches 0001-0003; recommendations; shader heap from the launcher |
+| 1.2.5-rc.1 | `v1.2.5-rc.1` | |
+| 1.2.4 | `v1.2.4` | Rebar's name in the window title and the log |
+| 1.2.3 | `v1.2.3` | First version that follows larp's tags |
+
+### larp releases
+`#` numbers are [larp's](https://github.com/larpcity/larp) issues and pull requests. larp's notes write switches as `LARP_*`; in Rebar they are `REBAR_*`. "Cache" is the shader cache impact compared with the release before.
+
+<details open>
+<summary><b>v1.3.0</b>: NVIDIA, AMD and Linux (2026-12-09). Cache: NONE from the v1.3.0 rcs, FULL once from v1.2.x</summary>
+
+- **One release for every platform**, and the first stable AMD and Linux builds since v1.2.1.
+- **Scoped shader cache keys** (`#3099`, `#3683`, `#3875`, `#3755`, `#4129`): each shader is keyed only by the translator code it uses. Test, comment and version-only changes no longer clear the cache.
+- **Fixed:**
+  - a crash after about 30 minutes, "index out of bounds" while building a descriptor table (`#3844`, via `#4031`);
+  - a draw with a vertex range past 4 billion passing the bounds check (`#3546`);
+  - frame generation flicker on a driven car's bumper and wheels with Streamline DLSS frame generation (`#3838`): DLSS-G gets the game's camera again, and `REBAR_SLFG_NO_CAMERA=1` restores the old behaviour.
+- **Graphics:** stair-stepped tiled shadow edges on 32-lane NVIDIA (`#2586`); SSR reflections no longer resolve in 4x4 squares (`#3251`).
+- **Faster loading:** archives are read about 4x faster (`#3951`). **Less CPU in the submit path** (`#3986`).
+- **Input:** aircraft throttle on W/S with the Classic PC layout (`#3864`).
+- **Clearer `play.log`:**
+  - it starts with the version, commit, Windows or Wine version, CPU, RAM, GPU, driver and card memory;
+  - the 29 harmless "no DXIL part" warnings are one line (`#81`);
+  - `zip-logs` also collects the pipeline notes and `BUILD.txt`;
+  - an access violation records the faulting instruction and the memory near its registers.
+- **Frame generation unavailable:** F10 and `play.log` name the missing runtime folder (`#4191`).
+- **Windows NVIDIA:**
+  - the shader heap fix command names `rebar.exe` by its full path (`#3378`);
+  - pipelines with static samplers from 1.2.2-1.2.6 are passed over once (`#2206`);
+  - opt-in float forms with `REBAR_HOST_FLOAT=1` (`#484`, `#3059`, `#3354`).
+- **Windows AMD:**
+  - small host copies are packed four to a 256 KiB heap on cards under 10 GB: about 430 MB less on an RX 6600 XT (`#3169`; `REBAR_PACK_COPIES=0` turns it off);
+  - old `options.ini` settings are skipped with a warning;
+  - test switch `REBAR_OWNED_SLAB=0`;
+  - all main-line fixes since v1.2.4-amd.
+- **Linux / Proton:**
+  - FSR frame generation on AMD starts again, because `run.sh` reports Windows 11 to the exe (`REBAR_WIN11=0` turns it off);
+  - a start that never shows a frame is reported, with a GE-Proton to try (`#4000`).
+- **Known issues:**
+  - a hand-made Profile Inspector profile can shrink the shader heap;
+  - Linux NVIDIA blocky sun shadows (`#432`) and black flickering textures (`#2811`) are not in larp's v1.3.0, **but both are in Rebar 1.3.0**;
+  - silent 3D positional audio (`#3794`);
+  - OptiScaler with DLSS input can remove the device;
+  - stutter when aiming (`#3919`);
+  - Intel Arc is not supported (see v1.3.0-arc-rc.1).
+
+</details>
+
+<details>
+<summary><b>v1.3.0-arc-rc.1</b>: Windows Intel Arc [Test] (2026-12-09). Cache: FULL</summary>
+
+- The first build for **Arc B-series (B570, B580)**. It is for collecting logs, not for playing through: the device is still likely to be removed seconds to about a minute after entering the world (`#2246`).
+- **Shader compiler crash at start fixed** (`#2246`): pixel shaders with discards use the AMD build's form (`REBAR_NO_LIVE_QUADS`, on by default on Intel).
+- **Compiler crash on pipelines with a masked-off colour target** (`#3990`, part).
+- **All-white picture outdoors** (`#1156`): one wait between two overlapping auto-exposure passes (`REBAR_EXPOSURE_WAIT=0` turns it off).
+- DRED is on by default in this package, and the log names the card and driver (`is_intel=true`).
+- **Arc A-series cannot run:** it stops with `unsupported GPU: it does not support SV_Barycentrics`. `REBAR_ALLOW_NO_BARYCENTRICS=1` starts it anyway, for logs only.
+
+</details>
+
+<details>
+<summary><b>v1.3.0-amd-rc.2</b>: Windows AMD [Test] (2026-12-08). Cache: NONE from amd-rc.1</summary>
+
+- **Less card memory on AMD cards under 10 GB** (`#3169`): small host copies are packed four to a 256 KiB heap, about 430 MB less on an 8 GB RX 6600 XT (`REBAR_PACK_COPIES=0` turns it off).
+- **Starts after updating over an older folder:** `options.ini` settings from older AMD builds, such as `wave_lanes`, are skipped with a warning.
+- **Test switch `REBAR_OWNED_SLAB=0`:** places each small GPU-owned copy on its own.
+
+</details>
+
+<details>
+<summary><b>v1.3.0-linux-rc.1</b>: Linux / Proton [Test] (2026-12-08). Cache: FULL once</summary>
+
+- `v1.2.6-linux-rc.2` plus v1.3.0's scoped shader cache (`#3099`, `#3683`, `#3875`, `#3755`).
+- Tiled shadow edges on 32-lane NVIDIA (`#2586`), SSR 4x4 squares (`#3251`), archives read about 4x faster (`#3951`), a lighter submit path (`#3986`), placed-view table fill logged (`#3901`), and aircraft throttle on W/S (`#3864`).
+- `REBAR_TITLE_TEXTURES_IN_HEAPS` (`#1181`) and the screen-awake inhibitor (`#1726`) are as in rc.2.
+
+</details>
+
+<details>
+<summary><b>v1.3.0-amd-rc.1</b>: Windows AMD [Test] (2026-12-08). Cache: FULL once</summary>
+
+- The first AMD build since v1.2.4-amd, with about 90 main-line changes and the scoped shader cache.
+- **Stability:**
+  - sparse unmaps ordered after copy-queue writes (`#2378`, `#3219`);
+  - fences kept alive while waited on (`#3033`);
+  - ray-tracing index buffer sizing (`#2282`);
+  - big-block reallocation (`#2537`);
+  - barrier scopes (`#2389`).
+- **Performance:** `#1230`, `#1557`, `#1448`, `#2338`, `#2226`, `#3986`. **Graphics:** SSR 4x4 squares (`#3251`). **Loading:** about 4x faster (`#3951`).
+- **Audio:** Opus on empty drains (`#2036`), spatial audio fallback (`#3179`), `REBAR_DSP_REVERB=0` (`#2023`).
+- **Input:** headlights on X (`#2747`), aircraft throttle (`#3864`), flight triggers (`#3212`).
+- All AMD workarounds stay: `REBAR_NO_LIVE_QUADS`, `REBAR_HEAP_FIRST_LANE`, coherent views, BVH fences and the `REBAR_DEFER_DISCARDS` opt-in.
+
+</details>
+
+<details>
+<summary><b>v1.3.0-rc.1</b>: Windows NVIDIA, release candidate (2026-12-08). Cache: FULL translation once</summary>
+
+- **Scoped shader cache keys** (`#3099`, `#3683`, `#3875`, `#3755`): the same output and the same speed (5.15 s against 5.23 s on `translate --jobs 8`).
+- **Opt-in NVIDIA float forms**, `REBAR_HOST_FLOAT=1` (`#484`, `#3059`, `#3354`).
+- **Graphics:** tiled shadow edges on 32-lane NVIDIA (`#2586`); SSR 4x4 squares (`#3251`).
+- Pipeline blobs with static samplers from 1.2.2-1.2.6-rc.2 are passed over once (`#2206`).
+- Archives read about 4x faster (`#3951`); descriptor stage tables swept incrementally (`#3986`); aircraft throttle on W/S (`#3864`); placed-view table fill logged (`#3901`).
+
+</details>
+
+<details>
+<summary><b>v1.2.6-rc.2</b>: Windows NVIDIA, release candidate (2026-12-08). Cache: NONE</summary>
+
+- **Mods:** a `.asi` next to `ViceHook.dll` is left to ViceHook, which fixes error 126 and double loading (`#2741`).
+- **Settings:** `lod_scale` keeps its value (`#1937`).
+- **Frame generation:** the log warns when generated frames are larger than your monitor (`#2480`).
+- **Pipelines and shader replacement:**
+  - two processes writing the same cache file counts as a hit (`#2219`);
+  - shader replacement no longer starts the device (`#3256`);
+  - the log names the replacement folder (`#3232`).
+- **Audio:** `REBAR_DSP_REVERB=0` bypasses the CPU convolution reverb (`#2023`).
+- **Performance:** less per-frame allocation (`#2226`, `#2338`).
+- **Loader:** `REBAR_STACKS` times are clamped (`#3250`).
+- **Docs:** `#626`, `#1556`, `#1835`.
+
+</details>
+
+<details>
+<summary><b>v1.2.6-linux-rc.2</b>: Linux / Proton [Test] (2026-12-08). Cache: NONE from linux-rc.1</summary>
+
+- **Opt-in fix for GPU MMU faults after textures are freed** (`#1181`): `REBAR_TITLE_TEXTURES_IN_HEAPS=1` places sampled textures in long-lived heaps (Xid 13 on NVIDIA).
+- **The screen stays awake while the game runs** (`#1726`): `gnome-session-inhibit`, `kde-inhibit` or `xset` (`REBAR_LINUX_INHIBIT_IDLE=0` turns it off).
+- The log says why the wide descriptor heap fallback was picked (`#1944`).
+
+</details>
+
+<details>
+<summary><b>v1.2.6-linux-rc.1</b>: Linux / Proton [Test] (2026-12-08). Cache: FULL once</summary>
+
+- **Fast warm starts under Wine** (`#3445`): static samplers are made first, in a fixed order (`static-samplers.txt`), so cached pipelines load from cache rather than recompiling on every start.
+- Everything in Windows v1.2.5 and v1.2.6-rc.1.
+
+</details>
+
+<details>
+<summary><b>v1.2.6-rc.1</b>: Windows NVIDIA, release candidate (2026-12-08). Cache: NONE</summary>
+
+- **GPU:**
+  - queue waits keep their fence alive (`#3033`);
+  - a sampler record in a view heap becomes a null view (`#3196`);
+  - input element offsets saturate (`#3245`);
+  - packed RT index buffers are sized from all records (`#2282`);
+  - DRED page-fault addresses are read correctly (`#2484`);
+  - empty buffer views stay null (`#2493`).
+- **Input:** flight-claimed triggers and IJKL no longer leak into throttle and camera fallbacks (`#3212`). **Audio:** spatial audio falls back to a working endpoint (`#3179`).
+- **Loader and safety:** `#2274`, `#3180`, `#2310`, `#2317`. `zip-logs` redacts your exact profile folder (`#3202`).
+
+</details>
+
+<details>
+<summary><b>v1.2.5</b> and <b>v1.2.5-rc.1</b>: Windows NVIDIA (2026-12-07/08). Cache: NONE</summary>
+
+- The same source (`cb5d7f63`), with only the version string changed. `LARP_HOST_FLOAT` was held back until v1.3.0.
+- The NVIDIA shader heap size is in `play.log` (`#2988`).
+- **Frame generation:** Streamline reprojection and history resets fixed (`#590`), and Streamline checks the device's card (`#655`, `#617`).
+- **DLSS:** missing `REBAR_DLSS_PRESET` numbers fall back to preset M (`#1408`).
+- **Input:** headlights on X (`#2747`); presenter window messages and Raw Input on capture (`#2772`).
+- **Startup:** cards without barycentrics or mesh shaders are refused with a clear message (`#2761`); the folder variables are trimmed and unquoted (`#2743`).
+- **Stability:**
+  - `#1774`, `#2378`, `#2389`, `#2154`, `#2251`, `#1825`, `#2537`;
+  - Opus `#2036`, XMA `#2428`, watchdog `#2248`, `.tmp` retry `#2161`, headless blobs `#1453`.
+- **Performance:** `#1230`, `#1557`, `#1448`. **Reports:** profile paths masked (`#2576`), peak GPU memory (`#2679`), `#2847`, `#2644`, `#2602`.
+
+</details>
+
+<details>
+<summary><b>v1.2.4</b>, <b>v1.2.4-amd</b>, <b>v1.2.4-linux</b>: 47 community fixes (2026-12-07). Cache: FULL</summary>
+
+- **The LarpCity name** in the window title, the log and the F10 title (Rebar shows `Rebar`). `update-from-old-folder.cmd` in the FULL zip.
+- **Italian**, the 11th language (`#2224`). **Several keys per movement direction** (`move_up = W, NUM8`, `#2045`).
+- **Fixes while playing:**
+  - a save slot listed twice (`#2293`);
+  - stray Opus audio (`#2036`);
+  - silent XMA explained (`#1921`);
+  - the heap check uses the real exe name (`#2210`).
+- **Input:**
+  - F10 rows show the values the game uses (`#746`);
+  - `controls.ini` is found beside `settings.ini` (`#2090`);
+  - W/S help (`#2284`);
+  - SDL3 is optional (`#2222`).
+- **Stability:**
+  - a first-frame hang with a full atom table (`#2322`);
+  - DLL load lock (`#2198`);
+  - `.tmp` retry (`#2161`);
+  - loader bounds (`#2169`, `#2181`, `#2476`, `#2315`);
+  - `clwb` overflow (`#2288`);
+  - GFX movies (`#2283`);
+  - 3D copies (`#2067`);
+  - XMA resume (`#2319`);
+  - readback count (`#2260`).
+- **Performance:** lock-free path lookups and long-path fixes (`#1952`), DirectStorage (`#1984`), range merging (`#2337`), frame pacing (`#2402`).
+- **Settings:**
+  - a non-UTF-8 `settings.ini` is read and no longer wiped (`#1730`);
+  - `REBAR_KEPT_MIPS_MB` (`#2544`), `REBAR_HOST_MAX_WAVE` (`#2417`), `config` (`#2049`);
+  - `zip-logs` over 4 GiB is refused (`#2299`);
+  - docs (`#2336`).
+- **Wine:** host RT under Wine's `d3dcompiler_47` (`#1810`); glass banding with 64-lane waves (`#2257`). Spanish updated (`#2114`). CI and tools: `#1978`, `#2399`, `#2442`, `#2275`, `#2052`, `#2055`, `#2240`, `#2084`, `#2077`, `#2069`, `#2008`, `#2147`.
+- **AMD:** based on the NVIDIA release; `fsr_fg_version`, Anti-Lag 2, coherent views (`#1119`), the compiler crash guard (`#208`), the RX 9000 fix (`#1723`), `REBAR_EVEN_PACING` and `REBAR_CORES=ccd` all stay.
+- **Linux:**
+  - a single return block per function under Wine, for older Protons' vkd3d (`#100`, `#993`, `#1637`);
+  - Proton selection (GE-Proton 11-16+, `#2583`);
+  - `.sh` files keep their execute bit;
+  - Steam Deck and APU work, with small-copy inlining opt-in (`REBAR_INLINE_SMALL_COPIES=1`).
+
+</details>
+
+<details>
+<summary><b>v1.2.3-amd.2</b>: Windows AMD [Test] (2026-12-07). Cache: NONE</summary>
+
+- `fsr_fg_version` in `options.ini` (for example `3.1`) pins the FSR frame generation version. The launchers dropped the environment variable.
+- The frame generation pacing line works at 2x.
+
+</details>
+
+<details>
+<summary><b>v1.2.3-amd.1</b>: Windows AMD, RX 9000 shader crash fix [Test] (2026-12-07). Cache: rebuild</summary>
+
+- **RX 9000 compiler crash** (`amdxc64.dll+0x861b9f`, `#1707`, `#2141`, `#1877`): the optimiser no longer merges a uniform and a non-uniform heap index (`#1723`, by @snakeed, first shipped in L1xRyze's LARP-AMD-RDNA4-Fix). Same-kind values still merge.
+- `REBAR_FSR_FG_VERSION`, and a `frame generation shown:` pacing line in `play.log` every 5 s.
+
+</details>
+
+<details>
+<summary><b>v1.2.3-linux.1</b>: Linux, FSR 4 under Proton [Test] (2026-12-07). Cache: NONE (scripts only)</summary>
+
+- On AMD, `run.sh` picks the newest Proton that can upgrade to FSR 4 (GE-Proton 11-16+, proton-cachyos) and sets `PROTON_FSR4_UPGRADE=1`. FSR upscaling is on by default.
+- The glass prepass is kept on RADV. `setup.sh` fetches AMD's signed FidelityFX DLLs. Work by thomas oussoul and StormicK (larp-amd-linux).
+
+</details>
+
+<details>
+<summary><b>v1.2.3-amd</b>: Windows AMD [Test] (2026-12-07). Cache: partial rebuild</summary>
+
+- Everything from v1.2.2 and v1.2.3 merged into the AMD build.
+- **Dual-CCD Ryzen 9: less stutter** (`#1802`): all cores are used. Pinning gave about 58% more 50 ms frames (`REBAR_CORES=ccd` restores it).
+- New `update-from-old-folder.cmd`.
+
+</details>
+
+<details>
+<summary><b>v1.2.3</b>: 58 community fixes, Windows NVIDIA (2026-12-07). Cache: NONE from v1.2.2</summary>
+
+- **New:**
+  - Russian (`#355`);
+  - map zoom with the mouse wheel (`REBAR_MAP_MOUSE=wheel`, `#1580`);
+  - DualShock 4 light bar (`#1669`);
+  - descriptor lock stripes (`#1064`);
+  - the `tools/frame-report` script (`#1060`).
+- **Fixes:**
+  - launchers with non-English and `[bracketed]` folder names (`#1399`, `#1385`);
+  - Alt+Enter remembered (`#1422`);
+  - the cursor hidden in gamepad mode (`#1538`);
+  - Wine borderless (`#1650`);
+  - F9 1% lows (`#1903`);
+  - XMA state (`#722`).
+- **Input:** melee next to jump (`#990`), DualSense reliability (`#1651`), input scripts (`#991`, `#748`), focus key docs (`#458`), SDL3 note (`#1704`).
+- **Stability:** async use-after-free (`#1742`), descriptor slot race (`#1735`), stale heap caches (`#1836`), contention spikes (`#1419`), object bookkeeping (`#1765`), shared shader conversion (`#687`), pipeline history recovery (`#1313`), `#1481`.
+- **Settings:** `REBAR_UPSCALER=0` (`#1656`), `REBAR_UPSCALER_SCALE` names (`#686`), trimmed values (`#981`, `#1270`, `#1271`), `REBAR_LEAVE_OUT` `0x` hashes (`#1522`), source-build shader folder (`#1897`), unusable replacements warned (`#1426`), `nv-profile` error -137 explained (`#695`).
+- **Polish** updated (`#1673`). **Diagnostics:** `#631`, `#1405`, `#1321`, `#1639`, `#1440`, `#964`, `#965`, `#972`, `#1582`, `#1493`, `#1783`. Docs: `#502`, `#411`, `#494`, `#702`, `#793`, `#1397`, `#1668`, `#958`, `#789`, `#1886`, `#1972`.
+
+</details>
+
+<details>
+<summary><b>v1.2.2</b>: square shadows fix for NVIDIA (2026-12-07). Cache: one-time rebuild of about 15,000-17,000 pipelines</summary>
+
+- **Blocky or square shadows and dark patches after a restart** (`#1858`): the driver numbered static samplers in the order threads met them, so cached pipelines could read the wrong sampler. The game's 25 samplers are now given in one fixed order at every start (`#1554`, `#1607`).
+
+</details>
+
+<details>
+<summary><b>v1.2.1</b>: compile speedup and reflection squares fix (2026-12-07). Cache: partial</summary>
+
+- **40% faster shader translation** (`#1769`), with bit-exact DXIL. This fixes most of v1.2.0's 3x translation regression, which was bisected to `#1347`.
+- **Reflection squares and upscaler camera jitter** fixed on NVIDIA wave32 (`#1691`).
+- **Stutter:**
+  - no multi-second `quad_mask` inline-compile freezes (`#1640`);
+  - DirectStorage head-of-line fix and a RAM-aware worker cap (`#1549`);
+  - audio and mip speedups (`#1585`, `#1436`);
+  - GPU hot paths (`#1576`, `#1587`, `#1683`, `#1679`, `#1541`, `#1447`);
+  - `REBAR_WAIT_SPIN_US` (`#1629`).
+- DualSense per-trigger (`#1617`); `REBAR_HOST_NAME` before `winmm.dll` (`#1751`); diagnostics (`#1560`, `#1613`, `#1615`, `#774`).
+
+</details>
+
+<details>
+<summary><b>v1.2.0</b>: shader batch release, NVIDIA, Linux and AMD (2026-12-06). Cache: FULL</summary>
+
+- **Shader translation fixes:**
+  - integer image loads (`#471`, `#138`);
+  - a descriptor joined after a per-lane skip goes wave-wide in one-wave groups (`#1347`);
+  - integer buffer atomics;
+  - `R32_UINT` shadow classifier tables;
+  - RT traced only through real acceleration structures, which fixes the RDNA 2 world entry;
+  - `SKIP_PROCEDURAL_PRIMITIVES`;
+  - lane pairs on 32-lane hosts;
+  - water tile slots;
+  - permlane typing.
+- **Faster compilation**, with bit-exact output (`#1092`, `#1140`, and `v_perm_b32` / `v_movrels_b32` lowering).
+- **Also:**
+  - F9 panel options (`#1011`);
+  - F10 settings export and import (`#1563`);
+  - DualSense adaptive triggers (`#840`, `#1525`, `#1380`);
+  - the swap chain rebuilt with its window (`#1329`);
+  - queue suspend and resume (`#1492`);
+  - `REBAR_TEXTURE_AT_CACHE` (`#1279`) and `REBAR_COPY_MEMO` (`#1291`);
+  - trimmed options;
+  - puzzle and flight keys (`#1458`).
+
+</details>
+
+<details>
+<summary><b>v1.1.12</b>, <b>v1.1.12-amd</b>, <b>v1.1.12-amd.2</b> (2026-12-06). Cache: NONE (NVIDIA), FULL once (AMD)</summary>
+
+- **NVIDIA 616/617 blocky shadows and character corruption** (`#1265`): the full `-O3` shadow replacement on RTX 20/30/40, and an `-Od` sidecar on RTX 50 (`REBAR_NVIDIA_SHADOW_REPLACE`).
+- **HDR with a custom resolution** (`#1146`); opt-in FSR exposure (`#1206`).
+- **MFG hardening:**
+  - the Ada unlock race;
+  - NVIDIA App OTA DLSS-G `.bin` modules;
+  - native 5x/6x on Blackwell;
+  - Streamline step-down fallback;
+  - manual `winmm.dll` proxies (`#33`, `#1298`, `#1276`, `#1294`).
+- **Input:** Controls profiles (Modern PC, Classic PC, Custom) with horn, radio, headlights, walk, LMB melee and ADS sensitivity (`#1207`); F10 Input mode (Auto, KBM, Gamepad); cursor centre-lock (`#1084`); non-UTF-8 `controls.ini` (`#1018`); wider panels (`#1231`); DPI check (`#1218`).
+- **VRAM and RAM:**
+  - `#1256`, `#1240`, `#1162`;
+  - the stream budget lowered automatically under 10 GiB (`#1122`);
+  - dual-CCD Ryzen placement (`#1223`);
+  - hot-path speedups (`#1202`, `#1200`, `#1188`, `#1041`).
+- **AMD:**
+  - the RDNA 2 world-entry crash (`#1042`);
+  - descriptors after a per-lane skip (`#1118`);
+  - integer atomics (`#1006`);
+  - UINT classifier views (`#1198`, `#1033`);
+  - integer image loads (`#471`);
+  - the staircase shadow fix (`#391`);
+  - water tile slots (`#817`).
+- **amd.2:**
+  - the compiler-crash watchdog stays armed;
+  - the guard catches only `amdxc64.dll`;
+  - one crash is a strike, not a ban;
+  - at most 4 crashes a run;
+  - 120 and 240 fps caps work from F10;
+  - `REBAR_VIEW_HEAP=uncapped` fixed;
+  - coherent views on AMD only.
+
+</details>
+
+<details>
+<summary><b>v1.1.11 and earlier</b></summary>
+
+- **v1.1.11** (Windows NVIDIA and Linux/Proton, Cache: NONE from v1.1.7-v1.1.10): **hot drawn-pipeline residency** (`drawn-pipelines.txt`). Only the graphics pipelines that draws use are recorded and kept resident from the second launch. It has a 4 GiB commit-headroom guard, the `REBAR_PRELOAD=1` skip, and `REBAR_KEEP_DRAWN_PIPELINES=0` to turn it off.
+- **v1.1.11-amd** [Test]: everything in v1.1.9 to v1.1.11, plus:
+  - pixel-shader `WaveReadLaneFirst` heap-index scalarization (`#906`, `REBAR_HEAP_FIRST_LANE=1`);
+  - `amdxc64.dll` compiler-crash survival (`#669`, `REBAR_COMPILER_GUARD=1`);
+  - opt-in Anti-Lag 2 (`#671`);
+  - the `REBAR_NO_LIVE_QUADS` gate (`#1039`).
+- **v1.1.10** (Cache: NONE):
+  - the direct 1:1 mouse camera on by default;
+  - the Series S 4K UI cap (`#1071`) and sub-4K presets (`#1024`);
+  - a game TAA bypass, since reverted (`#518`);
+  - the Series S 7 to 6 fallback (`#444`);
+  - the built-in RTX 40/50 MFG Unlocker (`#640`);
+  - the F10 pacing switch (`#503`);
+  - warmed pipeline residency (`#915`);
+  - bounded DXC builds (`#531`);
+  - 14 CPU, memory and stability fixes.
+- **v1.1.9** (Cache: NONE): **+12% median FPS** and -20% p95 on an RTX 3070 Ti (`#926`, `#899`, `#820`, `#811`, `#827`, `#868`, `#866`). Also the RTX 5090 world-entry crash (`#819`), VRAM relief (`#887`, `#641`), stale DLSS history (`#590`) and `REBAR_REFLEX_SLEEP=0`.
+- **v1.1.8** (Cache: NONE): host RAM leak (`#795`, `#826`), 5-second stutters (`#464`, `#497`), audio crackle (`#515`, `#860`), hybrid-GPU laptops (`#852`), DualSense R2 (`#875`), 240 Hz+ DSC (`#804`), native `5120x1440` (`#508`), the F10 performance preset (`#824`), Linux `#755`/`#738`/`#720`/`#498`, and AMD live quads (`#353`/`#430`).
+- **v1.1.7:**
+  - driver-scoped PSO blobs (`#376`);
+  - the NVIDIA 616.x `ptxas` OOM fix (`#249`/`#452`);
+  - RAM-aware pipeline workers;
+  - `REBAR_PIPELINE_CACHE_DIR` (`#512`);
+  - the MFG Unlocker's automatic Streamline backend (`#492`/`#438`/`#473`);
+  - `memory:` diagnostics (`#468`);
+  - the Agility SDK loader (`#139`);
+  - crash switches (`#140`);
+  - full mouse buttons.
+- **v1.1.3 to v1.1.6:**
+  - BRDF/LUT (`#335`) and d16 views (`#240`);
+  - dual-heap shaders (`#227`);
+  - vehicle auto-centre (`#153`);
+  - the ultrawide HUD (`#296`);
+  - AMD loop registers (`#247`);
+  - perf (`#320`/`#301`/`#306`);
+  - skip intro and Bink (`#309`);
+  - the frame-82 audio fix (`#211`);
+  - BC7;
+  - native `3440x1440`;
+  - the tabbed F10 menu with its Controls editor.
+- **v1.0.6 to v1.1.2:**
+  - FULL zips;
+  - the FG UI/HUD exclusion;
+  - MVFG, Streamline FG and DittoSR;
+  - the direct mouse camera;
+  - first person (`F7`);
+  - wave64 stall-guard retry;
+  - Wine fixes;
+  - phone-call Opus/XMA2 audio;
+  - custom resolutions;
+  - the water mosaic fix;
+  - pillarbox;
+  - 9 languages.
+
+</details>
 
 <a name="building-from-source"></a>
 <p align="center"><img src="docs/images/readme/banner-building.png" alt="Building from Source" width="100%"></p>
