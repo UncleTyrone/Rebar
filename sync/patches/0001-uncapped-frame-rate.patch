@@ -1,5 +1,5 @@
 diff --git a/crates/larp-gpu/src/frame.rs b/crates/larp-gpu/src/frame.rs
-index d65b5f7..ffcde23 100644
+index 9490325f..05e13ead 100644
 --- a/crates/larp-gpu/src/frame.rs
 +++ b/crates/larp-gpu/src/frame.rs
 @@ -11,7 +11,7 @@
@@ -11,7 +11,7 @@ index d65b5f7..ffcde23 100644
  use std::time::{Duration, Instant};
  
  use crate::object::{HRESULT, S_FALSE, S_OK, This};
-@@ -49,12 +49,59 @@ pub(crate) extern "system" fn set_interval(
+@@ -83,12 +83,59 @@ pub(crate) extern "system" fn set_interval(
      _period: u32,
      _flags: u32,
  ) -> HRESULT {
@@ -74,7 +74,7 @@ index d65b5f7..ffcde23 100644
      let first = LAST
          .iter()
          .map(|t| t.load(Ordering::Relaxed))
-@@ -65,7 +112,6 @@ pub(crate) extern "system" fn set_interval(
+@@ -99,7 +146,6 @@ pub(crate) extern "system" fn set_interval(
          interval,
          first,
      });
@@ -82,14 +82,10 @@ index d65b5f7..ffcde23 100644
  }
  
  /// Device method: events are scheduled at every tick.
-@@ -203,3 +249,24 @@ pub(crate) extern "system" fn statistics(
+@@ -268,4 +314,20 @@ mod tests {
+ 
+         sleep_then_spin(Duration::MAX);
      }
-     S_OK
- }
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
 +
 +    #[test]
 +    fn a_cap_above_the_told_display_shortens_the_interval() {
@@ -106,12 +102,12 @@ index d65b5f7..ffcde23 100644
 +        // Never longer than the title asked.
 +        assert_eq!(effective_interval(Duration::from_micros(500), 1000), Duration::from_micros(500));
 +    }
-+}
+ }
 diff --git a/crates/larp-hle/src/settings.rs b/crates/larp-hle/src/settings.rs
-index 57fdc55..8752496 100644
+index 30449069..efaa331b 100644
 --- a/crates/larp-hle/src/settings.rs
 +++ b/crates/larp-hle/src/settings.rs
-@@ -987,6 +987,16 @@ pub unsafe fn applying(block: *mut u8) {
+@@ -1211,6 +1211,16 @@ pub unsafe fn applying(block: *mut u8) {
                  }
              }
          }
@@ -129,10 +125,10 @@ index 57fdc55..8752496 100644
      if first {
          println!(
 diff --git a/docs/environment-variables.md b/docs/environment-variables.md
-index f664bc2..afabdc0 100644
+index 48033566..579902ba 100644
 --- a/docs/environment-variables.md
 +++ b/docs/environment-variables.md
-@@ -48,7 +48,7 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
+@@ -56,7 +56,7 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
  |---|---|---|---|
  | `LARP_RESOLUTION` | `<WxH>`, `4k`/`2160p`, `1440p`, `1080p`, `936p`, `720p` | title default | Selects the output size at startup (`3840x2160`, `2560x1440`, `1920x1080`, `1664x936`, `1280x720`; lowers Series X VRAM usage below 4K while auto-patching the UI pool). On retail build 1.0.2.1, `3440x1440` and `5120x1440` enable native ultrawide output. `LARP_NATIVE_OUTPUT` and `LARP_NATIVE_SIZE` take precedence, in that order. |
  | `LARP_DISPLAY_MODE` | `windowed`, `borderless` (`fullscreen`/`exclusive`/`borderless-fullscreen` also accepted, all as borderless) | `windowed` | Enters borderless — a frameless window covering its monitor — at startup. `fullscreen` is not a separate exclusive mode: it posts the same borderless switch as `borderless`. |
