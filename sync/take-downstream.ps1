@@ -60,7 +60,8 @@ function G {
 }
 
 function Invoke-Helper {
-    & $py -I $helper @args
+    # sync/downstream.py; its output goes to the console, the exit code is returned.
+    & $py -I $helper @args 2>&1 | ForEach-Object { Write-Host "$_" }
     return $LASTEXITCODE
 }
 
