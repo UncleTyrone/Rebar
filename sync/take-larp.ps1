@@ -16,7 +16,8 @@
      commit, nor at an older Rebar commit: a pushed tag runs the workflows of the commit it names, and
      larp's tree (and Rebar's before 2026-12-07) has larp's Codeberg and Radicle mirrors. Nothing
      unpushed is published: a tag origin's main does not contain yet waits until the owner pushes main
-     and this runs again. Never forced: a tag already on origin is not touched.
+     and this runs again. Never forced: a tag already on origin is not touched. A larp tag whose name
+     the guard of sync/scrub.json matches is deleted here after the fetch and never pushed.
 
   Only those tags are pushed (owner's decision, 2026-12-07); branches never are. Rebar's own engine changes are sync/patches (see sync/README.md).
 
@@ -56,6 +57,18 @@ if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'larp-sync.py'))) { th
 if ((G rev-parse --abbrev-ref HEAD)[0] -ne 'main') { throw 'Check out main first.' }
 if ((G status --porcelain --untracked-files=no).Count -gt 0) { throw 'main has uncommitted changes to tracked files; commit or discard them first.' }
 
+function Get-NameGuard {
+    # The guard of sync/scrub.json (base64, see SCRUB in sync/larp-sync.py): a larp tag whose name it
+    # matches names another project, so it is neither kept here nor pushed to origin. $null if unread.
+    try {
+        $json = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'scrub.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$json.guard))
+    } catch { return $null }
+}
+$guard = Get-NameGuard
+if (-not $guard) { throw 'Could not read the guard of sync\scrub.json.' }
+function Test-Hidden([string]$Name) { return $Name.ToLowerInvariant() -match $guard }
+
 $newTags = @()
 if (-not $NoFetch) {
     Write-Host 'Fetching upstream (larpcity/larp): branches and tags...'
@@ -67,6 +80,7 @@ if (-not $NoFetch) {
     if ($LASTEXITCODE -ne 0) {
         $tagOut | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | ForEach-Object { Write-Warning ('tag fetch: ' + $_) }
     }
+    foreach ($t in @(G tag --list | Where-Object { Test-Hidden $_ })) { [void](G tag -d $t) }
     $tagsAfter = G tag --list
     $newTags = @($tagsAfter | Where-Object { $tagsBefore -notcontains $_ })
     if ($newTags.Count -gt 0) { Write-Host ('New larp tags: ' + ($newTags -join ', ')) } else { Write-Host 'No new larp tags.' }
@@ -93,7 +107,7 @@ function Push-LarpTags {
         Write-Warning 'Could not list the tags of upstream or origin; no tags pushed.'
         return ' No tags were pushed (could not list them).'
     }
-    $missing = @($larpTags.Keys | Where-Object { -not $ourTags.ContainsKey($_) } | Sort-Object)
+    $missing = @($larpTags.Keys | Where-Object { -not $ourTags.ContainsKey($_) -and -not (Test-Hidden $_) } | Sort-Object)
     if ($missing.Count -eq 0) { Write-Host 'origin has every larp tag.'; return '' }
     $o = & git -C $repo fetch origin main 2>&1
     if ($LASTEXITCODE -ne 0) { Write-Warning 'Could not fetch origin main; no tags pushed.'; return ' No tags were pushed (origin main not fetched).' }
