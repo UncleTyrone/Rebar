@@ -73,10 +73,15 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/bitcode/opt.rs"),
         include_str!("emit/by_hash.rs"),
         include_str!("emit/container.rs"),
+        include_str!("emit/f16native.rs"),
         include_str!("emit/halves.rs"),
+        include_str!("emit/interphigh.rs"),
         include_str!("emit/lower.rs"),
         include_str!("emit/made.rs"),
+        include_str!("emit/meshcounts.rs"),
+        include_str!("emit/meshexact.rs"),
         include_str!("emit/mod.rs"),
+        include_str!("emit/postfx.rs"),
         include_str!("emit/sampler.rs"),
         include_str!("emit/shader.rs"),
         include_str!("emit/sites.rs"),
@@ -113,23 +118,33 @@ pub fn scoped_sources() -> &'static [&'static str] {
 
 /// Crate source files outside shader translation (`emit::translate` /
 /// `emit::translate_quad_masked`): offline tests, host D3D12 test runner,
-/// DXIL validator wrapper, the synthetic geometry shader `rect_list_gs`, and
-/// `ir.rs`'s tests (`ir/tests.rs`, compiled by tests only).
+/// DXIL validator wrapper, the synthetic geometry shader `rect_list_gs`, the
+/// wave-wide SCC retry tests (`emit/widen_tests.rs`) and `ir.rs`'s tests
+/// (`ir/tests.rs`), both compiled by tests only.
 pub fn aux_sources() -> &'static [&'static str] {
     &[
         include_str!("emit/buffer_tests.rs"),
         include_str!("emit/host.rs"),
         include_str!("emit/rect.rs"),
         include_str!("emit/validator.rs"),
+        include_str!("emit/widen_tests.rs"),
         include_str!("ir/tests.rs"),
     ]
 }
 
 /// The switches the translation of a shader reads (`REBAR_...`): part of
-/// what a kept translation was made with.
+/// what a kept translation was made with. The screen effect options
+/// (`REBAR_DEPTH_OF_FIELD`, `REBAR_VIGNETTE`, `REBAR_DARK_EDGES` and their `F10`
+/// rows) are not among them: the translator reads none of them, `rebar-gpu`'s
+/// `shader_cache` takes them from the settings and keys only the programs they change
+/// ([`emit::with_postfx_strips`]).
 pub const SWITCHES: &[&str] = &[
+    "REBAR_CLASSIFIER_UINT",
+    "REBAR_F16_NATIVE",
+    "REBAR_INTERP_HIGH_HALF",
     "REBAR_LOOP_REPORT",
     "REBAR_MESH_EDGE_FLAGS",
+    "REBAR_MESH_EXACT",
     "REBAR_SHADER_LOOP_LIMIT",
     "REBAR_SHADER_OPT",
 ];

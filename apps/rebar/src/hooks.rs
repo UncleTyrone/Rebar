@@ -334,7 +334,7 @@ fn ui_pool_load_stub(address: usize) -> Vec<u8> {
     code
 }
 
-/// The native output profile. Verify the mode, scale
+/// Native output profile. Verify the mode, scale
 /// and pool together before changing the mapped image or starting title threads.
 pub unsafe fn ultrawide_output(hash: &str, base: usize, series_s: bool, output: (u32, u32), legacy: (u32, u32)) -> anyhow::Result<()> {
     anyhow::ensure!(hash == RETAIL_BUILD, "unsupported build for native ultrawide output");
@@ -545,6 +545,7 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         return;
     };
     rebar_hle::title_wc_heap(base + c.wc_heap_allocator);
+    backbuffer_budget(c, base);
     // The heap committed as it is used: both entries hooked, or the heap
     // stays the title's own commit (at the size patched below).
     let entries = [
@@ -749,7 +750,8 @@ unsafe extern "system" fn slot_ensure_locked(this: usize, size: u32, slot: usize
 /// second, `is_free_node(-1)` is true and the "mint a node" path hands -1 to
 /// that merge. Call before the title runs.
 ///
-/// Ported 2026-12-06 (GPL-3.0-or-later):
+/// Ported from a community range allocator
+/// (upstream PR #466, by vMohammad24, GPL-3.0-or-later; ported 2026-12-06):
 /// the same two fixes at the same three RVAs, with `rebar_loader::detour`
 /// building the relay, the copy of the displaced prologue and the jump back,
 /// so no page is written executable and writable at once and no hand-written
@@ -847,6 +849,73 @@ mod range_allocator_tests {
         assert_eq!(r.head_b, r.capacity + 0x16);
         assert_eq!(r.head_b - r.head_a, 2);
     }
+}
+
+/// The budget of the block the title's back buffers are carved from, sized
+/// for this run's output. `tex_backbuffers_create_q`
+/// (title+0x247AD10; once, from the render thread's device init) hands a
+/// budget by console class to an allocation hook, which takes one block of
+/// that size and carves every back buffer from it; the title then breaks
+/// unless under 2 MiB of the block is left. So the budget is the use
+/// rounded up to 2 MiB, not a most: the stock Series X one (two 4K
+/// buffers) starts at no other output, and the stock Series S one (a
+/// 1080p set and the UI plane's 4K set) not at 4K, where the UI plane is
+/// off (issue: Series S with the 4K output a Series X run saved asserted
+/// at title+0x247AF2D).
+///
+/// The use here: two back buffers of the output's size and two of the UI
+/// plane's, which `rebar_hle::settings` `ui_layout` turns on at 4K for every
+/// other output (at 4K: two back buffers only); each is this layer's own
+/// footprint of an RGBA8 target (`rebar_gpu` `resource.rs` `footprint`:
+/// 64 KiB tiles of 128x128). 3840x2160 0x4000000, 1920x1080 0x5200000,
+/// 2560x1440 0x5E00000, 1664x936 0x4E00000, 1280x720 0x4800000. Patched now where the run's size is known (the environment),
+/// else at the title's first settings apply, which names it and comes
+/// before the device is made.
+// shortcut: two buffers a set (the title makes three with triple buffering
+// on) of four bytes a pixel, at the size asked for (the title takes the
+// nearest of its listed modes).
+fn backbuffer_budget(c: &rebar_game::hooks::Capacities, base: usize) {
+    let sites = c.backbuffer_budget;
+    if let Some((w, h)) = rebar_hle::settings::output_size() {
+        patch_backbuffer_budget(&sites, base, w, h);
+    }
+    rebar_hle::settings::on_output(move |w, h| patch_backbuffer_budget(&sites, base, w, h));
+}
+
+/// The budget for a `w` x `h` output (`None` before the size is known).
+fn backbuffer_budget_for(w: u32, h: u32) -> Option<u32> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let surface = |w: u32, h: u32| u64::from(w.div_ceil(128)) * u64::from(h.div_ceil(128)) * 0x10000;
+    // At 4K `ui_layout` turns the UI plane off: the output's set only.
+    let ui_plane = if (w, h) == (3840, 2160) { 0 } else { 2 * surface(3840, 2160) };
+    u32::try_from((ui_plane + 2 * surface(w, h)).next_multiple_of(0x20_0000)).ok()
+}
+
+/// The back-buffer block's budget patched for a `w` x `h` output, once a run.
+fn patch_backbuffer_budget(sites: &[(usize, u8, u32); 2], base: usize, w: u32, h: u32) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let Some(size) = backbuffer_budget_for(w, h) else { return };
+    if DONE.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let mut patched = 0;
+    for &(rva, opcode, stock) in sites {
+        let code = |n: u32| {
+            let mut code = [opcode; 5];
+            code[1..].copy_from_slice(&n.to_le_bytes());
+            code
+        };
+        // SAFETY: the table is for this exact image, mapped at `base`; the
+        // stock bytes are compared before the write; the back buffers'
+        // creation, the only code that runs these, has not run yet.
+        match unsafe { rebar_loader::patch(base + rva, &code(stock), &code(size)) } {
+            Ok(()) => patched += 1,
+            Err(e) => tracing::warn!("hook: back-buffer budget at title+{rva:#x} not patched: {e}"),
+        }
+    }
+    tracing::info!("hook: back-buffer block of {size:#x} bytes for a {w}x{h} output (the UI plane at 4K), {patched} of 2 budgets patched");
 }
 
 /// The title's functions as they were, for the detours below, and where
@@ -1254,8 +1323,8 @@ extern "system" fn readback_dest(item: *mut u8) -> u64 {
 /// image whose entries are not the code the table names, is an error that
 /// stops the run. Call before the title runs, and before
 /// [`streamed_final`], which follows it.
-/// `budget`: the pool budget the launch asked for in the title's place, in
-/// bytes (`rebar_gpu::pager`, `lower_budget`).
+/// `budget`: the category-scaling target the launch asked for, in bytes
+/// (`rebar_gpu::pager`). The native total pool is preserved for required loads.
 pub fn stream_pager(blake3_hex: &str, base: usize, budget: Option<u64>) -> Result<(), String> {
     let Some(p) = rebar_game::hooks::hooks(blake3_hex).and_then(|h| h.stream_pager) else {
         return Err("no table of the streaming pager's entry points for this build (stream pager): the layer serves \
@@ -2214,6 +2283,13 @@ pub fn upscaler_mode(base: usize, mode: &rebar_game::hooks::UpscalerMode) -> boo
     }
 }
 
+/// Detours `frame_upscaler_pick_mode` alone when neither DLSS nor FSR is
+/// active, so Series S (`FFX_FSR4`) falls back cleanly to the title's native
+/// TAAU (6).
+pub fn upscaler_fallback(base: usize, mode: &rebar_game::hooks::UpscalerMode) {
+    let _ = upscaler_mode_pick_only(base, mode);
+}
+
 /// `xmem_alloc_wc_256_or_break` and `xmem_free_bvh` as they were.
 static BVH_ALLOC: AtomicUsize = AtomicUsize::new(0);
 static BVH_FREE: AtomicUsize = AtomicUsize::new(0);
@@ -2592,6 +2668,52 @@ mod lod_scale_tests {
             .expect("the build's entry");
         assert_eq!(r.scale, 0x0a15_e200);
         assert_eq!(r.metres, 0x06b5_20b0);
+    }
+}
+
+/// Leaves out the darker vignette when aiming or moving fast in the image at `base` when the
+/// `aim_vignette` option asks (`rebar_game::hooks::AimVignette`), if it is a build we have it
+/// for: the `jne rel8` ahead of each of the exposure spot meter's two blocks becomes a
+/// `jmp rel8`. Both guards are compared before either is written. Call before the title runs.
+pub fn aim_vignette(blake3_hex: &str, base: usize) {
+    use rebar_game::settings::ScreenEffect;
+    if rebar_hle::settings::screen_effect_kept(ScreenEffect::AimVignette) {
+        return;
+    }
+    let Some(p) = rebar_game::hooks::hooks(blake3_hex).and_then(|h| h.aim_vignette.as_ref()) else {
+        tracing::warn!("hook: none for this build (aim and speed vignette): the aim_vignette option does nothing");
+        return;
+    };
+    for (rva, bytes) in p.guards {
+        // SAFETY: the table is for this exact image (its hash), mapped at `base`; a read of
+        // its code.
+        let found = unsafe { std::slice::from_raw_parts((base + rva) as *const u8, bytes.len()) };
+        if found != bytes {
+            tracing::warn!(
+                "hook: aim and speed vignette not left out: title+{rva:#x} is {found:02x?}, expected {bytes:02x?}"
+            );
+            return;
+        }
+    }
+    let [aim, fast] = p.jumps();
+    let [(_, a), (_, f)] = p.guards;
+    let jne = |g: &[u8]| [g[g.len() - 2], g[g.len() - 1]];
+    let jmp = |g: &[u8]| [0xEB, g[g.len() - 1]];
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, both guards
+    // compared above, and no title code runs yet; each write is a whole `jne rel8` made a
+    // `jmp rel8` with the same displacement, and the second's failure puts the first back.
+    let done = unsafe {
+        rebar_loader::patch(base + aim, &jne(a), &jmp(a)).and_then(|()| {
+            rebar_loader::patch(base + fast, &jne(f), &jmp(f)).inspect_err(|_| {
+                let _ = rebar_loader::patch(base + aim, &jmp(a), &jne(a));
+            })
+        })
+    };
+    match done {
+        Ok(()) => tracing::info!(
+            "hook: aim and speed vignette left out (aim_vignette): jne -> jmp at title+{aim:#x} and title+{fast:#x}"
+        ),
+        Err(e) => tracing::warn!("hook: aim and speed vignette not left out: {e}"),
     }
 }
 
@@ -3110,5 +3232,21 @@ mod tests {
             assert_eq!(map_upscaler_mode(mode, 0x40, false), mode);
             assert_eq!(map_upscaler_mode(mode, 0x40, true), mode);
         }
+    }
+}
+
+#[cfg(test)]
+mod backbuffer_budget_tests {
+    use super::backbuffer_budget_for;
+
+    #[test]
+    fn budgets_match_the_title_at_every_listed_output() {
+        // Series X stock (two 4K buffers) and Series S stock (1080p + the UI plane's 4K set).
+        assert_eq!(backbuffer_budget_for(3840, 2160), Some(0x0400_0000));
+        assert_eq!(backbuffer_budget_for(1920, 1080), Some(0x0520_0000));
+        assert_eq!(backbuffer_budget_for(2560, 1440), Some(0x05E0_0000));
+        assert_eq!(backbuffer_budget_for(1664, 936), Some(0x04E0_0000));
+        assert_eq!(backbuffer_budget_for(1280, 720), Some(0x0480_0000));
+        assert_eq!(backbuffer_budget_for(0, 0), None);
     }
 }

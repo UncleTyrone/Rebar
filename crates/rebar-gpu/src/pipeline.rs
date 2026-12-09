@@ -60,7 +60,11 @@ pub(crate) struct Shader {
     pub(crate) stage: &'static str,
     /// The first 8 bytes of its BLAKE3, as logged.
     pub(crate) hash: String,
+    /// Builds or consumes data in the title's culling chain.
+    cull: bool,
     container: Vec<u8>,
+    /// Cached [`Shader::is_builder_spilled`] result (#1700).
+    builder_spilled: OnceLock<bool>,
     translated: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
@@ -109,7 +113,9 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
             Arc::new(Shader {
                 stage,
                 hash: full.to_hex()[..16].to_owned(),
+                cull: crate::cullfirst::on() && crate::cullfirst::of_container(stage, bytes),
                 container: bytes.to_vec(),
+                builder_spilled: OnceLock::new(),
                 translated: OnceLock::new(),
                 quad: OnceLock::new(),
             })
@@ -135,23 +141,51 @@ pub(crate) struct Translated {
     pub(crate) threads: Option<[u32; 3]>,
     /// Its code is a replacement's (`crate::shader_replace`), not the translation's.
     pub(crate) replaced: bool,
+    plan: OnceLock<Arc<host::Plan>>,
 }
 
+impl Translated {
+    /// Returns the shared binding plan computed once for this translation.
+    pub(crate) fn plan(&self) -> Arc<host::Plan> {
+        Arc::clone(self.plan.get_or_init(|| Arc::new(host::Plan::of(self))))
+    }
+}
+
+
 impl Shader {
+
+    /// Returns whether this compute shader has a spilled user-data table
+    /// (console ray-tracing structure builder), caching the result (#1700).
+    pub(crate) fn is_builder_spilled(&self) -> bool {
+        *self.builder_spilled.get_or_init(|| {
+            use rebar_shader::{Container, FourCC};
+            if self.stage != "compute" {
+                return false;
+            }
+            let Ok(c) = Container::parse(&self.container) else {
+                return false;
+            };
+            c.part(FourCC::DXIL)
+                .and_then(|part| rebar_shader::native_programs(part.data).ok())
+                .is_some_and(|programs| programs.iter().any(rebar_shader::spill::is_spilled))
+        })
+    }
+
     /// The translation, made on first use; a shader that does not
     /// translate is logged once.
     pub(crate) fn translated(&self) -> Option<&Translated> {
         timed(
             &self.translated,
             || {
+                let spill_cell = (self.stage == "compute").then_some(&self.builder_spilled);
                 let zone = rebar_tracy::zone!("shader translation", "{} {}", self.stage, self.hash);
-                let mut done = translate(&self.container, false);
+                let mut done = translate(&self.container, false, spill_cell);
                 drop(zone);
                 // A program that does not translate, with a replacement whose interface is made
                 // from the console layout (`shader_replace::without_translation`).
                 let mut without = false;
                 if let Err(e) = &done
-                    && let Some(t) = untranslated(&self.container, &self.hash, self.stage)
+                    && let Some(t) = untranslated(&self.container, &self.hash, self.stage, spill_cell)
                 {
                     tracing::debug!(
                         stage = self.stage,
@@ -173,10 +207,27 @@ impl Shader {
                         let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
                     }
                 }
+                // A program translated with screen effects left out (`shader_cache::postfx_strips`,
+                // the screen effect options) keeps that translation: a replacement was written
+                // from the translation with them. One that does not translate and comes with its
+                // own interface (`without`) is still the replacement's.
+                let stripped = !without
+                    && done.is_ok()
+                    && crate::shader_cache::postfx_strips(&self.container).any()
+                    && crate::shader_replace::has(&self.hash, self.stage);
+                if stripped {
+                    tracing::info!(
+                        stage = self.stage,
+                        hash = %self.hash,
+                        "shader replacement not used: screen effects are left out of this program, \
+                         its replacement has them; the translation without them is used"
+                    );
+                }
                 // Our own code for the program in place of the translation's, its bindings the
                 // translation's (`shader_replace`); after the save, which keeps the translator's
                 // output.
                 match &mut done {
+                    Ok(_) if stripped => {}
                     Ok(t) => {
                         let applied = crate::shader_replace::apply(&self.hash, self.stage, &mut t.host);
                         t.replaced = applied.is_some();
@@ -287,7 +338,7 @@ impl Shader {
                     return None;
                 }
                 let zone = rebar_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
-                let done = translate(&self.container, true);
+                let done = translate(&self.container, true, None);
                 drop(zone);
                 match done {
                     Ok(t) => {
@@ -382,12 +433,15 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         stores_images: false,
         threads: None,
         replaced: false,
+        plan: OnceLock::new(),
     }));
     Some(Arc::new(Shader {
         stage: "pixel",
         // (not a program's hash: nothing is found by it)
         hash: format!("{}-quad-mask", first.hash),
+        cull: false,
         container: Vec::new(),
+        builder_spilled: OnceLock::new(),
         translated,
         quad: OnceLock::new(),
     }))
@@ -396,7 +450,12 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
 /// For a program that does not translate, what its replacement binds when
 /// the folder has one with an interface (`shader_replace::without_translation`),
 /// and the console resources its code reads, as [`translate`] gives them.
-fn untranslated(container: &[u8], hash: &str, stage: &str) -> Option<Translated> {
+fn untranslated(
+    container: &[u8],
+    hash: &str,
+    stage: &str,
+    _spill_cell: Option<&OnceLock<bool>>,
+) -> Option<Translated> {
     use rebar_shader::{Container, FourCC};
     let c = Container::parse(container).ok()?;
     let programs = rebar_shader::native_programs(c.part(FourCC::DXIL)?.data).ok()?;
@@ -408,7 +467,11 @@ fn untranslated(container: &[u8], hash: &str, stage: &str) -> Option<Translated>
 
 /// The translation of `container`, or with `quad_masked` its quad mask variant
 /// (`rebar_shader::emit::translate_quad_masked`).
-fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> {
+fn translate(
+    container: &[u8],
+    quad_masked: bool,
+    _spill_cell: Option<&OnceLock<bool>>,
+) -> Result<Translated, String> {
     use rebar_shader::{Container, FourCC};
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
@@ -445,7 +508,7 @@ fn native_half(host: rebar_shader::emit::HostShader, programs: Vec<rebar_shader:
         })
         .map(|p| p.used)
         .unwrap_or_default();
-    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false }
+    Translated { host, used, stores, stores_by_address, stores_images, threads, replaced: false, plan: OnceLock::new() }
 }
 
 /// The console's ray-tracing structure builder (`XboxBvhBuilder.dll`; its programs are the
@@ -455,17 +518,8 @@ fn native_half(host: rebar_shader::emit::HostShader, programs: Vec<rebar_shader:
 /// one is dropped (`draw.rs`).
 /// Whether `shaders` are a pipeline of the structure builder.
 fn of_builder(shaders: &[Arc<Shader>]) -> bool {
-    use rebar_shader::{Container, FourCC};
     let [shader] = shaders else { return false };
-    if shader.stage != "compute" {
-        return false;
-    }
-    let Ok(c) = Container::parse(&shader.container) else {
-        return false;
-    };
-    c.part(FourCC::DXIL)
-        .and_then(|part| rebar_shader::native_programs(part.data).ok())
-        .is_some_and(|programs| programs.iter().any(rebar_shader::spill::is_spilled))
+    shader.is_builder_spilled()
 }
 
 /// Whether the title's pipeline `this` is one of the structure builder's.
@@ -588,6 +642,15 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
         return None;
     }
     make::ready(&pipeline(this).host)
+}
+
+/// Non-blocking peek of a title pipeline's host pipeline for read-only draw
+/// probes so they never queue or trigger a pipeline wait before `prepare`.
+pub(crate) fn peek_host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
+    if this.is_null() {
+        return None;
+    }
+    make::peek(&pipeline(this).host)
 }
 
 /// The quad mask variant of a title pipeline's host pipeline: its pixel

@@ -47,7 +47,7 @@ lock a script left behind`, `weather fix: season set to <season>, as the story s
 
 - [lowbit/ps5-gta6-weather](https://github.com/lowbit/ps5-gta6-weather) (GPL-3.0): the analysis of the three
   faults, and the logic for the expired hold, the locks left behind and when a season is asked for, ported from it.
-- [VI-Patch](https://github.com/ZiZc3/VI-Patch) "Weather fix" by ZiZc3, TaPiOn- and idarius: the story flags and
+- "Weather fix" of a community patch by ZiZc3, TaPiOn- and idarius: the story flags and
   the season each stands for.
 - [sov87/rebar-weather-fix](https://github.com/sov87/rebar-weather-fix) (GPL-3.0-or-later): the forward-only season
   and the release through the title's own function follow it.

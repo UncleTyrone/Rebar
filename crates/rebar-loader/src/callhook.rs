@@ -1,5 +1,4 @@
-//! The call hook for the native mouse camera
-//! (`rebar_hle::mousehook`).
+//! Call redirection for the native mouse camera (rebar_hle::mousehook).
 //!
 //! Small hooks in the title's code: a `call rel32` redirected to a thunk
 //! (call-site redirect), or a function entry turned into a jump to one

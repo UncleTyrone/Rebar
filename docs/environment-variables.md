@@ -46,6 +46,10 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `REBAR_*` 
 | `REBAR_HAPTICS_GAIN_DB` | float dB, `-24` to `+24` | `8.0` | Gain in dB applied to the `PadHaptics` USB actuator stream; a value outside the range is clamped to it. Also adjustable live (`0` to `+14 dB`) in `F10 → Controls`. |
 | `REBAR_HAPTICS_LOG` | `0`, `1` | `0` | Logs `PadHaptics` mixer frame rates, drops, and peak levels every 5 seconds. |
 | `REBAR_PAD_EFFECTS_LOG` | `0`, `1` | `0` | Logs PS5 R2 vehicle throttle notch state transitions. |
+| `REBAR_MNK` | `0`, `1` (or `off`, `on`, `false`, `no`) | `on` | Mouse and keyboard as a pad (`bindings.ini`). `0` disables MnK even when Controls is Automatic or Mouse and keyboard. |
+| `REBAR_MNK_BINDINGS` | `<path>` | unset (searched) | Explicit `bindings.ini` for MnK. Unset, it is resolved beside `rebar.exe`, under `REBAR_DATA_DIR`, or `%LOCALAPPDATA%`. |
+| `REBAR_DUALSENSE` | `0`, `1`, other | `auto` | PlayStation pad over HID: `0` reads no PlayStation pad; `1` reads them beside XInput; anything else only while XInput lists none. Also disables adaptive triggers when `0` (with `REBAR_DS_TRIGGERS=0`). |
+| `REBAR_INPUT_SCRIPT` | `<path>` | unset | Replays a scripted input sequence on slot 0 instead of live input. Unset, unreadable or invalid: host input only. |
 
 ### Display, HDR, Upscaling & Frame Generation
 | Variable | Values | Default | Description |
@@ -67,7 +71,8 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `REBAR_*` 
 | `REBAR_CVV` | `0`, `1`, `off`, `on` | `0` (`off`) | Opt-in NVIDIA NVAPI CPU-Visible VRAM (CVV) for NVIDIA GPUs with Resizable BAR / expanded BAR1 (> 256 MiB) when D3D12 `GPU_UPLOAD` is unavailable (e.g. RTX 20 Turing or Windows 10 / pre-24H2 RTX 30/40/50; also toggleable in `F10` -> `nvapi_cvv`, applies on next start). |
 | `REBAR_UPSCALER` | `off`, `dlss`, `fsr`, `dittosr` (or `0`..`3`, in that order) | unset: DLSS where ready, else FSR where ready, else the title's own | What answers the title's upscaler (wins over `settings.ini`). `off`/`0` leaves the title's own upscaler unhooked. |
 | `REBAR_UPSCALER_SCALE` | `native`, `ultra quality`, `quality`, `balanced`, `performance`, `ultra performance`, or `0.33` .. `1.0` | `performance` (`0.5`) | Render size while DLSS, FSR or DittoSR upscales, each side as a part of the output's: `native` 1, `ultra quality` 0.77, `quality` 0.667, `balanced` 0.58, `performance` 0.5, `ultra performance` 0.333 (any case). Wins over `upscaler_mode` in `settings.ini` (the `F10` row is then fixed). A value it cannot read is warned about in the log and not used. |
-| `REBAR_SHARPENING` | `off`, or `<0..1>` | `off` (`0`) | Sharpening of the upscaled picture: FSR's own under FSR, NVIDIA Image Scaling's under DLSS, none with the title's own upscaler. |
+| `REBAR_SHARPENING` | `off`, or `<0..1>` | `off` (`0`) | Sharpening strength of the upscaled picture: FSR's own RCAS under FSR; under DLSS, AMD RCAS or CAS from the `REBAR_SHARPENER` row at this strength; none with the title's own upscaler. |
+| `REBAR_SHARPENER` | `rcas`, `0` / `cas`, `1` | `RCAS` | Which sharpening filter runs after DLSS: RCAS avoids halos and damps RT grain; CAS adds extra micro-contrast. Also the `F10` **DLSS sharpener** row. |
 | `REBAR_FRAME_GENERATION` | `off`, `2x`..`6x` (or `0`..`6`) | `off` | Pictures generated between the title's frames: the numbers map `0` off, `1`/`2` → 2x, `3` → 3x, `4` → 4x, `5` → 5x, `6` → 6x. Needs DLSS, FSR or DittoSR upscaling (and see `REBAR_FRAME_GENERATOR` for what generates them). |
 | `REBAR_REFLEX` | `off`, `on`, `boost` | `on` | NVIDIA Reflex low-latency mode: the driver starts each frame's game tick as late as the card can take the frame; `boost` also holds the card at its highest clock. (Distinct from `REBAR_REFLEX_SLEEP` below.) |
 | `REBAR_TEXTURE_DETAIL` | `full`, `1 level down`, `2 levels down` (or `0`, `1`, `2`) | `full` (`0`) | Streamed textures one or two levels coarser than the title asks for, at every distance — for a card whose memory fills. |
@@ -99,11 +104,45 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `REBAR_*` 
 | `REBAR_WEATHER_FIX` | `0`, `1` | `0` (off) | Experimental fix for the title's stuck weather (also the `F10` `weather_fix` row and `weather_fix` in `settings.ini`; the variable wins): clears expired weather holds, lets go of weather locks that scripts leave behind, and sets the season of the story chapter reached. Read once at start; one hook, placed only when every checked byte of the game's code is as expected. Game build 1.0.2.1 only; other builds are left untouched. `0` is the off switch. See [weather.md](weather.md). |
 | `REBAR_PERF_OVERLAY` | `mini` or `small` (small panel); `1`, `medium` or any other value (medium panel); `0`, `off` or blank (no panel) | off | Shows the performance panel (frame rate/time and the layer's counters) from the start; `F9` toggles it in game. Case and surrounding spaces are ignored. Set, it fixes the `F10` menu's start panel row. |
 | `REBAR_STRETCH` | `0`, `1` | `0` (off) | `1` stretches the picture to the window instead of keeping its aspect with black letter/pillar-box bars on non-16:9 windows. |
+| `REBAR_BORDERLESS_COMPOSED` | `1`, `on` | off (opt-in) | In borderless, treat the swap chain as composed (with `REBAR_NO_TEARING`, enables the composed borderless layout path). |
+| `REBAR_BORDERLESS_EXACT` | `1`, `on` | off (opt-in) | In borderless, always cover the whole monitor (no aspect fit). |
+| `REBAR_BORDERLESS_STRETCH` | `1`, `on` | letterbox (except Wine) | In borderless, stretch the picture to fill the monitor instead of letterboxing (always on under Wine). |
+| `REBAR_ULTRAWIDE` | `1` | `off` | Loads the bundled ultrawide mod so the game renders at your monitor's aspect (21:9, 32:9) with the HUD and menus fitted (`ultrawide\uw-options.ini` beside `rebar.exe`). |
+| `REBAR_DLSS_INT8` | `off`, `auto-precision`, `auto-performance`, `m-int8`, `m-perf`, `l-int8`, `l-perf`, aliases | `off` (unset) | Hardware INT8 Tensor Core kernels for DLSS SR and Ray Reconstruction on RTX 20/30 (`dlssg_sm86`). Unset keeps stock FP16. |
+| `REBAR_DLSS_INT8_DIR` | `<folder>` | `dlss-int8` beside `rebar.exe` | Folder holding `dlssg_sm86.dll` and its backend when `REBAR_DLSS_INT8` is on. |
+| `REBAR_DLSS_INT8_FG` | `0`, `1` | mirrors `REBAR_MFG_UNLOCKER` when unset | When DLSS INT8 is on, whether its package also does frame generation (the external MFG Unlocker is then not loaded). `1`/`0` override. |
+| `REBAR_MIP_BIAS` | `off`, `auto`, `auto-soft`, or float | `auto` (title's own offset when off) | Texture LOD bias added to the title's samplers. Negative values sharpen; `auto` follows render scale. |
+| `REBAR_TITLE_DENOISERS` | `0`, `reflections`, `1`/`on` | `on` (title kept) | The title's temporal reflection/GI denoisers. `0` disables them; `reflections` keeps filter passes only. Ray Reconstruction usually replaces them when on. |
+| `REBAR_DEPTH_OF_FIELD` | `0`, `1` (switch words) | `on` | Depth-of-field blur in translated shaders. `0` leaves distant scenes sharp. Takes effect at the next start. Also the `F10` **Depth of field** row. |
+| `REBAR_VIGNETTE` | `0`, `1` (switch words) | `on` | Corner darkening in the final composite shader. `0` removes it. Next start for translated paths. |
+| `REBAR_AIM_VIGNETTE` | `0`, `1` (switch words) | `on` | Extra dark vignette when aiming or driving fast (build 1.0.2.1). `0` removes it via title hooks. |
+| `REBAR_DARK_EDGES` | `0`, `1` (switch words) | `on` | Dark top/bottom/side gradients in PostFX. `0` removes them; re-enable if blocky artifacts appear. Next start for translated shaders. |
+| `REBAR_HEAT_HAZE` | `0`, `1` (switch words) | `on` | Heat shimmer in early composite and scattering. `0` skips it while keeping sky/atmosphere. Next start. Also the `F10` **Heat haze** row. |
+| `REBAR_OVERLAY_THEME` | `ember`, `obsidian`, `paper`, `zinc`, `chalk` | built-in theme | Colour theme of the in-game `F9` / `F10` overlay. |
+| `REBAR_RT` | `hardware`, `off` | `hardware` | Host ray tracing. `off` keeps DXR bindings valid against an empty TLAS (broken lighting on GPUs without DXR). |
+| `REBAR_RT_FAST_TRACE` | `0`, `off` / other | `on` | Faster host ray-trace path. Turn off only to compare. |
+
+### Ray Reconstruction (DLSS)
+| Variable | Values | Default | Description |
+|---|---|---|---|
+| `REBAR_RR` | `0`, `1` (switch words) | `off` | NVIDIA DLSS Ray Reconstruction instead of the title's spatial RT denoisers. Needs `nvngx_dlssd.dll` in the runtimes. Also the `F10` **Ray Reconstruction** row. |
+| `REBAR_RR_PRESET` | `quality`, `balanced`, `performance`, `ultra performance`, `default`, `A`..`M` | `quality` (NGX preset `F`, 6) | DLSS Ray Reconstruction quality preset when Ray Reconstruction is on. |
+| `REBAR_RR_GBUFFER` | slot map spec, `none` | built-in map | Overrides auto G-buffer slot detection (`none` disables detection). |
+| `REBAR_RR_CAMERA` | `0`, `1` | `on` | `0` omits the captured camera view sent to Ray Reconstruction. |
+| `REBAR_RR_TRANSLATION` | `0`, `1` | `on` | `0` zeroes world-to-view translation in the Ray Reconstruction camera. |
+| `REBAR_RR_HIT` | `0`, `1` | `on` | `0` omits specular hit-distance input to Ray Reconstruction. |
+| `REBAR_RR_PROBE` | `0`, `1`, frame count | off | Logs G-buffer binding probes for the first N frames (diagnostics). |
+| `REBAR_RR_PROBE_DIR` | `<folder>` | system temp | Folder for Ray Reconstruction probe output when `REBAR_RR_PROBE` is set. |
 
 ### Audio
 | Variable | Values | Default | Description |
 |---|---|---|---|
 | `REBAR_DSP_REVERB` | `0`, `1` | `1` | Set `0` to bypass the CPU convolution reverb. Convolution streams pass their dry input through with the DSP command's gain ramp; useful for comparing audio stutter, but changes the sound. |
+| `REBAR_AUDIO_ASYNC` | `0`, `off` / other | `on` | Opus decode and DSP convolution on dedicated threads. `0` puts that work back on the title's threads. |
+| `REBAR_AUDIO_PRIORITY` | `0`, `off` / other | `on` | Raises the priority of the audio mixer / XMA decoder thread (`REBAR_AUDIO_PRIORITY`). |
+| `REBAR_AUDIO_BUFFER_MS` | `60`..`500`, `off` | `60` | Audio lead buffer in milliseconds ahead of publication. |
+| `REBAR_XMA_HOLD_MS` | milliseconds | `50` | How long XMA voices hold buffered audio (launcher catalog; wire-up may vary by build). |
+| `REBAR_XMA_REFILL` | `0`, `1` | `off` | Refills XMA audio rings earlier to avoid dropouts (launcher catalog; wire-up may vary by build). |
 
 ### Mods, AMD Workarounds, Performance & Diagnostics
 | Variable | Values | Default | Description |
@@ -112,6 +151,8 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `REBAR_*` 
 | `REBAR_CACHE_DIR` | `<folder>` | unset (`%LOCALAPPDATA%\rebar\cache`) | Root for all derived data (translated shaders, pipeline cache, images). An empty value is as unset; the launchers set it next to `rebar.exe`. |
 | `REBAR_DATA_DIR` | `<folder>` | unset (`%LOCALAPPDATA%\rebar\data`) | Root for persistent local storage — what titles write and must keep (saves, settings), kept separate from the cache, which may be deleted at any time. An empty value is as unset; the launchers set it next to `rebar.exe`. |
 | `REBAR_NO_MODS` | `0`, `1` | `0` | Skips loading `.dll`/`.asi` files from `mods\` when `1`. |
+| `REBAR_MODS_DIR` | `<folder>` | default search paths | Extra folder scanned for `.dll`/`.asi` mods (alongside `mods\` at the package root, beside `rebar.exe`, and `%LOCALAPPDATA%\rebar\mods`; launcher catalog). |
+| `REBAR_OWNED` | comma-separated store IDs | unset (none) | Xbox store durable IDs the user owns (`9PN4LLBR8RCH`, etc.); only named add-ons get a valid licence. |
 | `REBAR_ALLOW_NO_RT` | any switch word | off | On a GPU with no DirectX ray tracing (DXR tier 0.0), rebar stops when it makes its GPU device, with `host device: unsupported GPU` (exit code 78). On starts the title anyway with host ray tracing off; expect stalls or a crash in 3D scenes. Tier 1.0 GPUs run without it, with a warning (host ray tracing needs 1.1). |
 | `REBAR_TITLE_MEMORY` | `title`, `process` | `process` | What `XMemGetWorkingSetStatistics` tells the title it uses. `process`: everything the process has committed (rebar's own memory included). `title`: only the title's own memory (its `XMemVirtualAlloc` reservations' committed pages, its default-allocator blocks and its physical pages); the `title memory:` info line then shows both. Another value is taken as `process`, with a warning. |
 | `REBAR_HOST_NAME` | `<file name>` (e.g. `host.exe`) | unset | From the start of `run --execute` until the mods are loaded (a `winmm.dll` proxy beside `rebar.exe`, MFG Unlocker, `mods\`; a library loaded early, such as NVIDIA's, can pull the proxy in on its own), the process' main module goes by this file name, in the same folder, for mods that only start in a host program they know (`GetModuleFileNameW(NULL)` in their `DllMain`). Put back right after, so rebar's own path is unchanged. `winmm.dll` is delay-loaded, so a proxy beside `rebar.exe` is loaded by full path at that point instead of at process start; the log and the run summary name the `winmm.dll` in use. |
@@ -184,3 +225,44 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `REBAR_*` 
 | `REBAR_FSR_PRE_EXPOSURE` | positive finite float (e.g. `0.25`) | title default | Experimental AMD FSR-only override for `DispatchUpscale::pre_exposure`. Invalid, zero, negative, NaN and infinite values are ignored. Ignored by DLSS and DittoSR. |
 | `REBAR_TEXTURE_AT_CACHE` | `1`, `on`, `true`, `yes` to enable | `0` (off) | Caches up to 16,384 canonicalized `(address, desc)` lookups per thread in `resource::texture_at`. Repeated hits avoid the `PLACED_TEXTURES` mutex at a cost of up to ~1 MiB per recording thread. Tested on RTX 5090 under Linux (Proton / vkd3d-proton) and native Windows D3D12. The Windows run showed no consistent 1% low improvement in a GPU-bound scene. [Windows measurements](https://github.com/UncleTyrone/Rebar/pull/1279#issuecomment-7464163000) |
 | `REBAR_COPY_MEMO` | `1`, `on`, `true`, `yes` to enable | `0` (off) | Opt-in per-list 64-slot thread-local weak memo (`Weak<Shadow>`) for repeated `shadow::find` lookups within a command list's `draw::State::bind` scope (invalidated on list close/reset, stage sequence, or frame change, without pinning idle streaming windows above `Arc::strong_count == 1`). Tested only on Linux (Proton / vkd3d-proton) with NVIDIA GeForce RTX 5090; native Windows D3D12, AMD, and Intel are not yet validated. |
+| `REBAR_ALIAS_SHARE` | `0`, `1` | auto (under 10 GiB budget) | Whether host copies of the alias pool share memory like the title's resources (`1`/`0` force; unset follows card budget under 10 GiB). |
+| `REBAR_BCPACK_OLD_BC7` | `1` | `off` | `1` reads BC7 dictionary indices with the pre-fix layout (A/B only). |
+| `REBAR_BURY_LAG` | frames (`u64`) | `64` | Deferred retirement lag for sweep-free GPU object burial. |
+| `REBAR_CAPTURE_SCENE` | `1`, `0` | `off` | With `REBAR_CAPTURE=<folder>`: read back the scene plane instead of the swap-chain back buffer. |
+| `REBAR_CAPTURE_FULLRES` | `1`, `0` | `off` | With `REBAR_CAPTURE=<folder>`: save PNGs at full resolution instead of half size. |
+| `REBAR_CARD_WAIT` | `0`, `off`, `report`, other | watchdog | GPU wait mode: `0` off; `report` one wait; default slices waits and logs slow work. |
+| `REBAR_CARD_WAIT_BOUND_S` | seconds, `0` | `30` | Longest GPU wait before logging a bound exceeded (`0` disables the bound). |
+| `REBAR_COALESCE_SENDS` | `1`, `on` | `off` | Coalesce prelude helper lists into one `ExecuteCommandLists` batch. |
+| `REBAR_COLD_SKIP` | `0`, `1`, `alt` | `1` (on) | Skip refreshing host shadow chunks with no title writes since last walk (`0` off, `alt` alternates). |
+| `REBAR_CULL_FIRST` | `0`, `off` / other | `on` | Early cull-first submission path (default on unless disabled). |
+| `REBAR_DENORMALS` | `keep` / other | flush (console-like) | `keep` leaves denormal floats on title threads; default flushes them to zero. |
+| `REBAR_DIRTY_4K` | `1`, `on` | on (per code comment) | Shadow refresh copies only dirty 2 MiB runs (`REBAR_DIRTY_4K` in `shadow.rs`; journal helper). |
+| `REBAR_DRIVER_CACHE_TRIM` | `0`, `1`, `report`, `<seconds>` | `1` (every 60 s) | Trim cold NVIDIA DXCache mappings from the working set (`report` looks without trimming). |
+| `REBAR_DSTORAGE_CACHE_GB` | GiB, `0` | `256` | Cap on decoded DirectStorage cache size on disk (`0` unlimited). |
+| `REBAR_EPOCH_SHIFT` | (build-specific) | on (downstream ships on) | View-ring epoch handling (downstream merge; see descriptor code if present). |
+| `REBAR_FILLED_LEVELS` | `0`, `off` / other | `on` | Tracks filled mip levels for streamed textures (default on). |
+| `REBAR_HEAP_CHECK` | `1` | `off` | Diagnostics: verify fed heap contents against title memory at each flip. |
+| `REBAR_HEAP_COALESCE` | `0`, `off` / other | `on` | Coalesce heap-feed uploads into larger spans. |
+| `REBAR_HEAP_SCATTER` | `1`, `on` | `off` | Compute scatter path for disjoint heap-feed writes. |
+| `REBAR_LAZY_PIPELINES` | `1`, `on` | `off` | Skip eager preload of listed pipelines; compile only what draws need (benchmark shortcut). |
+| `REBAR_LIGHT_REFRESH` | `0`, `off` / other | on (downstream ships on) | Lighter shadow refresh path (downstream merge). |
+| `REBAR_MEM_LOG` | `1` | `off` | Verbose host memory pool logging. |
+| `REBAR_PLACE_MOVE` | `0`, `off` / other | `on` | Place-line moves for card memory placement (default on). |
+| `REBAR_PRIORITY_BOOST` | `0`, `allow` / other | `on` | Keeps Windows process priority-boost enabled when the title tries to disable it. |
+| `REBAR_SEND_AS_PREPARED` | `0`, `off`, `report`, other | live | Split large title submissions at dependency-closed boundaries (`report` times cuts only). |
+| `REBAR_SEND_AS_PREPARED_PARTS` | `2`, `3` | `3` | Maximum groups a submission is split into when send-as-prepared is live. |
+| `REBAR_SKIP_PIPELINES` | comma-separated 16-hex shader hashes | unset | Skip making/warming pipelines for these shader hashes. |
+| `REBAR_SWEEP` | `0`, `off` / other | `on` | Thread-local sweep-free retirement of GPU objects (`0` off). |
+| `REBAR_TEX_BLOCK_MB` | MiB | by budget | Top block size for placed-texture D3D12MA pools. |
+| `REBAR_VIEW_SHAPES` | `0`, `off` / other | `on` | Number recurring per-frame buffer view shapes in the permanent table. |
+| `REBAR_VIEW_SHAPES_FRAMES` | `2`..`255` | `8` | Distinct frames a shape must be seen in before numbering. |
+| `REBAR_VIEW_STRIPES` | `1`, `on` | `off` | Striped descriptor-record locks instead of one mutex per heap (opt-in). |
+| `REBAR_WAIT_PIPELINES` | `1` | `off` | Force synchronous pipeline waits even on depth-tested world draws. |
+| `REBAR_CLASSIFIER_UINT` | any / `1` | `off` | Unsigned 32-bit classifier lowering (on when set). |
+| `REBAR_F16_NATIVE` | `0`, `report`, `1` | `1` (on) | Short exact f16 narrowing in translated shaders (`0` = 43-op emulation). |
+| `REBAR_INTERP_HIGH_HALF` | `0`, `report`, `1` | `1` (on) | Honor op_sel high half for `v_interp_p2_f16` in pixel shaders. |
+| `REBAR_MESH_EXACT` | `0`, `report`, `verify`, `1` | `1` (on) | Mesh shaders emit exact vertex/primitive counts instead of maxima. |
+| `REBAR_TEST_HEATHAZE_DIR` | `<folder>` of `.cdxil` | unset | Diagnostics test: validate heat-haze containers in a directory. |
+| `REBAR_AUDIT_DIR` | `<folder>` | `F:\Temp\shader-audit` (test default) | Ignored `#[ignore]` shader audit test input directory. |
+| `REBAR_AUDIT_OUT` | `<folder>` | unset | Optional output directory for shader audit test. |
+| `REBAR_AUDIT_MAX_WAVE` | wave size | unset | Sets host max wave for shader audit test when set. |

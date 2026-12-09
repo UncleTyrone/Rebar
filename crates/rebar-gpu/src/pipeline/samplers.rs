@@ -25,7 +25,8 @@
 //! what it holds, and pipelines without static samplers, AMD, Intel and Wine
 //! are as before.
 //!
-//! Its Wine version is larpcity/larp #1008.
+//! The same idea as a community fork's static sampler order (a contributor,
+//! GPL-3.0-or-later) and its Wine version in larpcity/larp #1008.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -38,9 +39,10 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLA
 /// border, least and greatest LOD (bits).
 type Words = [u32; 10];
 
-/// Every static sampler of the title's shaders and of `shaders/replace`.
+/// Every static sampler of the title's shaders and of `shaders/replace`
+/// (25 from larpcity/larp #1858 + 2 pixel-shader samplers from #3431).
 /// Append only: an entry's index is its place, which blobs are named by.
-const TITLE: [Words; 25] = [
+const TITLE: [Words; 27] = [
     [0x15, 0x3, 0x3, 0x3, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
     [0x15, 0x1, 0x1, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
     [0x0, 0x3, 0x3, 0x3, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
@@ -66,6 +68,9 @@ const TITLE: [Words; 25] = [
     [0x15, 0x4, 0x4, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
     [0x0, 0x4, 0x4, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
     [0x15, 0x3, 0x3, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+    // #3431: remaining two pixel-shader static samplers (linear mirror, point clamp/clamp/wrap)
+    [0x15, 0x2, 0x2, 0x2, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
+    [0x0, 0x3, 0x3, 0x1, 0x0, 0x1, 0x1, 0x0, 0x0, 0x41400000],
 ];
 
 /// Part of the name of every blob with static samplers ([`places`]). Bumped

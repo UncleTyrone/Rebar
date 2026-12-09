@@ -30,7 +30,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 
 use rebar_game::hooks::SettingsManager;
-use rebar_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
+use rebar_game::settings::{
+    BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of,
+};
 
 pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad,
@@ -186,6 +188,7 @@ pub(super) fn menu_open() -> bool {
 
 pub(super) fn set_menu_open(open: bool) {
     MENU_OPEN.store(open, Ordering::Relaxed);
+    crate::modules::gameinput::mnk::set_menu_open(open);
 }
 
 #[cfg(test)]
@@ -282,6 +285,12 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (0.0..=1.0).contains(v)),
         },
+        // DLSS sharpening filter: rcas (0) or cas (1).
+        Target::Sharpener => match text.trim().to_ascii_lowercase().as_str() {
+            "0" | "rcas" => Some(0.0),
+            "1" | "cas" => Some(1.0),
+            _ => None,
+        },
         Target::Exposure => match text.trim() {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
@@ -317,7 +326,15 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::Vignette
         | Target::FilmGrain
         | Target::LensFlares
-        | Target::WeatherFix => switch_value(&text),
+        | Target::WeatherFix
+        | Target::RayReconstruction
+        | Target::ScreenEffect(_) => switch_value(&text),
+        Target::DisplayMode => match text.trim().to_ascii_lowercase().as_str() {
+            "windowed" | "window" | "0" => Some(0.0),
+            "borderless" | "borderless-fullscreen" | "borderless_fullscreen" | "fullscreen"
+            | "exclusive" | "1" => Some(1.0),
+            _ => None,
+        },
         // Nits, any number of the variable's range (`rebar_gpu::hdr`).
         Target::HdrPaperWhite => nits_value(&text, 80.0, 500.0),
         Target::HdrPeakNits => nits_value(&text, 200.0, 10_000.0),
@@ -372,7 +389,9 @@ fn ours(target: Target, value: Option<f64>) {
         }
         Target::Upscaler => rebar_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => rebar_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
-        Target::Sharpening => rebar_gpu::sharpen::ask(value.unwrap_or(0.0)),
+        Target::Sharpening => rebar_gpu::sharpen::ask(value.unwrap_or(0.2)),
+        Target::Sharpener => rebar_gpu::sharpen::ask_mode(value.unwrap_or(0.0) as u32),
+        Target::RayReconstruction => rebar_gpu::rr::ask(value.map(|v| v != 0.0)),
         Target::Exposure => rebar_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::HdrOutput => rebar_gpu::hdr::ask_hdr(value.map(|v| v >= 0.5)),
         Target::HdrPaperWhite => rebar_gpu::hdr::ask_paper_white(value.map(|v| v as f32)),
@@ -386,6 +405,20 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Vignette => crate::screenfx::set(crate::screenfx::Effect::Vignette, value == Some(0.0)),
         Target::FilmGrain => crate::screenfx::set(crate::screenfx::Effect::FilmGrain, value == Some(0.0)),
         Target::LensFlares => crate::screenfx::set(crate::screenfx::Effect::LensFlares, value == Some(0.0)),
+        // Read once, at the first translation; the aim vignette by `apps/rebar` through
+        // [`screen_effect_kept`].
+        Target::ScreenEffect(effect) => {
+            let kept = value.is_none_or(|v| v >= 0.5);
+            match effect {
+                ScreenEffect::DepthOfField => rebar_gpu::shader_cache::ask_depth_of_field(kept),
+                ScreenEffect::Vignette => rebar_gpu::shader_cache::ask_vignette(kept),
+                ScreenEffect::DarkEdges => rebar_gpu::shader_cache::ask_dark_edges(kept),
+                ScreenEffect::HeatHaze => rebar_gpu::shader_cache::ask_heat_haze(kept),
+                ScreenEffect::AimVignette => {}
+            }
+        }
+        // Borderless fullscreen by default unless windowed is chosen.
+        Target::DisplayMode => rebar_gpu::ask_display_mode(value.is_none_or(|v| v >= 0.5)),
         Target::Fov(view) => crate::fov::set(view, value.map(|v| v as f32)),
         Target::WeatherFix => crate::weather::set(value.map(|v| v >= 0.5)),
         Target::Language => {
@@ -435,18 +468,21 @@ fn ours_status(target: Target) -> String {
         Target::Reflex => rebar_gpu::reflex::status(),
         Target::FrameGeneration => rebar_gpu::dlssfg::status(),
         Target::Upscaler | Target::UpscalerScale => rebar_gpu::dlss::status(),
-        Target::Sharpening => rebar_gpu::sharpen::status(),
+        Target::Sharpening | Target::Sharpener => rebar_gpu::sharpen::status(),
+        Target::RayReconstruction => rebar_gpu::rr::status(),
         Target::Exposure => rebar_gpu::planes::exposure_status(),
         Target::HudPlacement | Target::HudScale => String::new(),
         Target::FrameGenerator => rebar_gpu::dlssfg::status(),
         Target::TextureDetail => rebar_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => rebar_gpu::nvapi::status(),
         Target::WeatherFix => crate::weather::status(),
+        Target::DisplayMode => rebar_gpu::display_mode_status(),
         Target::Language
         | Target::FirstPerson
         | Target::Vignette
         | Target::FilmGrain
         | Target::LensFlares
+        | Target::ScreenEffect(_)
         | Target::HdrOutput
         | Target::HdrPaperWhite
         | Target::HdrPeakNits
@@ -796,6 +832,36 @@ fn alt_enter_switched(borderless: bool) {
     }
 }
 
+/// Whether a [`Target::ScreenEffect`] option is kept as the title draws it
+/// (`true` when unset or on). Used by `apps/rebar` aim-vignette patching.
+pub fn screen_effect_kept(effect: ScreenEffect) -> bool {
+    let guard = state();
+    let Some(s) = guard.as_ref() else { return true };
+    s.opts
+        .iter()
+        .find(|o| o.def.target == Target::ScreenEffect(effect))
+        .and_then(Opt::written)
+        .is_none_or(|v| v >= 0.5)
+}
+
+/// The output size fixed by the environment for this run, if any.
+pub fn output_size() -> Option<(u32, u32)> {
+    let guard = state();
+    let s = guard.as_ref()?;
+    let o = s.opts.iter().find(|o| matches!(o.def.target, Target::OutputSize { .. }))?;
+    o.env.as_ref().map(|(_, v)| size_of(*v))
+}
+
+/// Called once with the run's output size at the first settings apply,
+/// before the title makes its back buffers.
+static ON_OUTPUT: std::sync::OnceLock<Box<dyn Fn(u32, u32) + Send + Sync>> = std::sync::OnceLock::new();
+
+/// `f` is called once with the run's output size at the title's first
+/// settings apply (`apps/rebar` hooks' `backbuffer_budget`).
+pub fn on_output(f: impl Fn(u32, u32) + Send + Sync + 'static) {
+    let _ = ON_OUTPUT.set(Box::new(f));
+}
+
 /// The title's settings manager is hooked: its apply always, its update's
 /// condition if `live` (else every change waits for the next start).
 pub fn hooked(manager: &'static SettingsManager, live: bool) {
@@ -1018,6 +1084,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Reflex
             | Target::Upscaler
             | Target::Sharpening
+            | Target::Sharpener
+            | Target::RayReconstruction
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -1030,6 +1098,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Vignette
             | Target::FilmGrain
             | Target::LensFlares
+            | Target::ScreenEffect(_)
+            | Target::DisplayMode
             | Target::HdrOutput
             | Target::HdrPaperWhite
             | Target::HdrPeakNits
@@ -1072,6 +1142,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Reflex
             | Target::Upscaler
             | Target::Sharpening
+            | Target::Sharpener
+            | Target::RayReconstruction
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -1084,6 +1156,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Vignette
             | Target::FilmGrain
             | Target::LensFlares
+            | Target::ScreenEffect(_)
+            | Target::DisplayMode
             | Target::HdrOutput
             | Target::HdrPaperWhite
             | Target::HdrPeakNits
@@ -1157,6 +1231,31 @@ pub unsafe fn applying(block: *mut u8) {
                 format!("ours put in: {}", ours.join(", "))
             }
         );
+        // Output size for back-buffer budget: env first, else the block.
+        let size = s
+            .opts
+            .iter()
+            .find(|o| matches!(o.def.target, Target::OutputSize { .. }))
+            .and_then(|o| {
+                o.env
+                    .as_ref()
+                    .map(|(_, v)| size_of(*v))
+                    .or_else(|| o.written().map(size_of))
+            })
+            .or_else(|| {
+                SETTINGS.iter().find_map(|d| match d.target {
+                    Target::OutputSize { width_at, height_at } => {
+                        // SAFETY: caller's block.
+                        unsafe { get(block, Target::OutputSize { width_at, height_at }).map(size_of) }
+                    }
+                    _ => None,
+                })
+            });
+        if let Some((w, h)) = size {
+            if let Some(f) = ON_OUTPUT.get() {
+                f(w, h);
+            }
+        }
     }
 }
 

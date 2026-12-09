@@ -28,13 +28,13 @@
 //! bits): a branch on such a scalar counts as one at which lanes may part, so no barrier is
 //! put behind it.
 //!
-//! Only used for the programs `by_hash` names (`by_hash::ALIKE`).
+//! Also used to remove redundant first-lane reads when a compute wave runs natively.
 
 use std::collections::{HashMap, HashSet};
 
 use super::wave::{self, Shape};
 use crate::gfx10::{Fields, Operand};
-use crate::ir::{EXEC, Inst, Program, Reg, Value};
+use crate::ir::{EXEC, Inst, Program, Reg, VCC, Value};
 use crate::structure::{Atom, Bool, LaneExit, Structured};
 
 /// A natural loop: its blocks, and its blocks that end in a branch with a way out.
@@ -543,7 +543,7 @@ fn rule(
         Fields::Smem { .. } => (inst.reads.iter().all(|&(_, x)| a.holds(x, b)), false),
         Fields::Valu(v) => {
             match name {
-                "v_readfirstlane_b32" => {
+                "v_readfirstlane_b32" if v.dpp.is_none() && v.sdwa.is_none() => {
                     if inst.writes.iter().any(|w| own_reads.contains(&w.1)) {
                         return (false, false);
                     }
@@ -562,7 +562,22 @@ fn rule(
             if alike_nowhere(inst) {
                 return (false, false);
             }
-            let ops = operands();
+            let accumulator = match name {
+                "v_fmac_f32" | "v_mac_f32" | "v_mac_legacy_f32" => {
+                    matches!(v.dst, Some(Operand::Vector { reg, .. })
+                        if inst.read(Reg::V(reg)).is_some_and(|x| a.holds(x, b)))
+                }
+                _ => true,
+            };
+            let lane_bit = if name == "v_cndmask_b32" || name.contains("_co_ci_") {
+                matches!(v.src.get(2), Some(Operand::Scalar { code, .. })
+                    if inst.read(Reg::S(*code)).is_some_and(mask_alike))
+            } else if name.starts_with("v_div_fmas_") {
+                inst.read(Reg::S(VCC)).is_some_and(mask_alike)
+            } else {
+                true
+            };
+            let ops = accumulator && lane_bit && operands();
             (ops && guard(), ops)
         }
         // a load at an address alike in every lane reads one value
