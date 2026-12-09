@@ -562,13 +562,6 @@
   ],
   "crates/larp-shader/src/emit/lower.rs": [
    {
-    "n": 2,
-    "hash": "b3214aba65216af5543a",
-    "with": [
-     "/// It also enables the NVIDIA float forms of [`host_float_bits`]."
-    ]
-   },
-   {
     "n": 1,
     "hash": "520776ef65cedded1f6e",
     "with": [
@@ -635,13 +628,6 @@
    }
   ],
   "crates/larp-shader/src/ir.rs": [
-   {
-    "n": 2,
-    "hash": "817f34c6ea1a0fa24d0d",
-    "with": [
-     "/// to the lanes on the way ([`site_pairs`])."
-    ]
-   },
    {
     "n": 2,
     "hash": "a93a909698d5cca9c082",
@@ -807,15 +793,6 @@
     "n": 2,
     "hash": "64faacdf993c88bb81de",
     "with": []
-   }
-  ],
-  "crates/larp-gpu/src/dlssfg.rs": [
-   {
-    "n": 1,
-    "hash": "964ca1545e63a8c311ab",
-    "with": [
-     "    /// Leave camera motion to the title's vectors. Using the"
-    ]
    }
   ]
  }
