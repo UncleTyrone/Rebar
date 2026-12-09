@@ -113,6 +113,13 @@
     "with": [
      "        assert_eq!(ours.tag, \"larp:our.movie\");"
     ]
+   },
+   {
+    "n": 1,
+    "hash": "d75dc327596497e145bc",
+    "with": [
+     "        assert_eq!(InMemory::parse(&symbols[0]).unwrap().tag, \"larp:our.movie\");"
+    ]
    }
   ],
   "crates/larp-gpu/src/descriptor/host.rs": [
