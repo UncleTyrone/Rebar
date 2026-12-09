@@ -26,9 +26,10 @@ use crate::{HleExport, HleModule};
 
 pub mod mouse;
 pub(crate) mod menumouse;
+pub mod mnk;
 mod haptics;
 mod taps;
-mod playstation;
+pub mod playstation;
 mod ps5_trigger;
 mod script;
 mod sdl;
@@ -286,7 +287,13 @@ impl LastInput {
     }
 }
 
-fn note_input(input: LastInput) {
+pub(crate) use mnk::aim_settings;
+
+pub(crate) fn f10_open() -> bool {
+    mnk::MENU_OPEN.load(Ordering::Relaxed)
+}
+
+pub(crate) fn note_input(input: LastInput) {
     LAST_INPUT.store(input.code(), Ordering::Relaxed);
 }
 
@@ -447,6 +454,11 @@ trait Source: Send {
 type Rumbler = Box<dyn FnMut(usize, u16, u16) + Send>;
 
 fn fallback(keys: &[KeyState]) -> PadState {
+    // Hybrid bindings.ini stack (`REBAR_MNK` / bindings.ini Enabled): when it
+    // is on, its sample owns the stand-in pad (menus, native look, wheel).
+    if let Some(pad) = mnk::sample(keys) {
+        return pad;
+    }
     if mouse::mnk_enabled() {
         return mouse::mnk_pad(keys);
     }
@@ -1073,7 +1085,14 @@ impl State {
             // must not all become one turn of the camera on hand-off.
             mouse::discard_motion();
         }
-        let typed = if mapped { fallback(&keys) } else { PadState::default() };
+        // use (`REBAR_MNK` / bindings.ini): its sample merges on top via
+        // `with_keys` the same way the mouse stack does under `REBAR_CONTROLS=mnk`.
+        let typed = if mapped || mnk::enabled() {
+            fallback(&keys)
+        } else {
+            PadState::default()
+        };
+        stats::host_pads(&pads, now);
         let capture = mapped && mouse::mouse_captured();
         let fallback = (!any_pad).then(PadState::default);
         for (slot, pad) in pads.into_iter().chain([fallback]).enumerate() {
@@ -1159,6 +1178,8 @@ type Out = *mut *const c_void;
 /// The DLL's only export (ordinal 1): the input object, static and shared.
 pub extern "system" fn GameInputCreate(out: *mut This) -> HRESULT {
     tracing::debug!("GameInputCreate: called");
+    // Hybrid KBM window path (buttons, wheel, cursor, menu mouse, native look).
+    rebar_gpu::on_window_input(mnk::window_message);
     if out.is_null() {
         return E_INVALIDARG;
     }
