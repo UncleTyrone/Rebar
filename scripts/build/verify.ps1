@@ -219,6 +219,12 @@ $doDiag = -not $Smoke -and -not $Fast
 $doBuild = -not $SkipBuild
 $scopeArgs = @(Get-ScopeArgs)
 
+Invoke-VerifyStep -Name 'No other project named' -Display 'python -I sync\scrub-check.py' -Action {
+    # Rebar names no other project (sync/scrub.json, owner's decision 2026-12-08).
+    & python -I (Join-Path $Repo 'sync\scrub-check.py') $Repo
+    if ($null -eq $LASTEXITCODE) { $script:LastStepExit = 0 } else { $script:LastStepExit = [int]$LASTEXITCODE }
+}
+
 if ($Fmt) {
     Invoke-VerifyStep -Name 'Fmt check' -Display 'cargo fmt --all -- --check' -Action {
         Invoke-Cargo -CargoArgs @('fmt', '--all', '--', '--check')

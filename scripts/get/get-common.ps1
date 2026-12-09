@@ -550,8 +550,8 @@ function Get-RuntimeCandidates {
             foreach ($h in $homes) { Add-Cand $list (New-Cand (Join-P $h 'fsr') "$h\fsr" $false 'REBAR_FSR_PATH') }
         }
         'mfg' {
-            # apps/rebar/src/mods.rs mfg_candidates: <exe>\mfg, <root>\mfg, %LOCALAPPDATA%\rebar\{mfg,mfg-unlocker},
-            # %LOCALAPPDATA%\darner\{mfg,mfg-unlocker}; each holding winmm.dll or MFGUnlocker.dll; then <exe>\winmm.dll.
+            # apps/rebar/src/mods.rs mfg_candidates: <exe>\mfg, <root>\mfg, %LOCALAPPDATA%\rebar\{mfg,mfg-unlocker};
+            # each holding winmm.dll or MFGUnlocker.dll; then <exe>\winmm.dll.
             foreach ($b in $bases) {
                 Add-Cand $list (New-Cand (Join-P $b 'mfg') 'beside rebar.exe (mfg\)' $true '')
                 $root = Get-ParentDir $b
@@ -561,8 +561,6 @@ function Get-RuntimeCandidates {
             if ($local) {
                 Add-Cand $list (New-Cand (Join-P $local 'rebar\mfg') '%LOCALAPPDATA%\rebar\mfg' $true '')
                 Add-Cand $list (New-Cand (Join-P $local 'rebar\mfg-unlocker') '%LOCALAPPDATA%\rebar\mfg-unlocker' $true '')
-                Add-Cand $list (New-Cand (Join-P $local 'darner\mfg') '%LOCALAPPDATA%\darner\mfg' $true '')
-                Add-Cand $list (New-Cand (Join-P $local 'darner\mfg-unlocker') '%LOCALAPPDATA%\darner\mfg-unlocker' $true '')
             }
             foreach ($b in $bases) {
                 Add-Cand $list (New-Cand (Join-P $b 'mfg-unlocker') 'beside rebar.exe (mfg-unlocker\)' $false 'REBAR_MFG_UNLOCKER_DLL')

@@ -8,9 +8,7 @@
 
 </div>
 
-**Rebar** is a modified version of [VIctory](https://github.com/Marvisak/VIctory), a
-compatibility layer that runs an Xbox Series title natively on Windows from
-files the user supplies. Rebar is its own project: it is not CNF's original `rebar` ("CNF-Rebar", the base it started from, see [Credits](#credits-contributors--license)) and not one of the other forks (`larp-amd`, `VIda-LARP`, `larp-amd-linux`, Darner, ...). A current Rebar build shows `Rebar vX.Y.Z` after the game's title in the window's title bar (Rebar releases before v1.2.4 showed `rebar NN fps` with no version; a build you compile yourself shows `Rebar dev`) and writes a `Rebar ... rebar build vX.Y.Z` line to its log at start. The program and its files keep their names: `rebar.exe`, the `Rebar` data folder (`C:\Rebar` by default), `settings.ini` and every `REBAR_*` variable.
+**Rebar** is a compatibility layer that runs an Xbox Series title natively on Windows from files the user supplies.
 
 **This repository contains no game files, code or assets.** You need your own
 copy of the game. It is not affiliated with or endorsed by the game's
@@ -65,12 +63,12 @@ The launcher also tells you, before a launch, what is missing and what it costs 
 |---|---|
 | **[Releases: One File](#releases)** | What a release contains (`rebar.exe` alone), what the launcher downloads and where, where your data lives, updating |
 | **[What's Added in Rebar](#whats-added-in-rebar)** | Everything Rebar has on top of larp: the launcher, the engine patches (uncapped frame rate, frame generation figures, the FPS line), frame generation pacing, packaging |
-| **[The Sync Program](#the-sync-program)** | How `sync	ake-larp.ps1` takes larp's changes: the rename, DROP/CUT/KEEP, the patches, the version, tags, checks |
+| **[The Sync Program](#the-sync-program)** | How `sync\take-larp.ps1` takes larp's changes: the rename, DROP/CUT/KEEP/SCRUB, the patches, the version, tags, checks |
 | **[Release History](#release-history)** | Every Rebar version and every larp release from v1.1.12 to v1.3.0 (NVIDIA, AMD, Linux and Intel Arc), with older ones below |
-| **[Setup, Quick Start & Save Migration](docs/setup-and-quickstart.md)** | Required `Rebar\` folder structure, `nv-profile`, VRAM presets (`series-s` vs `series-x`), laptop iGPU fix, save transfers, AmericasLauncher, [MFG Unlocker + Streamline](docs/setup-and-quickstart.md#6-mfg-unlocker-and-streamline-dlss-frame-generation) |
+| **[Setup, Quick Start & Save Migration](docs/setup-and-quickstart.md)** | Required `Rebar\` folder structure, `nv-profile`, VRAM presets (`series-s` vs `series-x`), laptop iGPU fix, save transfers, [MFG Unlocker + Streamline](docs/setup-and-quickstart.md#6-mfg-unlocker-and-streamline-dlss-frame-generation) |
 | **[Troubleshooting, Exit Codes & Crash Offsets](docs/troubleshooting-and-crashes.md)** | Instant fixes for `-2005270523`, `-1073741819` (AMD), `-1073740791` (`WaterTarget`), `-2147483645` (`+0x3e42541`, `+0x247af2d`, etc.) |
 | **[Controls, Mouse & Keyboard, DualSense & Mods](docs/controls-and-input.md)** | Raw Input mouse capture, default PC action-game keys, custom [`controls.example.ini`](docs/controls.example.ini), native DualSense USB/BT, `mods\` loader |
-| **[Community FAQ (Q&A)](docs/faq.md)** | Why RAM/FPS is better (UMA), Ray Tracing & resolution defaults, 5–10 min 8 GB crash fix, Profile Inspector `victory.exe` mistake, building from source |
+| **[Community FAQ (Q&A)](docs/faq.md)** | Why RAM/FPS is better (UMA), Ray Tracing & resolution defaults, 5–10 min 8 GB crash fix, Profile Inspector mistakes, building from source |
 | **[CLI & Environment Variables Reference](docs/environment-variables.md)** | Every `rebar.exe` command and `REBAR_*` environment switch |
 
 The guides under `docs\` are shared with the upstream project and describe its zipped packages (a `Rebar\` folder with `configure.cmd`, `series-s.cmd`, `series-x.cmd` and `bin\`). With Rebar, the launcher does those steps for you; read the guides for what the switches, controls and crash codes mean.
@@ -100,7 +98,7 @@ The guides under `docs\` are shared with the upstream project and describe its z
 | **`exit -2147483645`** (`+0x247af2d` at `System Init`, Frame 0) | **Custom output resolution assert.** **Fixed in [v4+](https://github.com/UncleTyrone/Rebar/releases/latest)** (`2560x1440`, `1920x1080`, `1664x936`, `1280x720` now launch cleanly via legacy UI layout + 2 MiB-aligned UI pool sizing). If it still happens, set **Game Settings > Display > Resolution** to **Default**. |
 | **`Error: no replacement shaders: none of these folders exists`** | The shaders packed into `rebar.exe` could not be unpacked into `%LOCALAPPDATA%\rebar\shader-replace\` (disk full, or the folder is not writable), or `REBAR_SHADER_REPLACE` points at a wrong folder. Free some space, and clear `REBAR_SHADER_REPLACE` in **Settings**' switch list. |
 | **Keyboard / Mouse / Controller doesn't respond at startup** | Wait for the pipeline compilation bar at the top of the screen to finish! For DualSense/controllers, also **close Steam and DS4Windows** so they don't hijack the controller. |
-| **Where is `controls.ini`? / How to transfer Darner saves?** | `controls.ini` is optional — copy [`docs/controls.example.ini`](docs/controls.example.ini) to `C:\Rebar\controls.ini` to customize keys. For saves, copy **both** `saves\` and `storage\` into `C:\Rebar\data\7952987A\` (**Settings > Open saves** opens it) ([guide](docs/setup-and-quickstart.md#4-migrating-game-saves-darner--victory--foxhound--rebar)). |
+| **Where is `controls.ini`? / How do I move my saves?** | `controls.ini` is optional — copy [`docs/controls.example.ini`](docs/controls.example.ini) to `C:\Rebar\controls.ini` to customize keys. For saves, copy **both** `saves\` and `storage\` into `C:\Rebar\data\7952987A\` (**Settings > Open saves** opens it) ([guide](docs/setup-and-quickstart.md#4-migrating-game-saves)). |
 | **Missing voice audio on phone calls** | **Fixed in [`v2026.12.05-enhanced-v5`](https://github.com/UncleTyrone/Rebar/releases/latest) and later releases** — ported `DECODE_CONVERT_OPUS` + `CONVERT_PCM` sample-rate conversion (`xapu.dll`) and XMA2 overlap carry/resume (`acphal.dll`). Replace your `rebar.exe` with the latest release. |
 
 <a name="reporting-bugs-rebar-zip-logs"></a>
@@ -147,7 +145,7 @@ Rebar's engine is [larp](https://github.com/larpcity/larp) under Rebar's names (
   The first-start "not a stable release" notice is gone.
 
 ### Engine patches carried on every sync (`sync/patches/`)
-- **`0001` Uncapped frame rate.** larp tells the title it has one 60 Hz display, and the title never asks for a frame interval under 16.7 ms. So in larp, `REBAR_FRAME_RATE` above 60 still rendered at most 60 frames a second. With the patch, a cap above 60 shortens the frame clock to `1 / cap` (`1000` means no cap), as Darner's frame-unlocked mode does.
+- **`0001` Uncapped frame rate.** larp tells the title it has one 60 Hz display, and the title never asks for a frame interval under 16.7 ms. So in larp, `REBAR_FRAME_RATE` above 60 still rendered at most 60 frames a second. With the patch, a cap above 60 shortens the frame clock to `1 / cap` (`1000` means no cap).
 - **`0002` Frame generation figures in release builds.** larp logs frame generation's per-second figures only in a diagnostics build. Rebar writes them to every build's log at info, every five seconds:
   - frames generated by DLSS and by FSR;
   - frames presented;
@@ -182,6 +180,7 @@ Where the two lines met, Rebar kept both cache keys: NVIDIA user data (`#2811`) 
 ### Name, CI and repository
 - **Rebar's names everywhere.** `rebar.exe`, `REBAR_*`, the `Rebar` data folder, a window title of `Rebar vX.Y.Z`, and the log line `Rebar ... rebar build vX.Y.Z`. larp's `LarpCity` becomes `Rebar`, never `RebarCity`.
 - **Workflows.** larp's Codeberg mirror, Radicle mirror, PR Guardrails and Related PR Grouper workflows are left out. Rebar's own `rebar-mirror.yml` pushes branches, tags and published releases only to its own mirror.
+- **No other project is named.** The sync's scrub (`sync/scrub.json`) rewrites the lines of larp's files that name other ports, forks or launchers, and a guard stops the sync, and fails `verify.ps1`, if a name is left anywhere in the repository.
 - **This README** is Rebar's own: the logo, section banners themed on it, and launcher screenshots.
 
 <details>
@@ -215,6 +214,7 @@ Rebar follows larp through a sync that is a pure function of the larp commit it 
   - `KEEP` protects names that must stay as they are: third-party repositories and credits.
   - `DROP` leaves larp files out entirely: larp's README, its mirror and PR workflows, and the guardrails test.
   - `CUT` removes exact blocks from a larp file. The sync stops if larp changes such a block.
+  - `SCRUB` (`sync/scrub.json`) rewrites the lines of larp's files that name other projects. Each rule names its lines by a hash, so the file never spells them out. A guard then stops the sync if any name is left, with its file and line; `sync/scrub-rule.py` adds a rule.
   - Binary files are copied as they are.
 - **Engine patches** (`sync/patches/NNNN-*.patch`):
   - Each is a unified diff against larp, in larp's names, applied in order before the renaming.
@@ -226,6 +226,7 @@ Rebar follows larp through a sync that is a pure function of the larp commit it 
 - **Version.** larp's `Cargo.toml` says `0.1.0`, and its releases exist only as tags. Rebar sets its workspace version to the larp release it has taken (now **1.3.0**, tag `v1.3.0`). The launcher's status bar, `rebar.exe --version` and the build folder all read that one number.
 - **Tags.** Each larp tag origin lacks is pushed under larp's name. It goes at origin's own `main` once that contains larp's tagged commit, and is never forced. It is never put at larp's commit, because a tag runs the workflows of the commit it names, and larp's tree has larp's mirrors.
 - **Checks after a sync:**
+  - `sync\scrub-check.py` (the first step of `verify.ps1`): no tracked file names another project;
   - `scripts\build\verify.ps1`: larp's tests, the pipeline-cache identity test, the diagnostics build and the release build;
   - `scripts\build\build.ps1`;
   - the launcher's self-test (`launcher\Rebar.ps1 -SelfTest`).
@@ -246,7 +247,7 @@ Rebar's version is the larp release it has taken. Each Rebar version has that la
 | 1.2.3 | `v1.2.3` | The first version that follows larp's tags. A release is `rebar.exe` alone (launcher, reference files, fetchers and shaders packed in); no console flash on a double-click; the window shows before start-up work; `LarpCity` becomes `Rebar` |
 | (before 1.2.3) | larp `3a4c0c7` and later | The first renamed larp; the WPF launcher reading larp's switches live; the icon and version info; `bat\Rebar.bat` / `Runtimes.bat`; `scripts\get\` fetchers; `build.ps1` / `verify.ps1`; `sync\larp-sync.py` and `take-larp.ps1` |
 
-Rebar has not published a GitHub release yet: build `rebar.exe` with `scriptsuilduild.ps1` ([Building from Source](#building-from-source)).
+Rebar has not published a GitHub release yet: build `rebar.exe` with `scripts\build\build.ps1` ([Building from Source](#building-from-source)).
 
 ### larp releases
 `#` numbers are [larp's](https://github.com/larpcity/larp) issues and pull requests. larp's notes write switches as `LARP_*`; in Rebar they are `REBAR_*`. "Cache" is the shader cache impact compared with the release before.
@@ -466,7 +467,7 @@ Rebar has not published a GitHub release yet: build `rebar.exe` with `scriptsui
 <details>
 <summary><b>v1.2.3-amd.1</b>: Windows AMD, RX 9000 shader crash fix [Test] (2026-12-07). Cache: rebuild</summary>
 
-- **RX 9000 compiler crash** (`amdxc64.dll+0x861b9f`, `#1707`, `#2141`, `#1877`): the optimiser no longer merges a uniform and a non-uniform heap index (`#1723`, by @snakeed, first shipped in L1xRyze's LARP-AMD-RDNA4-Fix). Same-kind values still merge.
+- **RX 9000 compiler crash** (`amdxc64.dll+0x861b9f`, `#1707`, `#2141`, `#1877`): the optimiser no longer merges a uniform and a non-uniform heap index (`#1723`, by @snakeed). Same-kind values still merge.
 - `REBAR_FSR_FG_VERSION`, and a `frame generation shown:` pacing line in `play.log` every 5 s.
 
 </details>
@@ -475,7 +476,7 @@ Rebar has not published a GitHub release yet: build `rebar.exe` with `scriptsui
 <summary><b>v1.2.3-linux.1</b>: Linux, FSR 4 under Proton [Test] (2026-12-07). Cache: NONE (scripts only)</summary>
 
 - On AMD, `run.sh` picks the newest Proton that can upgrade to FSR 4 (GE-Proton 11-16+, proton-cachyos) and sets `PROTON_FSR4_UPGRADE=1`. FSR upscaling is on by default.
-- The glass prepass is kept on RADV. `setup.sh` fetches AMD's signed FidelityFX DLLs. Work by thomas oussoul and StormicK (larp-amd-linux).
+- The glass prepass is kept on RADV. `setup.sh` fetches AMD's signed FidelityFX DLLs.
 
 </details>
 
@@ -696,16 +697,13 @@ See **[CONTRIBUTING.md](CONTRIBUTING.md)** for PR rules, CI checks, and how to j
 <a name="credits-contributors--license"></a>
 <p align="center"><img src="docs/images/readme/banner-credits.png" alt="Credits, Contributors & License" width="100%"></p>
 
-### Upstream Foundations
-- **CNF (`rebar` commit `1c2a608`, `GPL-3.0-or-later`)** — original `rebar` base preserved untouched on the [`stock-original`](https://github.com/UncleTyrone/Rebar/tree/stock-original) branch.
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and contributors (`GPL-3.0-or-later`).
-- **[Darner](https://github.com/tyr0nsur/Darner)** and contributors (`GPL-3.0-or-later`) for DualSense HID, button prompts, `nv-profile`, HDR10, exposure, AMD `amdxc64` fixes, phone audio, direct mouse camera, and Z-ROX controller hold.
-- **[XCL](https://github.com/ivall/xcl)** by ivall and contributors (`GPL-2.0-only`) as behavioral reference.
+### Upstream
+- **[larp](https://github.com/larpcity/larp)** (LarpCity) and its contributors (`GPL-3.0-or-later`): Rebar's engine, taken by the sync.
 
 ### Community Contributors & Maintainers
 Huge thanks to everyone whose PRs, debugging, DRED/RGD captures, and hardware testing made Rebar possible:
 - **Core Reviewers, GPU, Shaders, Memory & Stability:** `@vanya890`, `@ZerefDragnee1l`, `@Kal0s-design`, `@weidana678-star`, `@snakeed`, `@erdtreefaithful`, `@yyc160`, `@kadiratesdev`, `@ambrosia-works`, `@Lakanya`, `@smacket-dev`, `@prikhi`, `@SteamEngineAmur`, `@ExzoTikStyle`, `@unluckiestly`, `@mikakod`, `@az1111mb`, `@HolyRoses`, `@DriifterSelf`, `@Logan1h`, `@iws322112`, `@rtho782`, `@kirksw`, `@talfour`, `@Sans0001010`, `@owsware`, `@Bud-Open`, **Mitto** (`drawn-pipelines.txt` hot-PSO residency design).
-- **AMD RDNA Debugging, Live-Quads Breakthrough & Community Forks:** `@Dyll-Dot`, `@Skilletz-ttv`, `@Spo7ty`, `@iceboerg00` (`larp-amd`), `@Bov3rs` (`larp-amd`), `@Zelbrad` (`VIda-LARP`), `@StormicK` (`larp-amd-linux`), `@MrStuffnStuff` ([`MrStuffnStuff/larp-amd-linux`](https://github.com/MrStuffnStuff/larp-amd-linux)).
+- **AMD RDNA Debugging & Live-Quads Breakthrough:** `@Dyll-Dot`, `@Skilletz-ttv`, `@Spo7ty`.
 - **Linux / SteamOS / Proton:** `@cadae`, `@r32601366`.
 - **Controls, Input, Ultrawide, UI & Localisation:** `@greedtv92`, `@IndianStalker`, `@Kassadd`, `@860776819`, `@Logard0`, `@Lynat1k`, `@Wraithstalker90`, `@H-Bole`, `@Magn-coder`, `@SheppardX`, `@Omnicrash`, `@compl3xity1337`.
 - **Fluxer Community Moderators:** **Xinsys** (`Xinsys#6772`) and **NotPecunia** (`9soqko#7988`).

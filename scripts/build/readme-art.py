@@ -22,7 +22,6 @@ BANNERS = {
     "release": "Releases: One File",
     "launcher": "The Launcher",
     "docs": "Documentation Hub",
-    "stock": "Original Source vs. Rebar",
     "quick-start": "5-Step Quick Start",
     "diagnosis": "Fast Self-Diagnosis",
     "bugs": "Reporting Bugs",

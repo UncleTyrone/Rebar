@@ -465,9 +465,6 @@ Assert-Eq $st.Map['mfg'].Where (Join-Path $rg.Root 'mfg') 'mfg where is <root>\m
 $rg = New-Rig 'mfg-lad'
 Add-Files (Join-Path $rg.Local 'rebar\mfg-unlocker') @('MFGUnlocker.dll')
 Assert-Eq (Get-Status @('-ExeDir', $rg.Bin) @{ LOCALAPPDATA = $rg.Local }).Map['mfg'].State 'OK' 'mfg under %LOCALAPPDATA%\rebar\mfg-unlocker is OK'
-$rg = New-Rig 'mfg-darner'
-Add-Files (Join-Path $rg.Local 'darner\mfg') @('MFGUnlocker.dll')
-Assert-Eq (Get-Status @('-ExeDir', $rg.Bin) @{ LOCALAPPDATA = $rg.Local }).Map['mfg'].State 'OK' 'mfg under %LOCALAPPDATA%\darner\mfg is OK (mods.rs looks there)'
 $rg = New-Rig 'mfg-env'
 $mf = Join-Path $rg.Root 'x\MFG.dll'
 New-FakePe $mf

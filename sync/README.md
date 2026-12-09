@@ -58,11 +58,11 @@ of larp's `main` that contains the same PR merges cleanly.
 - Change larp-owned files only by syncing. A fix Rebar needs goes to larp as a PR first, then comes back.
 - Rebar-only code stays out of larp's files. `launcher/` talks to `rebar.exe` through its command line and
   environment only (`REBAR_*`), never by editing larp sources.
-- Credit: larp is GPL-3.0-or-later and a modified VIctory; keep `LICENSE` and its README credits as synced.
+- Licence: larp is GPL-3.0-or-later; keep `LICENSE` as synced.
 
 ## Files kept or left out
 
-Three rule tables in `larp-sync.py` are about single larp files, by larp's path:
+Four rule tables in `larp-sync.py` (and `sync/scrub.json`) are about single larp files, by larp's path:
 
 - `FILE_KEEP`: names that stay larp's in one file. Empty now.
 - `DROP`: larp files that Rebar does not take at all, so a later larp change to them can never conflict:
@@ -81,13 +81,20 @@ Three rule tables in `larp-sync.py` are about single larp files, by larp's path:
 - `CUT`: exact blocks removed from one larp file, before renaming. Each must occur exactly once, or the sync stops
   with an error naming the block (larp changed it: update the rule). It removes the `ci.yml` step that ran the
   guardrails test.
+- `SCRUB` (`sync/scrub.json`): other projects are never named in Rebar (owner's decision, 2026-12-08). Each rule
+  replaces a block of whole lines of one larp file (larp's text, after the patches and `CUT`, before renaming); it
+  names the block by a hash of its lines, so the file never spells out what it removes. Then a guard (a pattern kept
+  base64-encoded in the same file) reads every text file, and a name still there stops the sync with its file and
+  line: add a rule with `python -I sync/scrub-rule.py <larp ref> <larp path> <first> <last> [<replacement file>]`
+  and run the sync again. A rule whose lines larp changed matches nothing; the sync counts those. `verify.ps1`
+  runs the same guard over every tracked file of the repository.
 - `sync/patches/*.patch`: Rebar's own engine changes, as unified diffs against larp's tree in larp's names (make
   one with `git diff` in a larp worktree). Applied in name order, before `CUT` and the renaming, so every sync
   carries them; one that no longer applies stops the sync with git's message (larp changed those lines: redo the
   patch against the new larp, never edit the renamed files). Kept LF (`sync/patches/.gitattributes`).
   - `0001-uncapped-frame-rate.patch`: a frame-rate cap above 60 (`REBAR_FRAME_RATE`, up to 1000 = no cap)
     shortens the frame clock's interval to `1 / cap`. The title is told of one 60 Hz display and never asks
-    for less than 16.7 ms itself (owner's request, 2026-12-07; as Darner's frame-unlocked mode).
+    for less than 16.7 ms itself (owner's request, 2026-12-07).
   - `0002-frame-generation-line-in-release.patch`: frame generation's figures (frames generated and presented a
     second, the title's own frames, what was presented as it is and why) go in every build's log at info, with
     the frame line every five seconds; larp gives them only in a diagnostics build (2026-12-07, to see whether

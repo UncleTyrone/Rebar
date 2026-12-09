@@ -102,18 +102,13 @@ GUARD_HITS = []
 
 
 def block_hash(lines) -> str:
-    return hashlib.sha256("
-".join(lines).encode("utf-8")).hexdigest()[:20]
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()[:20]
 
 
 def scrub(rel: str, s: str) -> str:
     rules = SCRUB["rules"].get(rel)
-    crlf = "
-" in s
-    lines = s.replace("
-", "
-").split("
-")
+    crlf = "\r\n" in s
+    lines = s.replace("\r\n", "\n").split("\n")
     if rules:
         for k, r in enumerate(rules):
             n, out, i = r["n"], [], 0
@@ -130,11 +125,8 @@ def scrub(rel: str, s: str) -> str:
         m = GUARD.search(line.lower())
         if m:
             GUARD_HITS.append(f"{rel}:{i}: {m.group(0)}")
-    s = "
-".join(lines)
-    return s.replace("
-", "
-") if crlf else s
+    s = "\n".join(lines)
+    return s.replace("\n", "\r\n") if crlf else s
 
 
 def rename_text(s: str, rel: str = "") -> str:
@@ -236,9 +228,7 @@ def main() -> int:
     wanted = {rename_path(name): convert(name, data) for name, data in raw.items()}
     if GUARD_HITS:
         raise SystemExit("larp-sync: other projects are named in larp's text; add rules to sync/scrub.json "
-                         "(sync/scrub-rule.py):
-  " + "
-  ".join(GUARD_HITS))
+                         "(sync/scrub-rule.py):\n  " + "\n  ".join(GUARD_HITS))
     unused = sum(len(v) for v in SCRUB["rules"].values()) - len(SCRUB_USED)
     # Remove what larp no longer has, then write.
     for dp, dn, fn in os.walk(dest):

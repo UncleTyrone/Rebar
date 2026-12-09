@@ -1,5 +1,5 @@
 {
- "guard": "KD88IVthLXowLTldKSh2aWN0b3J5fHJldmljdG9yeXxkYXJuZXJ8eGNsfGNuZnxmb3hob3VuZHxsb25ncm9hZHxjdXRlYm9vdHl8bG9ib21menx0b2xpbWFubHx0cnVzdG5vMXx0eXIwbnN1cnxndGFodWJ8YW1lcmljYXNsYXVuY2hlcnxsMXhyeXplfHN0b3JtaWNrfG1yc3R1ZmZuc3R1ZmZ8aWNlYm9lcmcwMHx0cmluaXR5Zm9yZXZlcjE1fHN0YXRpY21hbjI1Nnxjb29sX2ZveHxzbGF0ZWZpZWxkfGxhcnAtYW1kfHJlYmFyLWFtZHx2aWRhLWxhcnB8dmlkYS1yZWJhcikoPyFbYS16MC05XSk=",
+ "guard": "KD88IVthLXowLTldKSh2aWN0b3J5fHJldmljdG9yeXxkYXJuZXJ8eGNsfGNuZnxmb3hob3VuZHxsb25ncm9hZHxjdXRlYm9vdHl8bG9ib21menx0b2xpbWFubHx0cnVzdG5vMXx0eXIwbnN1cnxndGFodWJ8YW1lcmljYXNsYXVuY2hlcnxsMXhyeXplfHN0b3JtaWNrfG1yc3R1ZmZuc3R1ZmZ8aWNlYm9lcmcwMHx0cmluaXR5Zm9yZXZlcjE1fHN0YXRpY21hbjI1Nnxjb29sX2ZveHxzbGF0ZWZpZWxkfGxhcnAtYW1kfHJlYmFyLWFtZHx2aWRhLWxhcnB8dmlkYS1yZWJhcnxzdG9jay1vcmlnaW5hbHwxYzJhNjA4KSg/IVthLXowLTldKQ==",
  "rules": {
   "apps/larp/src/hooks.rs": [
    {
@@ -758,6 +758,13 @@
     "hash": "5c7cd5d3ea973d910b2c",
     "with": [
      "The FULL zip is the whole package (`configure.cmd`, `series-x.cmd`, `series-s.cmd`, `bin\\larp.exe`, `bin\\dlss\\`, `bin\\fsr\\`, `bin\\D3D12\\`, `bin\\shader-replace\\`). **It is LarpCity's own complete package: no other package is needed, and no game files are included** — you supply your own game folder."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "77eab842f3e1e3de8f43",
+    "with": [
+     "| **Archive** | *(not on the Releases page)* | Older builds (`v1.0.6`–`v1.0.11`, the date-based `Enhanced` builds, the DualSense test build) were removed from the Releases page to keep it readable. Their **git tags and source remain** in the repo — build from the tag if you ever need one. |"
     ]
    }
   ],
