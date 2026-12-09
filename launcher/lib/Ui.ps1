@@ -1636,7 +1636,7 @@ function New-RebarWindow {
         IntroMusicKind = $null; IntroMusicPath = ""; IntroMusicRetry = $null; IntroMusicRetryN = 0
         IntroMusicPaused = $false; IntroMusicVolume = 0.9; IntroMusicVolumeUi = $false; IntroVolumeSaveTimer = $null
         BrandHeld = $false
-        GameF1Page = "picture"; GameF1Controls = @{}; GameF1Built = $false; ShaderHeapView = $null; IniValues = @{}
+        GameF1Page = "picture"; GameF1Topic = ""; GameF1TopicPage = ""; GameF1Controls = @{}; GameF1Built = $false; ShaderHeapView = $null; IniValues = @{}
         DefaultsReset = $false
         HostExe = ""
     }
@@ -1875,6 +1875,7 @@ function Connect-RebarHandlers($App) {
     if ($e.ContainsKey("FrameGenAddonsRefresh")) { Add-UiHandler $e.FrameGenAddonsRefresh "Click" "Invoke-UiAddonsRefresh" }
     if ($e.ContainsKey("GameSettingsResetAll")) { Add-UiHandler $e.GameSettingsResetAll "Click" "Invoke-UiGameSettingsResetAll" }
     if ($e.ContainsKey("GamePageSegmentHost")) { Add-UiHandler $e.GamePageSegmentHost "SizeChanged" "Invoke-UiGamePageSegmentSized" }
+    if ($e.ContainsKey("GameTopicSegmentHost")) { Add-UiHandler $e.GameTopicSegmentHost "SizeChanged" "Invoke-UiGameTopicSegmentSized" }
 
     # Play
     Add-UiHandler $e.BuildPicker "SelectionChanged" "Invoke-UiBuildPicked"
@@ -3212,7 +3213,7 @@ function Ensure-GameSettingsUi($App) {
         }
 
         $entry = @{
-            Grid = $grid; Page = $page; Row = $r; Key = $key; Held = ""
+            Grid = $grid; Page = $page; Row = $r; Key = $key; Held = ""; Topic = [string](Get-CatalogProp $r "topic" "")
             Mode = ""; Combo = $null; SegmentHost = $null; SegmentPill = $null; SegmentButtons = $null
         }
 
@@ -3294,13 +3295,71 @@ function Ensure-GameSettingsUi($App) {
     }
 }
 
-function Set-GameF1PageVisible($App, [string]$Page, [switch]$AnimatePill) {
-    # Show rows for $Page. Pill: snap by default; -AnimatePill slides (do not snap first).
+function Get-GameF1PageTopics($App, [string]$Page) {
+    # The topics the rows of $Page carry, in Get-GameTopics order (none for most pages).
+    $used = @{}
+    foreach ($c in @($App.GameF1Controls.Values)) {
+        if ([string]$c.Page -eq $Page -and [string]$c.Topic -ne "") { $used[[string]$c.Topic] = $true }
+    }
+    @(@((Get-GameTopics).Keys) | Where-Object { $used.ContainsKey([string]$_) })
+}
+
+function Update-GameTopicBar($App, [string]$Page, [string[]]$Topics) {
+    # Shows the second row of chips for a page split into topics, rebuilt when the page changes.
+    $e = $App.El
+    if (-not ($e.ContainsKey("GameTopicFit") -and $e.ContainsKey("GameTopicSegmentButtons"))) { return }
+    if ($Topics.Count -eq 0) { $e.GameTopicFit.Visibility = "Collapsed"; return }
+    $e.GameTopicFit.Visibility = "Visible"
+    if ([string]$App.GameF1TopicPage -eq $Page -and @($e.GameTopicSegmentButtons.Children).Count -eq $Topics.Count) {
+        foreach ($child in @($e.GameTopicSegmentButtons.Children)) {
+            if ([string]$child.Tag -eq [string]$App.GameF1Topic -and -not $child.IsChecked) { $child.IsChecked = $true }
+        }
+        return
+    }
+    $prevLoading = [bool]$App.Loading
+    $App.Loading = $true
+    try {
+        $buttons = $e.GameTopicSegmentButtons
+        $buttons.Children.Clear()
+        $titles = Get-GameTopics
+        foreach ($t in $Topics) {
+            $rb = New-Object System.Windows.Controls.RadioButton
+            $rb.Style = $App.Root.TryFindResource("Segment")
+            $rb.GroupName = "GameF1Topic"
+            $rb.Content = [string]$titles[$t]
+            $rb.Tag = $t
+            $rb.FontSize = 11.5
+            $rb.Padding = New-Object System.Windows.Thickness 8, 4, 8, 4
+            $rb.ToolTip = "Topic: $([string]$titles[$t])"
+            if ($t -eq [string]$App.GameF1Topic) { $rb.IsChecked = $true }
+            Add-UiHandler $rb "Checked" "Invoke-UiGameF1TopicChecked"
+            [void]$buttons.Children.Add($rb)
+        }
+        $App.GameF1TopicPage = $Page
+    } finally { $App.Loading = $prevLoading }
+}
+
+function Invoke-UiGameF1TopicChecked($App, $Control, $Info) {
+    if ($App.Loading) { return }
+    $topic = [string]$Control.Tag
+    if ($topic -eq "") { return }
+    $App.GameF1Topic = $topic
+    Set-GameF1PageVisible $App ([string]$App.GameF1Page) -AnimateTopicPill
+    if ($App.El.ContainsKey("PageGameScroll")) { $App.El.PageGameScroll.ScrollToTop() }
+}
+
+function Set-GameF1PageVisible($App, [string]$Page, [switch]$AnimatePill, [switch]$AnimateTopicPill) {
+    # Show rows for $Page (and, on a page split into topics, for its chosen topic only).
+    # Pill: snap by default; -AnimatePill / -AnimateTopicPill slide (do not snap first).
     $App.GameF1Page = $Page
+    $topics = @(Get-GameF1PageTopics $App $Page)
+    if ($topics.Count -gt 0 -and $topics -notcontains [string]$App.GameF1Topic) { $App.GameF1Topic = [string]$topics[0] }
     foreach ($key in @($App.GameF1Controls.Keys)) {
         $c = $App.GameF1Controls[$key]
-        $c.Grid.Visibility = $(if ([string]$c.Page -eq $Page) { "Visible" } else { "Collapsed" })
+        $shown = [string]$c.Page -eq $Page -and ($topics.Count -eq 0 -or [string]$c.Topic -eq [string]$App.GameF1Topic)
+        $c.Grid.Visibility = $(if ($shown) { "Visible" } else { "Collapsed" })
     }
+    Update-GameTopicBar $App $Page $topics
     $isHeap = $Page -eq (Get-ShaderHeapPageKey)
     if ($App.El.ContainsKey("GamePageLede")) {
         $blurb = Get-GamePageBlurb $Page
@@ -3324,6 +3383,10 @@ function Set-GameF1PageVisible($App, [string]$Page, [switch]$AnimatePill) {
     }
     if ($AnimatePill) { Update-SegmentPill $App "GamePage" -Animate }
     else { Update-SegmentPill $App "GamePage" }
+    if ($topics.Count -gt 0) {
+        if ($AnimateTopicPill) { Update-SegmentPill $App "GameTopic" -Animate }
+        else { Update-SegmentPill $App "GameTopic" }
+    }
     Update-VisibleGameSettingPills $App
 }
 
@@ -4529,6 +4592,7 @@ function Invoke-UiProfileChanged($App, $Control, $Info) {
 function Invoke-UiConsoleSegmentSized($App, $Control, $Info) { Update-SegmentPill $App "Console" -Snap }
 function Invoke-UiProfileSegmentSized($App, $Control, $Info) { Update-SegmentPill $App "Profile" -Snap }
 function Invoke-UiGamePageSegmentSized($App, $Control, $Info) { Update-SegmentPill $App "GamePage" -Snap }
+function Invoke-UiGameTopicSegmentSized($App, $Control, $Info) { Update-SegmentPill $App "GameTopic" -Snap }
 
 function Get-SegmentPillParts($App, [string]$Group) {
     $e = $App.El
@@ -4552,6 +4616,16 @@ function Get-SegmentPillParts($App, [string]$Group) {
                 }
             }
             return @{ Host = $e.GamePageSegmentHost; Pill = $e.GamePageSegmentPill; Selected = $selected }
+        }
+        "GameTopic" {
+            if (-not ($e.ContainsKey("GameTopicSegmentHost") -and $e.ContainsKey("GameTopicSegmentPill"))) { return $null }
+            $selected = $null
+            if ($e.ContainsKey("GameTopicSegmentButtons")) {
+                foreach ($child in @($e.GameTopicSegmentButtons.Children)) {
+                    if ($child -is [System.Windows.Controls.RadioButton] -and $child.IsChecked) { $selected = $child; break }
+                }
+            }
+            return @{ Host = $e.GameTopicSegmentHost; Pill = $e.GameTopicSegmentPill; Selected = $selected }
         }
         "GamePreset" {
             if (-not ($e.ContainsKey("GamePresetSegmentHost") -and $e.ContainsKey("GamePresetSegmentPill"))) { return $null }

@@ -1245,35 +1245,32 @@ function Get-GameGroups {
                 "REBAR_FG_PACE_MADE", "REBAR_STREAMLINE_VERIFY", "REBAR_SLFG_NO_CAMERA") },
         [pscustomobject]@{ id = "picture"; title = "Picture"; blurb = "Texture detail, HUD placement and size, first-person view."; keys = @(
                 "REBAR_TEXTURE_DETAIL", "REBAR_HUD_PLACEMENT", "REBAR_HUD_SCALE", "REBAR_FIRST_PERSON") },
-        [pscustomobject]@{ id = "controls"; title = "Controls"; blurb = "Keyboard and mouse or a pad, button prompts, mouse feel and driving."; keys = @(
+        [pscustomobject]@{ id = "controls"; title = "Controls"; blurb = "Keyboard and mouse or a pad, button prompts, mouse feel and driving, and the DualSense: adaptive triggers, haptics, light bar and touchpad."; keys = @(
                 "REBAR_CONTROLS", "REBAR_PROMPTS", "REBAR_MOUSE_SENS", "REBAR_ADS_SENS", "REBAR_MOUSE_INVERT_Y", "REBAR_MOUSE_CAMERA", "REBAR_WALK_SCALE",
                 "REBAR_LMB_MELEE", "REBAR_WHEEL_SCROLL_INVERT", "REBAR_MAP_MOUSE", "REBAR_KEYBOARD_DRIVING", "REBAR_VEHICLE_AUTO_CENTER", "REBAR_STICK_DRAG_RANGE",
-                "REBAR_WALK_KEY", "REBAR_FLIGHT_MOUSE") },
-        [pscustomobject]@{ id = "dualsense"; title = "DualSense"; blurb = "Adaptive triggers, haptics, light bar and touchpad."; keys = @(
+                "REBAR_WALK_KEY", "REBAR_FLIGHT_MOUSE",
                 "REBAR_DS_TRIGGERS", "REBAR_DS_TRIGGER_STRENGTH", "REBAR_DS_TRIGGER_RUMBLE", "REBAR_DS_HAPTICS", "REBAR_HAPTICS_GAIN_DB", "REBAR_DS_LIGHTBAR", "REBAR_DS_TOUCHPAD") },
         [pscustomobject]@{ id = "startup"; title = "Startup"; blurb = "Intro and videos, language, mods and trainer."; keys = @(
                 "REBAR_SKIP_INTRO", "REBAR_SKIP_BINK", "REBAR_LANGUAGE", "REBAR_NO_MODS", "REBAR_TRAINER") },
-        [pscustomobject]@{ id = "audio"; title = "Audio"; blurb = "The game's reverb, and keeping its sound in memory."; keys = @(
-                "REBAR_DSP_REVERB", "REBAR_AUDIO_LOCK") },
         [pscustomobject]@{ id = "shaders"; title = "Shaders"; always = $true; blurb = "The NVIDIA driver's shader heap for rebar.exe (set in the driver once, with administrator rights; too small and runs end with 0x887A0005), then how shaders are compiled and kept."; keys = @(
                 "REBAR_PRELOAD_THREADS", "REBAR_PIPELINE_HOLD_PRIORITY", "REBAR_PIPELINE_BLOBS", "REBAR_WARM_MANIFEST", "REBAR_QUAD_PREWARM",
                 "REBAR_KEEP_DRAWN_PIPELINES", "REBAR_KEEP_GRAPHICS_PIPELINES", "REBAR_NVIDIA_SHADOW_REPLACE", "REBAR_PIPELINE_WAIT_MS", "REBAR_QUAD_VARIANT_WAIT",
                 "REBAR_PIPELINE_BLOBS_MEMORY_MB") },
-        [pscustomobject]@{ id = "performance"; title = "Performance"; blurb = "World loading, memory, streaming, waits and copy optimisations."; keys = @(
-                "REBAR_KEEP_WORLD_LOAD", "REBAR_TITLE_MEMORY", "REBAR_RESIDENCY_PRIORITY", "REBAR_RESIDENCY_ALIAS_POOL", "REBAR_OPT_FENCE_WAIT",
+        [pscustomobject]@{ id = "performance"; title = "Performance"; blurb = "World loading, memory (the game's sound kept in memory too), streaming, waits and copy optimisations."; keys = @(
+                "REBAR_KEEP_WORLD_LOAD", "REBAR_AUDIO_LOCK", "REBAR_TITLE_MEMORY", "REBAR_RESIDENCY_PRIORITY", "REBAR_RESIDENCY_ALIAS_POOL", "REBAR_OPT_FENCE_WAIT",
                 "REBAR_DSTORAGE_WORKERS", "REBAR_DSTORAGE_STAGING_MB", "REBAR_KEPT_MIPS_MB", "REBAR_HOST_RAM_FLOOR_MB", "REBAR_OWNERLESS_VIEWS",
                 "REBAR_TEXTURE_AT_CACHE", "REBAR_COPY_MEMO", "REBAR_FAST_HEAP_TABLES", "REBAR_OPT_COPY_BATCH", "REBAR_OPT_VIEW_MIRROR",
                 "REBAR_OPT_LIST_REUSE", "REBAR_OPT_RELEASE_HELD", "REBAR_DESCRIPTOR_STRIPES", "REBAR_WAIT_SPIN_US", "REBAR_GUARD_HOT") },
-        [pscustomobject]@{ id = "workarounds"; title = "Fixes"; blurb = "Fixes for the game (its stuck weather, its watchdog) and for particular cards and systems: NVIDIA, AMD, Wine."; keys = @(
-                "REBAR_WEATHER_FIX", "REBAR_TITLE_WATCHDOG", "REBAR_CVV", "REBAR_HOST_FLOAT", "REBAR_AMD_GLASS_PREPASS", "REBAR_ALLOW_NO_RT",
+        [pscustomobject]@{ id = "workarounds"; title = "Fixes"; blurb = "Fixes for the game (its stuck weather, its reverb, its watchdog) and for particular cards and systems: NVIDIA, AMD, Wine."; keys = @(
+                "REBAR_WEATHER_FIX", "REBAR_DSP_REVERB", "REBAR_TITLE_WATCHDOG", "REBAR_CVV", "REBAR_HOST_FLOAT", "REBAR_AMD_GLASS_PREPASS", "REBAR_ALLOW_NO_RT",
                 "REBAR_WINE_NO_SPARSE", "REBAR_WORKER_STACK_MB") },
         [pscustomobject]@{ id = "diagnostics"; title = "Debug"; blurb = "Logs, captures and debug layers for reports; leave them off to play."; keys = @(
                 "REBAR_DLSS_LOG", "REBAR_HAPTICS_LOG", "REBAR_PAD_EFFECTS_LOG", "REBAR_NO_ADVISOR", "REBAR_SESSION_WATCH", "REBAR_STALL_S", "REBAR_CARD_TIMES",
                 "REBAR_LOOP_REPORT", "REBAR_GPU_TIMING", "REBAR_STACKS_AT_KILL", "REBAR_MEMORY_ORPHANS", "REBAR_D3D12_DEBUG", "REBAR_AGILITY", "REBAR_BYTE_VIEWS",
                 "REBAR_NAME_OBJECTS", "REBAR_RT_WHOLE", "REBAR_CAPTURE_WORLD", "REBAR_DUMP_TARGETS", "REBAR_PIX", "REBAR_PIX_MARKERS", "REBAR_MESH_EDGE_FLAGS") },
         [pscustomobject]@{ id = "other"; title = "Other"; blurb = "Documented switches not yet in a category."; keys = @() },
-        [pscustomobject]@{ id = "ingame-view"; title = "In-game: view"; ini = $true; blurb = "The in-game menu's own options that no switch sets: field of view on foot and in vehicles, vignette, film grain, lens flares, motion blur, anti-aliasing, gamma. Saved to settings.ini, as F10 saves them."; keys = @() },
-        [pscustomobject]@{ id = "ingame-quality"; title = "In-game: quality"; ini = $true; blurb = "The game's own quality settings (shadows, lighting, water, textures, ray tracing, detail distances), which the console build has no menu for. The game reads each, but what it changes on a PC is not tested yet. Saved to settings.ini."; keys = @() }
+        [pscustomobject]@{ id = "ingame-view"; title = "In-game"; ini = $true; blurb = "The in-game menu's own options that no switch sets: field of view on foot and in vehicles, vignette, film grain, lens flares, motion blur, anti-aliasing, gamma. Saved to settings.ini, as F10 saves them."; keys = @() },
+        [pscustomobject]@{ id = "ingame-quality"; title = "Quality"; ini = $true; blurb = "The game's own quality settings (shadows, lighting, water, textures, ray tracing, detail distances), which the console build has no menu for. The game reads each, but what it changes on a PC is not tested yet. Saved to settings.ini."; keys = @() }
     )
 }
 
@@ -1369,7 +1366,7 @@ function Format-IniChoiceLabel([string]$Text) {
 
 function Get-IniSettingRows {
     # One Game Settings row per in-game option that no switch sets, in the file's order: on the
-    # "In-game: view" page (section picture) or "In-game: quality" (section untested).
+    # "In-game" page (section picture) or "Quality" (section untested).
     $prefix = Get-IniRowPrefix
     $rows = New-Object System.Collections.Generic.List[object]
     foreach ($o in @(Get-GameSettingsCatalog)) {
@@ -1386,9 +1383,36 @@ function Get-IniSettingRows {
                 page = $(if ($section -eq "untested") { "ingame-quality" } else { "ingame-view" })
                 label = [string]$o.label; about = $about; tech = "settings.ini [$section] $([string]$o.key)"
                 values = $values.ToArray(); live = $false; defaultText = "the game's own"; defaultValue = ""
+                topic = $(if ($section -eq "untested") { Get-IniRowTopic ([string]$o.key) } else { "" })
             })
     }
     $rows.ToArray()
+}
+
+function Get-GameTopics {
+    # The topics a long page is split into (its second row of chips): id -> title, in order.
+    # Only the Quality page's rows (about 80) carry one; a page without topics shows no second row.
+    $t = [ordered]@{}
+    $t["general"] = "General"
+    $t["light"] = "Light & shadow"
+    $t["raytracing"] = "Ray tracing"
+    $t["textures"] = "Textures"
+    $t["texture-distance"] = "Texture distance"
+    $t["water"] = "Water"
+    $t["detail"] = "Detail"
+    $t
+}
+
+function Get-IniRowTopic([string]$Key) {
+    # The topic of one of the game's quality options, from its settings.ini key; "general" for the rest.
+    $k = $Key.ToLowerInvariant()
+    if ($k.StartsWith("water_")) { return "water" }
+    if ($k.StartsWith("rt_") -or $k -match '^(bvh_quality|reflection_quality|mirror_quality|ssro_sample_count)$') { return "raytracing" }
+    if ($k.StartsWith("texture_distance_")) { return "texture-distance" }
+    if ($k -match 'texture|decal|pom_quality') { return "textures" }
+    if ($k -match 'shadow|light|illumination|volumetric|subsurface|alpha_transmission|timecycle') { return "light" }
+    if ($k -match 'lod|distance|detail|tree|grass|imposter|vehicle_|cull|fur_|hair_|particle|deepsurface|damage|tessellation') { return "detail" }
+    "general"
 }
 
 function Read-GameSettingsIni([string]$Path) {

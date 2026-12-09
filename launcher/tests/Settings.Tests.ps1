@@ -261,7 +261,8 @@ Assert-Equal "Off,On" (@(@($rows | Where-Object { $_.key -eq "REBAR_WEATHER_FIX"
 Assert-Equal "performance" $pageOfRow["REBAR_RESIDENCY_ALIAS_POOL"] "the render target priority is under Performance"
 Assert-Equal "diagnostics" $pageOfRow["REBAR_SESSION_WATCH"] "the session watch is under Debug"
 Assert-Equal "display" $pageOfRow["REBAR_HDR_PAPER_WHITE"] "HDR paper white is a Display row with the menu's choices"
-Assert-Equal "audio" $pageOfRow["REBAR_DSP_REVERB"] "the reverb is under Audio"
+Assert-Equal "workarounds" $pageOfRow["REBAR_DSP_REVERB"] "the reverb is under Fixes"
+Assert-Equal "performance" $pageOfRow["REBAR_AUDIO_LOCK"] "keeping the sound in memory is under Performance"
 Assert-False ($pageOfRow.ContainsKey("REBAR_HOST_NVIDIA") -or $pageOfRow.ContainsKey("REBAR_DXC_JOBS")) "switches that do nothing in a run (offline translation, the build) are not rows"
 
 # ---------------------------------------------------------------- the in-game options (settings.ini)
@@ -279,6 +280,19 @@ Assert-True ($fov.Count -eq 1 -and $fov[0].page -eq "ingame-view" -and $fov[0].s
 Assert-True (@($iniRows | Where-Object { $_.page -eq "ingame-quality" }).Count -ge 20 -and @($iniRows | Where-Object { $_.page -eq "ingame-quality" -and [string]$_.about -notmatch '^Untested' }).Count -eq 0) "the untested options are on In-game: quality, said to be untested"
 Assert-Equal "Off,On" (@(@($iniRows | Where-Object { $_.iniKey -eq "film_grain" })[0].values | Select-Object -Skip 1 | ForEach-Object { $_.label }) -join ",") "a switch option shows Off and On"
 Assert-True ((Test-IniGamePage "ingame-view") -and -not (Test-IniGamePage "display")) "the in-game pages are known as settings.ini pages"
+# The Quality page (about 80 rows) is split into topics; every other row has none.
+$qRows = @($iniRows | Where-Object { $_.page -eq "ingame-quality" })
+$topicIds = @((Get-GameTopics).Keys)
+Assert-Equal 0 @($qRows | Where-Object { $topicIds -notcontains [string]$_.topic }).Count "every Quality row has a topic"
+Assert-Equal 0 @(@(Get-GameSettingRows) | Where-Object { $_.page -ne "ingame-quality" -and [string](Get-CatalogProp $_ "topic" "") -ne "" }).Count "no other page has topics"
+foreach ($t in $topicIds) {
+    $n = @($qRows | Where-Object { [string]$_.topic -eq $t }).Count
+    Assert-True ($n -ge 1 -and $n -le 25) "topic $t has rows, and not too many ($n)"
+}
+Assert-Equal "water" (Get-IniRowTopic "water_lighting_quality") "water options go to Water, before Light"
+Assert-Equal "raytracing" (Get-IniRowTopic "rt_local_shadows") "ray-traced shadows go to Ray tracing, before Light"
+Assert-Equal "texture-distance" (Get-IniRowTopic "texture_distance_far_1") "texture distances have their own topic"
+Assert-Equal "general" (Get-IniRowTopic "desired_fps") "the rest is General"
 $order2 = @(Get-GamePageOrder)
 Assert-True ($order2.IndexOf("ingame-view") -gt $order2.IndexOf("diagnostics") -and $order2.IndexOf("ingame-quality") -eq $order2.Count - 1) "they come after the switches' pages"
 Assert-True ((Get-GamePageBlurb "ingame-view") -match 'settings\.ini' -and (Get-GamePageBlurb "ingame-view") -notmatch 'profile') "their lede says where they are saved"

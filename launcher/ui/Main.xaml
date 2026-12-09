@@ -505,7 +505,7 @@
             <TextBlock Style="{StaticResource PageTitle}" Text="Game Settings"/>
             <TextBlock Style="{StaticResource PageLede}" Text="Adjustable picture, lighting, memory, frame gen, display, and control options. Saved for the next launch."/>
           </StackPanel>
-          <ScrollViewer x:Name="PageGameScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,0,-18,0" Padding="0,0,10,0"
+          <ScrollViewer x:Name="PageGameScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0" Padding="0,0,12,0"
                         CanContentScroll="False" PanningMode="VerticalOnly">
             <StackPanel>
               <HeaderedContentControl Style="{StaticResource Card}" Header="Categories">
@@ -514,7 +514,8 @@
                              TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
                              ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                              Text=""/>
-                  <ScrollViewer x:Name="GamePageSegmentScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Focusable="False">
+                  <!-- One row, never scrolled: a narrow window scales the chips down instead. -->
+                  <Viewbox x:Name="GamePageSegmentFit" Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left">
                     <Border x:Name="GamePageSegmentTrack" Style="{StaticResource SegmentTrack}" Padding="2" MinHeight="34" HorizontalAlignment="Left">
                       <Grid x:Name="GamePageSegmentHost">
                         <Border x:Name="GamePageSegmentPill" Style="{StaticResource SegmentPill}" Width="1">
@@ -523,7 +524,18 @@
                         <StackPanel x:Name="GamePageSegmentButtons" Orientation="Horizontal"/>
                       </Grid>
                     </Border>
-                  </ScrollViewer>
+                  </Viewbox>
+                  <!-- A long page (Quality) is split into topics: a second row of chips, shown only there. -->
+                  <Viewbox x:Name="GameTopicFit" Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left" Margin="0,8,0,0" Visibility="Collapsed">
+                    <Border x:Name="GameTopicSegmentTrack" Style="{StaticResource SegmentTrack}" Padding="2" MinHeight="30" HorizontalAlignment="Left">
+                      <Grid x:Name="GameTopicSegmentHost">
+                        <Border x:Name="GameTopicSegmentPill" Style="{StaticResource SegmentPill}" Width="1">
+                          <Border.RenderTransform><TranslateTransform X="0" Y="0"/></Border.RenderTransform>
+                        </Border>
+                        <StackPanel x:Name="GameTopicSegmentButtons" Orientation="Horizontal"/>
+                      </Grid>
+                    </Border>
+                  </Viewbox>
                   <TextBlock x:Name="GamePageLede" Style="{StaticResource Caption}" FontSize="11.5" Margin="0,12,0,0"
                              Text="Settings documented in environment-variables.md."/>
                 </StackPanel>

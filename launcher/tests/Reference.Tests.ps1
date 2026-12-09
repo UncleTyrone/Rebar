@@ -60,7 +60,8 @@ Assert-Equal "upscaling" $pageOf["REBAR_UPSCALER_SCALE"] "with its scale"
 foreach ($k in "REBAR_FRAME_GENERATION", "REBAR_FRAME_GENERATOR", "REBAR_REFLEX", "REBAR_MFG_UNLOCKER") { Assert-Equal "frame-generation" $pageOf[$k] "$k is under Frame gen" }
 Assert-Equal "display" $pageOf["REBAR_FRAME_RATE"] "the frame-rate cap is under Display"
 Assert-Equal "diagnostics" $pageOf["REBAR_DLSS_LOG"] "the DLSS log is under Diagnostics, not among the picture settings"
-Assert-Equal "dualsense" $pageOf["REBAR_DS_TRIGGERS"] "DualSense switches have their own category"
+Assert-Equal "controls" $pageOf["REBAR_DS_TRIGGERS"] "DualSense switches are under Controls"
+Assert-True (@(Get-GamePageOrder).Count -le 12) "the categories fit one row of chips ($(@(Get-GamePageOrder).Count))"
 $order = @(Get-GamePageOrder)
 Assert-Equal "display" $order[0] "Display is the first category"
 Assert-True ($order.IndexOf("upscaling") -eq 1 -and $order.IndexOf("frame-generation") -eq 2) "then Upscaling and Frame gen"

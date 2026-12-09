@@ -528,6 +528,26 @@ Assert-Equal "Visible" ([string]$e.FrameGenAddonsPanel.Visibility) "the add-ons 
 Assert-True ([string]$e.FrameGenOptiText.Text -ne "") "and says what it found"
 Set-GameF1PageVisible $app "picture"
 Assert-Equal "Collapsed" ([string]$e.FrameGenAddonsPanel.Visibility) "and only there"
+# Categories: one row, never scrolled; the long Quality page is split into topics.
+Assert-True ($e.GamePageSegmentFit -is [System.Windows.Controls.Viewbox] -and [string]$e.GamePageSegmentFit.StretchDirection -eq "DownOnly") "the category chips shrink to fit instead of scrolling"
+Assert-Equal "0" ([string]$e.PageGameScroll.Margin.Right) "the Game page's scroll bar is inside the clipped area, so it shows"
+Assert-Equal "Collapsed" ([string]$e.GameTopicFit.Visibility) "a page without topics has no second row"
+Set-GameF1PageVisible $app "ingame-quality"
+Assert-Equal "Visible" ([string]$e.GameTopicFit.Visibility) "Quality shows its topics"
+Assert-Equal (@((Get-GameTopics).Keys).Count) @($e.GameTopicSegmentButtons.Children).Count "one chip per topic"
+$shownQ = @($app.GameF1Controls.Values | Where-Object { [string]$_.Grid.Visibility -eq "Visible" })
+$allQ = @($app.GameF1Controls.Values | Where-Object { [string]$_.Page -eq "ingame-quality" })
+Assert-True ($shownQ.Count -gt 0 -and $shownQ.Count -lt $allQ.Count -and @($shownQ | Where-Object { [string]$_.Topic -ne "general" }).Count -eq 0) "only the first topic's rows show ($($shownQ.Count) of $($allQ.Count))"
+$waterChip = @($e.GameTopicSegmentButtons.Children | Where-Object { [string]$_.Tag -eq "water" })[0]
+$waterChip.IsChecked = $true
+Assert-Equal "water" ([string]$app.GameF1Topic) "picking a topic chip shows that topic"
+$shownW = @($app.GameF1Controls.Values | Where-Object { [string]$_.Grid.Visibility -eq "Visible" })
+Assert-True ($shownW.Count -gt 0 -and @($shownW | Where-Object { [string]$_.Topic -ne "water" }).Count -eq 0) "and only its rows"
+Set-GameF1PageVisible $app "display"
+Assert-Equal "Collapsed" ([string]$e.GameTopicFit.Visibility) "leaving Quality hides the topics"
+Set-GameF1PageVisible $app "ingame-quality"
+Assert-Equal "water" ([string]$app.GameF1Topic) "and coming back keeps the topic"
+Set-GameF1PageVisible $app "picture"
 $oldDataDir = [string]$app.Folders.DataDir
 $iniData = [IO.Path]::Combine($root, "ini-data")
 $app.Folders.DataDir = $iniData
