@@ -30,6 +30,20 @@
     "n": 3,
     "hash": "f2f13f5a624ebb385f37",
     "with": []
+   },
+   {
+    "n": 1,
+    "hash": "aaed065b861a3d65e01a",
+    "with": [
+     "        dirs.push(local.join(\"another build\").join(\"mfg\"));"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "488e34901d28669f43fe",
+    "with": [
+     "        dirs.push(local.join(\"another build\").join(\"mfg-unlocker\"));"
+    ]
    }
   ],
   "apps/larp/src/nvprofile.rs": [
@@ -61,6 +75,13 @@
     "hash": "4103c61443c0e0d3325f",
     "with": [
      "/// The places and globals come from earlier research; the code here is ours."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "26ae3fce8b0c8c67adc4",
+    "with": [
+     "/// from a community allocator (`crates/another build-loader/src/range_allocator.rs`,"
     ]
    }
   ],
@@ -247,6 +268,13 @@
     "hash": "9bf6751d7858ffc428c5",
     "with": [
      "//! Its Wine version is larpcity/larp #1008."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "e6534a218e279a2d05ee",
+    "with": [
+     "//! The same idea as a community fork's static sampler order (a contributor,"
     ]
    }
   ],
@@ -520,6 +548,13 @@
     "with": [
      "//! The seat read from the"
     ]
+   },
+   {
+    "n": 1,
+    "hash": "874d38e38522c494da4d",
+    "with": [
+     "//! (GPL-3.0, a contributor; the same upstream as `crate::mousehook`): the seat"
+    ]
    }
   ],
   "crates/larp-loader/src/callhook.rs": [
@@ -636,6 +671,13 @@
     "with": [
      "/// views)."
     ]
+   },
+   {
+    "n": 1,
+    "hash": "bf0a213c635ea4ea2d4b",
+    "with": [
+     "/// views). After a community patch 4243a96a (by a contributor 9a6c829d6)."
+    ]
    }
   ],
   "crates/larp-shader/src/ir.rs": [
@@ -674,6 +716,13 @@
     "with": [
      "/// to the lanes on the way ([`site_pairs`]). Those are looked for only with `flows` (each",
      "/// instruction's way on): [`build`]"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "384fe557980dc710b026",
+    "with": [
+     "/// In [`Reg`] order, which is also index order. Ported from a contributor's"
     ]
    }
   ],
@@ -837,6 +886,358 @@
     "hash": "bbf8d49351922845d74b",
     "with": [
      "- \"Weather fix\" of a community patch by ZiZc3, TaPiOn- and idarius: the story flags and"
+    ]
+   }
+  ],
+  "crates/larp-gpu/src/rr.rs": [
+   {
+    "n": 1,
+    "hash": "b64cc5133656197fcefe",
+    "with": [
+     "            *ENV.get_or_init(|| env_flag(\"LARP_RR\").unwrap_or(false))"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "c8fcc1afe07f8f788454",
+    "with": [
+     "            "
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "00ed4c8eb6ec84085eb0",
+    "with": [
+     "    if env_flag(\"LARP_RR_HIT\") != Some(false) {"
+    ]
+   }
+  ],
+  "crates/larp-gpu/src/rr/gbuffer.rs": [
+   {
+    "n": 1,
+    "hash": "639225f94edef3245660",
+    "with": [
+     "        let val = std::env::var(\"LARP_RR_PROBE\").ok()?;"
+    ]
+   }
+  ],
+  "crates/larp-hle/src/modules/gameinput/menumouse.rs": [
+   {
+    "n": 1,
+    "hash": "e637995c488baa31a178",
+    "with": [
+     "//! The mouse on the title's menus and map, ported from another build's"
+    ]
+   }
+  ],
+  "crates/larp-hle/src/mouselook.rs": [
+   {
+    "n": 1,
+    "hash": "5768470886e403588a5a",
+    "with": [
+     "//! Native 1:1 mouse aiming for retail b99f876b, ported from another build's"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "1565f3a2c84c44479d53",
+    "with": [
+     "//! globals, as another build reads them). The weapon wheel gives the mouse back to"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "580ab2199715f6582935",
+    "with": [
+     "//! On the title's menus and map the cursor shows and points (another build's map"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "fc3aa497022330701cea",
+    "with": [
+     "/// Radians per mouse count at a zoom scale of 1 (another build's default)."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "414dee7693a9f51da497",
+    "with": [
+     "// ---- The map and the menus (another build's map and fwui hooks) ----"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "98551c7c1834fcb97afa",
+    "with": [
+     "/// Map drag: another build's default 2.5, at which the map follows the cursor 1:1."
+    ]
+   }
+  ],
+  "crates/larp-hle/src/native_actions.rs": [
+   {
+    "n": 1,
+    "hash": "9863f9d46925ff66433f",
+    "with": [
+     "//! aiming (`mouselook`), another build map/menu mouse, `VehicleAutoCenter`, and full"
+    ]
+   }
+  ],
+  "crates/larp-shader/src/emit/f16native.rs": [
+   {
+    "n": 1,
+    "hash": "9b0d6f33b7d0007116df",
+    "with": [
+     "//! It needs no device feature beyond SM 6.6. (When this layer's `FAST_FP` path is"
+    ]
+   }
+  ],
+  "crates/larp-shader/src/emit/postfx.rs": [
+   {
+    "n": 5,
+    "hash": "037b2298bcd7ea0d4719",
+    "with": [
+     "//! Ported from another build (crates/another build-shader/src/emit/postfx.rs, GPL-3.0, a contributor,",
+     "//! git.a forge.st/a contributor/another build, release v2026.12.04.01). another build ported it from another build",
+     "//! (`another build-shader`'s `emit`), the vignette from a another build-MTrv0-Ultra build (2026-11-29), per",
+     "//! another build's notes, and the gradient after ZiZc3's a community patch \"No Dark Edges\". The matchers are",
+     "//! another build's, shape for shape and constant for constant; its whole-screen overlay strip is not"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "172f35c9d088c90bd241",
+    "with": [
+     "/// the \"dark edges\" a community patch takes away on the PS5). In"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "6d2b87d56ebfd796d620",
+    "with": [
+     "        // (another build's test asks for its overlay strip here; it is not ported)"
+    ]
+   }
+  ],
+  "crates/larp-ultrawide/Cargo.toml": [
+   {
+    "n": 1,
+    "hash": "9af6b457850bb298c7e2",
+    "with": [
+     "description = \"Ultrawide and any-resolution support: an ultrawide mod v0.1.9 by outcome (github.com/outcome/an ultrawide mod), built in\""
+    ]
+   }
+  ],
+  "crates/larp-ultrawide/UPSTREAM-CHANGELOG.md": [
+   {
+    "n": 119,
+    "hash": "7720ad6c6fba6b55986d",
+    "with": [
+     "# Upstream changelog for the ultrawide sources (names omitted).",
+     "",
+     "See the ultrawide crate docs for how this layer vendors it."
+    ]
+   }
+  ],
+  "crates/larp-ultrawide/src/lib.rs": [
+   {
+    "n": 1,
+    "hash": "886fdb5bba2c6c63f814",
+    "with": [
+     "//! Ultrawide and any-resolution support, built into this layer."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "d265197f6db960d5b392",
+    "with": [
+     "//! This is an ultrawide mod v0.1.9 by outcome (<https://github.com/outcome/an ultrawide mod>,"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "b7cdd969fabf56192515",
+    "with": [
+     "//! given to [`start`]) and the patcher skipping `this layer.exe`'s own image. Its `dxgi.dll` proxy, Wine check and test pad are left"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "10ced749d954a6f20b0f",
+    "with": [
+     "        && std::env::var_os(\"LARP_GAME_DIR\").is_none()"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "30c2c5d78ea8bceb0538",
+    "with": [
+     "        set_env(\"LARP_GAME_DIR\", &game.to_string_lossy());"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "ffa409e64145b8403cf5",
+    "with": [
+     "        set_env(\"LARP_RENDER_SCALE\", \"1\");"
+    ]
+   }
+  ],
+  "crates/larp-ultrawide/src/options.rs": [
+   {
+    "n": 1,
+    "hash": "987d7b90da4e60fa6a61",
+    "with": [
+     "const HEADER: &str = \"// GTA VI ultrawide options for another build. Edit, save, then start the game again."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "f1a0b316a4129cad4949",
+    "with": [
+     "// full = disable all game and another build upscaling (FSR, DLSS, etc.; leaves external mods alone),"
+    ]
+   }
+  ],
+  "crates/larp-ultrawide/src/patches.rs": [
+   {
+    "n": 1,
+    "hash": "da3c21db96e9cb99daca",
+    "with": [
+     "/// another build's LEGACY_OUTPUT does (its output_code, but that one only takes the title's own modes)."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "4cb1baf5177d8612658d",
+    "with": [
+     "        // Even 4 GB is not enough for native 8K (LEGACY_RENDER_SCALE=1). The target allocator (+0x193e1df) can take"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "23a3d366cd6de3fc174f",
+    "with": [
+     "        // Sized for a native render (LEGACY_RENDER_SCALE=1: 2.25x the targets of the title's 2/3; 4.65 GB needed at"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "b269cfabba50d8fafed1",
+    "with": [
+     "    // Pause map overlays (see pause_map) were given the target map size ((w, h) on Series X, (3840, 2160) on an earlier base"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "0e723631b8040537486c",
+    "with": [
+     "/// `frame_settings_mgr_apply` (stock prologue `41 57`: push r15). Forks like an earlier base detour it to force `uiResolution` to"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "9270a851424c6a9d74bf",
+    "with": [
+     "    // unless the fork detoured SETTINGS_APPLY to force 3840x2160 (an earlier base), in which case map to (3840, 2160)."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "9ad816dda4db6d83b603",
+    "with": [
+     "    // Camera px = stage px + offset, times (w/sw, h/sh) on Series X; on Series S keep UI px unless an earlier base forced 3840x2160."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "6d8aab7c2ddecfe8ee83",
+    "with": [
+     "/// natively. Already 1.0 (a fork's LEGACY_RENDER_SCALE=1): nothing to do. Other bytes: not this game, None."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "b616e73a557dc3de065a",
+    "with": [
+     "/// `Game` only targets the game's own built-in upscaling (leaving fork-level DLSS/FSR_4K alone); `Full` targets all another build/game upscaling."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "3dffebed7c4ae6ab6362",
+    "with": [
+     "    if mode == DisableUpscaling::Game && std::env::var(\"LARP_DLSS\").as_deref() == Ok(\"1\") {"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "ff353481caa3ab3b7b8b",
+    "with": [
+     "/// If a fork (e.g. LEGACY_FSR_4K or an upscaler preset) forced renderer 7 (FSR4) in the mapped image, cut it off"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "eab3413aa9c2f603ad0c",
+    "with": [
+     "/// The game image is far larger than anything else another build maps (another build.exe itself is about 17 MB)."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "a2a3adec92aeb0cd151e",
+    "with": [
+     "/// The version in the game folder's MicrosoftGame.Config (LEGACY_GAME_DIR, else another build.toml's game_dir)."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "0ad6505151bbe0d8b7df",
+    "with": [
+     "    let dir = std::env::var_os(\"LARP_GAME_DIR\").map(PathBuf::from).or_else(|| Some(game_exe()?.parent()?.to_path_buf()))?;"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "35ac563368bcfad43fde",
+    "with": [
+     "/// game_dir from another build.toml (LEGACY_CONFIG, the working directory, or next to this dll)."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "5d9208c5b6a627fd5eee",
+    "with": [
+     "    let cands = [std::env::var_os(\"LARP_CONFIG\").map(PathBuf::from), Some(PathBuf::from(\"another build.toml\")), Some(dll_dir().join(\"another build.toml\"))];"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "65abe78b06f8377fccbe",
+    "with": [
+     "// ---- patch the mapped image in memory as soon as another build has mapped it ----"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "85446a86a94217c2e707",
+    "with": [
+     "    // this layer: built into this layer.exe, whose own image is large enough to look like a candidate; skip it."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "9c0f2025ccfc1d143f1d",
+    "with": [
+     "    // 30 min: a fork may prepare thousands of pipelines before it maps the game (another build-xmem: 8 min)"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "cee51a8cf61af46ce37e",
+    "with": [
+     "                // native: disable_upscaling, or the game's render scale is 1.0 already (a fork's LEGACY_RENDER_SCALE=1)"
     ]
    }
   ]
