@@ -58,5 +58,11 @@ pushd "%REBAR_ROOT%"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$log = Join-Path (Join-Path $env:REBAR_ROOT 'logs') ('rebar-seriesx-ps-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date)); Write-Host ('Log: ' + $log); & (Join-Path $env:REBAR_ROOT 'bin\rebar.exe') run $env:REBAR_GAME_EXE --console series-x --execute 2>&1 | Tee-Object -LiteralPath $log; exit $LASTEXITCODE"
 set "RC=%ERRORLEVEL%"
 popd
-if not "%RC%"=="0" pause
+if not "%RC%"=="0" (
+    echo.
+    echo Rebar ended with code %RC%. Bundling the logs for a bug report:
+    "%REBAR_ROOT%\bin\rebar.exe" zip-logs
+    echo Attach the zip named above to your report. Review it for personal information first.
+    pause
+)
 exit /b %RC%
