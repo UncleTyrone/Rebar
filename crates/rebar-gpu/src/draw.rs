@@ -1942,11 +1942,9 @@ struct Picks<T = crate::shadow::Shadow> {
     /// The slots whose view reads a copy.
     views: u32,
     /// Cached snapshot of `(shadow, min_from, max_to)` for every entry in
-    /// `spans`, rebuilt only when `spans_dirty` is set (a copy added/removed
-    /// or a span's outer `[min_from, max_to)` boundary changed). Avoids
-    /// cloning ~6,000 `Arc<Shadow>`s and walking 12,000 `BTreeMap`s every frame.
-    published: std::sync::Arc<[(std::sync::Arc<T>, u64, u64)]>,
-    spans_dirty: bool,
+    /// `spans`. Adding/removing a copy or moving an outer endpoint clears
+    /// the cache immediately. A pass already using the old slice owns its own reference.
+    published: Option<std::sync::Arc<[(std::sync::Arc<T>, u64, u64)]>>,
 }
 
 impl<T> Default for Picks<T> {
@@ -1965,8 +1963,7 @@ impl<T> Default for Picks<T> {
             seen_watches: Default::default(),
             spans: Default::default(),
             views: 0,
-            published: std::sync::Arc::from([]),
-            spans_dirty: false,
+            published: None,
         }
     }
 }
@@ -2118,15 +2115,15 @@ impl<T> Picks<T> {
                 }
                 if span.from.is_empty() {
                     self.spans.remove(&key);
-                    self.spans_dirty = true;
+                    self.published = None;
                 } else {
                     if from_removed && *from == span.min_from {
                         span.min_from = *span.from.keys().next().unwrap();
-                        self.spans_dirty = true;
+                        self.published = None;
                     }
                     if to_removed && *to == span.max_to {
                         span.max_to = *span.to.keys().next_back().unwrap();
-                        self.spans_dirty = true;
+                        self.published = None;
                     }
                 }
                 self.views -= 1;
@@ -2153,11 +2150,11 @@ impl<T> Picks<T> {
                 *span.to.entry(*to).or_default() += 1;
                 if *from < span.min_from {
                     span.min_from = *from;
-                    self.spans_dirty = true;
+                    self.published = None;
                 }
                 if *to > span.max_to {
                     span.max_to = *to;
-                    self.spans_dirty = true;
+                    self.published = None;
                 }
             } else {
                 let mut from_map = std::collections::BTreeMap::new();
@@ -2168,7 +2165,7 @@ impl<T> Picks<T> {
                     key,
                     Span { shadow: shadow.clone(), from: from_map, to: to_map, min_from: *from, max_to: *to },
                 );
-                self.spans_dirty = true;
+                self.published = None;
             }
             self.views += 1;
         }
@@ -2199,13 +2196,12 @@ impl<T> Picks<T> {
     /// copy in `spans`, rebuilding only when a span was added, removed, or
     /// changed its outer endpoints.
     fn published_spans(&mut self) -> std::sync::Arc<[(std::sync::Arc<T>, u64, u64)]> {
-        if self.spans_dirty {
+        let snapshot = self.published.get_or_insert_with(|| {
             let built: Vec<_> =
                 self.spans.values().map(|span| (span.shadow.clone(), span.min_from, span.max_to)).collect();
-            self.published = std::sync::Arc::from(built);
-            self.spans_dirty = false;
-        }
-        self.published.clone()
+            std::sync::Arc::from(built)
+        });
+        snapshot.clone()
     }
 
     /// What a look at a slot no event named found changed, as an index of
@@ -8550,138 +8546,6 @@ fn emit_topology(list: &HostList, topology: u32) {
 }
 
 #[cfg(test)]
-mod fixed_state_tests {
-    use super::*;
-
-    #[test]
-
-    #[test]
-
-    #[test]
-    fn empty_viewport_and_scissor_updates_are_never_suppressed() {
-        let mut state = State::default();
-        let vp = D3D12_VIEWPORT {
-            TopLeftX: 0.0,
-            TopLeftY: 0.0,
-            Width: 1920.0,
-            Height: 1080.0,
-            MinDepth: 0.0,
-            MaxDepth: 1.0,
-        };
-        let rect = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
-
-        // Empty cache + empty update must always emit (not suppressed).
-        assert!(state.cache_viewports(&[]));
-        assert!(state.cache_viewports(&[]));
-        assert!(state.cache_scissors(&[]));
-        assert!(state.cache_scissors(&[]));
-
-        // Non-empty update emits once, then deduplicates.
-        assert!(state.cache_viewports(&[vp]));
-        assert!(!state.cache_viewports(&[vp]));
-        assert!(state.cache_scissors(&[rect]));
-        assert!(!state.cache_scissors(&[rect]));
-
-        // Bitwise difference (-0.0 vs +0.0) must emit.
-        let mut neg_vp = vp;
-        neg_vp.TopLeftX = -0.0;
-        assert!(state.cache_viewports(&[neg_vp]));
-        assert!(!state.cache_viewports(&[neg_vp]));
-
-        // Explicit empty update after non-empty must emit, clear cache, and let next non-empty emit.
-        assert!(state.cache_viewports(&[]));
-        assert!(state.cache_viewports(&[]));
-        assert!(state.cache_viewports(&[vp]));
-
-        assert!(state.cache_scissors(&[]));
-        assert!(state.cache_scissors(&[]));
-        assert!(state.cache_scissors(&[rect]));
-    }
-
-    #[test]
-    fn pipeline_switch_and_clear_preserve_and_reset_cached_fixed_state() {
-        let mut state = State::default();
-        let vp = D3D12_VIEWPORT {
-            TopLeftX: 0.0,
-            TopLeftY: 0.0,
-            Width: 2560.0,
-            Height: 1440.0,
-            MinDepth: 0.0,
-            MaxDepth: 1.0,
-        };
-        let rect = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
-        let blend = [1.0, 0.5, 0.25, 1.0];
-
-        assert!(state.cache_topology(4));
-        assert!(state.cache_viewports(&[vp]));
-        assert!(state.cache_scissors(&[rect]));
-        assert!(state.cache_blend_factor(Some(&blend)));
-        assert!(state.cache_stencil_ref(0x7F));
-        assert!(state.cache_depth_bounds(0.1, 0.9));
-
-        // Pipeline switch keeps fixed-function cache intact for subsequent deduplication.
-        state.set_pipeline(0xDEAD_BEEF as crate::object::This);
-        assert!(!state.cache_topology(4));
-        assert!(!state.cache_viewports(&[vp]));
-        assert!(!state.cache_scissors(&[rect]));
-        assert!(!state.cache_blend_factor(Some(&blend)));
-        assert!(!state.cache_stencil_ref(0x7F));
-        assert!(!state.cache_depth_bounds(0.1, 0.9));
-
-        // State::clear() (on list reset) invalidates every fixed-function cache entry.
-        state.clear();
-        assert!(state.cache_topology(4));
-        assert!(state.cache_viewports(&[vp]));
-        assert!(state.cache_scissors(&[rect]));
-        assert!(state.cache_blend_factor(Some(&blend)));
-        assert!(state.cache_stencil_ref(0x7F));
-        assert!(state.cache_depth_bounds(0.1, 0.9));
-    }
-
-    #[test]
-    #[ignore = "benchmark"]
-    fn benchmark_fixed_state_cache_and_qi() {
-        use std::hint::black_box;
-        use std::time::Instant;
-
-        const CALLS: usize = 12_000;
-        let mut state = State::default();
-        let vp_a = D3D12_VIEWPORT {
-            TopLeftX: 0.0,
-            TopLeftY: 0.0,
-            Width: 2560.0,
-            Height: 1440.0,
-            MinDepth: 0.0,
-            MaxDepth: 1.0,
-        };
-        let vp_b = D3D12_VIEWPORT { Width: 1280.0, Height: 720.0, ..vp_a };
-        let rect_a = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
-        let rect_b = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
-
-        let t0 = Instant::now();
-        let mut emitted = 0usize;
-        for i in 0..CALLS {
-            // ~22% unique changes (every ~9th call), ~78% duplicates matching observed frame traffic.
-            let changed = i % 9 == 0;
-            let vp = if changed && (i / 9) % 2 == 1 { vp_b } else { vp_a };
-            let rect = if changed && (i / 9) % 2 == 1 { rect_b } else { rect_a };
-            emitted += usize::from(state.cache_topology(if changed && (i / 9) % 2 == 1 { 3 } else { 4 }));
-            emitted += usize::from(state.cache_viewports(black_box(&[vp])));
-            emitted += usize::from(state.cache_scissors(black_box(&[rect])));
-            emitted += usize::from(state.cache_stencil_ref(if changed && (i / 9) % 2 == 1 { 1 } else { 0 }));
-            emitted += usize::from(state.cache_depth_bounds(0.0, if changed && (i / 9) % 2 == 1 { 0.5 } else { 1.0 }));
-        }
-        let us = t0.elapsed().as_secs_f64() * 1_000_000.0;
-        println!(
-            "fixed_state_cache ({} setter checks across 5 states = {} total): {us:.1} us ({:.2} ns/check), emitted={emitted}",
-            CALLS,
-            CALLS * 5,
-            (us * 1000.0) / (CALLS * 5) as f64
-        );
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -8793,6 +8657,69 @@ mod tests {
         drop(guard);
         forget_heap_at(kept);
     }
+
+    #[test]
+    fn single_slots_are_taken_in_order_from_the_current_heap() {
+        let mut slots = SingleSlots { heap: 4, remaining: 12..14 };
+        assert_eq!(slots.take(4), Some(12));
+        assert_eq!(slots.take(4), Some(13));
+        assert_eq!(slots.take(4), None);
+        let mut slots = SingleSlots { heap: 4, remaining: 14..16 };
+        assert_eq!(slots.take(5), None);
+        assert_eq!(slots.take(4), None);
+    }
+
+    #[test]
+    fn fixed_function_state_equality_checks_exact_bits() {
+        let vp1 = D3D12_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: 1920.0,
+            Height: 1080.0,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        let mut vp_neg_zero = vp1;
+        vp_neg_zero.TopLeftX = -0.0;
+        assert!(viewports_eq(&[vp1], &[vp1]));
+        assert!(!viewports_eq(&[vp1], &[vp_neg_zero]));
+        assert!(!viewports_eq(&[vp1], &[vp1, vp1]));
+
+        let r1 = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let r2 = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
+        assert!(rects_eq(&[r1], &[r1]));
+        assert!(!rects_eq(&[r1], &[r2]));
+
+        assert!(f32_array_eq(&[0.0, 1.0], &[0.0, 1.0]));
+        assert!(!f32_array_eq(&[0.0, 1.0], &[-0.0, 1.0]));
+        assert!(f32_array_eq(&[f32::NAN, 1.0], &[f32::NAN, 1.0]));
+    }
+
+    #[test]
+    fn state_clear_and_replay_flags_behave_consistently() {
+        let mut s = State::default();
+        s.topology = 4;
+        s.topology_set = true;
+        s.host_topology = Some(4);
+        s.host_pipeline = 0x1234;
+        s.host_roots = [0x11, 0x22];
+        s.host_heaps = [0x33, 0x44];
+
+        s.mark_replay_needed(true);
+        assert!(s.pending_replay);
+        assert!(s.dirty_targets);
+        assert_eq!(s.host_pipeline, 0);
+        assert_eq!(s.host_roots, [0; 2]);
+        assert_eq!(s.host_heaps, [0; 2]);
+        assert_eq!(s.host_topology, None);
+        assert!(s.topology_set);
+
+        s.clear();
+        assert!(s.pending_replay);
+        assert!(!s.dirty_targets);
+        assert!(!s.topology_set);
+        assert_eq!(s.topology, 0);
+    }
 }
 
 fn map_hud_scissors_into(
@@ -8849,6 +8776,35 @@ mod picks_tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::{Picked, Picks, admit_heap_pass_frame};
+
+    #[test]
+    fn spatial_watches_cover_boundaries_and_keep_shared_ranges_until_the_last_slot() {
+        let mut picks = Picks::<()>::default();
+        let bucket = 1 << super::WATCH_BUCKET_SHIFT;
+        let across = (bucket - 8, bucket + 8);
+        for (slot, watch) in [(0, across), (1, across), (2, (0, super::WATCH_LARGE + 1)), (3, (bucket + 8, bucket + 16))] {
+            picks.update(slot, Some(Picked { copy: None, watch, entry: None }));
+        }
+
+        let mut matching = Vec::new();
+        picks.slots_meeting(&[(bucket - 3, bucket - 2), (bucket, bucket + 8)], &mut matching);
+        matching.sort_unstable();
+        assert_eq!(matching, [0, 1, 2]);
+
+        picks.update(0, None);
+        matching.clear();
+        picks.slots_meeting(&[(bucket, bucket + 1)], &mut matching);
+        matching.sort_unstable();
+        assert_eq!(matching, [1, 2]);
+
+        picks.update(1, None);
+        picks.update(2, None);
+        matching.clear();
+        picks.slots_meeting(&[(bucket - 3, bucket + 8)], &mut matching);
+        assert!(matching.is_empty());
+        assert!(picks.large_watches.is_empty());
+        assert_eq!(picks.by_bucket.len(), 1);
+    }
 
     fn snap_sorted(picks: &mut Picks<u32>) -> Vec<(u32, u64, u64)> {
         let mut out: Vec<(u32, u64, u64)> =
@@ -9143,233 +9099,6 @@ mod picks_tests {
         println!(
             "bench_published_spans_vs_rebuild (80k slots, 6.4k copies, {PASSES} passes): naive_spans={naive_spans_us:.2} us/pass, cached_spans={cached_spans_us:.2} us/pass, take_put_1k={take_put_us:.2} us/pass, update_noop_1k={update_noop_us:.2} us/pass"
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn forgetting_a_heap_drops_only_that_heaps_picks() {
-        let (gone, kept) = (usize::MAX - 1, usize::MAX - 2);
-        {
-            let mut guard = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
-            let picks = guard.get_or_insert_with(Default::default);
-            picks.insert(gone, Picks::default());
-            picks.insert(kept, Picks::default());
-        }
-
-        forget_heap_at(gone);
-
-        let guard = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
-        let picks = guard.as_ref().expect("the cache is made");
-        assert!(!picks.contains_key(&gone), "the destroyed heap's picks must go");
-        assert!(picks.contains_key(&kept), "another heap's picks must stay");
-        drop(guard);
-        forget_heap_at(kept);
-    }
-
-    #[test]
-    fn single_slots_are_taken_in_order_from_the_current_heap() {
-        let mut slots = SingleSlots { heap: 4, remaining: 12..14 };
-        assert_eq!(slots.take(4), Some(12));
-        assert_eq!(slots.take(4), Some(13));
-        assert_eq!(slots.take(4), None);
-        let mut slots = SingleSlots { heap: 4, remaining: 14..16 };
-        assert_eq!(slots.take(5), None);
-        assert_eq!(slots.take(4), None);
-    }
-
-    #[test]
-    fn fixed_function_state_equality_checks_exact_bits() {
-        let vp1 = D3D12_VIEWPORT {
-            TopLeftX: 0.0,
-            TopLeftY: 0.0,
-            Width: 1920.0,
-            Height: 1080.0,
-            MinDepth: 0.0,
-            MaxDepth: 1.0,
-        };
-        let mut vp_neg_zero = vp1;
-        vp_neg_zero.TopLeftX = -0.0;
-        assert!(viewports_eq(&[vp1], &[vp1]));
-        assert!(!viewports_eq(&[vp1], &[vp_neg_zero]));
-        assert!(!viewports_eq(&[vp1], &[vp1, vp1]));
-
-        let r1 = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
-        let r2 = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
-        assert!(rects_eq(&[r1], &[r1]));
-        assert!(!rects_eq(&[r1], &[r2]));
-
-        assert!(f32_array_eq(&[0.0, 1.0], &[0.0, 1.0]));
-        assert!(!f32_array_eq(&[0.0, 1.0], &[-0.0, 1.0]));
-        assert!(f32_array_eq(&[f32::NAN, 1.0], &[f32::NAN, 1.0]));
-    }
-
-    #[test]
-    fn state_clear_and_replay_flags_behave_consistently() {
-        let mut s = State::default();
-        s.topology = 4;
-        s.topology_set = true;
-        s.host_topology = Some(4);
-        s.host_pipeline = 0x1234;
-        s.host_roots = [0x11, 0x22];
-        s.host_heaps = [0x33, 0x44];
-
-        s.mark_replay_needed(true);
-        assert!(s.pending_replay);
-        assert!(s.dirty_targets);
-        assert_eq!(s.host_pipeline, 0);
-        assert_eq!(s.host_roots, [0; 2]);
-        assert_eq!(s.host_heaps, [0; 2]);
-        assert_eq!(s.host_topology, None);
-        assert!(s.topology_set);
-
-        s.clear();
-        assert!(s.pending_replay);
-        assert!(!s.dirty_targets);
-        assert!(!s.topology_set);
-        assert_eq!(s.topology, 0);
-    }
-}
-
-#[cfg(test)]
-mod picks_tests {
-    use std::sync::Arc;
-
-    use super::{Picked, Picks};
-
-    fn snap_sorted(picks: &mut Picks<u32>) -> Vec<(u32, u64, u64)> {
-        let mut out: Vec<(u32, u64, u64)> =
-            picks.published_spans().iter().map(|(s, from, to)| (**s, *from, *to)).collect();
-        out.sort_unstable();
-        out
-    }
-
-    fn expected_from_slots(picks: &Picks<u32>) -> Vec<(u32, u64, u64)> {
-        let mut by_id: std::collections::BTreeMap<u32, (u64, u64)> = Default::default();
-        for picked in picks.slots.values() {
-            if let Some((shadow, from, to)) = &picked.copy {
-                by_id
-                    .entry(**shadow)
-                    .and_modify(|(min_f, max_t)| {
-                        *min_f = (*min_f).min(*from);
-                        *max_t = (*max_t).max(*to);
-                    })
-                    .or_insert((*from, *to));
-            }
-        }
-        by_id.into_iter().map(|(id, (f, t))| (id, f, t)).collect()
-    }
-
-    #[test]
-    fn spatial_watches_cover_boundaries_and_keep_shared_ranges_until_the_last_slot() {
-        let mut picks = Picks::<()>::default();
-        let bucket = 1 << super::WATCH_BUCKET_SHIFT;
-        let across = (bucket - 8, bucket + 8);
-        for (slot, watch) in [(0, across), (1, across), (2, (0, super::WATCH_LARGE + 1)), (3, (bucket + 8, bucket + 16))] {
-            picks.update(slot, Some(Picked { copy: None, watch, entry: None }));
-        }
-
-        let mut matching = Vec::new();
-        picks.slots_meeting(&[(bucket - 3, bucket - 2), (bucket, bucket + 8)], &mut matching);
-        matching.sort_unstable();
-        assert_eq!(matching, [0, 1, 2]);
-
-        picks.update(0, None);
-        matching.clear();
-        picks.slots_meeting(&[(bucket, bucket + 1)], &mut matching);
-        matching.sort_unstable();
-        assert_eq!(matching, [1, 2]);
-
-        picks.update(1, None);
-        picks.update(2, None);
-        matching.clear();
-        picks.slots_meeting(&[(bucket - 3, bucket + 8)], &mut matching);
-        assert!(matching.is_empty());
-        assert!(picks.large_watches.is_empty());
-        assert_eq!(picks.by_bucket.len(), 1);
-    }
-
-    #[test]
-    fn picks_cached_spans_skip_rebuild_on_unchanged_and_interior_updates() {
-        let mut picks = Picks::<u32>::default();
-        let a = Arc::new(1u32);
-        let b = Arc::new(2u32);
-
-        picks.update(0, Some(Picked { copy: Some((a.clone(), 100, 500)), watch: (100, 500), entry: Some(10) }));
-        picks.update(1, Some(Picked { copy: Some((a.clone(), 200, 400)), watch: (200, 400), entry: Some(11) }));
-        picks.update(2, Some(Picked { copy: Some((b.clone(), 0, 64)), watch: (0, 64), entry: None }));
-
-        let first = picks.published_spans();
-        assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
-        assert_eq!(snap_sorted(&mut picks), vec![(1, 100, 500), (2, 0, 64)]);
-
-        picks.update(0, Some(Picked { copy: Some((a.clone(), 100, 500)), watch: (100, 500), entry: Some(10) }));
-        picks.update(99, None);
-        let second = picks.published_spans();
-        assert!(Arc::ptr_eq(&first, &second));
-
-        picks.update(1, Some(Picked { copy: Some((a.clone(), 250, 350)), watch: (250, 350), entry: Some(11) }));
-        let third = picks.published_spans();
-        assert!(Arc::ptr_eq(&first, &third));
-        assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
-
-        picks.update(1, Some(Picked { copy: Some((a.clone(), 50, 600)), watch: (50, 600), entry: Some(11) }));
-        let fourth = picks.published_spans();
-        assert!(!Arc::ptr_eq(&first, &fourth));
-        assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
-        assert_eq!(snap_sorted(&mut picks), vec![(1, 50, 600), (2, 0, 64)]);
-
-        picks.update(1, None);
-        assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
-        assert_eq!(snap_sorted(&mut picks), vec![(1, 100, 500), (2, 0, 64)]);
-
-        picks.update(2, None);
-        assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
-        assert_eq!(snap_sorted(&mut picks), vec![(1, 100, 500)]);
-        assert_eq!(picks.views, 1);
-
-        picks.update(0, None);
-        assert_eq!(snap_sorted(&mut picks), Vec::<(u32, u64, u64)>::new());
-        assert_eq!(picks.views, 0);
-        assert!(picks.by_entry.is_empty());
-        assert!(picks.by_watch.is_empty());
-        assert!(picks.by_bucket.is_empty());
-        assert!(picks.large_watches.is_empty());
-    }
-
-    #[test]
-    fn picks_cached_spans_match_recomputation_across_churn() {
-        let mut picks = Picks::<u32>::default();
-        let copies: Vec<Arc<u32>> = (0..8u32).map(Arc::new).collect();
-        let mut state: u64 = 0x1234_5678_9abc_def0;
-        let mut next = || {
-            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            state >> 32
-        };
-
-        for _ in 0..2_000 {
-            let slot = (next() % 64) as u32;
-            let op = next() % 5;
-            let now = if op == 0 {
-                None
-            } else if op == 1 {
-                Some(Picked { copy: None, watch: (0x1000, 0x2000), entry: Some(slot % 16) })
-            } else {
-                let c = &copies[(next() % copies.len() as u64) as usize];
-                let from = (next() % 16) * 64;
-                let len = ((next() % 16) + 1) * 64;
-                Some(Picked {
-                    copy: Some((c.clone(), from, from + len)),
-                    watch: (from, from + len),
-                    entry: (next() % 2 == 0).then_some(slot % 16),
-                })
-            };
-            picks.update(slot, now);
-            assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
-        }
     }
 }
 

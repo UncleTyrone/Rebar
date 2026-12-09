@@ -813,7 +813,7 @@ mod tests {
         ac_bytes[0x178..0x17c].copy_from_slice(&42.0f32.to_ne_bytes());
         ac_bytes[0x17c..0x180].copy_from_slice(&7.0f32.to_ne_bytes());
 
-        unsafe { hold_auto_center(ac.as_mut_ptr() as u64, 1.25, -0.35) };
+        unsafe { super::hold(ac.as_mut_ptr() as u64, 1.25, -0.35) };
 
         assert_eq!(out_vec, [1.25, -0.35, 0.0, 0.0]);
         let read_f32 = |off: usize| f32::from_ne_bytes(ac_bytes[off..off + 4].try_into().unwrap());

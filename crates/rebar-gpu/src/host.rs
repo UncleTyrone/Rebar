@@ -12384,7 +12384,7 @@ impl Host {
         let mut lists: Vec<Option<ID3D12CommandList>> = Vec::with_capacity(2 * runs.len());
         // Where each run's lists start in `lists`.
         #[cfg(feature = "diagnostics")]
-        let mut firsts = (!late && timing()).then(|| Vec::with_capacity(runs.len()));
+        let mut firsts = (!late && timing_on()).then(|| Vec::with_capacity(runs.len()));
         // Reuse the submitting thread's `Batch` capacity across submissions.
         thread_local! {
             static BATCH_POOL: std::cell::RefCell<Batch> = std::cell::RefCell::new(Batch::default());
@@ -12896,7 +12896,7 @@ impl Host {
                         let on_slow = || {
                             #[cfg(feature = "diagnostics")]
                             {
-                                let held = if timing() { &runs[i..=i] } else { &runs[..] };
+                                let held = if timing_on() { &runs[i..=i] } else { &runs[..] };
                                 tracing::warn!(lists = held.len(), submission = this_submission, "host submission: not finished after 5 s; its lists follow");
                                 for (n, run) in held.iter().enumerate() {
                                     let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -13507,6 +13507,11 @@ impl HostList {
             crate::cardzones::close(self);
         } else {
             self.zones.reset();
+        }
+        let open = self.pix_depth.swap(0, Ordering::Relaxed);
+        for _ in 0..open {
+            // SAFETY: an open host list; balances open BeginEvent calls before Close.
+            unsafe { self.list.EndEvent() };
         }
         #[cfg(feature = "diagnostics")]
         if self.has_gpu_work() && let Some((heap, back)) = self.stamps() {
@@ -20789,7 +20794,15 @@ mod alt_enter_tests {
     }
 
     fn a_window_before() -> Windowed {
-        Windowed { hwnd: 1, style: 0, ex_style: 0, placement: WINDOWPLACEMENT::default(), topmost: false }
+        Windowed {
+            hwnd: 1,
+            style: 0,
+            ex_style: 0,
+            placement: WINDOWPLACEMENT::default(),
+            topmost: false,
+            letterboxed: false,
+            monitor: 0,
+        }
     }
 
     /// The callback gets the mode the window ended in: borderless after a
@@ -22028,9 +22041,8 @@ pub(crate) mod pix_test_support {
             pass_state: std::sync::atomic::AtomicBool::new(false),
             uses_changed: std::sync::atomic::AtomicU64::new(0),
             texture_writes: std::sync::atomic::AtomicU64::new(0),
-            prelude: OnceLock::new(),
             behind: OnceLock::new(),
-            leases: Mutex::new([None, None, None]),
+            leases: Mutex::new([None, None]),
             pipelines: Mutex::default(),
             budget: OnceLock::new(),
             card_budget: OnceLock::new(),
@@ -22044,6 +22056,11 @@ pub(crate) mod pix_test_support {
             card_closed: Mutex::default(),
             id: std::sync::atomic::AtomicU64::new(fresh_id()),
             refresh_epoch: std::sync::atomic::AtomicU64::new(0),
+            indirect_epoch: std::sync::atomic::AtomicU64::new(0),
+            gpu_work: std::sync::atomic::AtomicU8::new(0),
+            synced_twin: Mutex::new(None),
+            barrier_batches: Mutex::default(),
+            pending_close: std::sync::atomic::AtomicBool::new(false),
             _alive: Counted::new(),
             queries: crate::query::OnList::default(),
             zones: crate::cardzones::OnList::default(),
@@ -22239,7 +22256,7 @@ mod prelude_sends_tests {
 }
 
 #[cfg(test)]
-mod borderless_tests {
+mod borderless_aspect_tests {
     use super::{
         ASKED_BORDERLESS, ASKED_WINDOWED, Borderless, PerMonitorDpiAwareness, fit_aspect,
         startup_borderless,

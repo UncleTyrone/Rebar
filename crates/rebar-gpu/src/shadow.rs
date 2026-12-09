@@ -6170,10 +6170,13 @@ mod grid_start_tests {
     }
 }
 
+#[cfg(test)]
 mod wide_chunk_tests {
-    
-    
-    
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::{Job, wide};
 
     #[test]
     fn wide_executes_empty_single_chunked_and_concurrent_batches() {
@@ -6265,10 +6268,10 @@ mod wide_chunk_tests {
         wide(vec![
             Box::new(move || {
                 w1.fetch_add(1, Ordering::Relaxed);
-            }),
+            }) as Job,
             Box::new(move || {
                 w2.fetch_add(1, Ordering::Relaxed);
-            }),
+            }) as Job,
         ]);
         assert_eq!(warmup.load(Ordering::Relaxed), 2);
 

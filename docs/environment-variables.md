@@ -140,7 +140,7 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `REBAR_*` 
 | `REBAR_DSP_REVERB` | `0`, `1` | `1` | Set `0` to bypass the CPU convolution reverb. Convolution streams pass their dry input through with the DSP command's gain ramp; useful for comparing audio stutter, but changes the sound. |
 | `REBAR_AUDIO_ASYNC` | `0`, `off` / other | `on` | Opus decode and DSP convolution on dedicated threads. `0` puts that work back on the title's threads. |
 | `REBAR_AUDIO_PRIORITY` | `0`, `off` / other | `on` | Raises the priority of the audio mixer / XMA decoder thread (`REBAR_AUDIO_PRIORITY`). |
-| `REBAR_AUDIO_BUFFER_MS` | `60`..`500`, `off` | `60` | Audio lead buffer in milliseconds ahead of publication. |
+| `REBAR_AUDIO_BUFFER_MS` | `60`..`500`, `on` (=60), `0`/`off` | off | Audio lead buffer in milliseconds ahead of publication. Unset leaves lead off so a short input refill is not drained in one pump. |
 | `REBAR_XMA_HOLD_MS` | milliseconds | `50` | How long XMA voices hold buffered audio (launcher catalog; wire-up may vary by build). |
 | `REBAR_XMA_REFILL` | `0`, `1` | `off` | Refills XMA audio rings earlier to avoid dropouts (launcher catalog; wire-up may vary by build). |
 

@@ -1912,7 +1912,7 @@ fn root_signature(
 }
 
 #[cfg(test)]
-mod tests {
+mod root_signature_tests {
     use super::*;
 
     #[test]

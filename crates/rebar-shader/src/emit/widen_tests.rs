@@ -151,17 +151,13 @@ fn an_scc_join_before_a_group_barrier_in_several_waves_is_taken_wave_wide() {
     }
 }
 
-/// With an `s_barrier` in the region, in a group of several console waves: a wave with no lane
-/// in the region would not reach the barrier the others wait at. Not taken wave-wide; the
-/// per-lane form cannot read the SCC either, so the program is refused, not translated into a
-/// group barrier only some waves reach.
+/// With an `s_barrier` in the region, in a group of several console waves: gone waves walk the
+/// region inert so every thread still reaches the barrier ([`super::lower`] `gone`). The program
+/// therefore translates; it is not refused.
 #[test]
-fn an_scc_join_around_a_group_barrier_in_several_waves_is_refused_not_widened() {
+fn an_scc_join_around_a_group_barrier_in_several_waves_is_translated() {
     for (threads, wave64) in [(64, false), (128, false), (128, true)] {
         let r = emitted(&scc_after_skip(wave64, true), threads, wave64);
-        match r {
-            Err(ShaderError::Unsupported { .. }) => {}
-            other => panic!("{threads} threads, wave64 {wave64}: {:?}", other.map(|_| "translated")),
-        }
+        assert!(r.is_ok(), "{threads} threads, wave64 {wave64}: {:?}", r.err());
     }
 }

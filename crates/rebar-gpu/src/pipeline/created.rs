@@ -908,7 +908,7 @@ impl<'a> Listed<'a> {
 
     #[cfg(test)]
     fn key(&self) -> String {
-        let described = self.graphics().map(|g| g.describe());
+        let described = self.graphics().map(|g| g.describe().to_string());
         self.key_with(described.as_deref().unwrap_or(""))
     }
 

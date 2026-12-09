@@ -2790,12 +2790,16 @@ mod tests {
             met: AtomicBool::new(false),
             resolved: None,
             texture: None,
+            is_texture: false,
             used: AtomicU64::new(0),
         })
     }
 
     fn init_page(table: &Table, page_idx: usize) {
-        let _ = table.0[page_idx].get_or_init(|| (0..PAGE).map(|_| Entry::default()).collect());
+        let _ = table.0[page_idx].get_or_init(|| Page {
+            live: AtomicU32::new(0),
+            entries: (0..PAGE).map(|_| Entry::default()).collect(),
+        });
     }
 
     fn put_entry(
@@ -2950,7 +2954,7 @@ mod tests {
             for (p, page) in old_table.0.iter().enumerate() {
                 let Some(page) = page.get() else { continue };
                 swept_pages += 1;
-                for (n, e) in page.iter().enumerate() {
+                for (n, e) in page.entries.iter().enumerate() {
                     let used = e.used.load(Relaxed);
                     if used == 0 {
                         continue;

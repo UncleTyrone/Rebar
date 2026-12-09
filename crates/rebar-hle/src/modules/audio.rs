@@ -578,7 +578,9 @@ const SAMPLES_PER_BLOCK: usize = BLOCK_BYTES / 2;
 const INPUT_INVALID: u32 = 4;
 
 /// XMA decode ahead / thread priority (downstream crackling cure).
-/// `REBAR_AUDIO_PRIORITY` and `REBAR_AUDIO_BUFFER_MS` default on (60 ms lead).
+/// `REBAR_AUDIO_PRIORITY` defaults on. `REBAR_AUDIO_BUFFER_MS` defaults off
+/// (set e.g. `60` to decode ahead); a default lead drained short refills in
+/// one pump and left input-exhaustion flags set.
 struct Tuning {
     priority: bool,
     lead_ms: u32,
@@ -589,18 +591,18 @@ fn tuning() -> &'static Tuning {
     TUNING.get_or_init(|| {
         let enabled =
             |name| !std::env::var(name).is_ok_and(|value| matches!(value.trim(), "0" | "off"));
-        let millis = |name, default, max| {
+        let millis = |name, default_on, max| {
             let Ok(value) = std::env::var(name) else {
-                return default;
+                return 0;
             };
             match value.trim() {
-                "off" => 0,
-                "1" | "on" => default,
+                "0" | "off" => 0,
+                "1" | "on" => default_on,
                 value => match value.parse::<u32>() {
                     Ok(ms) => ms.min(max),
                     Err(_) => {
-                        tracing::warn!(name, value, default, "XMA: invalid duration, using the default");
-                        default
+                        tracing::warn!(name, value, default_on, "XMA: invalid duration, using off");
+                        0
                     }
                 },
             }
@@ -1045,20 +1047,26 @@ fn step(context: Context, voice: &mut Voice, ring: &Mutex<Taken>) -> bool {
     let tuning = tuning();
     let mut decoding = DecoderContext::new(context, ring);
     let size = decoding.field(0, 22, 5);
-    if size == 0 {
+    // Do not decode while the ring is not writable: lead buffering used to
+    // run first and could leave input-exhaustion flags stuck across a refill.
+    if size == 0 || decoding.field(1, 31, 1) == 0 {
         return false;
     }
     // Decode ahead of publication (`REBAR_AUDIO_BUFFER_MS`, default 60 ms).
+    // A drained voice that just got a refill only fills one publishable block
+    // first: filling the whole lead buffer would re-exhaust a short refill and
+    // put the input-exhaustion flags back before the title can observe them clear.
     if tuning.lead_ms != 0 {
-        let want = decoding.rate() as usize * tuning.lead_ms as usize / 1000 * decoding.channels();
+        let want = if voice.ended {
+            SAMPLES_PER_BLOCK
+        } else {
+            decoding.rate() as usize * tuning.lead_ms as usize / 1000 * decoding.channels()
+        };
         for _ in 0..2 {
             if voice.pcm.len() >= want || !decode(&mut decoding, voice) {
                 break;
             }
         }
-    }
-    if decoding.field(1, 31, 1) == 0 {
-        return false;
     }
     // Preserve complete-block publication and the bounded empty-step guard
     // for skipped frames, input boundaries and malformed looping streams.
@@ -1125,9 +1133,9 @@ fn decode(context: &mut DecoderContext<'_>, voice: &mut Voice) -> bool {
             return false;
         }
         voice.ended = false;
-        if context.field(2, 26, 5) == INPUT_INVALID {
-            context.set_field(2, 26, 6, 0);
-        }
+        // Clear the exhaustion / error bits whenever a drained voice sees a
+        // valid input again (not only when they still read as INPUT_INVALID).
+        context.set_field(2, 26, 6, 0);
     }
     let channels = context.channels();
     let mut current = context.field(4, 31, 1);
@@ -1153,6 +1161,9 @@ fn decode(context: &mut DecoderContext<'_>, voice: &mut Voice) -> bool {
         current = 1 - current;
         context.set_field(4, 31, 1, current);
         context.set_field(2, 0, 26, 0);
+        // A refill of the other input while exhaustion bits are still set:
+        // drop them as soon as we switch, even if `ended` was already cleared.
+        context.set_field(2, 26, 6, 0);
     }
     let (address, packets) = match current {
         0 => (context.get(5), context.field(0, 0, 12)),

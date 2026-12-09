@@ -139,6 +139,26 @@ impl Cursor<'_> {
         }
         (0..n).try_fold(0, |v, _| Some(v << 1 | self.bit()?))
     }
+
+    /// A payload byte, MSB first. At a packet edge the individual bits
+    /// may be separated by a header and other streams' packets.
+    #[cfg(test)]
+    fn byte(&mut self) -> Option<u8> {
+        let in_packet = self.pos % PACKET_BITS;
+        if in_packet == 0 || in_packet > PACKET_BITS - 8 {
+            return self.bits(8).map(|v| v as u8);
+        }
+        let at = self.pos / 8;
+        let shift = self.pos % 8;
+        let first = *self.data.get(at)?;
+        let byte = if shift == 0 {
+            first
+        } else {
+            (first << shift) | (self.data.get(at + 1)? >> (8 - shift))
+        };
+        self.pos += 8;
+        Some(byte)
+    }
 }
 
 /// Reads the frame starting at bit `start` into `out` (cleared and reused),
@@ -204,14 +224,23 @@ fn read_frame_into_inner(
     if bits <= LENGTH_BITS as usize || bits == 0x7fff {
         return None;
     }
-    out.reserve(bits.div_ceil(8));
+    let need = bits.div_ceil(8);
+    out.reserve(need);
     cursor.pos = start;
     for _ in 0..bits / 8 {
-        out.push(cursor.bits(8)? as u8);
+        let Some(byte) = cursor.bits(8) else {
+            out.clear();
+            return None;
+        };
+        out.push(byte as u8);
     }
     let tail = (bits % 8) as u32;
     if tail != 0 {
-        out.push((cursor.bits(tail)? as u8) << (8 - tail));
+        let Some(v) = cursor.bits(tail) else {
+            out.clear();
+            return None;
+        };
+        out.push((v as u8) << (8 - tail));
     }
     let end = cursor.pos;
     let (next, next_frame_index) = next_frame_indexed(data, start, end, known_index);
@@ -901,7 +930,10 @@ impl Decoder {
         let mut b = Bits {
             data,
             pos: 0,
-            end: bits,
+            // Past the data there are only zeros to read. A count beyond it
+            // would never let a stereo tile header overread, and its loop
+            // takes no subframe on zero bits, so it would spin for good.
+            end: bits.min(data.len().saturating_mul(8)),
         };
         let len = b.read(LENGTH_BITS) as usize;
         let result = self.frame(&mut b, len);
@@ -1955,7 +1987,10 @@ mod tests {
         put_bits(&mut data, HEADER_BITS, LENGTH_BITS, 0x7fff);
         put_bits(&mut data, HEADER_BITS + 64, LENGTH_BITS, 40);
 
-        assert_eq!(next_frame(&data, HEADER_BITS + 64, HEADER_BITS + 104), None);
+        assert_eq!(
+            next_frame_indexed(&data, HEADER_BITS + 64, HEADER_BITS + 104, None).0,
+            None
+        );
         assert_eq!(read_frame(&data, HEADER_BITS + 64).unwrap().next, None);
     }
 
@@ -1972,6 +2007,39 @@ mod tests {
                 mantissa * 2f32.powi((state % 24) as i32 - 4)
             })
             .collect()
+    }
+
+    /// Deterministic noise: xorshift64, as in BCPack's noise test.
+    struct Noise(u64);
+
+    impl Noise {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        /// A number below `n`.
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        /// `len` bytes of even noise, or of mostly zeros (`density` 1) or
+        /// mostly ones (2), which take other paths through a frame.
+        fn bytes(&mut self, len: usize, density: usize) -> Vec<u8> {
+            (0..len)
+                .map(|_| {
+                    let r = self.next();
+                    let (a, b, c) = (r as u8, (r >> 8) as u8, (r >> 16) as u8);
+                    match density {
+                        0 => a,
+                        1 => a & b & c,
+                        _ => a | b | c,
+                    }
+                })
+                .collect()
+        }
     }
 
     /// Frames of noise, mono and stereo at each sample rate, with bit

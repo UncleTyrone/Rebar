@@ -227,8 +227,23 @@ pub(crate) const FAST_FP: u32 = 512;
 /// Part of the translation: the shader cache keys on it (`rebar-gpu`'s
 /// does).
 pub fn shader_opt() -> u32 {
+    #[cfg(test)]
+    if let Some(bits) = TEST_SHADER_OPT.get() {
+        return bits;
+    }
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *PASSES.get_or_init(|| parse_shader_opt(std::env::var("REBAR_SHADER_OPT").ok().as_deref()))
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_SHADER_OPT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// For tests on this thread: pin [`shader_opt`] to `bits` (or clear with `None`).
+#[cfg(test)]
+pub(crate) fn set_test_shader_opt(bits: Option<u32>) -> Option<u32> {
+    TEST_SHADER_OPT.replace(bits)
 }
 
 /// `REBAR_SHADER_OPT`'s value; every pass when it is unset or

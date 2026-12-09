@@ -1783,4 +1783,31 @@ mod tests {
         let bytes = m.write();
         assert!(bytes.starts_with(b"BC\xC0\xDE"));
     }
+
+    #[test]
+    fn cbuffer_rows_lists_constant_and_add_rows() {
+        let mut m = Module::default();
+        let i32t = m.int(32);
+        let void = m.void();
+        // dx.op.cbufferLoadLegacy.i32(opcode, handle, row) -> i32
+        let load_ty = m.func_ty(i32t, vec![i32t, i32t, i32t]);
+        let load = m.function("dx.op.cbufferLoadLegacy.i32", load_ty, Some(Attr::ReadOnly), false);
+        let main_ty = m.func_ty(void, vec![]);
+        let _main = m.function("main", main_ty, None, true);
+        let entry = m.new_block();
+        let opcode = m.i32(59);
+        let handle = m.i32(7);
+        let row = m.i32(3);
+        let loaded = m.call(entry, load, vec![opcode, handle, row]);
+        let one = m.i32(1);
+        let add_row = m.bin(entry, Bin::Add, row, one);
+        let _loaded2 = m.call(entry, load, vec![opcode, handle, add_row]);
+        m.terminate(entry, Term::Ret);
+        let _ = loaded;
+        let rows = m.cbuffer_rows(handle);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], (3, None));
+        assert_eq!(rows[1].0, 3);
+        assert!(rows[1].1.is_some());
+    }
 }

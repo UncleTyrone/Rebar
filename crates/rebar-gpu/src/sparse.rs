@@ -684,7 +684,6 @@ pub(crate) fn counts(class: Class) -> Counts {
 }
 
 #[cfg(test)]
-#[cfg(test)]
 mod span_tests {
     use super::{round_up_to_chunk, span_chunks};
 

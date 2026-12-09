@@ -4771,7 +4771,6 @@ fn give_back<T>(
     let start = at as usize;
     let end = at.saturating_add(n).min(dynamic) as usize;
     if start >= end {
-        given(0);
         return Vec::new();
     }
     let mut guard = next.lock().unwrap_or_else(|e| e.into_inner());
@@ -5918,7 +5917,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod dynamic_slots_tests {
     use super::*;
 
     #[test]

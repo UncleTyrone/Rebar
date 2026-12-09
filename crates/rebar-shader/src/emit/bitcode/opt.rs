@@ -5475,7 +5475,9 @@ impl Module {
                     && (src as usize) < lane_shift.len()
                     && lane_shift[src as usize] > 0
                 {
-                    *lane -= lane_shift[src as usize];
+                    // Random modules (and odd extract orders) can name a lane
+                    // below the shifted base; do not wrap on underflow.
+                    *lane = lane.saturating_sub(lane_shift[src as usize]);
                 }
             }
         }

@@ -565,6 +565,8 @@ mod tests {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
+    const HANG_GUARD: Duration = Duration::from_secs(120);
+
     struct TestFence(This);
     // SAFETY: `Fence` synchronizes all mutable fields via atomics, `Mutex`, and `Condvar`.
     unsafe impl Send for TestFence {}
@@ -651,6 +653,10 @@ mod tests {
             done_w.store(true, Ordering::Release);
             hr
         });
+
+        // Wait until the null-event caller is inside the Condvar wait (not
+        // merely spawned): that is what wait_until_blocked counts.
+        f.wait_until_blocked(1);
 
         // Intermediate value below target must not unblock the waiter.
         set(f.ptr(), 3);

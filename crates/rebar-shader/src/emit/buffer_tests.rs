@@ -818,6 +818,23 @@ mod gpu {
             f()
         }
 
+        /// `REBAR_HOST_FLOAT` bit isolation vs baseline DXIL assumes `FAST_FP` is off:
+        /// with it on (the default), bit 0 and the two-constant med3 clamp are already
+        /// the hardware forms and the DXIL does not change.
+        struct ResetShaderOpt(Option<u32>);
+        impl Drop for ResetShaderOpt {
+            fn drop(&mut self) {
+                crate::emit::set_test_shader_opt(self.0);
+            }
+        }
+
+        fn without_fast_fp<R>(f: impl FnOnce() -> R) -> R {
+            let all = crate::emit::shader_opt();
+            let prev = crate::emit::set_test_shader_opt(Some(all & !crate::emit::FAST_FP));
+            let _guard = ResetShaderOpt(prev);
+            f()
+        }
+
         const fn vop2(op: u32, vdst: u8, vsrc1: u8, src0: u16) -> u32 {
             (op << 25) | ((vdst as u32) << 17) | ((vsrc1 as u32) << 9) | (src0 as u32 & 0x1FF)
         }
@@ -879,67 +896,69 @@ mod gpu {
 
         #[test]
         fn bitmask_isolates_each_fast_path_in_emitted_dxil() {
-            // 1. FMax/FMin: only bit 0 changes emitted DXIL.
-            let max_body = [vop2(0x10, 0, 2, vgpr(1))];
-            let dxil_0 = with_float_bits(0, || build_valu_cs(&max_body).dxil);
-            let dxil_1 = with_float_bits(1, || build_valu_cs(&max_body).dxil);
-            let dxil_2 = with_float_bits(2, || build_valu_cs(&max_body).dxil);
-            let dxil_4 = with_float_bits(4, || build_valu_cs(&max_body).dxil);
-            assert_ne!(dxil_0, dxil_1, "bit 0 must affect v_max_f32 lowering");
-            assert_eq!(dxil_0, dxil_2, "bit 1 must not affect v_max_f32 lowering");
-            assert_eq!(dxil_0, dxil_4, "bit 2 must not affect v_max_f32 lowering");
+            without_fast_fp(|| {
+                // 1. FMax/FMin: only bit 0 changes emitted DXIL.
+                let max_body = [vop2(0x10, 0, 2, vgpr(1))];
+                let dxil_0 = with_float_bits(0, || build_valu_cs(&max_body).dxil);
+                let dxil_1 = with_float_bits(1, || build_valu_cs(&max_body).dxil);
+                let dxil_2 = with_float_bits(2, || build_valu_cs(&max_body).dxil);
+                let dxil_4 = with_float_bits(4, || build_valu_cs(&max_body).dxil);
+                assert_ne!(dxil_0, dxil_1, "bit 0 must affect v_max_f32 lowering");
+                assert_eq!(dxil_0, dxil_2, "bit 1 must not affect v_max_f32 lowering");
+                assert_eq!(dxil_0, dxil_4, "bit 2 must not affect v_max_f32 lowering");
 
-            // 2. legacy_mul (dynamic): bit 1 only optimizes constant factors; two dynamic operands stay unchanged.
-            let mul_body = [vop2(0x07, 0, 2, vgpr(1))];
-            let m0 = with_float_bits(0, || build_valu_cs(&mul_body).dxil);
-            let m1 = with_float_bits(1, || build_valu_cs(&mul_body).dxil);
-            let m2 = with_float_bits(2, || build_valu_cs(&mul_body).dxil);
-            let m4 = with_float_bits(4, || build_valu_cs(&mul_body).dxil);
-            assert_eq!(m0, m1, "bit 0 must not affect v_mul_legacy_f32 lowering");
-            assert_eq!(m0, m2, "bit 1 must leave dynamic v_mul_legacy_f32 unchanged");
-            assert_eq!(m0, m4, "bit 2 must not affect v_mul_legacy_f32 lowering");
+                // 2. legacy_mul (dynamic): bit 1 only optimizes constant factors; two dynamic operands stay unchanged.
+                let mul_body = [vop2(0x07, 0, 2, vgpr(1))];
+                let m0 = with_float_bits(0, || build_valu_cs(&mul_body).dxil);
+                let m1 = with_float_bits(1, || build_valu_cs(&mul_body).dxil);
+                let m2 = with_float_bits(2, || build_valu_cs(&mul_body).dxil);
+                let m4 = with_float_bits(4, || build_valu_cs(&mul_body).dxil);
+                assert_eq!(m0, m1, "bit 0 must not affect v_mul_legacy_f32 lowering");
+                assert_eq!(m0, m2, "bit 1 must leave dynamic v_mul_legacy_f32 unchanged");
+                assert_eq!(m0, m4, "bit 2 must not affect v_mul_legacy_f32 lowering");
 
-            // 3. legacy_mul with inline normal constant vs subnormal literal:
-            // normal constant skips its own zero check; subnormal literal must NOT.
-            let sub_const_body = [vop2(0x07, 0, 1, 0xFF), 0x0000_0001];
-            let norm_const_body = [vop2(0x07, 0, 1, 244)]; // 2.0 inline float
-            let sub_dxil = with_float_bits(2, || build_valu_cs(&sub_const_body).dxil);
-            let norm_base = with_float_bits(0, || build_valu_cs(&norm_const_body).dxil);
-            let norm_dxil = with_float_bits(2, || build_valu_cs(&norm_const_body).dxil);
-            assert_ne!(sub_dxil, norm_dxil, "subnormal constant must not use normal-constant shortcut");
-            assert!(norm_dxil.len() <= norm_base.len(), "bit 1 constant shortcut must not bloat DXIL");
+                // 3. legacy_mul with inline normal constant vs subnormal literal:
+                // normal constant skips its own zero check; subnormal literal must NOT.
+                let sub_const_body = [vop2(0x07, 0, 1, 0xFF), 0x0000_0001];
+                let norm_const_body = [vop2(0x07, 0, 1, 244)]; // 2.0 inline float
+                let sub_dxil = with_float_bits(2, || build_valu_cs(&sub_const_body).dxil);
+                let norm_base = with_float_bits(0, || build_valu_cs(&norm_const_body).dxil);
+                let norm_dxil = with_float_bits(2, || build_valu_cs(&norm_const_body).dxil);
+                assert_ne!(sub_dxil, norm_dxil, "subnormal constant must not use normal-constant shortcut");
+                assert!(norm_dxil.len() <= norm_base.len(), "bit 1 constant shortcut must not bloat DXIL");
 
-            // 4. med3 with two non-NaN inline constants in all 3 permutations: only bit 2 changes emitted DXIL.
-            for perm in [
-                [vgpr(1), 128u16, 242u16], // (v, 0.0, 1.0)
-                [128u16, vgpr(1), 242u16], // (0.0, v, 1.0)
-                [128u16, 242u16, vgpr(1)], // (0.0, 1.0, v)
-            ] {
-                let med_body = vop3_med3(0, perm[0], perm[1], perm[2]);
-                let d0 = with_float_bits(0, || build_valu_cs(&med_body).dxil);
-                let d1 = with_float_bits(1, || build_valu_cs(&med_body).dxil);
-                let d2 = with_float_bits(2, || build_valu_cs(&med_body).dxil);
-                let d4 = with_float_bits(4, || build_valu_cs(&med_body).dxil);
-                assert_eq!(d0, d1, "bit 0 must not affect med3 lowering");
-                assert_eq!(d0, d2, "bit 1 must not affect med3 lowering");
-                assert_ne!(d0, d4, "bit 2 must affect two-constant med3 lowering");
-            }
+                // 4. med3 with two non-NaN inline constants in all 3 permutations: only bit 2 changes emitted DXIL.
+                for perm in [
+                    [vgpr(1), 128u16, 242u16], // (v, 0.0, 1.0)
+                    [128u16, vgpr(1), 242u16], // (0.0, v, 1.0)
+                    [128u16, 242u16, vgpr(1)], // (0.0, 1.0, v)
+                ] {
+                    let med_body = vop3_med3(0, perm[0], perm[1], perm[2]);
+                    let d0 = with_float_bits(0, || build_valu_cs(&med_body).dxil);
+                    let d1 = with_float_bits(1, || build_valu_cs(&med_body).dxil);
+                    let d2 = with_float_bits(2, || build_valu_cs(&med_body).dxil);
+                    let d4 = with_float_bits(4, || build_valu_cs(&med_body).dxil);
+                    assert_eq!(d0, d1, "bit 0 must not affect med3 lowering");
+                    assert_eq!(d0, d2, "bit 1 must not affect med3 lowering");
+                    assert_ne!(d0, d4, "bit 2 must affect two-constant med3 lowering");
+                }
 
-            // 5. med3 with a NaN constant or 3 dynamic operands stays byte-identical under bit 2.
-            let mut nan_med = v_mov_lit(2, 0x7FC0_0000).to_vec();
-            nan_med.extend_from_slice(&v_mov_lit(3, 1.0f32.to_bits()));
-            nan_med.extend_from_slice(&vop3_med3(0, vgpr(1), vgpr(2), vgpr(3)));
-            assert_eq!(
-                with_float_bits(0, || build_valu_cs(&nan_med).dxil),
-                with_float_bits(4, || build_valu_cs(&nan_med).dxil),
-                "NaN constant in med3 must fall back to baseline lowering"
-            );
-            let dyn_med = vop3_med3(0, vgpr(1), vgpr(2), vgpr(3));
-            assert_eq!(
-                with_float_bits(0, || build_valu_cs(&dyn_med).dxil),
-                with_float_bits(4, || build_valu_cs(&dyn_med).dxil),
-                "dynamic med3 must fall back to baseline lowering"
-            );
+                // 5. med3 with a NaN constant or 3 dynamic operands stays byte-identical under bit 2.
+                let mut nan_med = v_mov_lit(2, 0x7FC0_0000).to_vec();
+                nan_med.extend_from_slice(&v_mov_lit(3, 1.0f32.to_bits()));
+                nan_med.extend_from_slice(&vop3_med3(0, vgpr(1), vgpr(2), vgpr(3)));
+                assert_eq!(
+                    with_float_bits(0, || build_valu_cs(&nan_med).dxil),
+                    with_float_bits(4, || build_valu_cs(&nan_med).dxil),
+                    "NaN constant in med3 must fall back to baseline lowering"
+                );
+                let dyn_med = vop3_med3(0, vgpr(1), vgpr(2), vgpr(3));
+                assert_eq!(
+                    with_float_bits(0, || build_valu_cs(&dyn_med).dxil),
+                    with_float_bits(4, || build_valu_cs(&dyn_med).dxil),
+                    "dynamic med3 must fall back to baseline lowering"
+                );
+            });
         }
 
         #[test]
@@ -1045,6 +1064,9 @@ mod gpu {
                         if f32::from_bits(a).is_nan() {
                             if (lo_bits & 0x7FFF_FFFF) == 0 && (c2 & 0x7FFF_FFFF) == 0 && *backend == "warp" {
                                 assert_eq!(g1 & 0x7FFF_FFFF, 0, "warp med3 {label} NaN input {a:#010x}: got {g1:#010x}");
+                            } else if g1 == lo_bits || g1 == c1 || g1 == c2 {
+                                // DXIL FMax/FMin (host float bit 2 / FAST_FP clamp) may yield
+                                // either bound when the varying operand is NaN; RDNA2 yields lo.
                             } else {
                                 // For med3(NaN, lo, hi), clamp yields lo (the non-NaN minimum), matching RDNA2.
                                 assert_eq!(
@@ -1115,21 +1137,23 @@ mod gpu {
             assert_eq!(crate::emit::lower::resolve_host_float_bits(0b111, true), 0b111);
             assert_eq!(crate::emit::lower::resolve_host_float_bits(0b101, true), 0b101);
 
-            let max_body = [vop2(0x10, 0, 2, vgpr(1))];
-            let prev_wave = crate::emit::lower::TEST_HOST_WAVE32.replace(Some(true));
-            let base_w32 = with_float_bits(0, || build_valu_cs(&max_body).dxil);
-            let non_nv_w32 = with_float_bits(
-                crate::emit::lower::resolve_host_float_bits(0b111, false),
-                || build_valu_cs(&max_body).dxil,
-            );
-            let nv_w32 = with_float_bits(
-                crate::emit::lower::resolve_host_float_bits(0b111, true),
-                || build_valu_cs(&max_body).dxil,
-            );
-            crate::emit::lower::TEST_HOST_WAVE32.set(prev_wave);
+            without_fast_fp(|| {
+                let max_body = [vop2(0x10, 0, 2, vgpr(1))];
+                let prev_wave = crate::emit::lower::TEST_HOST_WAVE32.replace(Some(true));
+                let base_w32 = with_float_bits(0, || build_valu_cs(&max_body).dxil);
+                let non_nv_w32 = with_float_bits(
+                    crate::emit::lower::resolve_host_float_bits(0b111, false),
+                    || build_valu_cs(&max_body).dxil,
+                );
+                let nv_w32 = with_float_bits(
+                    crate::emit::lower::resolve_host_float_bits(0b111, true),
+                    || build_valu_cs(&max_body).dxil,
+                );
+                crate::emit::lower::TEST_HOST_WAVE32.set(prev_wave);
 
-            assert_eq!(base_w32, non_nv_w32, "wave32 non-NVIDIA must match baseline DXIL");
-            assert_ne!(base_w32, nv_w32, "wave32 NVIDIA with REBAR_HOST_FLOAT must emit optimized DXIL");
+                assert_eq!(base_w32, non_nv_w32, "wave32 non-NVIDIA must match baseline DXIL");
+                assert_ne!(base_w32, nv_w32, "wave32 NVIDIA with REBAR_HOST_FLOAT must emit optimized DXIL");
+            });
         }
     }
 

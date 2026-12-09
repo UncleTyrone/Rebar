@@ -74,6 +74,9 @@ fn wanted_for(value: Option<&str>) -> bool {
     })
 }
 
+/// The card zone name for a DLSS upscale dispatch.
+pub(crate) const CARD_UPSCALING: &str = "layer: DLSS upscaling";
+
 #[cfg(test)]
 mod wanted_tests {
     use super::wanted_for;
@@ -1778,7 +1781,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 return;
             };
             let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
-            crate::cardzones::own(list, "layer: DLSS upscale");
+            crate::cardzones::own(list, CARD_UPSCALING);
             let sr_reset = reset || crate::rr::switching(false);
             let (result, sr_reset) = {
                 let _held = lock();
