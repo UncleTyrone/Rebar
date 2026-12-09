@@ -81,26 +81,37 @@ alone would drop the downstream's changes.
 1. It fetches larp and the downstream and mirrors the downstream's new commits.
 2. It finds the combined commit `main` took last (second parent of the renamed commit of the latest
    `Merge larp-upstream` merge) and, in a work tree at `%TEMP%\rebar-downstream`, merges larp's ref into it, then the
-   mirror's tip (each only if new). Paths under `drop` are never taken from the downstream: its own launcher,
-   scripts, workflows, issue forms, changelog and README are put back as the combined line has them.
+   mirror's tip (each only if new). Paths under `drop` are never taken from the **downstream** step only (larp
+   updates under those paths, including `.github/workflows/` and `scripts/`, are kept). The downstream's own
+   launcher, scripts, workflows, issue forms, changelog and README are put back as the combined line has them.
 3. **A merge git cannot finish stops the command** (exit 2) with the merge staged in that work tree and the list of
-   files with conflicts (`U`) or with markers left (`M`). Resolve them there by the rules below, then run it again
-   with `-Continue`: it stages the files whose markers are gone, checks again, commits the merge and goes on.
-   git rerere is on for these merges, so a conflict resolved once is resolved by itself the next time it appears.
-4. The new combined commit goes to `take-larp.ps1 -Ref <it> -Combined`: renamed by `larp-sync.py` (with
-   `sync/patches`, CUT, SCRUB), recorded with `merge -s ours` and merged into the checked-out branch as before.
+   files with conflicts (`U`) or with markers left (`M`, including a lone `=======` line). Resolve them there by the
+   rules below, then run it again with `-Continue`: it stages the files whose markers are gone, checks again,
+   commits the merge and goes on. git rerere is on; preimages are also copied to
+   `%LOCALAPPDATA%\rebar\rr-cache` so the next run on this machine imports them (the cache is too large to commit).
+4. The new combined commit is kept at `refs/downstream/combined` until rename succeeds, then goes to
+   `take-larp.ps1 -Ref <it> -Combined`: renamed by `larp-sync.py` (with `sync/patches`, CUT, SCRUB), recorded with
+   `merge -s ours` and merged into the checked-out branch. A patch failure or a rename-merge conflict leaves that
+   state; fix the patches (or resolve the branch) and `-Continue`. When both sides are already up to date the
+   command still runs the tag fetch/push path through `take-larp`.
+5. Before renaming, `sync/check-patches.ps1` can dry-check every patch against the combined tip (larp names).
 
-Resolving the combined line (the owner's decisions, 2026-12-09):
+Resolving the combined line (the owner's decisions, 2026-12-09; full brief: `D:\GTA 6\handoff\port\BRIEF.md`):
 
 - Everything the downstream does goes in and is on, as it ships it (the owner: it is consistently faster than larp).
 - Every larp change stays. Where both did the same thing (the downstream ported a larp PR that larp merged its own
-  way), larp's version stays and the downstream's copy goes.
+  way), larp's version stays and the downstream's copy goes, unless the downstream's change is a clear superset
+  (then combine, larp's structure first).
+- Where the two truly conflict in behaviour: keep the downstream's behaviour on larp's current code structure.
+- Replacement shaders: start from the downstream file and carry larp's later interface (`view_heap_layout.hlsli`,
+  heap-2097152, static samplers). Do not resurrect mesh replacements the downstream later retired.
 - Not taken: its branding (larp's names stay, so the rename makes them Rebar's), its updater, download mirror,
   links, launcher, scripts and issue forms. Its launcher's features are ported into Rebar's own `launcher/`.
 - Credit is by authorship: the mirrored commits keep their authors. No file names the downstream or the projects it
   credits (the guard of `sync/scrub.json` covers them; `sync/scrub-check.py` fails on any).
 - The resolutions are in the combined line's merge commits, which are Rebar's own; the renamed files are still
-  never edited by hand.
+  never edited by hand. Patches in `sync/patches` are against the **combined** tree in larp's names (regenerate
+  with `check-patches.ps1` after a tip that drifts).
 
 ## Rules
 

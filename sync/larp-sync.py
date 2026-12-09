@@ -163,9 +163,24 @@ def patch_targets(text: str) -> list:
     return out
 
 
-def apply_patches(files: dict) -> list:
-    """Applies every sync/patches/*.patch to `files` (larp path -> bytes) in place; the names applied."""
+def _git_objects_dir(clone: str) -> str:
+    r = subprocess.run(["git", "-C", clone, "rev-parse", "--git-path", "objects"], capture_output=True, text=True)
+    if r.returncode != 0:
+        return ""
+    p = pathlib.Path(r.stdout.strip())
+    if not p.is_absolute():
+        p = pathlib.Path(clone) / p
+    return str(p)
+
+
+def apply_patches(files: dict, clone: str = "") -> list:
+    """Applies every sync/patches/*.patch to `files` (larp path -> bytes) in place; the names applied.
+
+    Patches are against the combined line (larp names). On a straight apply failure, retries with
+    `git apply --3way` in a mini-repo that can see the clone's object store for preimage blobs.
+    """
     applied = []
+    objects = _git_objects_dir(clone) if clone else ""
     for patch in sorted(PATCHES.glob("*.patch")):
         text = patch.read_bytes().decode("utf-8").replace("\r\n", "\n")
         targets = patch_targets(text)
@@ -180,8 +195,25 @@ def apply_patches(files: dict) -> list:
                     out.write_bytes(files[t].replace(b"\r\n", b"\n"))
             (root / ".patch").write_bytes(text.encode("utf-8"))
             r = subprocess.run(["git", "apply", "--whitespace=nowarn", "-p1", ".patch"], cwd=root, capture_output=True, text=True)
+            if r.returncode != 0 and objects:
+                # Three-way: commit the current combined files, then apply with the clone's blobs.
+                subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
+                subprocess.run(["git", "add", "-A"], cwd=root, check=True, capture_output=True)
+                subprocess.run(
+                    ["git", "-c", "user.email=rebar@local", "-c", "user.name=rebar", "commit", "-q", "-m", "base", "--allow-empty"],
+                    cwd=root, check=True, capture_output=True,
+                )
+                env = dict(os.environ)
+                env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = objects
+                r = subprocess.run(
+                    ["git", "apply", "--3way", "--whitespace=nowarn", "-p1", ".patch"],
+                    cwd=root, capture_output=True, text=True, env=env,
+                )
             if r.returncode != 0:
-                raise SystemExit(f"larp-sync: {patch.name} does not apply to this larp commit; update it in sync/patches:\n{r.stderr.strip()}")
+                raise SystemExit(
+                    f"larp-sync: {patch.name} does not apply to this combined tip; regenerate it against "
+                    f"the combined tree (larp names) in sync/patches:\n{r.stderr.strip()}"
+                )
             for t in targets:
                 out = root / t
                 if not out.exists():
@@ -224,7 +256,7 @@ def main() -> int:
         for m in t.getmembers():
             if m.isfile() and m.name not in DROP:
                 raw[m.name] = t.extractfile(m).read()
-    patched = apply_patches(raw)
+    patched = apply_patches(raw, clone=clone)
     wanted = {rename_path(name): convert(name, data) for name, data in raw.items()}
     if GUARD_HITS:
         raise SystemExit("larp-sync: other projects are named in larp's text; add rules to sync/scrub.json "

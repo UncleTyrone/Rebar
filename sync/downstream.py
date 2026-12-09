@@ -117,6 +117,9 @@ def cmd_resolve(tree) -> int:
     return 0
 
 
+MARKER = re.compile(rb"^(<{7} |={7}$|>{7} )", re.MULTILINE)
+
+
 def cmd_report(tree) -> int:
     unmerged = sorted(set(git(tree, "diff", "--name-only", "--diff-filter=U").split("\n")) - {""})
     marked = []
@@ -124,7 +127,7 @@ def cmd_report(tree) -> int:
         full = pathlib.Path(tree) / path
         if full.is_file():
             data = full.read_bytes()
-            if b"\0" not in data[:8192] and re.search(rb"^(<{7}|>{7}) ", data, re.MULTILINE):
+            if b"\0" not in data[:8192] and MARKER.search(data):
                 marked.append(path)
     if not unmerged and not marked:
         print("downstream: no conflicts")

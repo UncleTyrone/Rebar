@@ -194,7 +194,23 @@ try {
 if ($NoMerge) { Write-Host ("Left the work tree at {0}; merge it with: git merge {1}" -f $dir, $new); exit 0 }
 
 & git -C $repo worktree remove --force $dir 2>&1 | Out-Null
-[void](G merge $new -m ("Merge larp-upstream: larp {0} ({1})" -f $short, $subject))
+$mergeOut = @(& git -C $repo merge $new -m ("Merge larp-upstream: larp {0} ({1})" -f $short, $subject) 2>&1 | ForEach-Object { "$_" })
+$mergeExit = $LASTEXITCODE
+if ($mergeExit -ne 0) {
+    $mc = @($mergeOut | Where-Object { $_ -match '^CONFLICT' }).Count
+    $mergeOut | ForEach-Object { Write-Host $_ }
+    if ($mergeExit -eq 1 -or $mc -gt 0) {
+        Write-Host ''
+        Write-Host ('Rename merge into the branch stopped with conflicts. Resolve them on the branch, then:')
+        if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'downstream.json')) {
+            Write-Host '  powershell -NoProfile -ExecutionPolicy Bypass -File sync\take-downstream.ps1 -Continue'
+        } else {
+            Write-Host '  git add the resolved files; git commit'
+        }
+        exit 2
+    }
+    throw ('git merge of the renamed commit failed (exit ' + $mergeExit + '): ' + (($mergeOut | Out-String).Trim()))
+}
 Write-Host ''
 $c = (G rev-list --left-right --count ($sha + '...HEAD'))[0]
 Write-Host ("Merged. larp-only / Rebar-only commits: {0}" -f ($c -replace '\s+', ' / '))
