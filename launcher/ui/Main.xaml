@@ -513,6 +513,8 @@
                 <DockPanel>
                   <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,12,0,0">
                     <Button x:Name="SetupRefresh" Content="Re-check" MinHeight="30" Height="30" Padding="12,0" FontSize="12"/>
+                    <Button x:Name="SetupApplyAll" Content="Apply all fixes" MinHeight="30" Height="30" Padding="12,0" FontSize="12" Margin="8,0,0,0"
+                            ToolTip="Runs every one-click Fix that is offered on the checks above."/>
                     <Button x:Name="SetupZipLogs" Content="Zip logs" MinHeight="30" Height="30" Padding="12,0" FontSize="12" Margin="8,0,0,0"
                             ToolTip="Runs rebar.exe zip-logs for a shareable evidence zip (same as Tools)."/>
                   </StackPanel>
@@ -697,6 +699,8 @@
                             ToolTip="Reload the saved settings file"/>
                     <Button x:Name="GameSettingsOpenFile" DockPanel.Dock="Right" Content="Open file" Padding="14,0" Margin="0,0,8,0"
                             ToolTip="Open the settings file in Notepad"/>
+                    <Button x:Name="GameBrowseBindings" DockPanel.Dock="Right" Content="Browse bindings.ini" Padding="14,0" Margin="0,0,8,0"
+                            ToolTip="Pick an explicit bindings.ini for REBAR_MNK_BINDINGS (MnK)"/>
                     <TextBlock x:Name="GameSettingsStatus" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="0,0,16,0"
                                Text="Takes effect on the next launch."/>
                   </DockPanel>

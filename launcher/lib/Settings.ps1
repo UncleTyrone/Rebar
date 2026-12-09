@@ -1086,6 +1086,8 @@ function Get-SwitchChoiceSpec {
             (& $c "auto" "Automatic"), (& $c "mnk" "Mouse and keyboard"), (& $c "pad" "Controller"))
         REBAR_MNK = & $s "Mouse and keyboard as a pad (bindings.ini). Off disables MnK even when Controls is Automatic or Mouse and keyboard." "on" @(
             (& $c "0" "Off" "off,false,no"), (& $c "1" "On" "on,true,yes"))
+        REBAR_MNK_BINDINGS = & $s "Explicit bindings.ini for MnK. Default searches beside rebar.exe, under Data, and LocalAppData. Use Browse bindings.ini on this page to pick a file." "searched" @(
+            (& $c "bindings.ini" "Beside rebar.exe"))
         REBAR_PROMPTS = & $s "Which button icons the game shows." "automatic" @(
             (& $c "auto" "Automatic"), (& $c "keys" "Keyboard keys"), (& $c "xbox" "Xbox"), (& $c "playstation" "PlayStation"))
         REBAR_MOUSE_SENS = & $s "Mouse look speed, as a multiplier." "1.0" @(
@@ -1186,6 +1188,16 @@ function Get-SwitchChoiceSpec {
         REBAR_OPT_RELEASE_HELD = & $s "Frees finished uploads on a background thread with less locking. Turn it off only to test." "on" @((& $c "0" "Off" "off"))
         REBAR_DESCRIPTOR_STRIPES = & $s "Experimental: how many locks guard descriptor writes. More can help when many threads write at once." "64 locks" @(
             (& $c "0" "64 locks"), (& $c "1" "Up to 1,024"), (& $c "2" "Up to 16,384"))
+        REBAR_HEAP_SCATTER = & $s "Compute scatter path for disjoint heap-feed writes." "off" @(
+            (& $c "1" "On" "on,true,yes"))
+        REBAR_COLD_SKIP = & $s "Skip refreshing host shadow chunks with no title writes since the last walk." "on" @(
+            (& $c "0" "Off" "off,false,no"), (& $c "1" "On" "on,true,yes"), (& $c "alt" "Alternate"))
+        REBAR_SWEEP = & $s "Thread-local sweep-free retirement of GPU objects. Turn it off only to test." "on" @(
+            (& $c "0" "Off" "off,false,no"))
+        REBAR_VIEW_STRIPES = & $s "Striped descriptor-record locks instead of one mutex per heap." "off" @(
+            (& $c "1" "On" "on,true,yes"))
+        REBAR_BURY_LAG = & $s "How many frames deferred retirement waits before sweeping free GPU objects." "64 frames" @(
+            (& $c "0" "0"), (& $c "16" "16"), (& $c "32" "32"), (& $c "64" "64"), (& $c "128" "128"), (& $c "256" "256"))
         REBAR_OPT_FENCE_WAIT = & $s "Replaces the game's busy wait for the card with one that sleeps, which frees a processor core. Game build 1.0.2.1; turn it off only to test." "on" @(
             (& $c "0" "Off" "off,false,no"))
         REBAR_RESIDENCY_ALIAS_POOL = & $s "On cards with less than 10 GB, keeps the game's render targets at high priority so Windows does not move them off the card (an 8 GB card fell to a few frames a second without it). Needs Video memory priorities on." "on" @(
@@ -1286,6 +1298,8 @@ function Get-SwitchRowNames {
         REBAR_RESIDENCY_PRIORITY = "Video memory priorities"; REBAR_TEXTURE_AT_CACHE = "Texture lookup cache"; REBAR_COPY_MEMO = "Copy lookup memo"
         REBAR_FAST_HEAP_TABLES = "Fast heap check"; REBAR_OPT_COPY_BATCH = "Batch copies"; REBAR_OPT_VIEW_MIRROR = "Skip redundant calls"
         REBAR_OPT_LIST_REUSE = "Command list reuse"; REBAR_OPT_RELEASE_HELD = "Background release"; REBAR_DESCRIPTOR_STRIPES = "Descriptor locks"
+        REBAR_HEAP_SCATTER = "Heap scatter"; REBAR_COLD_SKIP = "Skip cold shadows"; REBAR_SWEEP = "Sweep-free retirement"
+        REBAR_VIEW_STRIPES = "View stripes"; REBAR_BURY_LAG = "Burial lag (frames)"
         REBAR_CVV = "CPU-visible video memory (NVIDIA)"; REBAR_AMD_GLASS_PREPASS = "Glass shader (AMD)"; REBAR_WINE_NO_SPARSE = "Whole buffers (Wine)"
         REBAR_AUDIO_LOCK = "Keep audio in memory"; REBAR_NO_ADVISOR = "Start-up warnings"
         REBAR_HDR_PAPER_WHITE = "HDR paper white (nits)"; REBAR_HDR_MAX_NITS = "HDR peak brightness (nits)"; REBAR_EXPOSURE = "Brightness (EV)"
@@ -1457,7 +1471,7 @@ function Get-GameGroups {
         [pscustomobject]@{ id = "performance"; title = "Performance"; blurb = "World loading, memory (the game's sound kept in memory too), streaming, waits and copy optimisations."; keys = @(
                 "REBAR_KEEP_WORLD_LOAD", "REBAR_AUDIO_LOCK", "REBAR_TITLE_MEMORY", "REBAR_RESIDENCY_PRIORITY", "REBAR_RESIDENCY_ALIAS_POOL", "REBAR_OPT_FENCE_WAIT",
                 "REBAR_SUBRENDER_WORKERS", "REBAR_DSTORAGE_WORKERS", "REBAR_DSTORAGE_STAGING_MB", "REBAR_DSTORAGE_CACHE_GB", "REBAR_KEPT_MIPS_MB", "REBAR_HOST_RAM_FLOOR_MB", "REBAR_OWNERLESS_VIEWS",
-                "REBAR_ALIAS_SHARE", "REBAR_CARD_WAIT", "REBAR_COALESCE_SENDS", "REBAR_COLD_SKIP", "REBAR_CULL_FIRST", "REBAR_DIRTY_4K", "REBAR_DRIVER_CACHE_TRIM", "REBAR_FILLED_LEVELS",
+                "REBAR_ALIAS_SHARE", "REBAR_BURY_LAG", "REBAR_CARD_WAIT", "REBAR_COALESCE_SENDS", "REBAR_COLD_SKIP", "REBAR_CULL_FIRST", "REBAR_DIRTY_4K", "REBAR_DRIVER_CACHE_TRIM", "REBAR_FILLED_LEVELS",
                 "REBAR_HEAP_COALESCE", "REBAR_HEAP_SCATTER", "REBAR_LIGHT_REFRESH", "REBAR_PLACE_MOVE", "REBAR_PRIORITY_BOOST", "REBAR_SEND_AS_PREPARED", "REBAR_SEND_AS_PREPARED_PARTS",
                 "REBAR_SWEEP", "REBAR_VIEW_SHAPES", "REBAR_VIEW_STRIPES",
                 "REBAR_TEXTURE_AT_CACHE", "REBAR_COPY_MEMO", "REBAR_FAST_HEAP_TABLES", "REBAR_OPT_COPY_BATCH", "REBAR_OPT_VIEW_MIRROR",

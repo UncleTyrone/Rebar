@@ -1859,6 +1859,7 @@ function Connect-RebarHandlers($App) {
         if ($e.ContainsKey($nav)) { Add-UiHandler $e[$nav] "Checked" "Invoke-UiNavChecked" }
     }
     if ($e.ContainsKey("SetupRefresh")) { Add-UiHandler $e.SetupRefresh "Click" "Invoke-UiSetupRefresh" }
+    if ($e.ContainsKey("SetupApplyAll")) { Add-UiHandler $e.SetupApplyAll "Click" "Invoke-UiSetupApplyAll" }
     if ($e.ContainsKey("SetupZipLogs")) { Add-UiHandler $e.SetupZipLogs "Click" "Invoke-UiSetupZipLogs" }
     if ($e.ContainsKey("SetupSaveRefresh")) { Add-UiHandler $e.SetupSaveRefresh "Click" "Invoke-UiSetupSaveRefresh" }
     if ($e.ContainsKey("SetupSaveBrowse")) { Add-UiHandler $e.SetupSaveBrowse "Click" "Invoke-UiSetupSaveBrowse" }
@@ -1868,6 +1869,7 @@ function Connect-RebarHandlers($App) {
     if ($e.ContainsKey("GameSettingsSave")) { Add-UiHandler $e.GameSettingsSave "Click" "Invoke-UiGameSettingsSave" }
     if ($e.ContainsKey("GameSettingsReload")) { Add-UiHandler $e.GameSettingsReload "Click" "Invoke-UiGameSettingsReload" }
     if ($e.ContainsKey("GameSettingsOpenFile")) { Add-UiHandler $e.GameSettingsOpenFile "Click" "Invoke-UiGameSettingsOpenFile" }
+    if ($e.ContainsKey("GameBrowseBindings")) { Add-UiHandler $e.GameBrowseBindings "Click" "Invoke-UiGameBrowseBindings" }
     if ($e.ContainsKey("GameSettingsReset")) { Add-UiHandler $e.GameSettingsReset "Click" "Invoke-UiGameSettingsReset" }
     if ($e.ContainsKey("GameUseRecommended")) { Add-UiHandler $e.GameUseRecommended "Click" "Invoke-UiApplyDynamicProfile" }
     if ($e.ContainsKey("ShaderHeapApply")) { Add-UiHandler $e.ShaderHeapApply "Click" "Invoke-UiShaderHeapApply" }
@@ -3720,6 +3722,27 @@ function Invoke-UiGameSettingsOpenFile($App, $Control, $Info) {
     # The in-game menu's settings.ini (what the F10 menu wrote), when it exists.
     Open-UiTextFile $App (Get-GameSettingsIniPath $App.Folders)
 }
+
+function Invoke-UiGameBrowseBindings($App, $Control, $Info) {
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Title = "bindings.ini for mouse and keyboard"
+    $dlg.Filter = "INI files (*.ini)|*.ini|All files (*.*)|*.*"
+    $dlg.CheckFileExists = $true
+    $cur = [string](Get-SwitchValue $App.Settings "REBAR_MNK_BINDINGS")
+    if ($cur -ne "" -and [IO.File]::Exists($cur)) {
+        $dlg.InitialDirectory = [IO.Path]::GetDirectoryName($cur)
+        $dlg.FileName = [IO.Path]::GetFileName($cur)
+    } elseif ($cur -ne "" -and [IO.Directory]::Exists([IO.Path]::GetDirectoryName($cur))) {
+        $dlg.InitialDirectory = [IO.Path]::GetDirectoryName($cur)
+    } elseif ([string]$App.Folders.DataDir -ne "" -and [IO.Directory]::Exists([string]$App.Folders.DataDir)) {
+        $dlg.InitialDirectory = [string]$App.Folders.DataDir
+    }
+    if (-not $dlg.ShowDialog()) { return }
+    Set-SwitchValue $App.Settings "REBAR_MNK_BINDINGS" ([string]$dlg.FileName)
+    Save-RebarSettings $App.Settings $App.SettingsPath
+    if ($App.GameF1Built) { Update-GameSettingsView $App }
+    Set-Status $App ("REBAR_MNK_BINDINGS set to " + [string]$dlg.FileName) "ok"
+}
 function Read-PlayView($App) {
     $s = $App.Settings
     $e = $App.El
@@ -5326,33 +5349,67 @@ function Invoke-UiSetupRefresh($App, $Control, $Info) {
     Set-Status $App "PC Setup checks refreshed." "info"
 }
 
-function Invoke-UiSetupFix($App, $Control, $Info) {
-    $id = [string]$Control.Tag
-    if ($id -eq "") { return }
-    if ($id -eq "preset") {
+function Invoke-UiSetupFixOne($App, [string]$Id) {
+    if ($Id -eq "") { return $null }
+    if ($Id -eq "preset") {
         $facts = Get-HardwareFacts
         $rec = Get-RecommendedPcPreset ([double]$facts.VramGb)
-        if ($null -eq $rec) { Set-Status $App "No preset change recommended for this VRAM." "info"; return }
+        if ($null -eq $rec) { return "No preset change recommended for this VRAM." }
         $App.Settings.Console = [string]$rec.Console
         if ([string]$rec.Texture -ne "default") { Set-SwitchValue $App.Settings "REBAR_TEXTURE_DETAIL" "2" }
         Save-RebarSettings $App.Settings $App.SettingsPath
         Set-PlayView $App
-        Update-PcSetupView $App
-        Set-Status $App "Applied recommended Series S settings for this VRAM." "ok"
-        return
+        return "Applied recommended Series S settings for this VRAM."
     }
+    $facts = Get-HardwareFacts
+    $heap = 2048
+    $opt = @(Get-ShaderHeapOptions (Get-Reference) $facts.VramGb) | Where-Object { $_.Recommended } | Select-Object -First 1
+    if ($null -ne $opt) { $heap = [int]$opt.Mb }
+    Invoke-PcSetupFix -Id $Id -Exe ([string]$App.Settings.Exe) -HeapMb $heap -ApplyNvHeap {
+        param($mb) Set-UiNvShaderHeap $App ([int]$mb)
+    }
+}
+
+function Invoke-UiSetupFix($App, $Control, $Info) {
+    $id = [string]$Control.Tag
+    if ($id -eq "") { return }
     try {
-        $facts = Get-HardwareFacts
-        $heap = 2048
-        $opt = @(Get-ShaderHeapOptions (Get-Reference) $facts.VramGb) | Where-Object { $_.Recommended } | Select-Object -First 1
-        if ($null -ne $opt) { $heap = [int]$opt.Mb }
-        $msg = Invoke-PcSetupFix -Id $id -Exe ([string]$App.Settings.Exe) -HeapMb $heap -ApplyNvHeap {
-            param($mb) Set-UiNvShaderHeap $App ([int]$mb)
-        }
+        $msg = Invoke-UiSetupFixOne $App $id
         Update-PcSetupView $App
         Set-Status $App $msg "ok"
     } catch {
         Set-Status $App $_.Exception.Message "bad"
+    }
+}
+
+function Invoke-UiSetupApplyAll($App, $Control, $Info) {
+    $checks = @($App.PcSetupChecks)
+    if ($checks.Count -eq 0) { $checks = @(Get-PcSetupChecks -Folders $App.Folders -Settings $App.Settings) }
+    $ids = @(
+        $checks |
+            Where-Object { [string]$_.Fix -ne "" -and [string]$_.Status -ne "ok" } |
+            ForEach-Object { [string]$_.Id } |
+            Select-Object -Unique
+    )
+    if ($ids.Count -eq 0) {
+        Set-Status $App "Nothing to fix on PC Setup." "info"
+        return
+    }
+    $ok = New-Object System.Collections.Generic.List[string]
+    $bad = New-Object System.Collections.Generic.List[string]
+    foreach ($id in $ids) {
+        try {
+            $msg = Invoke-UiSetupFixOne $App $id
+            if ([string]$msg -ne "") { [void]$ok.Add($msg) }
+        } catch {
+            [void]$bad.Add(("$id`: " + $_.Exception.Message))
+        }
+    }
+    Update-PcSetupView $App
+    if ($bad.Count -gt 0) {
+        Set-Status $App (("Applied {0}; {1} failed: {2}" -f $ok.Count, $bad.Count, ($bad -join "; "))) "bad"
+    } else {
+        Set-Status $App (("Applied {0} fix(es)." -f $ok.Count)) "ok"
     }
 }
 
