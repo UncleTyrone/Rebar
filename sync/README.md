@@ -53,9 +53,59 @@ commit). Check with `git rev-list --left-right --count upstream/main...main`: th
 
 A PR can be taken on its own (`-Ref` its head); because the sync is a pure function of the larp commit, a later sync
 of larp's `main` that contains the same PR merges cleanly.
+## The downstream (larp plus a second source)
+
+Rebar also follows one downstream project of larp: a fork that changes the engine for speed (submission path,
+descriptors, shader translation, replacement shaders, audio, input). `sync/downstream.json` says which (its URL is
+base64 there, as the guard is, so no file names it). Since 2026-12-09 Rebar's `main` is not larp renamed but the
+**combined line** renamed: larp under larp's names with the downstream merged in.
+
+| Ref | What |
+|---|---|
+| `refs/downstream/source` | the downstream's branch as fetched (local only, never pushed) |
+| `refs/downstream/mirror` | its history mirrored by `sync/downstream.py mirror`: every commit with the same tree, author, committer and dates, the root's parent set to `base` (larp's initial import, the snapshot the downstream started from, so git finds a merge base with larp), the message cleaned by `message_rules` and ended with `Downstream-Commit: <sha>`. A pure function of the source: mirroring again gives the same ids, and a clone without the ref finds the copies in `main`'s history by their trailers. |
+| combined line | merges, in larp's names: `Merge larp <sha>` and `Merge downstream <sha>`. Each is an ordinary git merge, so the downstream's commits and larp's are both ancestors. |
+
+One command takes both sources:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File sync\take-downstream.ps1                 # larp's main + the downstream's main
+powershell -NoProfile -ExecutionPolicy Bypass -File sync\take-downstream.ps1 -LarpRef v1.3.2  # another larp ref
+powershell -NoProfile -ExecutionPolicy Bypass -File sync\take-downstream.ps1 -Continue       # after resolving conflicts
+powershell -NoProfile -ExecutionPolicy Bypass -File sync\take-downstream.ps1 -Abort          # drop a stopped merge
+```
+
+`take-larp.ps1` hands over to it whenever `sync/downstream.json` exists, so menu entry 3 does the same; renaming larp
+alone would drop the downstream's changes.
+
+1. It fetches larp and the downstream and mirrors the downstream's new commits.
+2. It finds the combined commit `main` took last (second parent of the renamed commit of the latest
+   `Merge larp-upstream` merge) and, in a work tree at `%TEMP%\rebar-downstream`, merges larp's ref into it, then the
+   mirror's tip (each only if new). Paths under `drop` are never taken from the downstream: its own launcher,
+   scripts, workflows, issue forms, changelog and README are put back as the combined line has them.
+3. **A merge git cannot finish stops the command** (exit 2) with the merge staged in that work tree and the list of
+   files with conflicts (`U`) or with markers left (`M`). Resolve them there by the rules below, then run it again
+   with `-Continue`: it stages the files whose markers are gone, checks again, commits the merge and goes on.
+   git rerere is on for these merges, so a conflict resolved once is resolved by itself the next time it appears.
+4. The new combined commit goes to `take-larp.ps1 -Ref <it> -Combined`: renamed by `larp-sync.py` (with
+   `sync/patches`, CUT, SCRUB), recorded with `merge -s ours` and merged into the checked-out branch as before.
+
+Resolving the combined line (the owner's decisions, 2026-12-09):
+
+- Everything the downstream does goes in and is on, as it ships it (the owner: it is consistently faster than larp).
+- Every larp change stays. Where both did the same thing (the downstream ported a larp PR that larp merged its own
+  way), larp's version stays and the downstream's copy goes.
+- Not taken: its branding (larp's names stay, so the rename makes them Rebar's), its updater, download mirror,
+  links, launcher, scripts and issue forms. Its launcher's features are ported into Rebar's own `launcher/`.
+- Credit is by authorship: the mirrored commits keep their authors. No file names the downstream or the projects it
+  credits (the guard of `sync/scrub.json` covers them; `sync/scrub-check.py` fails on any).
+- The resolutions are in the combined line's merge commits, which are Rebar's own; the renamed files are still
+  never edited by hand.
+
 ## Rules
 
-- Change larp-owned files only by syncing. A fix Rebar needs goes to larp as a PR first, then comes back.
+- Change larp-owned files only by syncing (larp's, the downstream's, and the combined line's merge resolutions). A fix
+  Rebar needs goes to larp as a PR first, then comes back, or is carried as a `sync/patches` patch (owner's fork).
 - Rebar-only code stays out of larp's files. `launcher/` talks to `rebar.exe` through its command line and
   environment only (`REBAR_*`), never by editing larp sources.
 - Licence: larp is GPL-3.0-or-later; keep `LICENSE` as synced.
