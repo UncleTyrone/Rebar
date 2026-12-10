@@ -90,8 +90,19 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
     replacements();
+    build_id();
     // Rebar-only, last: the pack carries the replacement shaders `replacements()` just compiled.
     rebar_build::run().expect("Rebar icon, launcher and shader pack");
+}
+
+/// Embeds `REBAR_BUILD_ID` (set by the release build to the commit
+/// and a per-build nonce; `dev` otherwise) as `BUILD_ID` in `main.rs`. The
+/// release script looks for that exact text in the executable it packages,
+/// so it cannot ship an executable left over from an earlier build.
+fn build_id() {
+    println!("cargo:rerun-if-env-changed=REBAR_BUILD_ID");
+    let id = std::env::var("REBAR_BUILD_ID").ok().filter(|v| !v.is_empty());
+    println!("cargo:rustc-env=REBAR_BUILD_ID={}", id.as_deref().unwrap_or("dev"));
 }
 
 /// A replacement's stage names and dxc's target profiles.
