@@ -283,7 +283,6 @@ pub fn run(
     crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::streamed_final(&hash, image.base());
     rebar_hle::mouselook::install_for(&hash, image.base());
-    rebar_hle::vehicle::install_for(&hash, image.base());
     rebar_hle::native_actions::install_for(&hash, image.base());
     crate::hooks::render_phases(&hash, image.base());
     crate::hooks::render_phases_create(&hash, image.base());
@@ -829,6 +828,9 @@ enum PromptsAsked {
 fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
     use rebar_game::prompts::Style;
     let words = [
+        "0",
+        "off",
+        "none",
         "auto",
         "playstation",
         "ps",
@@ -840,7 +842,7 @@ fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
         "xbox",
     ];
     match rebar_core::switch::word_in("REBAR_PROMPTS", value, &words) {
-        Some("xbox") => PromptsAsked::Xbox,
+        Some("xbox" | "0" | "off" | "none") => PromptsAsked::Xbox,
         Some("playstation" | "ps" | "dualsense") => PromptsAsked::Forced(Style::PlayStation),
         Some("keys" | "keycaps" | "keyboard" | "kb") => PromptsAsked::Forced(Style::KeyCaps),
         _ => PromptsAsked::Auto,

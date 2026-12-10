@@ -1473,6 +1473,9 @@ struct FeatureSlot {
     refused: Option<FeatureRequest>,
 }
 
+/// The card's name for the time the upscaler's own work takes.
+pub(crate) const CARD_UPSCALING: &str = "layer: DLSS upscaling";
+
 fn ensure_feature(
     ngx: &Ngx,
     ctx: &Context,
@@ -1800,7 +1803,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 return;
             };
             let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
-            crate::cardzones::own(list, "layer: DLSS upscale");
+            crate::cardzones::own(list, CARD_UPSCALING);
             let sr_reset = reset || crate::rr::switching(false);
             let (result, sr_reset) = {
                 let _held = lock();
@@ -1849,6 +1852,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 },
             );
         }
+        crate::cardzones::own(list, crate::cardzones::AFTER_UPSCALER);
     });
     if !ran {
         SKIPPED.fetch_add(1, Relaxed);

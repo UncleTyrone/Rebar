@@ -476,6 +476,9 @@ pub fn load_mods() {
         return;
     }
     let mut dirs = Vec::new();
+    if let Some(dir) = std::env::var_os("REBAR_MODS_DIR").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(dir));
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(bin_dir) = exe.parent() {
             if let Some(root) = bin_dir.parent() {

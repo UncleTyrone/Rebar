@@ -1857,6 +1857,18 @@ fn drop_retired(objects: impl IntoIterator<Item = Retired>) {
     }
 }
 
+/// Lets go of a retired object that nothing in flight uses: its views are
+/// forgotten (a recycled COM pointer must not find a view of it), and a raw
+/// resource goes to the reaper when that is on (`REBAR_OPT_RELEASE_HELD`).
+fn let_go<T: 'static>(object: T) {
+    if crate::renderopt::release_held() && std::any::TypeId::of::<T>() == std::any::TypeId::of::<ID3D12Resource>() {
+        drop_retired([Retired(Box::new(object))]);
+    } else {
+        invalidate_target_views();
+        drop(object);
+    }
+}
+
 pub(crate) fn retire<T: 'static>(object: T) {
     #[cfg(test)]
     run_retire_entry_hook();
@@ -1867,7 +1879,7 @@ pub(crate) fn retire<T: 'static>(object: T) {
     };
     if let Some(_gate) = try_enter_idle_retire_gate() {
         RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
-        drop(object);
+        let_go(object);
         return;
     }
     let started = {
@@ -1882,7 +1894,7 @@ pub(crate) fn retire<T: 'static>(object: T) {
     };
     if started <= FINISHED.load(Ordering::SeqCst) {
         RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
-        drop(object);
+        let_go(object);
         return;
     }
     let drop_now = {
@@ -1898,7 +1910,7 @@ pub(crate) fn retire<T: 'static>(object: T) {
     };
     if let Some(object) = drop_now {
         RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
-        drop(object);
+        let_go(object);
     }
 }
 
@@ -2002,7 +2014,7 @@ fn bury(finished: u64) {
             done
         }
     };
-    drop(done);
+    drop_retired(done.into_iter().map(|(_, object)| object));
     let release_done: Vec<ReleaseEntry> = {
         let mut retired = RETIRED_RELEASE.lock().unwrap_or_else(|e| e.into_inner());
         if retired.is_empty() {
@@ -12420,7 +12432,7 @@ impl Host {
         let mut lists: Vec<Option<ID3D12CommandList>> = Vec::with_capacity(2 * runs.len());
         // Where each run's lists start in `lists`.
         #[cfg(feature = "diagnostics")]
-        let mut firsts = (!late && timing()).then(|| Vec::with_capacity(runs.len()));
+        let mut firsts = (!late && timing_on()).then(|| Vec::with_capacity(runs.len()));
         // Reuse the submitting thread's `Batch` capacity across submissions.
         thread_local! {
             static BATCH_POOL: std::cell::RefCell<Batch> = std::cell::RefCell::new(Batch::default());
@@ -12543,11 +12555,15 @@ impl Host {
                         self.flush_prelude_sends(prelude);
                     }
                     sendprep::blocked();
-                    let _waiting = std::time::Instant::now();
+                    let waiting = std::time::Instant::now();
                     {
                         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::RelayWait);
                         relay_wait(WHY_READ, |line| !met(line));
                     }
+                    let waited = waiting.elapsed();
+                    FILL_LATE[1].fetch_add(1, Ordering::Relaxed);
+                    FILL_LATE[2].fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
+                    settled += waited;
                 }
             }
             let had_deferred = list.run_deferred(&mut batch);
@@ -12932,7 +12948,7 @@ impl Host {
                         let on_slow = || {
                             #[cfg(feature = "diagnostics")]
                             {
-                                let held = if timing() { &runs[i..=i] } else { &runs[..] };
+                                let held = if timing_on() { &runs[i..=i] } else { &runs[..] };
                                 tracing::warn!(lists = held.len(), submission = this_submission, "host submission: not finished after 5 s; its lists follow");
                                 for (n, run) in held.iter().enumerate() {
                                     let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -13543,6 +13559,11 @@ impl HostList {
             crate::cardzones::close(self);
         } else {
             self.zones.reset();
+        }
+        let open = self.pix_depth.swap(0, Ordering::Relaxed);
+        for _ in 0..open {
+            // SAFETY: an open host list; balances open BeginEvent calls before Close.
+            unsafe { self.list.EndEvent() };
         }
         #[cfg(feature = "diagnostics")]
         if self.has_gpu_work() && let Some((heap, back)) = self.stamps() {
@@ -14286,7 +14307,10 @@ impl HostList {
     /// [`HostList::run_deferred`] to avoid re-locking `self.deferred` after
     /// `at_close.run(false)`.
     fn skippable_after_steps(&self) -> bool {
-        !self.has_barrier.load(Ordering::Relaxed)
+        // A draw, dispatch or ray-tracing command recorded onto the list itself
+        // (`list::with_recording`) names nothing in `named` and sets no barrier.
+        !self.has_gpu_work()
+            && !self.has_barrier.load(Ordering::Relaxed)
             && !self.queries.has_work()
             && self.named.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
@@ -20836,7 +20860,7 @@ mod alt_enter_tests {
     }
 
     fn a_window_before() -> Windowed {
-        Windowed { hwnd: 1, style: 0, ex_style: 0, placement: WINDOWPLACEMENT::default(), topmost: false }
+        Windowed { hwnd: 1, style: 0, ex_style: 0, placement: WINDOWPLACEMENT::default(), topmost: false, letterboxed: false, monitor: 0 }
     }
 
     /// The callback gets the mode the window ended in: borderless after a
@@ -22061,6 +22085,7 @@ pub(crate) mod pix_test_support {
         let host_list = HostList {
             list,
             list7,
+            compute: false,
             deferred: Mutex::default(),
             held_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
             scratch: Mutex::default(),
@@ -22075,9 +22100,8 @@ pub(crate) mod pix_test_support {
             pass_state: std::sync::atomic::AtomicBool::new(false),
             uses_changed: std::sync::atomic::AtomicU64::new(0),
             texture_writes: std::sync::atomic::AtomicU64::new(0),
-            prelude: OnceLock::new(),
             behind: OnceLock::new(),
-            leases: Mutex::new([None, None, None]),
+            leases: Mutex::new([None, None]),
             pipelines: Mutex::default(),
             budget: OnceLock::new(),
             card_budget: OnceLock::new(),
@@ -22091,6 +22115,11 @@ pub(crate) mod pix_test_support {
             card_closed: Mutex::default(),
             id: std::sync::atomic::AtomicU64::new(fresh_id()),
             refresh_epoch: std::sync::atomic::AtomicU64::new(0),
+            indirect_epoch: std::sync::atomic::AtomicU64::new(0),
+            gpu_work: std::sync::atomic::AtomicU8::new(GPU_EMPTY),
+            synced_twin: Mutex::new(None),
+            barrier_batches: Mutex::default(),
+            pending_close: std::sync::atomic::AtomicBool::new(false),
             _alive: Counted::new(),
             queries: crate::query::OnList::default(),
             zones: crate::cardzones::OnList::default(),
@@ -22149,6 +22178,11 @@ pub(crate) mod pix_test_support {
         let (mut host_list, _log) = mock_host_list();
         assert!(!host_list.is_title());
         assert!(host_list.untouched());
+        assert!(host_list.skippable_after_steps());
+        // A recorded draw or dispatch is not an empty list.
+        host_list.note_gpu_work();
+        assert!(!host_list.skippable_after_steps());
+        host_list.clear();
         assert!(host_list.skippable_after_steps());
 
         host_list.mark_title();
@@ -22286,7 +22320,7 @@ mod prelude_sends_tests {
 }
 
 #[cfg(test)]
-mod borderless_tests {
+mod borderless_fit_tests {
     use super::{
         ASKED_BORDERLESS, ASKED_WINDOWED, Borderless, PerMonitorDpiAwareness, fit_aspect,
         startup_borderless,

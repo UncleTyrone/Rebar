@@ -450,7 +450,12 @@ fn ours(target: Target, value: Option<f64>) {
         Target::TextureDetail => rebar_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::NvapiCvv => rebar_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
-        Target::Vignette => crate::screenfx::set(crate::screenfx::Effect::Vignette, value == Some(0.0)),
+        Target::Vignette => {
+            crate::screenfx::set(crate::screenfx::Effect::Vignette, value == Some(0.0));
+            // Same row as the composite-shader strip (`REBAR_VIGNETTE`). Read once,
+            // at the first translation; a change after that waits for the next start.
+            rebar_gpu::shader_cache::ask_vignette(value.is_none_or(|v| v >= 0.5));
+        }
         Target::FilmGrain => crate::screenfx::set(crate::screenfx::Effect::FilmGrain, value == Some(0.0)),
         Target::LensFlares => crate::screenfx::set(crate::screenfx::Effect::LensFlares, value == Some(0.0)),
         // Read once, at the first translation; the aim vignette by `apps/rebar` through
@@ -1614,7 +1619,7 @@ mod tests {
 
     #[test]
     fn the_effect_rows_and_motion_blur_have_no_variable() {
-        for key in ["vignette", "film_grain", "lens_flares", "motion_blur"] {
+        for key in ["film_grain", "lens_flares", "motion_blur"] {
             let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
             assert_eq!(def.env, None, "{key}");
             assert!(env(def).is_none(), "{key}");
@@ -1725,7 +1730,11 @@ mod tests {
                 );
                 let named = !matches!(
                     def.target,
-                    Target::Field { .. } | Target::Sharpening | Target::Exposure
+                    Target::Field { .. }
+                        | Target::Sharpening
+                        | Target::Exposure
+                        | Target::HdrPaperWhite
+                        | Target::HdrPeakNits
                 );
                 if named {
                     assert!(

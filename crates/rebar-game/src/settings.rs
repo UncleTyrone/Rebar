@@ -178,10 +178,10 @@ pub enum FovView {
 
 /// One of the title's screen effects the layer can leave out ([`Target::ScreenEffect`]),
 /// in the title's shaders as they are translated. The rows of [`SETTINGS`] set
-/// [`ScreenEffect::DepthOfField`] and [`ScreenEffect::HeatHaze`]; the vignette, the
-/// darker one when aiming or moving fast and the dark screen edges are left out by
-/// the `vignette` row ([`Target::Vignette`], `rebar_hle::screenfx`), so no row sets
-/// those three here and they stay as the title draws them.
+/// [`ScreenEffect::DepthOfField`], [`ScreenEffect::DarkEdges`],
+/// [`ScreenEffect::HeatHaze`] and [`ScreenEffect::AimVignette`].
+/// The composite-shader vignette ([`ScreenEffect::Vignette`]) is asked from the
+/// `vignette` row ([`Target::Vignette`]), which also drives `rebar_hle::screenfx`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenEffect {
     /// Depth of field: the circle of confusion made 0 (`rebar_gpu::shader_cache`).
@@ -687,7 +687,27 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::Vignette,
         choices: SWITCH,
         when: When::Now,
-        env: None,
+        env: Some("REBAR_VIGNETTE"),
+    },
+    Setting {
+        key: "aim_vignette",
+        page: Page::Picture,
+        label: "Aim and speed vignette",
+        about: "Experimental, game build 1.0.2.1 only. Off: no dark vignette when aiming or moving fast; the exposure then stays as it is too.",
+        target: Target::ScreenEffect(ScreenEffect::AimVignette),
+        choices: SWITCH,
+        when: When::Start("the title's code is patched for it once, before it runs"),
+        env: Some("REBAR_AIM_VIGNETTE"),
+    },
+    Setting {
+        key: "dark_edges",
+        page: Page::Picture,
+        label: "Dark screen edges",
+        about: "Experimental, partial: if square blocks show, turn it back on. Off: the top, bottom and sides are not darkened.",
+        target: Target::ScreenEffect(ScreenEffect::DarkEdges),
+        choices: SWITCH,
+        when: When::Start("the title's shaders are translated with it once, at start"),
+        env: Some("REBAR_DARK_EDGES"),
     },
     Setting {
         key: "film_grain",
@@ -924,9 +944,7 @@ mod picture_effect_tests {
 
     #[test]
     fn the_screen_effects_are_switches_of_the_menu_and_the_file_with_no_variable() {
-        for (key, target) in
-            [("vignette", Target::Vignette), ("film_grain", Target::FilmGrain), ("lens_flares", Target::LensFlares)]
-        {
+        for (key, target) in [("film_grain", Target::FilmGrain), ("lens_flares", Target::LensFlares)] {
             let s = option(key);
             assert_eq!(s.target, target);
             // F10 and settings.ini only: no variable for a look of the title's.
@@ -936,6 +954,26 @@ mod picture_effect_tests {
             // Left at default, the effect is as the title draws it.
             assert_eq!(target.layer_default(), Some("on"));
             assert!(!target.in_block());
+        }
+    }
+
+    /// The vignette is a switch of the menu and the file like the others, and
+    /// also the composite shader's strip (`REBAR_VIGNETTE`); the darker one when
+    /// aiming and the dark edges are patched at start (`REBAR_AIM_VIGNETTE`,
+    /// `REBAR_DARK_EDGES`).
+    #[test]
+    fn the_vignette_rows_have_their_variables() {
+        let s = option("vignette");
+        assert_eq!((s.target, s.env, s.when), (Target::Vignette, Some("REBAR_VIGNETTE"), When::Now));
+        assert!(!s.target.in_block());
+        for (key, effect, env) in [
+            ("aim_vignette", super::ScreenEffect::AimVignette, "REBAR_AIM_VIGNETTE"),
+            ("dark_edges", super::ScreenEffect::DarkEdges, "REBAR_DARK_EDGES"),
+        ] {
+            let s = option(key);
+            assert_eq!((s.target, s.env), (Target::ScreenEffect(effect), Some(env)));
+            assert!(matches!(s.when, When::Start(_)));
+            assert_eq!(s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), [("off", 0.0), ("on", 1.0)]);
         }
     }
 
