@@ -71,16 +71,28 @@ macro_rules! once {
 
 /// Whether DLSS frame generation goes through Streamline: only with
 /// `REBAR_FG_BACKEND=streamline` (or `sl`), or when `rebar run` picked it for
-/// MFG Unlocker ([`prefer`]). Else rebar's own NGX path, on Windows and
-/// under Wine alike.
+/// MFG Unlocker ([`prefer`]), and only with `REBAR_FG_STREAMLINE_UNSAFE=1`.
+/// Else rebar's own NGX path. Streamline at device create (even with DLSS-G
+/// unloaded and a native swap chain) wedges Present at this title's
+/// load→world hand-off (~20 s stall → AV); ngx does not.
 pub fn backend_streamline() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = asks_streamline(std::env::var_os("REBAR_FG_BACKEND").as_deref());
-        if on {
-            tracing::info!("frame generation: Streamline backend asked for (REBAR_FG_BACKEND=streamline)");
+        let asked = asks_streamline(std::env::var_os("REBAR_FG_BACKEND").as_deref()) || PREFERRED.load(Acquire);
+        if !asked {
+            return false;
         }
-        on || PREFERRED.load(Acquire)
+        let force = std::env::var("REBAR_FG_STREAMLINE_UNSAFE").ok().is_some_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes")
+        });
+        if !force {
+            tracing::warn!(
+                "frame generation: Streamline backend asked, but it wedges Present at this title's load hand-off (device proxy / SL Reflex; reproduced with DLSS-G unloaded and a native swap chain); using ngx. Set REBAR_FG_STREAMLINE_UNSAFE=1 only to debug Streamline."
+            );
+            return false;
+        }
+        tracing::warn!("frame generation: Streamline forced (REBAR_FG_STREAMLINE_UNSAFE=1)");
+        true
     })
 }
 

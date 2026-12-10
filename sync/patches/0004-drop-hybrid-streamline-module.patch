@@ -155,7 +155,7 @@ index 3b714c0a..bc8e176d 100644
          } else {
              // SAFETY: the host device.
 diff --git a/crates/larp-gpu/src/slfg.rs b/crates/larp-gpu/src/slfg.rs
-index f9f0835c..42bcabc8 100644
+index f9f0835c..ade09cf7 100644
 --- a/crates/larp-gpu/src/slfg.rs
 +++ b/crates/larp-gpu/src/slfg.rs
 @@ -15,7 +15,7 @@
@@ -185,18 +185,41 @@ index f9f0835c..42bcabc8 100644
  /// Frame generation wants viewport 0.
  const VIEWPORT_FG: u32 = 0;
  /// `D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE`: the state of rest of
-@@ -70,8 +70,8 @@ macro_rules! once {
+@@ -70,32 +70,44 @@ macro_rules! once {
  }
  
  /// Whether DLSS frame generation goes through Streamline: only with
 -/// `LARP_FG_BACKEND=streamline` (or `sl`), or when `larp run` picked it for
 -/// MFG Unlocker ([`prefer`]). Else larp's own NGX path, on Windows and
+-/// under Wine alike.
 +/// `LARP_FG_BACKEND=streamline` (or `sl`), or when `rebar run` picked it for
-+/// MFG Unlocker ([`prefer`]). Else rebar's own NGX path, on Windows and
- /// under Wine alike.
++/// MFG Unlocker ([`prefer`]), and only with `LARP_FG_STREAMLINE_UNSAFE=1`.
++/// Else rebar's own NGX path. Streamline at device create (even with DLSS-G
++/// unloaded and a native swap chain) wedges Present at this title's
++/// load→world hand-off (~20 s stall → AV); ngx does not.
  pub fn backend_streamline() -> bool {
      static ON: OnceLock<bool> = OnceLock::new();
-@@ -85,17 +85,17 @@ pub fn backend_streamline() -> bool {
+     *ON.get_or_init(|| {
+-        let on = asks_streamline(std::env::var_os("LARP_FG_BACKEND").as_deref());
+-        if on {
+-            tracing::info!("frame generation: Streamline backend asked for (LARP_FG_BACKEND=streamline)");
++        let asked = asks_streamline(std::env::var_os("LARP_FG_BACKEND").as_deref()) || PREFERRED.load(Acquire);
++        if !asked {
++            return false;
+         }
+-        on || PREFERRED.load(Acquire)
++        let force = std::env::var("LARP_FG_STREAMLINE_UNSAFE").ok().is_some_and(|v| {
++            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes")
++        });
++        if !force {
++            tracing::warn!(
++                "frame generation: Streamline backend asked, but it wedges Present at this title's load hand-off (device proxy / SL Reflex; reproduced with DLSS-G unloaded and a native swap chain); using ngx. Set LARP_FG_STREAMLINE_UNSAFE=1 only to debug Streamline."
++            );
++            return false;
++        }
++        tracing::warn!("frame generation: Streamline forced (LARP_FG_STREAMLINE_UNSAFE=1)");
++        true
+     })
  }
  
  /// `LARP_FG_BACKEND` names Streamline (`streamline` or `sl`), as
@@ -217,7 +240,7 @@ index f9f0835c..42bcabc8 100644
  /// when MFG Unlocker is asked for, the variable is not set and
  /// [`find_runtime`] found Streamline (the unlocker lets DLSS frame
  /// generation through only after Streamline's start). Call before the host
-@@ -122,6 +122,7 @@ struct Sl {
+@@ -122,6 +134,7 @@ struct Sl {
      _library: Library,
      init: abi::SlInit,
      is_feature_supported: abi::SlIsFeatureSupported,
@@ -225,7 +248,7 @@ index f9f0835c..42bcabc8 100644
      set_tag_for_frame: abi::SlSetTagForFrame,
      get_feature_requirements: abi::SlGetFeatureRequirements,
      get_feature_version: abi::SlGetFeatureVersion,
-@@ -147,11 +148,17 @@ struct Functions {
+@@ -147,11 +160,17 @@ struct Functions {
  static FUNCTIONS: OnceLock<Functions> = OnceLock::new();
  /// slInit said DLSS-G and Reflex are supported on this adapter.
  static SUPPORTED: AtomicBool = AtomicBool::new(false);
@@ -244,7 +267,7 @@ index f9f0835c..42bcabc8 100644
  /// Why Streamline is not in, for the menu's status.
  static WHY_NOT: OnceLock<String> = OnceLock::new();
  /// The card Streamline's support was checked on ([`default_adapter`]).
-@@ -258,7 +265,7 @@ pub(crate) fn init() {
+@@ -258,7 +277,7 @@ pub(crate) fn init() {
          match load_and_init() {
              Ok(()) => {}
              Err(why) => {
@@ -253,7 +276,7 @@ index f9f0835c..42bcabc8 100644
                  let _ = WHY_NOT.set(why);
              }
          }
-@@ -455,7 +462,7 @@ fn wide(path: &Path) -> Vec<u16> {
+@@ -455,7 +474,7 @@ fn wide(path: &Path) -> Vec<u16> {
  /// followed by the DLSS model folder (`LARP_DLSS_PATH` / `<exe>\dlss`) when
  /// distinct. Streamline's `sl.common` forwards all `paths_to_plugins` entries
  /// to `NVSDK_NGX_FeatureCommonInfo::PathListInfo` on `slSetD3DDevice`, so
@@ -262,7 +285,7 @@ index f9f0835c..42bcabc8 100644
  /// init to fail with `0xBAD00004` (`FeatureNotFound`) unless `nvngx_dlss.dll`
  /// is duplicated into `<exe>\streamline` (issue #1080).
  fn plugin_search_paths(streamline_dir: &Path, dlss_dir: Option<&Path>) -> Vec<PathBuf> {
-@@ -548,6 +555,7 @@ fn load(path: &Path) -> Result<Sl, String> {
+@@ -548,6 +567,7 @@ fn load(path: &Path) -> Result<Sl, String> {
      Ok(Sl {
          init: get!(c"slInit", abi::SlInit),
          is_feature_supported: get!(c"slIsFeatureSupported", abi::SlIsFeatureSupported),
@@ -270,7 +293,7 @@ index f9f0835c..42bcabc8 100644
          set_tag_for_frame: get!(c"slSetTagForFrame", abi::SlSetTagForFrame),
          get_feature_requirements: get!(c"slGetFeatureRequirements", abi::SlGetFeatureRequirements),
          get_feature_version: get!(c"slGetFeatureVersion", abi::SlGetFeatureVersion),
-@@ -649,7 +657,7 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
+@@ -649,7 +669,7 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
      let made = unsafe { device.GetAdapterLuid() };
      if let Some(why) = another_card(CHECKED_ON.get().copied(), made) {
          SUPPORTED.store(false, Release);
@@ -279,7 +302,7 @@ index f9f0835c..42bcabc8 100644
          let _ = WHY_NOT.set(why);
          return None;
      }
-@@ -690,13 +698,96 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
+@@ -690,13 +710,96 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
      let _ = FUNCTIONS.set(functions);
      REFLEX_READY.store(reflex, Release);
      let queue = if have { proxied_queue(sl, device) } else { None };
@@ -377,7 +400,7 @@ index f9f0835c..42bcabc8 100644
  fn proxied_queue(sl: &Sl, device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
      let mut raw = device.as_raw();
      // SAFETY: an owned reference of ours; on success `raw` is a new proxy
-@@ -812,6 +903,20 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
+@@ -812,6 +915,20 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
  
  // Frame generation at the present.
  
@@ -398,7 +421,7 @@ index f9f0835c..42bcabc8 100644
  #[derive(Default)]
  struct State {
      /// Frame generation on, and the frames generated to each it was asked.
-@@ -827,8 +932,21 @@ struct State {
+@@ -827,8 +944,21 @@ struct State {
      kept: Vec<Box<dyn std::any::Any + Send>>,
      /// Render, motion-vector and output sizes of the last usable present.
      previous_sizes: Option<[[u32; 2]; 3]>,
@@ -420,7 +443,7 @@ index f9f0835c..42bcabc8 100644
  static STATE: Mutex<Option<State>> = Mutex::new(None);
  static FG_PER: AtomicU32 = AtomicU32::new(1);
  static FG_STATUS: AtomicU32 = AtomicU32::new(0);
-@@ -889,19 +1007,25 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+@@ -889,19 +1019,25 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
      let previous_sizes = state.previous_sizes.take();
      if frame == 0 {
          // Reflex is not active: no frame number, no markers, no generation.
@@ -448,7 +471,7 @@ index f9f0835c..42bcabc8 100644
      let tagged = inputs.as_ref().is_some_and(|f| {
          let constants = f.constants(previous_sizes != sizes);
          // SAFETY: constants for this frame and viewport.
-@@ -937,30 +1061,80 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+@@ -937,30 +1073,80 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
              mvec_scale = ?constants.mvec_scale,
              "Streamline: the first frame with depth and motion vectors tagged"
          );
@@ -544,7 +567,7 @@ index f9f0835c..42bcabc8 100644
      if tagged && state.on {
          state.previous_sizes = sizes;
      }
-@@ -1026,6 +1200,8 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
+@@ -1026,6 +1212,8 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
              }
          }
          if !on {
@@ -553,7 +576,7 @@ index f9f0835c..42bcabc8 100644
              FG_PER.store(1, Relaxed);
              QUIET.store(0, Relaxed);
          }
-@@ -1072,20 +1248,27 @@ pub(crate) fn after_present() {
+@@ -1072,20 +1260,27 @@ pub(crate) fn after_present() {
      if !live() {
          return;
      }
@@ -588,7 +611,7 @@ index f9f0835c..42bcabc8 100644
      QUIET.store(quiet, Relaxed);
      if say && refused(quiet, crate::mfg::optiscaler().is_some()) {
          tracing::warn!(
-@@ -1094,11 +1277,11 @@ pub(crate) fn after_present() {
+@@ -1094,11 +1289,11 @@ pub(crate) fn after_present() {
              "Streamline: DLSS Frame Generation is on, but no generated frame was shown: the generator did not start; {REFUSED_ADVICE}"
          );
      }
@@ -604,7 +627,7 @@ index f9f0835c..42bcabc8 100644
              "Streamline: DLSS Frame Generation status changed (0 ok, 1 output too small, 2 Reflex not seen, 4 HDR format, 8 constants invalid, 16 back buffer index not asked)"
          );
      }
-@@ -1120,6 +1303,9 @@ pub(crate) fn resizing() {
+@@ -1120,6 +1315,9 @@ pub(crate) fn resizing() {
          s.on = false;
          s.generated = 0;
          s.previous_sizes = None;
@@ -614,7 +637,7 @@ index f9f0835c..42bcabc8 100644
          FG_PER.store(1, Relaxed);
          QUIET.store(0, Relaxed);
      }
-@@ -1169,7 +1355,7 @@ pub(crate) fn line(frames: f64) {
+@@ -1169,7 +1367,7 @@ pub(crate) fn line(frames: f64) {
      if presents == 0 {
          return;
      }
@@ -623,7 +646,7 @@ index f9f0835c..42bcabc8 100644
          "  Streamline frame generation: {presents} presents ({:.2} per title frame), {} tagged, {} without inputs, {} frames shown by DLSS-G, status {:#x}",
          presents as f64 / frames.max(1.0),
          TAGGED.swap(0, Relaxed),
-@@ -1232,7 +1418,7 @@ mod tests {
+@@ -1232,7 +1430,7 @@ mod tests {
      #[test]
      fn plugin_search_paths_deduplicates_same_folder_and_omits_none() {
          let sl = Path::new(r"C:\Larp\bin\streamline");
