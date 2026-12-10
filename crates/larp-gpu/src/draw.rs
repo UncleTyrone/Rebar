@@ -2165,11 +2165,10 @@ struct Picks<T = crate::shadow::Shadow> {
     /// The slots whose view reads a copy.
     views: u32,
     /// Cached snapshot of `(shadow, min_from, max_to)` for every entry in
-    /// `spans`, rebuilt only when `spans_dirty` is set (a copy added/removed
-    /// or a span's outer `[min_from, max_to)` boundary changed). Avoids
-    /// cloning ~6,000 `Arc<Shadow>`s and walking 12,000 `BTreeMap`s every frame.
-    published: std::sync::Arc<[(std::sync::Arc<T>, u64, u64)]>,
-    spans_dirty: bool,
+    /// `spans`. Adding/removing a copy or moving an outer endpoint clears
+    /// the cache immediately. A pass already using the old slice owns its own reference.
+    /// Avoids cloning ~6,000 `Arc<Shadow>`s and walking 12,000 `BTreeMap`s every frame.
+    published: Option<std::sync::Arc<[(std::sync::Arc<T>, u64, u64)]>>,
 }
 
 impl<T> Default for Picks<T> {
@@ -2188,8 +2187,7 @@ impl<T> Default for Picks<T> {
             seen_watches: Default::default(),
             spans: Default::default(),
             views: 0,
-            published: std::sync::Arc::from([]),
-            spans_dirty: false,
+            published: None,
         }
     }
 }
@@ -2379,15 +2377,15 @@ impl<T> Picks<T> {
                 }
                 if span.from.is_empty() {
                     self.spans.remove(&key);
-                    self.spans_dirty = true;
+                    self.published = None;
                 } else {
                     if from_removed && *from == span.min_from {
                         span.min_from = *span.from.keys().next().unwrap();
-                        self.spans_dirty = true;
+                        self.published = None;
                     }
                     if to_removed && *to == span.max_to {
                         span.max_to = *span.to.keys().next_back().unwrap();
-                        self.spans_dirty = true;
+                        self.published = None;
                     }
                 }
                 self.views -= 1;
@@ -2414,11 +2412,11 @@ impl<T> Picks<T> {
                 *span.to.entry(*to).or_default() += 1;
                 if *from < span.min_from {
                     span.min_from = *from;
-                    self.spans_dirty = true;
+                    self.published = None;
                 }
                 if *to > span.max_to {
                     span.max_to = *to;
-                    self.spans_dirty = true;
+                    self.published = None;
                 }
             } else {
                 let mut from_map = std::collections::BTreeMap::new();
@@ -2429,7 +2427,7 @@ impl<T> Picks<T> {
                     key,
                     Span { shadow: shadow.clone(), from: from_map, to: to_map, min_from: *from, max_to: *to },
                 );
-                self.spans_dirty = true;
+                self.published = None;
             }
             self.views += 1;
         }
@@ -2460,13 +2458,12 @@ impl<T> Picks<T> {
     /// copy in `spans`, rebuilding only when a span was added, removed, or
     /// changed its outer endpoints.
     fn published_spans(&mut self) -> std::sync::Arc<[(std::sync::Arc<T>, u64, u64)]> {
-        if self.spans_dirty {
+        let snapshot = self.published.get_or_insert_with(|| {
             let built: Vec<_> =
                 self.spans.values().map(|span| (span.shadow.clone(), span.min_from, span.max_to)).collect();
-            self.published = std::sync::Arc::from(built);
-            self.spans_dirty = false;
-        }
-        self.published.clone()
+            std::sync::Arc::from(built)
+        });
+        snapshot.clone()
     }
 
     /// What a look at a slot no event named found changed, as an index of
@@ -3714,57 +3711,80 @@ impl State {
 
     /// Viewports, scissors, the blend factor and the stencil reference: set
     /// on the host list lazily when `pending_replay` is set, or skipped when
-    /// bit-identical to the currently bound values.
-    pub(crate) fn set_viewports(&mut self, list: &HostList, viewports: &[D3D12_VIEWPORT]) {
-        if !self.pending_replay && viewports_eq(&self.viewports, viewports) {
-            return;
+    /// bit-identical to the currently bound values (an empty update is never
+    /// skipped). Each `cache_*` records the value and says whether to set it
+    /// on the host list now.
+    fn cache_viewports(&mut self, viewports: &[D3D12_VIEWPORT]) -> bool {
+        if !self.pending_replay && !self.viewports.is_empty() && viewports_eq(&self.viewports, viewports) {
+            return false;
         }
         self.viewports.clear();
         self.viewports.extend_from_slice(viewports);
-        if !self.pending_replay {
+        !self.pending_replay
+    }
+
+    pub(crate) fn set_viewports(&mut self, list: &HostList, viewports: &[D3D12_VIEWPORT]) {
+        if self.cache_viewports(viewports) {
             crate::draw::viewports(list, viewports);
         }
     }
 
-    pub(crate) fn set_scissors(&mut self, list: &HostList, rects: &[RECT]) {
-        if !self.pending_replay && rects_eq(&self.scissors, rects) {
-            return;
+    fn cache_scissors(&mut self, rects: &[RECT]) -> bool {
+        if !self.pending_replay && !self.scissors.is_empty() && rects_eq(&self.scissors, rects) {
+            return false;
         }
         self.scissors.clear();
         self.scissors.extend_from_slice(rects);
-        if !self.pending_replay {
+        !self.pending_replay
+    }
+
+    pub(crate) fn set_scissors(&mut self, list: &HostList, rects: &[RECT]) {
+        if self.cache_scissors(rects) {
             crate::draw::scissors(list, rects);
         }
     }
 
-    pub(crate) fn set_blend_factor(&mut self, list: &HostList, factor: Option<&[f32; 4]>) {
+    fn cache_blend_factor(&mut self, factor: Option<&[f32; 4]>) -> bool {
         let next = factor.copied().unwrap_or([1.0; 4]);
         if !self.pending_replay && self.blend.is_some_and(|cur| f32_array_eq(&cur, &next)) {
-            return;
+            return false;
         }
         self.blend = Some(next);
-        if !self.pending_replay {
+        !self.pending_replay
+    }
+
+    pub(crate) fn set_blend_factor(&mut self, list: &HostList, factor: Option<&[f32; 4]>) {
+        if self.cache_blend_factor(factor) {
+            let next = factor.copied().unwrap_or([1.0; 4]);
             crate::draw::blend_factor(list, Some(&next));
         }
     }
 
-    pub(crate) fn set_stencil_ref(&mut self, list: &HostList, reference: u32) {
+    fn cache_stencil_ref(&mut self, reference: u32) -> bool {
         if !self.pending_replay && self.stencil == Some(reference) {
-            return;
+            return false;
         }
         self.stencil = Some(reference);
-        if !self.pending_replay {
+        !self.pending_replay
+    }
+
+    pub(crate) fn set_stencil_ref(&mut self, list: &HostList, reference: u32) {
+        if self.cache_stencil_ref(reference) {
             crate::draw::stencil_ref(list, reference);
         }
     }
 
-    pub(crate) fn set_depth_bounds(&mut self, list: &HostList, min: f32, max: f32) {
+    fn cache_depth_bounds(&mut self, min: f32, max: f32) -> bool {
         let next = [min, max];
         if !self.pending_replay && self.depth_bounds.is_some_and(|cur| f32_array_eq(&cur, &next)) {
-            return;
+            return false;
         }
         self.depth_bounds = Some(next);
-        if !self.pending_replay {
+        !self.pending_replay
+    }
+
+    pub(crate) fn set_depth_bounds(&mut self, list: &HostList, min: f32, max: f32) {
+        if self.cache_depth_bounds(min, max) {
             crate::draw::depth_bounds(list, min, max);
         }
     }
@@ -9278,8 +9298,31 @@ mod fixed_state_tests {
     use super::*;
 
     #[test]
+    fn f32_array_eq_is_bitwise_exact() {
+        assert!(f32_array_eq(&[0.0, 1.0, -0.0, 2.5], &[0.0, 1.0, -0.0, 2.5]));
+        assert!(!f32_array_eq(&[0.0, 1.0], &[-0.0, 1.0]));
+        assert!(f32_array_eq(&[f32::NAN], &[f32::NAN]));
+    }
 
     #[test]
+    fn viewports_eq_checks_length_and_all_fields() {
+        let vp = D3D12_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: 3840.0,
+            Height: 2160.0,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        assert!(viewports_eq(&[vp], &[vp]));
+        assert!(!viewports_eq(&[vp], &[vp, vp]));
+        let mut neg_zero = vp;
+        neg_zero.TopLeftX = -0.0;
+        assert!(!viewports_eq(&[vp], &[neg_zero]));
+        let mut diff_depth = vp;
+        diff_depth.MaxDepth = 0.5;
+        assert!(!viewports_eq(&[vp], &[diff_depth]));
+    }
 
     #[test]
     fn empty_viewport_and_scissor_updates_are_never_suppressed() {
@@ -9354,6 +9397,9 @@ mod fixed_state_tests {
 
         // State::clear() (on list reset) invalidates every fixed-function cache entry.
         state.clear();
+        // The replay is deferred to the next draw; once it has run, nothing is cached.
+        assert!(state.pending_replay);
+        state.pending_replay = false;
         assert!(state.cache_topology(4));
         assert!(state.cache_viewports(&[vp]));
         assert!(state.cache_scissors(&[rect]));
@@ -9572,7 +9618,7 @@ mod tests {
                 s.set_constants(true, slot, &[slot, slot + 1, slot + 2, slot + 3], 0);
             }
             for _ in 0..4 {
-                s.built_pool.push(Box::new(Built::default()));
+                s.built_pool.recycle(Box::new(Built::default()));
             }
             s.clear();
             s

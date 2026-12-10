@@ -2660,11 +2660,30 @@ fn avail_commit_bytes() -> Option<u64> {
     (ok != 0).then_some(mem.ull_avail_page_file)
 }
 
+/// The commit headroom under which bulk compilation is throttled to
+/// [`THROTTLED_WORKERS`] ([`wait_for_commit_headroom`], and offline
+/// [`effective_compile_slots`]).
+const COMMIT_LOW_BYTES: u64 = 4 << 30;
+/// The workers that keep compiling while the commit headroom is low.
+const THROTTLED_WORKERS: usize = 2;
+
+/// How many of `max_threads` offline compile threads (`larp` `translate` /
+/// `prepare-shaders --pipelines`) may compile at once with
+/// `commit_headroom` bytes left: all of them when it is not known or at
+/// [`COMMIT_LOW_BYTES`] and over, [`THROTTLED_WORKERS`] under it, as a
+/// run's bulk compile ([`wait_for_commit_headroom`]). Never none.
+pub(crate) fn effective_compile_slots(max_threads: usize, commit_headroom: Option<u64>) -> usize {
+    let max = max_threads.max(1);
+    match commit_headroom {
+        Some(headroom) if headroom < COMMIT_LOW_BYTES => max.min(THROTTLED_WORKERS),
+        _ => max,
+    }
+}
+
 /// Issue #129: during bulk first-time pipeline compilation, cap extra workers
 /// (`worker >= 2`) if Windows commit headroom drops below 4 GiB until it recovers
 /// above 6 GiB, preventing unbounded commit-charge exhaustion on high-core PCs.
 fn wait_for_commit_headroom(worker: usize) {
-    const LOW_BYTES: u64 = 4 << 30;
     const RESUME_BYTES: u64 = 6 << 30;
     const SAMPLE_STRIDE: u64 = 16;
 
@@ -2672,7 +2691,7 @@ fn wait_for_commit_headroom(worker: usize) {
     static THROTTLED: AtomicBool = AtomicBool::new(false);
     static WARNED: AtomicBool = AtomicBool::new(false);
 
-    if worker < 2 {
+    if worker < THROTTLED_WORKERS {
         return;
     }
     let already = THROTTLED.load(Ordering::Relaxed);
@@ -2682,7 +2701,7 @@ fn wait_for_commit_headroom(worker: usize) {
     let Some(mut avail) = avail_commit_bytes() else {
         return;
     };
-    if !already && avail >= LOW_BYTES {
+    if !already && avail >= COMMIT_LOW_BYTES {
         return;
     }
     THROTTLED.store(true, Ordering::Relaxed);
@@ -2707,7 +2726,8 @@ fn wait_for_commit_headroom(worker: usize) {
 /// normal priority so Alt-Tabbing to another app (like a browser) does not
 /// starve or EcoQoS-throttle compilation; during gameplay they drop back to
 /// below-normal so stray compiles never preempt title render/audio threads.
-fn bulk_building() -> bool {
+/// The blob writers follow it too (`super::blobs`).
+pub(super) fn bulk_building() -> bool {
     HOLD.load(Ordering::Relaxed) || AT_PHASES.load(Ordering::Relaxed)
 }
 
@@ -2735,10 +2755,11 @@ fn disable_worker_power_throttling() {
     }
 }
 
-/// Keeps a pipeline worker at `THREAD_PRIORITY_NORMAL` during bulk startup /
+/// Keeps a pipeline worker (or a blob writer, `super::blobs`) at
+/// `THREAD_PRIORITY_NORMAL` during bulk startup /
 /// loading builds (`bulk == true`) and `THREAD_PRIORITY_BELOW_NORMAL` during
 /// gameplay (`bulk == false`), avoiding redundant syscalls in steady state.
-fn sync_worker_priority(bulk: bool, current_bulk: &mut Option<bool>) {
+pub(super) fn sync_worker_priority(bulk: bool, current_bulk: &mut Option<bool>) {
     if *current_bulk == Some(bulk) {
         return;
     }
@@ -2980,6 +3001,9 @@ fn workers() -> bool {
             let spawned = builder.spawn(move || {
                     register_worker(i);
                     disable_worker_power_throttling();
+                    // Its blobs wait for room in the writers' queue; a
+                    // title thread's do not (`super::blobs::queue`).
+                    super::blobs::waits_for_room();
                     let mut current_bulk = None;
                     sync_worker_priority(bulk_building(), &mut current_bulk);
                     // Its lock and mark ([`PRIORITY_LOCKS`], [`BOOSTED`]); a
@@ -3775,8 +3799,11 @@ mod tests {
         let shader = Arc::new(Shader {
             stage,
             hash: name.to_owned(),
+            cull: false,
             container: Default::default(),
+            builder_spilled: OnceLock::new(),
             translated: OnceLock::new(),
+            unreplaced: OnceLock::new(),
             quad: OnceLock::new(),
         });
         Arc::new(Pending::new(vec![shader], None))
@@ -3805,8 +3832,11 @@ mod tests {
         Arc::new(Shader {
             stage,
             hash: name.to_owned(),
+            cull: false,
             container: Default::default(),
+            builder_spilled: OnceLock::new(),
             translated: OnceLock::new(),
+            unreplaced: OnceLock::new(),
             quad: OnceLock::new(),
         })
     }
@@ -4608,7 +4638,7 @@ mod tests {
 
 #[cfg(test)]
 mod leave_out_tests {
-    use super::parse_leave_out;
+    use super::{COMMIT_LOW_BYTES, THROTTLED_WORKERS, effective_compile_slots, parse_leave_out};
 
     #[test]
     fn parses_prefixed_and_unprefixed_hashes_case_insensitively() {
@@ -4629,5 +4659,22 @@ mod leave_out_tests {
         assert_eq!(invalid, ["all", "not-a-hash", "0x", "1234"]);
         assert_eq!(parse_leave_out(None), (Vec::new(), Vec::new()));
         assert_eq!(parse_leave_out(Some(" , ")), (Vec::new(), Vec::new()));
+    }
+
+    const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn offline_compile_slots_follow_the_bulk_throttle() {
+        // Not known, or at the throttle's line and over: every thread.
+        assert_eq!(effective_compile_slots(24, None), 24);
+        assert_eq!(effective_compile_slots(24, Some(64 * GIB)), 24);
+        assert_eq!(effective_compile_slots(24, Some(COMMIT_LOW_BYTES)), 24);
+        // Under it: as many as a throttled run keeps compiling.
+        assert_eq!(effective_compile_slots(24, Some(COMMIT_LOW_BYTES - 1)), THROTTLED_WORKERS);
+        assert_eq!(effective_compile_slots(24, Some(0)), THROTTLED_WORKERS);
+        // Never more than asked, never none.
+        assert_eq!(effective_compile_slots(1, Some(0)), 1);
+        assert_eq!(effective_compile_slots(0, None), 1);
+        assert_eq!(effective_compile_slots(0, Some(0)), 1);
     }
 }

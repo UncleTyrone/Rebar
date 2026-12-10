@@ -25,6 +25,7 @@ mod shader;
 mod startup_report;
 mod subrender;
 mod translate;
+mod weather;
 mod ziplogs;
 
 use std::path::{Path, PathBuf};
@@ -136,7 +137,8 @@ enum Command {
         /// Print one line per program and outcome.
         #[arg(long)]
         list: bool,
-        /// Worker threads (default: every logical core).
+        /// Worker threads (default: every logical core; with --pipelines
+        /// 3/4 of them, 2 to 24, fewer on low commit headroom).
         #[arg(long)]
         jobs: Option<std::num::NonZeroUsize>,
     },
@@ -147,7 +149,8 @@ enum Command {
         /// Also warm host D3D12 pipelines for each translated shader.
         #[arg(long)]
         pipelines: bool,
-        /// Worker threads (default: every logical core).
+        /// Worker threads (default: every logical core; with --pipelines
+        /// 3/4 of them, 2 to 24, fewer on low commit headroom).
         #[arg(long)]
         jobs: Option<usize>,
     },

@@ -3543,16 +3543,14 @@ fn create() -> windows::core::Result<Host> {
         let device = create_host_device()?;
         // Streamline's module first, before any queue or swap chain is made
         // (skipped if Intel XeSS FG is requested). When it comes up it owns DLSS
-        // frame generation and Reflex, and creates the direct queue through its
-        // device proxy and hands back the native queue for host submissions.
-        // The interposer path (`crate::slfg`) is only for an explicit backend
-        // (`LARP_FG_BACKEND=streamline`) when the module did not come up, and it
-        // is started after that is known.
-        let sl_queue = if !crate::xefg::on() {
-            crate::streamline::init(&device)
-        } else {
-            None
-        };
+        // frame generation and Reflex; the swap chain is made through its
+        // factory proxy, and the queue stays the system's (Streamline is set
+        // up with manual hooking). The interposer path (`crate::slfg`) is only
+        // for an explicit backend (`LARP_FG_BACKEND=streamline`) when the module
+        // did not come up, and it is started after that is known.
+        if !crate::xefg::on() {
+            crate::streamline::init(&device);
+        }
         if !crate::streamline::active() && crate::slfg::backend_streamline() {
             crate::slfg::init();
         }
@@ -3580,17 +3578,15 @@ fn create() -> windows::core::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
-        // With the module the native queue behind its proxy is ours to submit
-        // on. With the interposer's frame generation the direct queue is made
-        // through its device proxy (the native queue behind it is ours to
-        // submit on).
-        let sl_queue = sl_queue.or_else(|| {
-            if !crate::streamline::active() && crate::slfg::backend_streamline() {
-                crate::slfg::device_made(&device)
-            } else {
-                None
-            }
-        });
+        // With the interposer's frame generation (only where the module did
+        // not come up) the direct queue is made through its device proxy (the
+        // native queue behind it is ours to submit on). The module has no queue
+        // of its own.
+        let sl_queue = if !crate::streamline::active() && crate::slfg::backend_streamline() {
+            crate::slfg::device_made(&device)
+        } else {
+            None
+        };
         let queue: ID3D12CommandQueue = match sl_queue {
             Some(queue) => queue,
             None => device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
@@ -12503,8 +12499,9 @@ impl Host {
     /// against concurrent `ExecuteCommandLists`/`Signal` on `queues[GRAPHICS]`.
     pub(crate) fn present_swap_chain(&self, swap_chain: &IDXGISwapChain3) -> windows::core::HRESULT {
         with_graphics_lock_for(&self.graphics_queue_lock, crate::queues::GRAPHICS, || {
+            let (sync_interval, flags) = present_params();
             // SAFETY: valid swap chain created on `self.queues[GRAPHICS]`.
-            unsafe { swap_chain.Present(0, present_flags()) }
+            unsafe { swap_chain.Present(sync_interval, flags) }
         })
     }
 
@@ -13917,6 +13914,11 @@ impl HostList {
             crate::cardzones::close(self);
         } else {
             self.zones.reset();
+        }
+        let open = self.pix_depth.swap(0, Ordering::Relaxed);
+        for _ in 0..open {
+            // SAFETY: an open host list; balances open BeginEvent calls before Close.
+            unsafe { self.list.EndEvent() };
         }
         #[cfg(feature = "diagnostics")]
         if self.has_gpu_work() && let Some((heap, back)) = self.stamps() {
@@ -16802,6 +16804,40 @@ pub(crate) fn present_flags() -> DXGI_PRESENT {
     if TEARING.load(Ordering::Relaxed) { DXGI_PRESENT_ALLOW_TEARING } else { DXGI_PRESENT(0) }
 }
 
+/// Whether explicit VSync (`LARP_VSYNC=1`) was requested.
+pub(crate) fn vsync_requested() -> bool {
+    static VSYNC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VSYNC.get_or_init(|| {
+        std::env::var("LARP_VSYNC")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+    })
+}
+
+/// Resolved `(sync_interval, flags)` for `IDXGISwapChain::Present`.
+/// When `LARP_VSYNC=1`, uses `Present(1, 0)` on plain/FSR/XeSS paths and on
+/// Streamline DLSS-G when `is_vsync_support_available` is supported (falling
+/// back to `Present(0, 0)` if Streamline explicitly reports VSync unsupported).
+pub(crate) fn present_params() -> (u32, DXGI_PRESENT) {
+    if vsync_requested() {
+        if crate::streamline::live()
+            && crate::dlssfg::dlss_wanted()
+            && crate::streamline::dlssg_vsync_supported() == Some(false)
+        {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "VSync: Streamline reports DLSS-G VSync unavailable on this driver/display \
+                     (is_vsync_support_available=false); falling back to sync_interval=0 without tearing"
+                );
+            }
+            return (0, DXGI_PRESENT(0));
+        }
+        return (1, DXGI_PRESENT(0));
+    }
+    (0, present_flags())
+}
+
 struct Presenter {
     swap_chain: IDXGISwapChain3,
     width: u32,
@@ -19520,13 +19556,11 @@ impl Host {
         let xefg = crate::xefg::presents();
         // The interposer's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; larp's own stays out. When the
-        // Streamline module is up, `dlssfg::present` tags the frame and the
-        // module's proxy presents it, so the interposer stays out.
+        // Streamline module is up, `dlssfg::present` tags the frame on a list
+        // of ours and the module's proxy generates and presents it at the
+        // `Present` below, so the interposer stays out (and is never started
+        // beside the module).
         let slfg_live = !xefg && crate::slfg::live() && !crate::streamline::active();
-        let streamline = !xefg && !slfg_live && crate::streamline::live();
-        // The swap chain's size, the output's: what Streamline's frame
-        // generation is given.
-        let size = [width, height];
         if !xefg
             && !slfg_live
             && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
@@ -19589,19 +19623,6 @@ impl Host {
                 }
             }
             let overlay_shown = crate::overlay::shown();
-            let sl_hudless = if streamline
-                && crate::dlssfg::dlss_wanted()
-                && !read_now
-                && (drawn || overlay_shown)
-            {
-                let h = crate::dlssfg::record_sl_hudless(list, texture, size, format);
-                if let Some(ref tex) = h {
-                    copy.hold(Box::new(tex.clone()));
-                }
-                h
-            } else {
-                None
-            };
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 for plane in &over {
@@ -19666,16 +19687,12 @@ impl Host {
                     crate::xefg::before_present();
                 } else if slfg_live {
                     crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
-                } else if streamline {
-                    crate::dlssfg::streamline_before_present(&p.swap_chain, size, read_now, sl_hudless);
                 }
                 presented(self.present_swap_chain(&p.swap_chain));
                 if xefg {
                     crate::xefg::after_present();
                 } else if slfg_live {
                     crate::slfg::after_present();
-                } else if streamline {
-                    crate::dlssfg::streamline_after_present(size);
                 }
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());
@@ -19730,7 +19747,12 @@ impl Host {
                     let m = monitor.rcMonitor;
                     let mw = u32::try_from(m.right - m.left).unwrap_or(0);
                     let mh = u32::try_from(m.bottom - m.top).unwrap_or(0);
-                    mw > 0 && mh > 0 && (width > mw || height > mh)
+                    let larger = mw > 0 && mh > 0 && (width > mw || height > mh);
+                    tracing::info!(
+                        "swap chain {width}x{height} on a {mw}x{mh} monitor{}",
+                        if larger { " (larger than the monitor: scaled down to show)" } else { "" }
+                    );
+                    larger
                 } else {
                     false
                 }
@@ -19764,10 +19786,13 @@ impl Host {
             {
                 intel
             } else if !crate::xefg::on()
-                && let Some((proxy_factory, proxy_queue)) = crate::streamline::swap_chain_factory(&factory)
+                && crate::streamline::active()
+                && let Some(proxy_factory) = crate::streamline::upgrade_factory(&factory)
             {
+                // Streamline's module: through its factory proxy, on the
+                // system's own queue.
                 match proxy_factory
-                    .CreateSwapChainForHwnd(&proxy_queue, hwnd, &desc, None, None)
+                    .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)
                     .and_then(|s| s.cast::<IDXGISwapChain3>())
                 {
                     Ok(swap_chain) => {
@@ -19853,6 +19878,8 @@ impl Host {
                 height,
                 format = format.0,
                 tearing = TEARING.load(Ordering::Relaxed),
+                vsync = vsync_requested(),
+                sync_interval = present_params().0,
                 "swap chain: presenting to a window"
             );
             self.log_video_memory("right after the swap chain is made");
@@ -21502,7 +21529,15 @@ mod alt_enter_tests {
     }
 
     fn a_window_before() -> Windowed {
-        Windowed { hwnd: 1, style: 0, ex_style: 0, placement: WINDOWPLACEMENT::default(), topmost: false }
+        Windowed {
+            hwnd: 1,
+            style: 0,
+            ex_style: 0,
+            placement: WINDOWPLACEMENT::default(),
+            topmost: false,
+            letterboxed: false,
+            monitor: 0,
+        }
     }
 
     /// The callback gets the mode the window ended in: borderless after a
@@ -22749,6 +22784,7 @@ pub(crate) mod pix_test_support {
         let host_list = HostList {
             list,
             list7,
+            compute: false,
             deferred: Mutex::default(),
             held_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
             used_lately_copy: Default::default(),
@@ -22766,9 +22802,8 @@ pub(crate) mod pix_test_support {
             pass_state: std::sync::atomic::AtomicBool::new(false),
             uses_changed: std::sync::atomic::AtomicU64::new(0),
             texture_writes: std::sync::atomic::AtomicU64::new(0),
-            prelude: OnceLock::new(),
             behind: OnceLock::new(),
-            leases: Mutex::new([None, None, None]),
+            leases: Mutex::new([None, None]),
             pipelines: Mutex::default(),
             budget: OnceLock::new(),
             card_budget: OnceLock::new(),
@@ -22784,6 +22819,11 @@ pub(crate) mod pix_test_support {
             card_closed: Mutex::default(),
             id: std::sync::atomic::AtomicU64::new(fresh_id()),
             refresh_epoch: std::sync::atomic::AtomicU64::new(0),
+            indirect_epoch: std::sync::atomic::AtomicU64::new(0),
+            gpu_work: std::sync::atomic::AtomicU8::new(GPU_EMPTY),
+            synced_twin: Mutex::new(None),
+            barrier_batches: Mutex::default(),
+            pending_close: std::sync::atomic::AtomicBool::new(false),
             _alive: Counted::new(),
             queries: crate::query::OnList::default(),
             zones: crate::cardzones::OnList::default(),

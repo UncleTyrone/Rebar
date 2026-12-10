@@ -19,11 +19,16 @@
 //!   Each file has a header of ours (a tag, the blob's length and a hash
 //!   of it), then the host's blob. A file that is short, of another tag or
 //!   whose hash does not match is counted as damaged and taken as absent.
-//! - Entries are written once, by one writer thread below normal priority
-//!   fed by a channel, to a temporary name and renamed when complete: a
-//!   file under an entry's name is always whole. The one lock shared with
-//!   creation is the map of blobs still queued, held for a lookup, an
-//!   insert or a removal and never over a disk call. What the queue holds
+//! - Entries are written once, by one writer thread (at the compiling
+//!   workers' priority while the title is held for its pipelines, below
+//!   normal in play) fed by a channel, to a temporary name and renamed when
+//!   complete: a file under an entry's name is always whole. The locks
+//!   shared with creation are the map of blobs still queued, held for a
+//!   lookup, an insert or a removal and never over a disk call, and the
+//!   count of bytes queued ([`ByteGate`]), which a pipeline worker waits
+//!   on, before it takes the map, while the queue is full (at most 256 MiB,
+//!   or an eighth of the commit headroom); a title thread does not wait,
+//!   and its blob is then not kept. What the queue holds
 //!   when the process is killed is lost and compiled again by the next run.
 //! - The host refuses a blob of another adapter, driver or vkd3d-proton
 //!   build (`D3D12_ERROR_ADAPTER_NOT_FOUND`, `D3D12_ERROR_DRIVER_VERSION_MISMATCH`,
@@ -42,9 +47,12 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering::{AcqRel, Relaxed, Release},
+};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -623,6 +631,12 @@ struct Counts {
     /// Entries in the writer's queue now, and the most at once.
     queue: AtomicU64,
     queue_peak: AtomicU64,
+    /// The most bytes queued at once ([`QUEUED_BYTES`]); blobs not kept
+    /// for want of room; the workers' waits for room (of a millisecond or
+    /// more).
+    queue_bytes_peak: AtomicU64,
+    no_room: AtomicU64,
+    room_wait: Timed,
     write: Timed,
     get_blob: Timed,
     read: Timed,
@@ -647,6 +661,9 @@ static COUNTS: Counts = Counts {
     blob_failed: AtomicU64::new(0),
     queue: AtomicU64::new(0),
     queue_peak: AtomicU64::new(0),
+    queue_bytes_peak: AtomicU64::new(0),
+    no_room: AtomicU64::new(0),
+    room_wait: Timed::new(),
     write: Timed::new(),
     get_blob: Timed::new(),
     read: Timed::new(),
@@ -686,7 +703,9 @@ pub(crate) static PASSED_OVER: AtomicU64 = AtomicU64::new(0);
 
 /// The pipeline named `name`, of `kind`: by `create` with its cached blob
 /// if there is one, else (or if the host refuses it) by `create(None)`,
-/// its blob then queued for the writer. Returned at once in every case.
+/// its blob then queued for the writer. Returned once made; queuing waits
+/// only on a pipeline worker while the writers' queue is full ([`make_room`]),
+/// at most [`ROOM_PATIENCE`], and never on a title thread.
 pub(crate) fn pipeline(
     name: &str,
     kind: &str,
@@ -813,19 +832,170 @@ enum Job {
     /// An entry: written unless one is there already, or over it
     /// (`replace`: the one there was refused or damaged).
     Entry { dir: PathBuf, pending: Arc<Pending>, name: String, blob: Arc<[u8]>, replace: bool },
-    /// The list of the title's creations, and the counts' line after it.
+    /// Wakes a writer to save the list of the title's creations, and say
+    /// the counts' line after it ([`CREATED_WANTED`], [`run_writer`]).
     Created,
 }
 
-/// Publishes the blob for this process and, when scoped, for later runs;
-/// with no folder for them, retained in process within a cap ([`retain`]).
+/// The bytes of the blobs handed to the writers and not written yet, and
+/// the creating threads waiting for room among them ([`make_room`]).
+///
+/// Unbounded, the queue outgrew the writers: up to 24 compiling workers at
+/// normal priority against one writer below it, each blob held in
+/// memory until written, and the commit charge rose with them (issue #129).
+struct ByteGate {
+    bytes: Mutex<u64>,
+    room: Condvar,
+}
+
+impl ByteGate {
+    const fn new() -> ByteGate {
+        ByteGate { bytes: Mutex::new(0), room: Condvar::new() }
+    }
+
+    /// Counts `len` bytes in once they fit under `cap`, waiting up to
+    /// `patience` for the writers to make room: whether they were. A blob
+    /// larger than `cap` goes when nothing else is queued, so no blob waits
+    /// for room that can never be.
+    fn acquire(&self, len: u64, cap: u64, patience: Duration) -> bool {
+        let deadline = Instant::now() + patience;
+        let mut bytes = self.bytes.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if *bytes == 0 || bytes.saturating_add(len) <= cap {
+                *bytes += len;
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            bytes = self.room.wait_timeout(bytes, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
+    /// `len` bytes were written (or will never be): room for those waiting.
+    fn release(&self, len: u64) {
+        let mut bytes = self.bytes.lock().unwrap_or_else(|e| e.into_inner());
+        *bytes = bytes.saturating_sub(len);
+        self.room.notify_all();
+    }
+
+    fn queued(&self) -> u64 {
+        *self.bytes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The blobs' bytes queued for the writers ([`ByteGate`]).
+static QUEUED_BYTES: ByteGate = ByteGate::new();
+
+/// The most bytes queued for the writers at once, and at least what an
+/// eighth of the commit headroom allows ([`queue_cap`]).
+const QUEUE_CAP: u64 = 256 << 20;
+const QUEUE_FLOOR: u64 = 16 << 20;
+
+/// How long a pipeline worker (`super::make`) waits for room before its
+/// blob is not kept. Bounds the wait where a writer has stopped or the
+/// disk does not answer. A blob not kept is compiled again: by the next
+/// run, and in this one too for a graphics pipeline made only for its
+/// blob and released (`super::make`), at its first draw.
+const ROOM_PATIENCE: Duration = Duration::from_secs(5);
+
+thread_local! {
+    /// This thread is a pipeline worker, which waits for room ([`waits_for_room`]).
+    static WAITS_FOR_ROOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Called by each pipeline worker as it starts: its blobs wait up to
+/// [`ROOM_PATIENCE`] for room in the writers' queue. Every other thread
+/// (the title's, making a pipeline a draw waits for) waits for none: with
+/// the queue full, its blob is not kept.
+pub(crate) fn waits_for_room() {
+    WAITS_FOR_ROOM.set(true);
+}
+
+/// How long this thread's blobs wait for room ([`waits_for_room`]).
+fn room_patience() -> Duration {
+    if WAITS_FOR_ROOM.get() { ROOM_PATIENCE } else { Duration::ZERO }
+}
+
+/// What the writers' queue may hold: an eighth of the commit headroom
+/// (`crate::host::available_commit_headroom`), between [`QUEUE_FLOOR`] and
+/// [`QUEUE_CAP`]; the cap if the headroom is not known.
+fn queue_cap(headroom: Option<u64>) -> u64 {
+    headroom.map_or(QUEUE_CAP, |h| (h / 8).clamp(QUEUE_FLOOR, QUEUE_CAP))
+}
+
+/// Set by [`save_soon`]: the next writer to take a job appends the list of
+/// the title's creations first, ahead of the entries queued before it.
+static CREATED_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A writer's loop: each job, and before it the list's save if one is
+/// wanted (`created`). The save once waited behind every entry queued
+/// before it, and the title's creations noted meanwhile stayed in memory
+/// (`super::created`); a [`Job::Created`] now only wakes an idle writer.
+/// Ends when the channel's senders are gone.
+fn run_writer(
+    jobs: std::sync::mpsc::Receiver<Job>,
+    created: &std::sync::atomic::AtomicBool,
+    mut entry: impl FnMut(PathBuf, Arc<Pending>, String, Arc<[u8]>, bool),
+    mut save: impl FnMut(),
+) {
+    for job in jobs {
+        if created.swap(false, AcqRel) {
+            save();
+        }
+        if let Job::Entry { dir, pending, name, blob, replace } = job {
+            entry(dir, pending, name, blob, replace);
+        }
+    }
+}
+
+/// Waits for room in the writers' queue for a blob of `len` bytes
+/// ([`QUEUED_BYTES`]): waited for here, before the map of blobs still
+/// queued is taken, so the lookups of other creating threads go on
+/// meanwhile. A blob that finds no room in this thread's patience
+/// ([`room_patience`]: a worker's [`ROOM_PATIENCE`], none for a title
+/// thread) is not kept: false.
+fn make_room(len: u64) -> bool {
+    let cap = queue_cap(crate::host::available_commit_headroom());
+    let patience = room_patience();
+    let began = Instant::now();
+    let room = QUEUED_BYTES.acquire(len, cap, patience);
+    let waited = began.elapsed();
+    if waited >= Duration::from_millis(1) {
+        COUNTS.room_wait.add(waited);
+    }
+    if !room {
+        if COUNTS.no_room.fetch_add(1, Relaxed) == 0 {
+            tracing::warn!(
+                queued_mb = QUEUED_BYTES.queued() / 1_000_000,
+                cap_mb = cap / 1_000_000,
+                waited_ms = patience.as_millis() as u64,
+                "pipeline blobs: the writers' queue had no room for a blob, it is not kept and is compiled again \
+                 (the first; the counts line has them all)"
+            );
+        }
+        return false;
+    }
+    COUNTS.queue_bytes_peak.fetch_max(QUEUED_BYTES.queued(), Relaxed);
+    true
+}
+
+/// Publishes the blob for this process and, when scoped, for later runs
+/// once the writer's queue has room for it ([`make_room`]); with no folder
+/// for them, retained in process within a cap ([`retain`]).
 fn keep(store: &Store, name: &str, blob: Arc<[u8]>, replace: bool) {
-    let mut pending = store.pending.lock().unwrap_or_else(|e| e.into_inner());
     let Some(dir) = &store.entries else {
+        let mut pending = store.pending.lock().unwrap_or_else(|e| e.into_inner());
         let mut retained = store.retained.lock().unwrap_or_else(|e| e.into_inner());
         retain(&mut pending, &mut retained, name, blob, store.retained_cap);
         return;
     };
+    let len = blob.len() as u64;
+    if !make_room(len) {
+        return;
+    }
+    let mut pending = store.pending.lock().unwrap_or_else(|e| e.into_inner());
     pending.insert(name.to_owned(), blob.clone());
     COUNTS.queue_peak.fetch_max(COUNTS.queue.fetch_add(1, Relaxed) + 1, Relaxed);
     if !send(Job::Entry {
@@ -837,6 +1007,7 @@ fn keep(store: &Store, name: &str, blob: Arc<[u8]>, replace: bool) {
     }) {
         pending.remove(name);
         COUNTS.queue.fetch_sub(1, Relaxed);
+        QUEUED_BYTES.release(len);
     }
 }
 
@@ -851,8 +1022,11 @@ pub(crate) fn queue_peak() -> u64 {
     COUNTS.queue_peak.load(Relaxed)
 }
 
-/// Removes a completed job's blob if a later job has not replaced it.
+/// Removes a completed job's blob if a later job has not replaced it, and
+/// gives its bytes back to the queue ([`QUEUED_BYTES`]): by its own blob,
+/// which a replacement under the same name does not change.
 fn forget(pending: &Pending, name: &str, blob: &Arc<[u8]>) {
+    QUEUED_BYTES.release(blob.len() as u64);
     let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
     if pending.get(name).is_some_and(|entry| Arc::ptr_eq(entry, blob)) {
         pending.remove(name);
@@ -866,24 +1040,25 @@ fn send(job: Job) -> bool {
     let writer = WRITER.get_or_init(|| {
         let (sender, jobs) = channel::<Job>();
         let spawned = std::thread::Builder::new().name("larp-pipeline-blobs".into()).spawn(move || {
-            // Below the title's threads and ours that it waits for.
-            // SAFETY: a plain call on our own thread.
-            unsafe {
-                use windows::Win32::System::Threading::*;
-                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-            }
-            for job in jobs {
-                match job {
-                    Job::Entry { dir, pending, name, blob, replace } => {
-                        write(&dir, &name, &blob, replace);
-                        forget(&pending, &name, &blob);
-                    }
-                    Job::Created => {
-                        save_created();
-                        say("a save of the list");
-                    }
-                }
-            }
+            // At the compiling workers' priority while the title is held
+            // for its pipelines, so the queue they fill is written as
+            // fast; below the title's threads and ours that it waits for
+            // in play (`super::make::sync_worker_priority`).
+            let mut current_bulk = None;
+            super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
+            run_writer(
+                jobs,
+                &CREATED_WANTED,
+                |dir, pending, name, blob, replace| {
+                    super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
+                    write(&dir, &name, &blob, replace);
+                    forget(&pending, &name, &blob);
+                },
+                || {
+                    save_created();
+                    say("a save of the list");
+                },
+            );
         });
         match spawned {
             Ok(_) => Some(Mutex::new(sender)),
@@ -950,6 +1125,9 @@ pub(crate) fn save_soon() {
     }
     LAST.store(now, Relaxed);
     WRITTEN.store(written, Relaxed);
+    // The flag has the next writer to take a job save first
+    // ([`run_writer`]); the job wakes one if all are idle.
+    CREATED_WANTED.store(true, Release);
     send(Job::Created);
 }
 
@@ -996,6 +1174,9 @@ fn say(at: &str) {
         no_blob_from_host = COUNTS.blob_failed.load(Relaxed),
         queue_now = COUNTS.queue.load(Relaxed),
         queue_peak = COUNTS.queue_peak.load(Relaxed),
+        queue_peak_mb = format_args!("{:.1}", COUNTS.queue_bytes_peak.load(Relaxed) as f64 / 1e6),
+        not_kept_no_room = COUNTS.no_room.load(Relaxed),
+        waits_for_room = %COUNTS.room_wait.text(),
         writes = %COUNTS.write.text(),
         get_cached_blob = %COUNTS.get_blob.text(),
         reads = %COUNTS.read.text(),
@@ -1004,8 +1185,9 @@ fn say(at: &str) {
         blob_mb = %blob_mb,
         "pipeline blobs since the start: pipelines created with their blob and made without one (no entry \
          on disk, a damaged entry, or a blob the host refused, by result code), entries written by the writer \
-         thread and their MB, its queue now and at most, and the times: writes, GetCachedBlob, reads, creation \
-         with a blob and without by kind, and the MB of the blobs created with by kind"
+         thread and their MB, its queue now and at most (entries and MB), blobs not kept for want of room in it, \
+         and the times: waits for room, writes, GetCachedBlob, reads, creation with a blob and without by kind, \
+         and the MB of the blobs created with by kind"
     );
 }
 
