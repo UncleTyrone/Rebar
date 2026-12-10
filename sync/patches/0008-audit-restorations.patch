@@ -1683,17 +1683,7 @@
      writes_marked(start, end, true, marks)
  }
  
-@@ -671,8 +964,7 @@
- // block is guarded, and per alias when it is written.
- 
- /// A page shown at more addresses than this is guarded at the address a
--/// copy took alone (the fork larp-amd's bound, c6dc4d8c:
--/// the title shows one page wherever it has nothing, at thousands of
-+/// copy took alone (the title shows one page wherever it has nothing, at thousands of
- /// addresses, and guarding all of them would be thousands of protection
- /// changes for a page nothing writes).
- pub(crate) const MANY_VIEWS: usize = 64;
-@@ -891,6 +1183,12 @@
+@@ -890,6 +1183,12 @@
      let dirty_runs = missing_runs(&g.clean, first, last);
      if dirty_runs.is_empty() {
          // Nothing written, mapped or new since the range was last taken.
@@ -1706,7 +1696,7 @@
          return written;
      }
      let mut uncommitted_until = first;
-@@ -1063,6 +1361,7 @@
+@@ -1062,6 +1361,7 @@
      crate::titleviews::aliases_of_range(at, len, MANY_VIEWS, |a| {
          let block = a / BLOCK;
          if g.protected.contains(&block) && g.clean.remove(&block) {
@@ -1714,7 +1704,7 @@
              ALIASES[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
          }
      });
-@@ -1201,6 +1500,7 @@
+@@ -1200,6 +1500,7 @@
      if first + 1 == last && g.alias.is_empty() {
          if g.protected.remove(&first) {
              g.clean.remove(&first);
@@ -1722,7 +1712,7 @@
              set_block(first, windows_sys::Win32::System::Memory::PAGE_READWRITE);
              return true;
          }
-@@ -1259,6 +1559,7 @@
+@@ -1258,6 +1559,7 @@
      if first + 1 == last && (g.alias.is_empty() || !g.alias.contains_key(&first)) {
          if g.protected.remove(&first) {
              g.clean.remove(&first);
@@ -1730,7 +1720,7 @@
              to_open.push(first);
              let _ = release_aliases(g, first);
              return true;
-@@ -1278,6 +1579,7 @@
+@@ -1277,6 +1579,7 @@
      for block in blocks.into_iter().chain(shown) {
          if g.protected.remove(&block) {
              g.clean.remove(&block);
@@ -1738,7 +1728,7 @@
              // A block we made read-only.
              to_open.push(block);
              opened = true;
-@@ -1791,6 +2093,7 @@
+@@ -1790,6 +2093,7 @@
          }
          if g.protected.remove(&first) {
              g.clean.remove(&first);
@@ -1746,7 +1736,7 @@
              let _opened = release_aliases(&mut g, first);
              #[cfg(feature = "diagnostics")]
              crate::vmcalls::aliases_released(_opened);
-@@ -1836,6 +2139,7 @@
+@@ -1835,6 +2139,7 @@
          for block in blocks {
              g.protected.remove(&block);
              g.clean.remove(&block);
@@ -1754,7 +1744,7 @@
              // Its aliases elsewhere still show the old pages, read-only by us.
              let _opened = release_aliases(&mut g, block);
              #[cfg(feature = "diagnostics")]
-@@ -2134,6 +2438,30 @@
+@@ -2133,6 +2438,30 @@
  mod tests {
      use super::*;
  
@@ -1787,18 +1777,7 @@
              protected: BTreeSet::new(),
 --- a/crates/larp-hle/src/mapmouse.rs
 +++ b/crates/larp-hle/src/mapmouse.rs
-@@ -2,9 +2,7 @@
- //! preferred base `0x140000000`), with mouse and keyboard on (not
- //! `LARP_CONTROLS=pad`; `LARP_MAP_MOUSE=0` turns this part off).
- //!
--//! Ported from Darner (`crates/darner-hle/src/mousehook.rs` and
--//! `modules/gameinput.rs`, GPL-3.0, TrustNo1, git.gtahub.st/trustno1/Darner,
--//! release v2026.12.04.01): the map hooks and the map's share of its UI mouse
-+//! The map hooks and the map's share of its UI mouse
- //! state.
- //!
- //! While the map is open the mouse is let go (`gameinput::mouse` releases
-@@ -853,10 +851,29 @@
+@@ -851,10 +851,29 @@
      }
  }
  
@@ -1829,7 +1808,7 @@
          return;
      }
      if !dnx.is_finite() || !dny.is_finite() || (dnx == 0.0 && dny == 0.0) {
-@@ -872,7 +889,7 @@
+@@ -870,7 +889,7 @@
  /// Queues a PlayStation capacitive touchpad pinch-zoom delta (in `WM_MOUSEWHEEL`
  /// units, 120 = 1 notch) pivoted around screen center on the active world map.
  pub(crate) fn on_touchpad_zoom(delta: i32) {
@@ -2316,24 +2295,7 @@
              .map(|n| n.clamp(1, 64))
 --- a/crates/larp-hle/src/modules/gameinput/mouse.rs
 +++ b/crates/larp-hle/src/modules/gameinput/mouse.rs
-@@ -40,7 +40,6 @@
-     static MODE: OnceLock<ControlsMode> = OnceLock::new();
-     *MODE.get_or_init(|| {
-         let v = std::env::var("LARP_CONTROLS")
--            .or_else(|_| std::env::var("DARNER_CONTROLS"))
-             .unwrap_or_default()
-             .trim()
-             .to_ascii_lowercase();
-@@ -886,7 +885,7 @@
-     };
- 
-     // Supports both larp controls.ini names (sprint, jump, enter_vehicle, ...)
--    // and Darner bindings.ini names (A, X, Y, B, LB, RB, LS, RS, Menu, View, DpadUp, MoveUp, ...),
-+    // and bindings.ini button names (A, X, Y, B, LB, RB, LS, RS, Menu, View, DpadUp, MoveUp, ...),
-     // including comma-separated multi-key binds (e.g. `A = Shift, Enter`).
-     let mut buttons: Vec<(u8, u32)> = Vec::new();
-     let mut push_bind = |names: &[&str], default: u8, bit: u32| {
-@@ -1031,7 +1030,12 @@
+@@ -1030,7 +1030,12 @@
      INVERT_Y.store(s.invert_y, Ordering::Relaxed);
      WHEEL_INVERT.store(s.wheel_invert, Ordering::Relaxed);
      VEHICLE_AUTO_CENTER_MODE.store(s.vehicle_auto_center as u8, Ordering::Relaxed);
@@ -2347,62 +2309,6 @@
      KEYBOARD_DRIVING.store(s.keyboard_driving, Ordering::Relaxed);
      MNK_LIVE_ENABLED.store(s.enabled, Ordering::Relaxed);
      CONFIG_REV.fetch_add(1, Ordering::Release);
-@@ -1042,19 +1046,15 @@
-     static STORE: OnceLock<Mutex<LiveStore>> = OnceLock::new();
-     STORE.get_or_init(|| {
-         let mut sens = std::env::var("LARP_MOUSE_SENS")
--            .or_else(|_| std::env::var("DARNER_MOUSE_SENS"))
-             .ok()
-             .and_then(|s| s.trim().parse::<f32>().ok())
-             .filter(|v| v.is_finite() && *v > 0.05)
-             .unwrap_or(1.0);
-         let mut invert_y = std::env::var("LARP_MOUSE_INVERT_Y")
--            .or_else(|_| std::env::var("DARNER_MOUSE_INVERT_Y"))
-             .is_ok_and(|v| v.trim() == "1");
-         let mut wheel_inv = std::env::var("LARP_WHEEL_SCROLL_INVERT")
--            .or_else(|_| std::env::var("DARNER_WHEEL_SCROLL_INVERT"))
-             .is_ok_and(|v| v.trim() == "1");
-         let mut auto_center = std::env::var("LARP_VEHICLE_AUTO_CENTER")
--            .or_else(|_| std::env::var("DARNER_VEHICLE_AUTO_CENTER"))
-             .ok()
-             .and_then(|v| AutoCenterMode::parse(&v))
-             .unwrap_or(AutoCenterMode::On);
-@@ -2423,7 +2423,7 @@
- 
- /// Pins the OS cursor to a 1×1 clip at the client centre while captured.
- /// Full-client `ClipCursor` lets the pointer ride the edges and stalls relative
--/// Raw Input deltas; centre-lock matches Darner/FPS relative-mouse behaviour (#1063).
-+/// Raw Input deltas; centre-lock matches FPS relative-mouse behaviour (#1063).
- #[cfg(windows)]
- fn clip_cursor_to_client_center(hwnd: windows_sys::Win32::Foundation::HWND) {
-     use windows_sys::Win32::Foundation::{POINT, RECT};
-@@ -2917,7 +2917,7 @@
-     last_motion: None,
- });
- 
--/// Converts raw mouse counts into a responsive right-stick vector using Darner's
-+/// Converts raw mouse counts into a responsive right-stick vector using a
- /// velocity-filtered radial deadzone-clear curve (`0.24 + 0.76 * len.min(1.0)`).
- /// Clearing the game's ~0.24 right-stick deadzone radially preserves exact aim
- /// direction while keeping slow and fast mouse sweeps responsive (Issues #11, #30).
-@@ -2941,7 +2941,7 @@
-             f.vy = 0.0;
-             return (0.0, 0.0);
-         }
--        // Exponential smoothing (~20 ms tau, matching Darner's mnk.rs)
-+        // Exponential smoothing (~20 ms tau)
-         let weight = 1.0 - (-dt / 0.020).exp();
-         // Scale so `sensitivity = 1.0` maps ~800 counts/sec to full stick deflection
-         // (responsive PC-like feel; scales linearly with `sensitivity` in controls.ini).
-@@ -2958,7 +2958,7 @@
-     if length <= 0.001 {
-         return (0.0, 0.0);
-     }
--    // Darner radial deadzone clear (0.24 floor, linear to 1.0) preserving exact angle.
-+    // Radial deadzone clear (0.24 floor, linear to 1.0) preserving exact angle.
-     let gain = (0.24 + 0.76 * length.min(1.0)) / length;
-     ((vx * gain).clamp(-1.0, 1.0), (vy * gain).clamp(-1.0, 1.0))
- }
 --- a/crates/larp-hle/src/modules/gameinput/playstation.rs
 +++ b/crates/larp-hle/src/modules/gameinput/playstation.rs
 @@ -1856,7 +1856,9 @@
@@ -2418,52 +2324,6 @@
                          );
 --- a/crates/larp-hle/src/mouselook.rs
 +++ b/crates/larp-hle/src/mouselook.rs
-@@ -1,4 +1,4 @@
--//! Native 1:1 mouse aiming for retail b99f876b, ported from Darner's
-+//! Native 1:1 mouse aiming for retail b99f876b, ported from another build's
- //! `mousehook.rs` (v2026.12.04.01; RVAs from the preferred base
- //! `0x140000000`).
- //!
-@@ -13,10 +13,10 @@
- //! The mouse is captured (hidden, held in the client area, its counts
- //! taken) while the window has the focus, F10 is closed and the title is
- //! in the world and not on a pause, frontend, shop or modal screen (its
--//! globals, as Darner reads them). The weapon wheel gives the mouse back to
-+//! globals, as another build reads them). The weapon wheel gives the mouse back to
- //! the right stick (`gameinput::mnk`).
- //!
--//! On the title's menus and map the cursor shows and points (Darner's map
-+//! On the title's menus and map the cursor shows and points (another build's map
- //! and fwui hooks, below; the input side is `gameinput::menumouse`): the
- //! menu item under it is selected, and the map's cursor follows it, a drag
- //! pans the map and the wheel zooms about it. Not ported: the vehicle
-@@ -49,7 +49,7 @@
- const HUD_PAUSE_MENU: u32 = 0x01c4_6ad2;
- const HUD_SHOP_MENU: u32 = 0x4ce0_2008;
- 
--/// Radians per mouse count at a zoom scale of 1 (Darner's default).
-+/// Radians per mouse count at a zoom scale of 1 (another build's default).
- const DEFAULT_SENS: f32 = 0.0015;
- /// Counts older than this when the look runs again are dropped: the
- /// cameras did not run (a map, a cut-scene), and the camera must not jump.
-@@ -549,7 +549,7 @@
-     None
- }
- 
--// ---- The map and the menus (Darner's map and fwui hooks) ----
-+// ---- The map and the menus (another build's map and fwui hooks) ----
- 
- const MAP_MGR: usize = 0x074f_c260;
- const MAP_INPUT_HANDLER_VTABLE: usize = 0x061b_ae50;
-@@ -587,7 +587,7 @@
- const MAP_MGR_RESET_IDLE_PROLOGUE: [u8; 8] = [0xc7, 0x81, 0xb8, 0x04, 0x00, 0x00, 0x00, 0x00];
- /// The map counts as open this long after its handler last updated.
- const MAP_UPDATE_STALE_US: u64 = 250_000;
--/// Map drag: Darner's default 2.5, at which the map follows the cursor 1:1.
-+/// Map drag: another build's default 2.5, at which the map follows the cursor 1:1.
- const MAP_DRAG_SENS: f32 = 2.5;
- 
- const UI_SCREENS_LOOP: usize = 0x022b_f310;
 @@ -942,8 +942,13 @@
      if unsafe { ((cam + 0x450) as *const u32).read_unaligned() } != 0 {
          return;
@@ -2482,15 +2342,6 @@
          return;
 --- a/crates/larp-hle/src/vehicle.rs
 +++ b/crates/larp-hle/src/vehicle.rs
-@@ -20,7 +20,7 @@
- //!   camera is held where the player left it, its springs at rest.
- //!
- //! Ported (reduced) from a community mouse/vehicle controls module
--//! (GPL-3.0, TrustNo1; the same upstream as `crate::mousehook`): the seat
-+//! (GPL-3.0, a contributor; the same upstream as `crate::mousehook`): the seat
- //! read from the title's entity / component state, and the auto-center bypass.
- 
- use std::cell::RefCell;
 @@ -71,6 +71,15 @@
  const MODEL_TYPE_VEHICLE: u8 = 5;
  const VEH_MODEL_TYPE_OFF: u64 = 0x1dc;
@@ -3599,24 +3450,6 @@
  | `larp.exe recommend [<game_exe>] [--apply]` | Prints the settings that work best on this PC (card, memory, processor, display) beside the current ones, each with its reason and source. Changes nothing without `--apply`. See [recommended-settings.md](recommended-settings.md). |
  | `larp.exe config` | Displays active `LARP_GAME_DIR`, `LARP_CACHE_DIR`, and `LARP_DATA_DIR` paths. |
  
-@@ -72,7 +73,7 @@
- | `LARP_HDR` | `0`, `1` (or `off`, `on`) | `0` | Enables native HDR10 (`DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`) when Windows HDR is on; the title is told the display's luminance and makes its own HDR picture. Also the `F10` **HDR10 output** row (`hdr` in `settings.ini`); takes effect at the next start. |
- | `LARP_HDR_MAX_NITS` | `200..10000` | EDID | Overrides display peak luminance reported to the title in HDR10 mode, which its HDR tone mapping aims at. Also the `F10` **HDR peak brightness (nits)** row (`hdr_peak_nits`); takes effect at the next start. |
- | `LARP_HDR_PAPER_WHITE` | `80..500` | `150` | SDR HUD / UI brightness in nits when HDR10 is on. Also the `F10` **HDR paper white (nits)** row (`hdr_paper_white`), which changes it while playing. |
--| `LARP_MFG_UNLOCKER` | `0`, `1` *(or `true`, `on`)* | `0` | Enables the built-in native MFG unlocker (`2x`–`6x` on RTX 40 Ada with DLSS-G 310.1+/310.7+ / OTA `.bin` and RTX 50 Blackwell) and loads an external `winmm.dll` / `MFGUnlocker.dll` from `<exe>\mfg\`, `<exe>\..\mfg\`, `%LOCALAPPDATA%\larp\{mfg,mfg-unlocker}\`, `%LOCALAPPDATA%\darner\{mfg,mfg-unlocker}\`, or `<exe>\winmm.dll` before D3D12/Streamline init if present (also the `F10` **MFG Unlocker** toggle: **Frames** tab, under *Compatibility mods*). With `LARP_FG_BACKEND` unset, picks `streamline` automatically when both an external unlocker DLL and Streamline files are found; skips loading the external DLL if Streamline files are missing to avoid NGX `0xBAD00001`. On RTX 20/30, an external unlocker's NGX detours can break DLSS SuperSampling (`0xBAD00004`, `#818`/`#1080`) while Streamline FG still works; a one-shot warning is logged. Unset is not `0`: an MFG Unlocker found in larp's own folder (`<exe>\winmm.dll`, `<exe>\mfg\`, `<exe>\..\mfg\`; known by its version resource, not its name) is used as with `1`, and OptiScaler beside `larp.exe` with `FGInput=dlssg` picks the Streamline backend; `0` (`false`, `off`, `no`) keeps an unlocker that was not asked for out. Setup: [setup-and-quickstart.md](setup-and-quickstart.md#6-mfg-unlocker-and-streamline-dlss-frame-generation), [frame-generation.md](frame-generation.md). |
-+| `LARP_MFG_UNLOCKER` | `0`, `1` *(or `true`, `on`)* | `0` | Enables the built-in native MFG unlocker (`2x`–`6x` on RTX 40 Ada with DLSS-G 310.1+/310.7+ / OTA `.bin` and RTX 50 Blackwell) and loads an external `winmm.dll` / `MFGUnlocker.dll` from `<exe>\mfg\`, `<exe>\..\mfg\`, `%LOCALAPPDATA%\larp\{mfg,mfg-unlocker}\`, or `<exe>\winmm.dll` before D3D12/Streamline init if present (also the `F10` **MFG Unlocker** toggle: **Frames** tab, under *Compatibility mods*). With `LARP_FG_BACKEND` unset, picks `streamline` automatically when both an external unlocker DLL and Streamline files are found; skips loading the external DLL if Streamline files are missing to avoid NGX `0xBAD00001`. On RTX 20/30, an external unlocker's NGX detours can break DLSS SuperSampling (`0xBAD00004`, `#818`/`#1080`) while Streamline FG still works; a one-shot warning is logged. Unset is not `0`: an MFG Unlocker found in larp's own folder (`<exe>\winmm.dll`, `<exe>\mfg\`, `<exe>\..\mfg\`; known by its version resource, not its name) is used as with `1`, and OptiScaler beside `larp.exe` with `FGInput=dlssg` picks the Streamline backend; `0` (`false`, `off`, `no`) keeps an unlocker that was not asked for out. Setup: [setup-and-quickstart.md](setup-and-quickstart.md#6-mfg-unlocker-and-streamline-dlss-frame-generation), [frame-generation.md](frame-generation.md). |
- | `LARP_DLSS_LOG` | `0`, `1` | `0` | For `1`, include NVIDIA NGX library log messages in `play.log` at info level (also works in ordinary release builds). |
- | `LARP_MFG_UNLOCKER_DLL` | `<path>` | unset | Explicit path to an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`). Setting this alone enables loading even without `LARP_MFG_UNLOCKER=1` and warns if the path is missing. |
- | `LARP_CVV` | `0`, `1`, `off`, `on` | `0` (`off`) | Opt-in NVIDIA NVAPI CPU-Visible VRAM (CVV) for NVIDIA GPUs with Resizable BAR / expanded BAR1 (> 256 MiB) when D3D12 `GPU_UPLOAD` is unavailable (e.g. RTX 20 Turing or Windows 10 / pre-24H2 RTX 30/40/50; also toggleable in `F10` -> `nvapi_cvv`, applies on next start). |
-@@ -99,7 +100,7 @@
- | `LARP_FSR_PATH` | `<folder>` | unset (`fsr\` beside `larp.exe`) | Folder holding FSR's `amd_fidelityfx_loader_dx12.dll` for AMD FSR upscaling/frame generation. Unset with no `fsr\` folder beside `larp.exe`, FSR is unavailable. |
- | `LARP_REFLEX_SLEEP` | `0`, `off`, `false`, `no` to disable | `1` (on) | Controls whether `reflex::tick_begin()` calls the driver's pre-tick Reflex CPU sleep. Setting `0` skips only the pre-tick sleep while keeping Streamline Reflex and PCL frame markers active for DLSS Frame Generation. Not a free throughput switch: skipping the pre-tick sleep can keep ~1 additional frame queued on the host, trading input-to-photon latency for copy/graphics queue overlap (observed under Linux Proton / vkd3d-proton; native Windows untested). |
- | `LARP_DITTOSR_PATH` | `<folder>` | `dittosr\` beside `larp.exe` | Folder holding DittoSR's `amd_fidelityfx_dx12.dll` (and its `dittosr.ini`): the upscaler `dittosr` and the frame generator `ditto` in the `F10` menu. DittoSR's frame generation is given the frame without the interface and the interface is put back over its frames unmoved (off with `LARP_FG_HUDLESS=0`). |
--| `LARP_MOUSE_CAMERA` | `direct`, `1`, `native` / `stick`, `0`, `off` | `direct` (when MnK is on) | Direct 1:1 mouse camera (no stick deadzone/smoothing, automatic fallback in menus/wheels/non-1.0.2.1 builds), ported from Darner. Set to `stick` or `0` to restore right-stick mouse emulation; `LARP_MOUSE_CAMERA_SENS` sets radians per mouse count (default `0.0015`). |
-+| `LARP_MOUSE_CAMERA` | `direct`, `1`, `native` / `stick`, `0`, `off` | `direct` (when MnK is on) | Direct 1:1 mouse camera (no stick deadzone/smoothing, automatic fallback in menus/wheels/non-1.0.2.1 builds). Set to `stick` or `0` to restore right-stick mouse emulation; `LARP_MOUSE_CAMERA_SENS` sets radians per mouse count (default `0.0015`). |
- | `LARP_WALK_KEY` | key name(s), e.g. `G` | unset (no walk key) | Hold to walk: the left stick is shortened to `LARP_WALK_SCALE`. `walk` in `controls.ini` wins. |
- | `LARP_WALK_SCALE` | `0.1`-`0.95` | `0.4` | Left-stick length while the walk key is held (`walk_scale` in `controls.ini`). |
- | `LARP_LMB_MELEE` | `0`, `1` | `0` | On foot and unarmed, LMB also presses X (melee); never with a weapon. Needs build 1.0.2.1 (`lmb_melee`). |
 @@ -145,12 +146,12 @@
  | Variable | Values | Default | Description |
  |---|---|---|---|
