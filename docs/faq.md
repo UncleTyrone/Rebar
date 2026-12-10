@@ -100,4 +100,4 @@ On foot, `controls.ini` bindings are independent, not context-sensitive override
 ---
 
 ### 13. Can I change the title's recording-thread count?
-On builds with a supported recording-thread hook, `REBAR_SUBRENDER_WORKERS` can request 6–8 recording threads. Leave it unset to use the highest supported count, or set it to `5` to keep the title's built-in count. Values outside the supported range are ignored; unsupported title builds stay at five threads.
+On builds with a supported recording-thread hook, `REBAR_SUBRENDER_WORKERS` can request 6–8 recording threads. Leave it unset to use the highest supported count, or set it to `5` to keep the title's built-in count. A value above the most the build supports is lowered to it, one below `5` keeps the title's five, and a value that is not a number counts as unset; unsupported title builds stay at five threads.

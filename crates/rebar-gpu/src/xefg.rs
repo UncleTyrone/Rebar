@@ -10,7 +10,7 @@
 //! HUD-less picture: the interface is kept out of the generated frames. Works with any upscaler of the layer's (FSR,
 //! XeSS, DLSS), not with the title's own (no dispatch of ours gives the inputs).
 //!
-//! Ported from MrEikka/jaxe (GPL-3.0, as rebar), `crates/jaxe-gpu/src/xefg.rs`. While its swap chain presents,
+//! While its swap chain presents,
 //! FSR/DLSS frame generation ([`crate::dlssfg`]) and AMD's swap chain ([`crate::fsrfg`]) stay off: one generator.
 
 use std::ffi::{CStr, c_char, c_void};
@@ -141,10 +141,34 @@ struct Api {
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static VERSION: OnceLock<String> = OnceLock::new();
 
-/// The multiplier asked for (`REBAR_XESS_FG`: 2 to 4; anything else: off).
+/// The multiplier asked for: `REBAR_XESS_FG` (2 to 4; anything else: off), or, without it, the frame generator
+/// choice as the menu's variables give it (`REBAR_FRAME_GENERATOR=xess`, see [`from_choice`]).
 fn asked() -> u32 {
     static ASKED: OnceLock<u32> = OnceLock::new();
-    *ASKED.get_or_init(|| std::env::var("REBAR_XESS_FG").ok().and_then(|v| v.trim().trim_end_matches(['x', 'X']).parse().ok()).filter(|n| (2..=4).contains(n)).unwrap_or(0))
+    *ASKED.get_or_init(|| {
+        let direct = std::env::var("REBAR_XESS_FG").ok().and_then(|v| v.trim().trim_end_matches(['x', 'X']).parse().ok()).filter(|n| (2..=4).contains(n));
+        direct.unwrap_or_else(|| {
+            let generator = std::env::var("REBAR_FRAME_GENERATOR").unwrap_or_default();
+            let each = std::env::var("REBAR_FRAME_GENERATION").unwrap_or_default();
+            from_choice(&generator, &each)
+        })
+    })
+}
+
+/// The multiplier the settings' choice of `xess` as the frame generator (`REBAR_FRAME_GENERATOR` = `xess` or `5`)
+/// gives with the count of `REBAR_FRAME_GENERATION` (`2x` to `4x`, or the numbers `1`/`2`, `3`, `4` that variable
+/// counts by): 2 to 4; any other generator, or a count XeSS does not make (off, 5x, 6x): 0, off.
+fn from_choice(generator: &str, each: &str) -> u32 {
+    let generator = generator.trim();
+    if !(generator.eq_ignore_ascii_case("xess") || generator == "5") {
+        return 0;
+    }
+    match each.trim().trim_end_matches(['x', 'X']) {
+        "1" | "2" => 2,
+        "3" => 3,
+        "4" => 4,
+        _ => 0,
+    }
 }
 
 /// XeSS frame generation is asked for in this run (the upscaler dispatch then gathers its inputs).
@@ -607,5 +631,27 @@ pub(crate) fn after_present() {
             tracing::info!(shown = status.frames_presented, "XeSS frame generation: generating");
         }
         SHOWN_EACH.store(status.frames_presented, Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::from_choice;
+
+    #[test]
+    fn the_xess_choice_with_a_count_gives_a_multiplier() {
+        assert_eq!(from_choice("xess", "2x"), 2);
+        assert_eq!(from_choice("XeSS", "1"), 2);
+        assert_eq!(from_choice(" 5 ", "3x"), 3);
+        assert_eq!(from_choice("xess", "4"), 4);
+    }
+
+    #[test]
+    fn other_generators_and_counts_leave_it_off() {
+        assert_eq!(from_choice("dlss", "3x"), 0);
+        assert_eq!(from_choice("", "2x"), 0);
+        assert_eq!(from_choice("xess", "off"), 0);
+        assert_eq!(from_choice("xess", "5x"), 0);
+        assert_eq!(from_choice("xess", ""), 0);
     }
 }

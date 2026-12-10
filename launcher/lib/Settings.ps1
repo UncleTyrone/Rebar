@@ -1021,7 +1021,7 @@ function Get-SwitchChoiceSpec {
             (& $c "auto" "Follow Windows"), (& $c "1" "Dark"), (& $c "0" "Light"))
         # Upscaling
         REBAR_UPSCALER = & $s "What upscales the picture. DLSS is sharpest on NVIDIA RTX cards, FSR works on any card. Frame generation needs one of them." "DLSS where it can run, else FSR" @(
-            (& $c "dlss" "DLSS"), (& $c "fsr" "FSR"), (& $c "dittosr" "DittoSR"), (& $c "off" "The game's own" "0" "No upscaler of the layer's: frame generation cannot run."))
+            (& $c "dlss" "DLSS"), (& $c "fsr" "FSR"), (& $c "dittosr" "DittoSR"), (& $c "xess" "XeSS (any card)" "4"), (& $c "off" "The game's own" "0" "No upscaler of the layer's: frame generation cannot run."))
         REBAR_UPSCALER_SCALE = & $s "How large the game renders before the upscaler: lower is faster, higher is sharper." "performance (50%)" @(
             (& $c "native" "Native (100%)"), (& $c "ultra quality" "Ultra quality (77%)"), (& $c "quality" "Quality (67%)"), (& $c "balanced" "Balanced (58%)"), (& $c "performance" "Performance (50%)"), (& $c "ultra performance" "Ultra performance (33%)"))
         REBAR_FSR_AUTO_EXPOSURE = & $s "AMD FSR only, experimental: turns FSR's automatic exposure off. Leave it at the default unless the picture's brightness pumps with FSR." "the game's choice" @(
@@ -1053,7 +1053,7 @@ function Get-SwitchChoiceSpec {
         REBAR_FRAME_GENERATION = & $s "How many frames are shown for each frame the game renders. Higher is smoother; needs an upscaler of the layer's (DLSS, FSR or DittoSR)." "off" @(
             (& $c "off" "Off" "0"), (& $c "2x" "2x" "1,2"), (& $c "3x" "3x" "3"), (& $c "4x" "4x" "4"), (& $c "5x" "5x" "5"), (& $c "6x" "6x" "6"))
         REBAR_FRAME_GENERATOR = & $s "What makes the generated frames. DLSS needs an RTX 40 or 50 card; MVFG is the layer's own and runs on any card." "DLSS where it can, else FSR" @(
-            (& $c "dlss" "DLSS (RTX 40/50)" "1"), (& $c "fsr" "FSR" "2"), (& $c "mvfg" "MVFG (any card)" "3"), (& $c "ditto" "DittoSR" "4"))
+            (& $c "dlss" "DLSS (RTX 40/50)" "1"), (& $c "fsr" "FSR" "2"), (& $c "mvfg" "MVFG (any card)" "3"), (& $c "ditto" "DittoSR" "4"), (& $c "xess" "XeSS (any card, 2x to 4x)" "5"))
         REBAR_REFLEX = & $s "NVIDIA Reflex lowers input latency. Boost also keeps the card at its highest clock. Streamline frame generation needs it on." "on" @(
             (& $c "off" "Off"), (& $c "on" "On"), (& $c "boost" "Boost"))
         REBAR_REFLEX_SLEEP = & $s "Reflex's wait before each frame. Turning it off can raise throughput a little at the cost of about one frame more latency; leave it on unless testing." "on" @(
@@ -1466,7 +1466,7 @@ function Get-GameGroups {
                 "REBAR_RR_CAMERA", "REBAR_RR_TRANSLATION", "REBAR_RR_HIT", "REBAR_RR_PROBE") },
         [pscustomobject]@{ id = "frame-generation"; title = "Frame gen"; always = $true; blurb = "Frame generation (DLSS, FSR, MFG), its multiplier, NVIDIA Reflex latency, and the add-ons it can use (OptiScaler, MFG Unlocker, Streamline)."; keys = @(
                 "REBAR_FRAME_GENERATION", "REBAR_FRAME_GENERATOR", "REBAR_REFLEX", "REBAR_REFLEX_SLEEP", "REBAR_FG_HUDLESS", "REBAR_FG_BACKEND", "REBAR_SL_BUFFERS", "REBAR_MFG_UNLOCKER",
-                "REBAR_FG_PACE_MADE", "REBAR_STREAMLINE_VERIFY", "REBAR_SLFG_NO_CAMERA", "REBAR_FG_MIDFRAME", "REBAR_FSR_FG_VERSION") },
+                "REBAR_FG_PACE_MADE", "REBAR_STREAMLINE_VERIFY", "REBAR_SLFG_NO_CAMERA", "REBAR_FG_MIDFRAME", "REBAR_FSR_FG_VERSION", "REBAR_XESS_FG") },
         [pscustomobject]@{ id = "picture"; title = "Picture"; blurb = "Texture detail, HUD, first-person, postFX (DoF, vignette, dark edges, heat haze) and overlay theme."; keys = @(
                 "REBAR_TEXTURE_DETAIL", "REBAR_HUD_PLACEMENT", "REBAR_HUD_SCALE", "REBAR_FIRST_PERSON",
                 "REBAR_DEPTH_OF_FIELD", "REBAR_VIGNETTE", "REBAR_AIM_VIGNETTE", "REBAR_DARK_EDGES", "REBAR_HEAT_HAZE", "REBAR_OVERLAY_THEME") },

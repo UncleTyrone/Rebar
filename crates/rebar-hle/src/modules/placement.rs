@@ -629,7 +629,7 @@ pub extern "system" fn SetThreadGroupAffinity(
 
 /// Caps title thread priority requests on 6-core/12-thread and smaller CPUs
 /// (`REBAR_TITLE_PRIORITY_MAX`, default `1` = `THREAD_PRIORITY_ABOVE_NORMAL` on
-/// <=12 logical processors, unclamped on larger CPUs; MiniXS #501).
+/// <=12 logical processors, unclamped on larger CPUs).
 fn title_priority_max() -> Option<i32> {
     static MAX: OnceLock<Option<i32>> = OnceLock::new();
     *MAX.get_or_init(|| {
@@ -648,7 +648,7 @@ fn title_priority_max() -> Option<i32> {
             tracing::info!(
                 max_priority = 1,
                 logical,
-                "title thread priority capped at ABOVE_NORMAL (+1) on <=12T CPU (MiniXS #501; REBAR_TITLE_PRIORITY_MAX=off disables)"
+                "title thread priority capped at ABOVE_NORMAL (+1) on <=12T CPU (REBAR_TITLE_PRIORITY_MAX=off disables)"
             );
             Some(1)
         } else {
