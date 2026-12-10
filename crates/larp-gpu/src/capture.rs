@@ -31,6 +31,12 @@ fn full_res() -> bool {
     *FULL.get_or_init(|| std::env::var_os("LARP_CAPTURE_FULLRES").is_some_and(|v| v != "0" && !v.is_empty()))
 }
 
+/// Whether frames are captured (`LARP_CAPTURE` names a folder): without
+/// it the capture key has nothing to do, so input leaves the key alone.
+pub fn on() -> bool {
+    folder().is_some()
+}
+
 /// The frame asked for on demand ([`listed`]), `u64::MAX` for none.
 static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 

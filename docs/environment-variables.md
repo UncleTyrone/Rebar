@@ -150,6 +150,7 @@ The Windows NVIDIA v1.3.0 launcher ignores both files. To override a variable on
 | `LARP_AUDIO_BUFFER_MS` | `60`..`500`, `off` | `60` | Audio lead buffer in milliseconds ahead of publication. |
 | `LARP_XMA_HOLD_MS` | milliseconds | `50` | How long XMA voices hold buffered audio (launcher catalog; wire-up may vary by build). |
 | `LARP_XMA_REFILL` | `0`, `1` | `off` | Refills XMA audio rings earlier to avoid dropouts (launcher catalog; wire-up may vary by build). |
+| `LARP_XMA_PRIORITY` | `-2` to `2` (Windows thread priority offset; clamped) | `1` (above normal) | Priority of the XMA audio decoder thread. Unset, it runs above normal. `0` keeps it at normal priority, for a CPU with enough cores that the decoder should stay out of the way of everything else. If the thread does not start, `play.log` says so and there is nothing to wake. |
 
 ### Mods, AMD Workarounds, Performance & Diagnostics
 | Variable | Values | Default | Description |
