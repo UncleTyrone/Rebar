@@ -1,4 +1,4 @@
-﻿# lib/Settings.ps1: the launcher's settings model, layered on the live reference (Reference.ps1).
+# lib/Settings.ps1: the launcher's settings model, layered on the live reference (Reference.ps1).
 #
 # A profile (a larp .bat file) is the recommendation. The launcher keeps only what the user changed
 # against it:
@@ -1466,13 +1466,13 @@ function Get-GameGroups {
                 "REBAR_RR_CAMERA", "REBAR_RR_TRANSLATION", "REBAR_RR_HIT", "REBAR_RR_PROBE") },
         [pscustomobject]@{ id = "frame-generation"; title = "Frame gen"; always = $true; blurb = "Frame generation (DLSS, FSR, MFG), its multiplier, NVIDIA Reflex latency, and the add-ons it can use (OptiScaler, MFG Unlocker, Streamline)."; keys = @(
                 "REBAR_FRAME_GENERATION", "REBAR_FRAME_GENERATOR", "REBAR_REFLEX", "REBAR_REFLEX_SLEEP", "REBAR_FG_HUDLESS", "REBAR_FG_BACKEND", "REBAR_SL_BUFFERS", "REBAR_MFG_UNLOCKER",
-                "REBAR_FG_PACE_MADE", "REBAR_STREAMLINE_VERIFY", "REBAR_SLFG_NO_CAMERA") },
+                "REBAR_FG_PACE_MADE", "REBAR_STREAMLINE_VERIFY", "REBAR_SLFG_NO_CAMERA", "REBAR_FG_MIDFRAME", "REBAR_FSR_FG_VERSION") },
         [pscustomobject]@{ id = "picture"; title = "Picture"; blurb = "Texture detail, HUD, first-person, postFX (DoF, vignette, dark edges, heat haze) and overlay theme."; keys = @(
                 "REBAR_TEXTURE_DETAIL", "REBAR_HUD_PLACEMENT", "REBAR_HUD_SCALE", "REBAR_FIRST_PERSON",
                 "REBAR_DEPTH_OF_FIELD", "REBAR_VIGNETTE", "REBAR_AIM_VIGNETTE", "REBAR_DARK_EDGES", "REBAR_HEAT_HAZE", "REBAR_OVERLAY_THEME") },
         [pscustomobject]@{ id = "controls"; title = "Controls"; blurb = "Keyboard and mouse or a pad, button prompts, mouse feel and driving, and the DualSense: adaptive triggers, haptics, light bar and touchpad."; keys = @(
                 "REBAR_CONTROLS", "REBAR_DUALSENSE", "REBAR_MNK", "REBAR_MNK_BINDINGS", "REBAR_PROMPTS", "REBAR_MOUSE_SENS", "REBAR_ADS_SENS", "REBAR_MOUSE_INVERT_Y", "REBAR_MOUSE_CAMERA", "REBAR_WALK_SCALE",
-                "REBAR_LMB_MELEE", "REBAR_WHEEL_SCROLL_INVERT", "REBAR_MAP_MOUSE", "REBAR_KEYBOARD_DRIVING", "REBAR_VEHICLE_AUTO_CENTER", "REBAR_STICK_DRAG_RANGE",
+                "REBAR_LMB_MELEE", "REBAR_WHEEL_SCROLL_INVERT", "REBAR_WHEEL_RADIAL_PANELS", "REBAR_MAP_MOUSE", "REBAR_KEYBOARD_DRIVING", "REBAR_VEHICLE_AUTO_CENTER", "REBAR_STICK_DRAG_RANGE",
                 "REBAR_WALK_KEY", "REBAR_FLIGHT_MOUSE",
                 "REBAR_DS_TRIGGERS", "REBAR_DS_TRIGGER_STRENGTH", "REBAR_DS_TRIGGER_RUMBLE", "REBAR_DS_HAPTICS", "REBAR_HAPTICS_GAIN_DB", "REBAR_DS_LIGHTBAR", "REBAR_DS_TOUCHPAD") },
         [pscustomobject]@{ id = "startup"; title = "Startup"; blurb = "Intro and videos, language, store add-ons you own, mods and trainer."; keys = @(
