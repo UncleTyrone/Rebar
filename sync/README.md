@@ -179,6 +179,12 @@ Four rule tables in `larp-sync.py` (and `sync/scrub.json`) are about single larp
   - `0006-frame-generation-output-ceiling.patch`: with frame generation on, the title's frame clock slows so
     that the pictures shown (the title's frame and what is generated to it) stay within 1000 a second, the
     menus included (owner's request, 2026-12-10).
+  - `0007-merge-losses-restored.patch`: what the audit of the combined line found lost between the two sides:
+    a retired resource's views are forgotten (`let_go`, `drop_retired`), a list with draws or dispatches recorded
+    is not skipped as empty, open PIX events are closed before a list closes, the fill wait's counters, the
+    `timing_on` gate, `REBAR_SKIP_PIPELINES` leaves culled shaders alone, DLSS's card names, the vignette,
+    aim-vignette and dark-edges rows with their variables, `REBAR_MODS_DIR` and `REBAR_PROMPTS=0`, and vehicle
+    setup once (2026-12-10).
 
 ## Rebar's touch points in larp-owned files
 
