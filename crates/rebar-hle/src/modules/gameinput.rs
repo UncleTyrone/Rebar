@@ -31,7 +31,6 @@ mod haptics;
 mod taps;
 pub mod playstation;
 mod ps5_trigger;
-pub mod mnk;
 pub(crate) use mnk::aim_settings;
 
 /// The F10 settings menu has the input.
@@ -292,12 +291,6 @@ impl LastInput {
             _ => None,
         }
     }
-}
-
-pub(crate) use mnk::aim_settings;
-
-pub(crate) fn f10_open() -> bool {
-    mnk::MENU_OPEN.load(Ordering::Relaxed)
 }
 
 pub(crate) fn note_input(input: LastInput) {
