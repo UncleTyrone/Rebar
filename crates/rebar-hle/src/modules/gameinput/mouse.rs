@@ -157,8 +157,8 @@ impl AutoCenterMode {
     pub fn parse(v: &str) -> Option<Self> {
         match v.trim().to_ascii_lowercase().as_str() {
             "auto" | "delay" | "pc" => Some(Self::Auto),
-            "0" | "off" | "false" | "no" => Some(Self::Off),
-            "1" | "on" | "true" | "yes" => Some(Self::On),
+            "0" | "off" | "false" | "no" | "never" => Some(Self::Off),
+            "1" | "on" | "true" | "yes" | "stock" => Some(Self::On),
             _ => None,
         }
     }

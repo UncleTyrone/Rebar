@@ -1060,4 +1060,73 @@ mod tests {
             assert_eq!(equipped_weapon_hash_in(base), Some(0xd5dc_4865));
         }
     }
+
+    #[test]
+    fn wheelchair_tag_matches_engine_bitset_layout_and_bounds() {
+        let mut arena = vec![0u8; VEH_COMP_POOLS + 16];
+        let base = arena.as_ptr() as usize;
+        let stride = 0x10usize;
+        let ent_idx = 3usize;
+        let slot = 2u16;
+        let elem_size = 0x700u64;
+
+        let mut comp_map = vec![0xffffu16; (ent_idx + 1) * stride];
+        comp_map[ent_idx * stride + VEH_COMP_TAGS] = slot;
+
+        let mut pool_buf = vec![0u64; ((slot as usize + 1) * elem_size as usize) / 8];
+        let mut pools = vec![0u64; stride * 2];
+        pools[VEH_COMP_TAGS * 2] = pool_buf.as_ptr() as u64;
+        pools[VEH_COMP_TAGS * 2 + 1] = elem_size;
+
+        let mut hashes = vec![0x1111_1111u32; 40];
+        hashes[37] = VEH_TAG_WHEELCHAIR; // word 1, bit 5
+
+        let mut table = vec![0u64; 8];
+        let table_bytes = unsafe {
+            std::slice::from_raw_parts_mut(table.as_mut_ptr().cast::<u8>(), table.len() * 8)
+        };
+        write_u32(table_bytes, 0x14, hashes.len() as u32);
+        write_u64(table_bytes, 0x18, hashes.as_ptr() as u64);
+
+        let mut mgr = vec![0u64; 10];
+        let mgr_bytes = unsafe {
+            std::slice::from_raw_parts_mut(mgr.as_mut_ptr().cast::<u8>(), mgr.len() * 8)
+        };
+        write_u64(mgr_bytes, 0x10, table.as_ptr() as u64);
+        write_u32(mgr_bytes, 0x3c, 64);
+
+        write_u32(&mut arena, VEH_COMP_STRIDE, stride as u32);
+        write_u64(&mut arena, VEH_COMP_MAP, comp_map.as_ptr() as u64);
+        write_u64(&mut arena, VEH_COMP_POOLS, pools.as_ptr() as u64);
+        write_u64(&mut arena, VEH_TAG_MGR, mgr.as_ptr() as u64);
+
+        let veh_handle = 0x0004_0000u32 | ent_idx as u32;
+        let ped_handle = 0x0006_0000u32 | ent_idx as u32;
+        let comp_off = (slot as usize) * (elem_size as usize);
+        let word_off = comp_off + VEH_TAGS_BITSET_OFF as usize + (37 >> 5) * 4;
+
+        unsafe {
+            // Bit clear -> not a wheelchair.
+            assert!(!veh_has_tag(base, veh_handle, VEH_TAG_WHEELCHAIR));
+            assert!(!veh_has_tag(base, ped_handle, VEH_TAG_WHEELCHAIR));
+
+            // Set bit 37 (word 1, bit 5) -> detected as wheelchair.
+            let pool_bytes = std::slice::from_raw_parts_mut(
+                pool_buf.as_mut_ptr().cast::<u8>(),
+                pool_buf.len() * 8,
+            );
+            write_u32(pool_bytes, word_off, 1u32 << (37 & 31));
+            assert!(veh_has_tag(base, veh_handle, VEH_TAG_WHEELCHAIR));
+
+            // Bit index past manager limit -> rejected.
+            write_u32(mgr_bytes, 0x3c, 37);
+            assert!(!veh_has_tag(base, veh_handle, VEH_TAG_WHEELCHAIR));
+            write_u32(mgr_bytes, 0x3c, 64);
+            assert!(veh_has_tag(base, veh_handle, VEH_TAG_WHEELCHAIR));
+
+            // Bitset word past component elem_size -> safely rejected without OOB read.
+            pools[VEH_COMP_TAGS * 2 + 1] = VEH_TAGS_BITSET_OFF + 4;
+            assert!(!veh_has_tag(base, veh_handle, VEH_TAG_WHEELCHAIR));
+        }
+    }
 }

@@ -615,8 +615,8 @@ fn imdct_half(input: &[f32], out: &mut [f32], scale: f32) {
     let m = n / 2;
     let built;
     let rotations = match rotations().get(log2(n).wrapping_sub(7) as usize) {
-        Some(plan) => plan,
-        None => {
+        Some(plan) if plan.pre_re.len() == m => plan,
+        _ => {
             built = Rotations::new(n);
             &built
         }

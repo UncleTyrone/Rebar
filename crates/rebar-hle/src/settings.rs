@@ -2237,4 +2237,50 @@ mod tests {
         assert_eq!(blur_on.display_text(None), "游戏原值 (开)");
         assert_eq!(ssro_four.display_text(None), "游戏原值 (4)");
     }
+
+    #[test]
+    fn ray_reconstruction_changes_live_and_saves_from_picture_menu() {
+        use super::{CONFIRM, LEFT, RIGHT, TOGGLE, input_with_state, ours};
+
+        let _globals = test_globals();
+        let def = SETTINGS.iter().find(|setting| setting.target == Target::RayReconstruction).unwrap();
+        let path = std::env::temp_dir().join(format!("rebar-rr-menu-{}.ini", std::process::id()));
+        let contents = "[picture]\nray_reconstruction = off\n";
+        let off = parse(def, "off").unwrap();
+        let on = parse(def, "on").unwrap();
+        *state() = Some(State {
+            path: path.clone(),
+            file: file::File::parse(contents),
+            opts: vec![Opt { def, wanted: off, running: off, queued: None, title: None, env: None }],
+            menu: menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        });
+        ours(def.target, Some(0.0));
+
+        let press = |action| {
+            assert!(input_with_state(action, 0, &[]));
+            input_with_state(0, 0, &[]);
+        };
+        press(TOGGLE);
+        press(CONFIRM);
+        press(RIGHT);
+        press(CONFIRM);
+        assert!(rebar_gpu::rr::asked());
+        assert_eq!(state().as_ref().unwrap().opts[0].running, on);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("ray_reconstruction = on"));
+
+        press(CONFIRM);
+        press(LEFT);
+        press(CONFIRM);
+        assert!(!rebar_gpu::rr::asked());
+        assert_eq!(state().as_ref().unwrap().opts[0].running, off);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("ray_reconstruction = off"));
+
+        press(TOGGLE);
+        *state() = None;
+        rebar_gpu::rr::ask(None);
+        std::fs::remove_file(path).unwrap();
+    }
 }

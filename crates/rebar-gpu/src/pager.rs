@@ -1182,29 +1182,6 @@ fn backoff_refusal(kind: RefusalKind) {
 /// the caller's for the call.
 pub unsafe fn alloc_map(map: *mut u8) -> bool {
     let t = Locked::take();
-    // SAFETY: the map's header and chunks, by the contract.
-    let (virtuals, physicals) = unsafe { (usize::from(map.read()), usize::from(map.add(1).read())) };
-    let count = virtuals + physicals;
-    // SAFETY: as above.
-    let size = |i: usize| unsafe { chunk(map, i).add(2).read_unaligned() };
-    // The title's estimate before any hand-out: blocks by their 64 KiB, the
-    // slots of the small chunks (4 KiB each, summed in 32 bits) by the 64
-    // KiB pages they would fill together.
-    let (mut slots, mut blocks) = (0u32, 0u64);
-    for i in 0..count {
-        let s = size(i);
-        if s.wrapping_add(4095) < 0x10000 {
-            slots = slots.wrapping_add((s.wrapping_add(4095) & 0xF000) as u32);
-        } else {
-            blocks = blocks.wrapping_add(round64k(s));
-        }
-    }
-    let total = blocks.wrapping_add(u64::from(slots.wrapping_add(0xFFFF) & 0xFFFF_0000));
-    if t.used().wrapping_add(total) > t.budget() {
-        t.starve();
-        refuse(REFUSED_BUDGET, total);
-        return false;
-    }
     let mut g = state();
     let Some(st) = g.as_mut() else {
         breach(format_args!("a resource map's hand-out before the arena was opened; it is refused"));
@@ -1224,6 +1201,16 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
             false
         }
     }
+}
+
+/// Allocates a resource map while the title's lock and allocator state are held.
+///
+/// # Safety
+/// As [`alloc_map`].
+#[cfg(test)]
+unsafe fn alloc_map_locked(t: &Locked, st: &mut State, map: *mut u8) -> bool {
+    // SAFETY: as [`alloc_map`].
+    unsafe { alloc_map_locked_inner(t, st, map) }.is_ok()
 }
 
 /// Allocates a resource map while the title's lock and allocator state are held,
@@ -1247,13 +1234,17 @@ unsafe fn alloc_map_locked_inner(t: &Locked, st: &mut State, map: *mut u8) -> Re
                 .and_then(|rounded| blocks.checked_add(rounded & !0xFFFF))
             else {
                 t.starve();
-                add(REFUSED_BUDGET, 1);
+                refuse(REFUSED_BUDGET, s);
                 return Err(RefusalKind::Budget);
             };
             blocks = total;
         }
     }
     if !t.allows(blocks) {
+        // `allows` counted the refusal; the pressure's total and the bytes
+        // are the layer's (`refuse`).
+        REFUSED_TOTAL.fetch_add(1, Relaxed);
+        add(REFUSED_BUDGET_BYTES, blocks);
         return Err(RefusalKind::Budget);
     }
     t.set_used(t.used() + blocks);
@@ -1730,6 +1721,230 @@ pub(crate) fn line(frames: f64) {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    fn with_map_pool(budget: u64, pages: u32, test: impl FnOnce(&Locked, &mut State)) {
+        use windows_sys::Win32::System::Memory::{
+            MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+
+        struct Arena(*mut std::ffi::c_void);
+        impl Drop for Arena {
+            fn drop(&mut self) {
+                // SAFETY: the reservation made below, no longer in use.
+                assert_ne!(unsafe { VirtualFree(self.0, 0, MEM_RELEASE) }, 0);
+            }
+        }
+        // SAFETY: reserves a private arena; State commits only its pages.
+        let arena = Arena(unsafe {
+            VirtualAlloc(std::ptr::null(), pages as usize * PAGE, MEM_RESERVE, PAGE_READWRITE)
+        });
+        assert!(!arena.0.is_null());
+        let (mut used, mut peak, mut starved) = (0u64, 0u64, 0u8);
+        extern "system" fn unlock(_: usize) {}
+        let title = Title {
+            lock: 0,
+            lock_fn: 0,
+            unlock_fn: unlock as *const () as usize,
+            used: (&raw mut used) as usize,
+            budget: (&raw const budget) as usize,
+            starved: (&raw mut starved) as usize,
+            peak: (&raw mut peak) as usize,
+            categories: 0,
+        };
+        // This isolated pool has no concurrent users and needs no title lock.
+        let t = Locked(&title);
+        let mut st = State::new(arena.0 as usize, pages);
+        test(&t, &mut st);
+        assert!(t.used() <= t.budget());
+        assert_eq!(t.used(), st.counted);
+    }
+
+    fn resource_map(virtuals: u8, sizes: &[u64]) -> Vec<u64> {
+        let mut map = vec![0; 2 + 3 * sizes.len()];
+        map[0] = u64::from(virtuals) | ((sizes.len() as u64 - u64::from(virtuals)) << 8);
+        for (i, &size) in sizes.iter().enumerate() {
+            map[4 + 3 * i] = size;
+        }
+        map
+    }
+
+    #[test]
+    fn category_scaling_preserves_the_native_pool_for_required_loads() {
+        const MIB: u64 = 1 << 20;
+        with_map_pool(3977 * MIB, 2, |t, _| {
+            // Captured from the Series S session that stalled at a 2500 MiB
+            // total pool and recovered with only that total restored.
+            let mut categories = [1029, 96, 100, 80, 100, 16, 8, 16, 1, 0].map(|mb| mb * MIB);
+            let title = Title { categories: (&raw mut categories) as usize, ..*t.0 };
+            // SAFETY: isolated live counters and category array, no workers.
+            let changed = unsafe { scale_categories(&title, 2500 * MIB) }.unwrap();
+            assert_eq!(categories, [
+                678232064, 63242240, 65863680, 52690944, 65863680,
+                10485760, 5242880, 10485760, 655360, 0,
+            ]);
+            assert_eq!(changed[0], [1029 * MIB, categories[0]]);
+            assert_eq!(t.budget(), 3977 * MIB);
+            // The recovered session needed about 3799 MiB despite those
+            // reduced category targets. Its required loads must still fit.
+            assert!(t.allows(3799 * MIB));
+        });
+    }
+
+    #[test]
+    fn category_scaling_leaves_default_and_nonreducing_targets_alone() {
+        const MIB: u64 = 1 << 20;
+        for (native, target) in [
+            (3977 * MIB, 0),
+            (3977 * MIB, 3977 * MIB),
+            (3977 * MIB, 6000 * MIB),
+            (0, 2500 * MIB),
+        ] {
+            with_map_pool(native, 1, |t, _| {
+                let original = [1029, 96, 100, 80, 100, 16, 8, 16, 1, 0].map(|mb| mb * MIB);
+                let mut categories = original;
+                let title = Title { categories: (&raw mut categories) as usize, ..*t.0 };
+                // SAFETY: isolated live counters and category array.
+                assert_eq!(unsafe { scale_categories(&title, target) }, None);
+                assert_eq!(categories, original);
+                assert_eq!(t.budget(), native);
+            });
+        }
+    }
+
+    #[test]
+    fn map_reuses_both_small_page_classes_at_the_budget() {
+        with_map_pool(2 * PAGE as u64, 4, |t, st| {
+            let cpu = st.slots(t, 1, false).unwrap();
+            let gpu = st.slots(t, 1, true).unwrap();
+            assert_eq!(t.used(), t.budget());
+            let mut map = resource_map(1, &[SLOT as u64, SLOT as u64]);
+            // SAFETY: a live map with two chunks and an isolated pool.
+            assert!(unsafe { alloc_map_locked(t, st, map.as_mut_ptr().cast()) });
+            assert_eq!(map[3] as usize, cpu + SLOT);
+            assert_eq!(map[6] as usize, gpu + SLOT);
+            assert_eq!(t.used(), 2 * PAGE as u64);
+        });
+    }
+
+    #[test]
+    fn map_reserves_blocks_before_charging_small_pages() {
+        with_map_pool(2 * PAGE as u64, 4, |t, st| {
+            // One block and separate CPU/GPU small pages need three pages.
+            let mut map = resource_map(2, &[PAGE as u64, SLOT as u64, SLOT as u64]);
+            // SAFETY: a live map with three chunks and an isolated pool.
+            assert!(!unsafe { alloc_map_locked(t, st, map.as_mut_ptr().cast()) });
+            assert_eq!(t.used(), 0);
+            assert!(st.blocks.is_empty());
+            assert!(st.small.is_empty());
+        });
+        with_map_pool(3 * PAGE as u64, 4, |t, st| {
+            let mut map = resource_map(2, &[PAGE as u64, SLOT as u64, SLOT as u64]);
+            // SAFETY: the same map fits when all three pages can be charged.
+            assert!(unsafe { alloc_map_locked(t, st, map.as_mut_ptr().cast()) });
+            assert_eq!(t.used(), 3 * PAGE as u64);
+            assert_eq!(st.blocks.len(), 1);
+            assert_eq!(st.small.len(), 2);
+        });
+    }
+
+    #[test]
+    fn map_signals_pressure_when_separate_small_pages_exhaust_the_budget() {
+        with_map_pool(PAGE as u64, 4, |t, st| {
+            let mut map = resource_map(1, &[SLOT as u64, SLOT as u64]);
+            // SAFETY: a live map with two chunks and an isolated pool.
+            assert!(!unsafe { alloc_map_locked(t, st, map.as_mut_ptr().cast()) });
+            assert_eq!(t.used(), 0);
+            assert!(st.small.is_empty());
+            // SAFETY: the fixture's live pressure byte.
+            assert_eq!(unsafe { (t.0.starved as *const u8).read() }, 1);
+        });
+    }
+
+    #[test]
+    fn map_does_not_treat_fragmented_slots_as_a_free_page() {
+        with_map_pool(PAGE as u64, 4, |t, st| {
+            let live = st.slots(t, 15, false).unwrap();
+            let mut map = resource_map(1, &[2 * SLOT as u64]);
+            // SAFETY: a live map with one chunk and an isolated pool.
+            assert!(!unsafe { alloc_map_locked(t, st, map.as_mut_ptr().cast()) });
+            assert_eq!(t.used(), PAGE as u64);
+            assert_eq!(st.small[&st.page_of(live).unwrap()].used, 0x7fff);
+        });
+    }
+
+    #[test]
+    fn map_rollback_preserves_slots_owned_by_an_earlier_map() {
+        with_map_pool(PAGE as u64, 4, |t, st| {
+            let live = st.slots(t, 1, false).unwrap();
+            let mut map = resource_map(1, &[SLOT as u64, SLOT as u64]);
+            // SAFETY: CPU slots fit, but the GPU chunk needs another page.
+            assert!(!unsafe { alloc_map_locked(t, st, map.as_mut_ptr().cast()) });
+            assert_eq!(t.used(), PAGE as u64);
+            assert_eq!(st.small.len(), 1);
+            assert_eq!(st.small[&st.page_of(live).unwrap()].used, 1);
+        });
+    }
+
+    #[test]
+    fn map_returns_reserved_block_budget_after_arena_exhaustion() {
+        with_map_pool(4 * PAGE as u64, 2, |t, st| {
+            let mut map = resource_map(1, &[PAGE as u64; 3]);
+            // SAFETY: a live map with three chunks and an isolated pool.
+            assert!(!unsafe { alloc_map_locked(t, st, map.as_mut_ptr().cast()) });
+            assert_eq!(t.used(), 0);
+            assert!(st.blocks.is_empty());
+        });
+    }
+
+    fn assert_overflowing_map_refused_before_allocation(sizes: &[u64]) {
+        with_map_pool(u64::MAX, 4, |t, st| {
+            let mut map = resource_map(1, sizes);
+            let before = map.clone();
+            // SAFETY: a live map and isolated pool; rejected sizes must not
+            // reach the arena allocator, even with an unrestricted budget.
+            assert!(!unsafe { alloc_map_locked(t, st, map.as_mut_ptr().cast()) });
+            assert_eq!(t.used(), 0);
+            assert!(st.blocks.is_empty());
+            assert!(st.small.is_empty());
+            // SAFETY: the fixture's live pressure byte.
+            assert_eq!(unsafe { (t.0.starved as *const u8).read() }, 1);
+            assert_eq!(map, before, "even an earlier valid chunk must stay untouched");
+        });
+    }
+
+    #[test]
+    fn map_refuses_chunk_rounding_overflow_before_allocating() {
+        for size in [u64::MAX, u64::MAX - 4095, u64::MAX - 0xFFFE] {
+            assert_overflowing_map_refused_before_allocation(&[PAGE as u64, size]);
+        }
+    }
+
+    #[test]
+    fn map_refuses_block_reservation_sum_overflow_before_allocating() {
+        // Each chunk can be rounded individually, but their sum cannot.
+        assert_overflowing_map_refused_before_allocation(&[1 << 63, 1 << 63]);
+        assert_overflowing_map_refused_before_allocation(&[
+            PAGE as u64,
+            u64::MAX - 0xFFFF,
+        ]);
+    }
+
+    #[test]
+    fn map_accepts_largest_roundable_size_before_checking_arena_capacity() {
+        with_map_pool(u64::MAX, 2, |t, st| {
+            let mut map = resource_map(1, &[u64::MAX - 0xFFFF]);
+            let before = map.clone();
+            // SAFETY: the size can be rounded and reserved without overflow;
+            // the isolated two-page arena must refuse it for lack of room.
+            assert!(!unsafe { alloc_map_locked(t, st, map.as_mut_ptr().cast()) });
+            assert_eq!(t.used(), 0);
+            assert!(st.blocks.is_empty());
+            // SAFETY: the fixture's live pressure byte. This is an arena
+            // capacity refusal, not an invalid budget estimate.
+            assert_eq!(unsafe { (t.0.starved as *const u8).read() }, 0);
+            assert_eq!(map, before);
+        });
+    }
 
     #[test]
     fn auto_stream_budget_only_lowers_small_cards_without_an_asked_budget() {

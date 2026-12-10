@@ -1059,7 +1059,7 @@ impl State {
 
 /// A table slot index. `tablefill::INDEX` is the complete index field in
 /// an entry, so the byte-slot lists need no wider integer.
-type TableSlot = u32;
+type TableSlot = u16;
 const _: () = assert!(crate::tablefill::INDEX <= TableSlot::MAX as u32);
 
 /// A view table's list of host view slots ([`State::table_lists`]): a word
@@ -6553,7 +6553,7 @@ impl State {
                             let bit = 1u64 << (k % 64);
                             table_plan.slot_bits.get(idx).is_some_and(|w| w & bit != 0)
                                 && (table_plan.named_bits.get(idx).is_some_and(|w| w & bit != 0)
-                                    || picks.contains(&k))
+                                    || picks.contains(&u32::from(k)))
                         }));
                 let cached_own = if cfg!(not(feature = "diagnostics"))
                     && needs_byte_views
@@ -6643,11 +6643,11 @@ impl State {
             if takes_slots {
                 viewed.extend(built.bytes.iter().filter_map(|&k| {
                     let slot = table_plan.slot_bits.get(k as usize / 64).is_some_and(|w| w & 1 << (k % 64) != 0);
-                    if !(table_plan.every_slot || slot) || !reads.has(k) {
+                    if !(table_plan.every_slot || slot) || !reads.has(u32::from(k)) {
                         return None;
                     }
                     let entry = usize::from(*built.at.get(k as usize)?).checked_sub(1)?;
-                    Some((k, entry_kind(*built.entries.get(entry)?)))
+                    Some((u32::from(k), entry_kind(*built.entries.get(entry)?)))
                 }));
             }
             // A replaced program's table words carry no packed view shifts: a table that has some goes
@@ -6949,7 +6949,7 @@ impl State {
                 // this very record; and whether its word names bytes by
                 // their place (the slots of those are in the entries' order).
                 let before = (from_before && record != [0; 4] && built.records[i] == record).then(|| built.before[i]);
-                let was_bytes = from_before && built.before_bytes.get(next_bytes) == Some(&k);
+                let was_bytes = from_before && built.before_bytes.get(next_bytes) == Some(&(k as TableSlot));
                 next_bytes += usize::from(was_bytes);
                 // Carried: a staged view's slot or the null slot, bytes'
                 // place, the place of constants the card reads in place.
@@ -6969,7 +6969,7 @@ impl State {
                             _ => old,
                         };
                         if was_bytes {
-                            built.bytes.push(k);
+                            built.bytes.push(k as TableSlot);
                         }
                         carried += 1;
                         continue;
@@ -6992,7 +6992,7 @@ impl State {
                 };
                 let entry = match bytes_word_from_record(list, host, &mut self.fed_held, staged) {
                     Some(word) => {
-                        built.bytes.push(k);
+                        built.bytes.push(k as TableSlot);
                         Entry { word, owed: false, lasts: Lasts::List, own: Own::Place }
                     }
                     None => self.list_entry(list, title, host, heap_key, staged_here, handle(k), entry_kind(e), reads.has(k), kept, Some(decoded))?,
@@ -7338,8 +7338,8 @@ impl State {
         n: usize,
     ) -> Option<(usize, u64, *mut u32)> {
         // (The chunk's buffer is lent for this call, not counted: the list
-        // holds the chunk until its reset, `HostList::scratch_words`.)
-        let Some((buffer, offset, _, to)) = list.scratch_words(n) else {
+        // holds the chunk until its reset, `HostList::scratch_view`.)
+        let Some((buffer, offset, to)) = list.scratch_words(n) else {
             once!("draw: dropped, no scratch memory for a stage's table lists");
             return None;
         };
@@ -7354,7 +7354,7 @@ impl State {
             self.list_views.insert((heap_key, chunk), view);
             self.last_list_view = (heap_key, chunk, view);
         }
-        Some((chunk, offset, to.cast()))
+        Some((chunk, offset, to))
     }
 
     /// `words` written into `list`'s scratch memory ([`State::place`]):
