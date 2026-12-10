@@ -237,9 +237,45 @@ Build `rebar.exe` with `scripts\build\build.ps1`, then publish a GitHub release 
 `#` numbers are [larp's](https://github.com/larpcity/larp) issues and pull requests. larp's notes write switches as `LARP_*`; in Rebar they are `REBAR_*`. "Cache" is the shader cache impact compared with the release before.
 
 <details open>
+<summary><b>v1.3.1-rc.3</b>: Windows NVIDIA, release candidate (2026-12-09). Cache: NONE from rc.2 (pipelines rebuild once for the new exe)</summary>
+
+- Everything of rc.2, plus one crash fix, more figures in the memory lines, and docs. Against rc.2 every translated program is byte-identical; the first start after updating sets pipelines up again once (keyed to the exe), then is back to normal.
+- **Startup crash on RTX 4090 / 5090 class at 3840x2160 with every quality option at ultra** (`#4585`): `0x80000003` at `+0x2473e88` seconds after the first frame, on every start, with Series X, `upscaler_mode = native` and every `[untested]` quality option at `ultra`. The title's render-target alias pool was full (about 2.4 GiB needed, 2 GiB given). The pool now gets the most the title can count (4 GiB less 64 KiB). Address space only (reserved, never committed), so it costs no memory by itself. Confirmed on an RTX 5090.
+- **Process and system commit in the memory lines** (`#4899`): the once-a-minute `memory:` line in `play.log` ends with `process commit N MB; system commit N of N MB`, and the session watch lists both. Windows counts VRAM in process commit, so a full card raises it a lot; that is not a leak. On 16 GB RAM PCs, use a system-managed page file (or at least 16 GB) so the commit limit is not hit.
+- **Docs:** no more low `stream_budget` advice for 6 GB cards. Leave it at `default` (on cards under 10 GiB it is already a third of card memory). A starved budget can crash with `0x80000003` at `+0x2279daa` during scripted prestreams; use Series S and lower Texture Detail instead.
+- AMD / Linux / Arc for this line: `v1.3.1-amd-rc.3`, `v1.3.1-linux-rc.3`, `v1.3.1-arc-rc.3`.
+
+</details>
+
+<details>
+<summary><b>v1.3.1-arc-rc.3</b>: Windows Intel Arc [Test] (2026-12-09). Cache: NONE from arc-rc.2</summary>
+
+- `v1.3.1-arc-rc.2` plus the additions of `v1.3.1-rc.3`: the alias-pool size for the 4K ultra startup crash (`#4585`), process and system commit in the memory lines (`#4899`), and the stream-budget / page-file docs. An Arc B580 is unlikely to hit the 4K ultra case; the fix is the same on every card.
+- All 1,110 translated programs are byte-identical to arc-rc.2's; the first start rebuilds pipelines once for the new exe.
+
+</details>
+
+<details>
+<summary><b>v1.3.1-linux-rc.3</b>: Linux / Proton [Test] (2026-12-09). Cache: NONE from linux-rc.2</summary>
+
+- `v1.3.1-linux-rc.2` plus the additions of `v1.3.1-rc.3`. Not run in game on Linux by larp's maintainers; it passed the full test suite (1,326 tests) on Windows.
+- **Commit figures under Proton** are what Wine reports and may not match Linux's own counts; keep enough swap for the game.
+- All 1,110 translated programs are byte-identical to linux-rc.2's; the first start rebuilds pipelines once for the new exe.
+
+</details>
+
+<details>
+<summary><b>v1.3.1-amd-rc.3</b>: Windows AMD [Test] (2026-12-09). Cache: NONE from amd-rc.2</summary>
+
+- `v1.3.1-amd-rc.2` plus the additions of `v1.3.1-rc.3`: alias-pool size (`#4585`), process and system commit (`#4899`), and docs. On large Radeons (RX 7900 / 9070 XT class), Series X at 3840x2160 native ultra should start and stay up.
+- All 1,110 translated programs are byte-identical to amd-rc.2's; the first start rebuilds pipelines once for the new exe.
+
+</details>
+
+<details>
 <summary><b>v1.3.1-rc.3-test1</b>: Windows NVIDIA [Test build] (2026-12-09). Cache: pipelines rebuilt once (keyed to the exe), no shader change</summary>
 
-- A test build on top of `v1.3.1-rc.2`, for Windows NVIDIA only; it replaces only the exe.
+- A test build on top of `v1.3.1-rc.2`, for Windows NVIDIA only; it replaces only the exe. Superseded by `v1.3.1-rc.3` for the alias-pool, commit lines and docs; kept here because it also carried the phone-at-the-wheel fix early.
 - **Phone at the wheel:** Ctrl puts the phone away while driving a car or a boat. Before, the phone could stay stuck open in vehicles.
 - **RTX 4090/5090 at 4K, every quality option at ultra:** the `0x80000003` crash at `+0x2473e88` during startup is fixed (`#4585`). The title's render-target alias pool gets up to 4 GiB of address space instead of 2 GiB. It is reserved, not committed, so it costs no memory.
 - **Memory diagnostics:** the per-minute `memory:` line in `play.log` ends with `process commit ... MB; system commit ... of ... MB`, and the session watch lists both. That shows whether high commit is the exe itself or the whole system.
