@@ -143,7 +143,7 @@ index 3b714c0a..09c33515 100644
          } else {
              // SAFETY: the host device.
 diff --git a/crates/larp-gpu/src/slfg.rs b/crates/larp-gpu/src/slfg.rs
-index f9f0835c..26f62673 100644
+index f9f0835c..93519c20 100644
 --- a/crates/larp-gpu/src/slfg.rs
 +++ b/crates/larp-gpu/src/slfg.rs
 @@ -15,7 +15,7 @@
@@ -253,28 +253,29 @@ index f9f0835c..26f62673 100644
  #[derive(Default)]
  struct State {
      /// Frame generation on, and the frames generated to each it was asked.
-@@ -827,8 +841,20 @@ struct State {
+@@ -827,8 +841,21 @@ struct State {
      kept: Vec<Box<dyn std::any::Any + Send>>,
      /// Render, motion-vector and output sizes of the last usable present.
      previous_sizes: Option<[[u32; 2]; 3]>,
 +    /// Last tagged inputs: reused when the title drops them mid-FG.
 +    last_inputs: Option<LastInputs>,
-+    /// Consecutive tagged presents; FG may turn on after [`ARM_AFTER`].
++    /// Consecutive presents that had depth/mvec inputs; FG arms after [`ARM_AFTER`].
 +    tagged_run: u32,
-+    /// True once [`tagged_run`] has reached [`ARM_AFTER`]: FG may turn on.
++    /// True once [`tagged_run`] has reached [`ARM_AFTER`]: tags and FG may run.
 +    /// Stays set so a later fade does not wait to arm again.
 +    armed: bool,
  }
  
-+/// Tagged presents in a row before the first `slDLSSGSetOptions(ON)`. Turning
-+/// FG on at the first tag of the load→world hand-off wedges Streamline Present
-+/// at multi-frame within seconds; wait until inputs have been steady.
++/// Presents with depth/mvec inputs in a row before the first tag and
++/// `slDLSSGSetOptions(ON)`. Tags while FG is still OFF wedge Streamline Present
++/// (~20 s submit stall → AV) on this title's load→world hand-off; wait until
++/// inputs have been steady, then tag and turn ON together.
 +const ARM_AFTER: u32 = 300;
 +
  static STATE: Mutex<Option<State>> = Mutex::new(None);
  static FG_PER: AtomicU32 = AtomicU32::new(1);
  static FG_STATUS: AtomicU32 = AtomicU32::new(0);
-@@ -889,19 +915,20 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+@@ -889,19 +916,44 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
      let previous_sizes = state.previous_sizes.take();
      if frame == 0 {
          // Reflex is not active: no frame number, no markers, no generation.
@@ -286,6 +287,30 @@ index f9f0835c..26f62673 100644
 -        switch(functions, state, false, wanted, size);
          return;
      }
++
++    // Do not call `slSetConstants` / `slSetTagForFrame` until armed: feeding
++    // DLSS-G while FG is still OFF wedges Streamline Present on this title
++    // (~20 s submit stall → AV after ~165 tags with FG never ON). Count
++    // steady input frames, then tag and turn ON on the same present.
++    if !state.armed {
++        if inputs.is_some() {
++            state.tagged_run = state.tagged_run.saturating_add(1);
++            if state.tagged_run >= ARM_AFTER {
++                state.armed = true;
++                tracing::info!(
++                    tagged_run = state.tagged_run,
++                    "Streamline: FG armed after steady input presents (tags and ON begin)"
++                );
++            } else {
++                return;
++            }
++        } else {
++            state.tagged_run = 0;
++            UNTAGGED.fetch_add(1, Relaxed);
++            return;
++        }
++    }
++
      let Some(token) = frame_token(sl, index(frame)) else {
          once!(warn, frame, "Streamline: no frame token");
 -        switch(functions, state, false, wanted, size);
@@ -297,7 +322,7 @@ index f9f0835c..26f62673 100644
      let tagged = inputs.as_ref().is_some_and(|f| {
          let constants = f.constants(previous_sizes != sizes);
          // SAFETY: constants for this frame and viewport.
-@@ -937,30 +964,87 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+@@ -937,30 +989,80 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
              mvec_scale = ?constants.mvec_scale,
              "Streamline: the first frame with depth and motion vectors tagged"
          );
@@ -319,11 +344,6 @@ index f9f0835c..26f62673 100644
 -    if crate::streamline::active() {
 -        crate::streamline::feed_present(frame, wanted, inputs.as_ref());
 +    if tagged {
-+        state.tagged_run = state.tagged_run.saturating_add(1);
-+        if state.tagged_run >= ARM_AFTER && !state.armed {
-+            state.armed = true;
-+            tracing::info!(tagged_run = state.tagged_run, "Streamline: FG armed after steady tagged presents");
-+        }
 +        if let (Some(f), Some(constants)) = (inputs.as_ref(), saved_constants) {
 +            state.last_inputs = Some(LastInputs {
 +                depth: f.depth.clone(),
@@ -333,15 +353,13 @@ index f9f0835c..26f62673 100644
 +                constants,
 +            });
 +        }
-+    } else {
-+        state.tagged_run = 0;
-+    }
+     }
 +    // Upstream turns FG off and null-tags on the first untagged present. On this
 +    // title that is every load/fade at multi-frame: OFF wedges Present, and
 +    // null tags / missing constants while FG stays on make Streamline skip or
 +    // hang Present. Re-apply last constants+tags and leave FG on; only
-+    // [`resizing`] turns it off. Do not turn FG on until [`armed`].
-+    let want_on = tagged && wanted != 0 && state.armed;
++    // [`resizing`] turns it off. Armed presents always want FG on when tagged.
++    let want_on = tagged && wanted != 0;
 +    let mut present_tagged = tagged;
 +    if state.on && !want_on {
 +        if !tagged {
@@ -388,7 +406,7 @@ index f9f0835c..26f62673 100644
 +        }
 +    } else {
 +        switch(functions, state, want_on, wanted, size);
-     }
++    }
 +    if present_tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
      if let Some(f) = inputs {
          state.kept.push(f.keep);
@@ -400,7 +418,7 @@ index f9f0835c..26f62673 100644
      if tagged && state.on {
          state.previous_sizes = sizes;
      }
-@@ -1026,6 +1110,8 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
+@@ -1026,6 +1128,8 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
              }
          }
          if !on {
@@ -409,7 +427,7 @@ index f9f0835c..26f62673 100644
              FG_PER.store(1, Relaxed);
              QUIET.store(0, Relaxed);
          }
-@@ -1072,20 +1158,27 @@ pub(crate) fn after_present() {
+@@ -1072,20 +1176,27 @@ pub(crate) fn after_present() {
      if !live() {
          return;
      }
@@ -444,7 +462,7 @@ index f9f0835c..26f62673 100644
      QUIET.store(quiet, Relaxed);
      if say && refused(quiet, crate::mfg::optiscaler().is_some()) {
          tracing::warn!(
-@@ -1094,11 +1187,11 @@ pub(crate) fn after_present() {
+@@ -1094,11 +1205,11 @@ pub(crate) fn after_present() {
              "Streamline: DLSS Frame Generation is on, but no generated frame was shown: the generator did not start; {REFUSED_ADVICE}"
          );
      }
@@ -460,7 +478,7 @@ index f9f0835c..26f62673 100644
              "Streamline: DLSS Frame Generation status changed (0 ok, 1 output too small, 2 Reflex not seen, 4 HDR format, 8 constants invalid, 16 back buffer index not asked)"
          );
      }
-@@ -1120,6 +1213,9 @@ pub(crate) fn resizing() {
+@@ -1120,6 +1231,9 @@ pub(crate) fn resizing() {
          s.on = false;
          s.generated = 0;
          s.previous_sizes = None;
@@ -470,7 +488,7 @@ index f9f0835c..26f62673 100644
          FG_PER.store(1, Relaxed);
          QUIET.store(0, Relaxed);
      }
-@@ -1169,7 +1265,7 @@ pub(crate) fn line(frames: f64) {
+@@ -1169,7 +1283,7 @@ pub(crate) fn line(frames: f64) {
      if presents == 0 {
          return;
      }
@@ -479,7 +497,7 @@ index f9f0835c..26f62673 100644
          "  Streamline frame generation: {presents} presents ({:.2} per title frame), {} tagged, {} without inputs, {} frames shown by DLSS-G, status {:#x}",
          presents as f64 / frames.max(1.0),
          TAGGED.swap(0, Relaxed),
-@@ -1232,7 +1328,7 @@ mod tests {
+@@ -1232,7 +1346,7 @@ mod tests {
      #[test]
      fn plugin_search_paths_deduplicates_same_folder_and_omits_none() {
          let sl = Path::new(r"C:\Larp\bin\streamline");

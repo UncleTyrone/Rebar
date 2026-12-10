@@ -843,16 +843,17 @@ struct State {
     previous_sizes: Option<[[u32; 2]; 3]>,
     /// Last tagged inputs: reused when the title drops them mid-FG.
     last_inputs: Option<LastInputs>,
-    /// Consecutive tagged presents; FG may turn on after [`ARM_AFTER`].
+    /// Consecutive presents that had depth/mvec inputs; FG arms after [`ARM_AFTER`].
     tagged_run: u32,
-    /// True once [`tagged_run`] has reached [`ARM_AFTER`]: FG may turn on.
+    /// True once [`tagged_run`] has reached [`ARM_AFTER`]: tags and FG may run.
     /// Stays set so a later fade does not wait to arm again.
     armed: bool,
 }
 
-/// Tagged presents in a row before the first `slDLSSGSetOptions(ON)`. Turning
-/// FG on at the first tag of the load→world hand-off wedges Streamline Present
-/// at multi-frame within seconds; wait until inputs have been steady.
+/// Presents with depth/mvec inputs in a row before the first tag and
+/// `slDLSSGSetOptions(ON)`. Tags while FG is still OFF wedge Streamline Present
+/// (~20 s submit stall → AV) on this title's load→world hand-off; wait until
+/// inputs have been steady, then tag and turn ON together.
 const ARM_AFTER: u32 = 300;
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -922,6 +923,30 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         }
         return;
     }
+
+    // Do not call `slSetConstants` / `slSetTagForFrame` until armed: feeding
+    // DLSS-G while FG is still OFF wedges Streamline Present on this title
+    // (~20 s submit stall → AV after ~165 tags with FG never ON). Count
+    // steady input frames, then tag and turn ON on the same present.
+    if !state.armed {
+        if inputs.is_some() {
+            state.tagged_run = state.tagged_run.saturating_add(1);
+            if state.tagged_run >= ARM_AFTER {
+                state.armed = true;
+                tracing::info!(
+                    tagged_run = state.tagged_run,
+                    "Streamline: FG armed after steady input presents (tags and ON begin)"
+                );
+            } else {
+                return;
+            }
+        } else {
+            state.tagged_run = 0;
+            UNTAGGED.fetch_add(1, Relaxed);
+            return;
+        }
+    }
+
     let Some(token) = frame_token(sl, index(frame)) else {
         once!(warn, frame, "Streamline: no frame token");
         return;
@@ -968,11 +993,6 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         true
     });
     if tagged {
-        state.tagged_run = state.tagged_run.saturating_add(1);
-        if state.tagged_run >= ARM_AFTER && !state.armed {
-            state.armed = true;
-            tracing::info!(tagged_run = state.tagged_run, "Streamline: FG armed after steady tagged presents");
-        }
         if let (Some(f), Some(constants)) = (inputs.as_ref(), saved_constants) {
             state.last_inputs = Some(LastInputs {
                 depth: f.depth.clone(),
@@ -982,15 +1002,13 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
                 constants,
             });
         }
-    } else {
-        state.tagged_run = 0;
     }
     // Upstream turns FG off and null-tags on the first untagged present. On this
     // title that is every load/fade at multi-frame: OFF wedges Present, and
     // null tags / missing constants while FG stays on make Streamline skip or
     // hang Present. Re-apply last constants+tags and leave FG on; only
-    // [`resizing`] turns it off. Do not turn FG on until [`armed`].
-    let want_on = tagged && wanted != 0 && state.armed;
+    // [`resizing`] turns it off. Armed presents always want FG on when tagged.
+    let want_on = tagged && wanted != 0;
     let mut present_tagged = tagged;
     if state.on && !want_on {
         if !tagged {
