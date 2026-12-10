@@ -100,6 +100,38 @@
     {
       "find": "XGJ2b2RrYVxi",
       "with": "downstream"
+    },
+    {
+      "find": "bG9ib21mei9WSWN0b3J5LXhtZW0jXGQr",
+      "with": "another project"
+    },
+    {
+      "find": "bG9ib21mei9WSWN0b3J5LXhtZW0=",
+      "with": "another project"
+    },
+    {
+      "find": "RnJhbmNlc2NvR2Vsb3NvRXRlcmVhL1ZJc2Nvc2l0eQ==",
+      "with": "another project"
+    },
+    {
+      "find": "XGJsb2JvbWZ6XGI=",
+      "with": "another project"
+    },
+    {
+      "find": "XGJGcmFuY2VzY29HZWxvc29FdGVyZWFcYg==",
+      "with": "another project"
+    },
+    {
+      "find": "XGJWSWN0b3J5LXhtZW1cYg==",
+      "with": "another project"
+    },
+    {
+      "find": "XGJWSXNjb3NpdHlcYg==",
+      "with": "another project"
+    },
+    {
+      "find": "XGJWSWN0b3J5XGI=",
+      "with": "another project"
     }
   ]
 }
