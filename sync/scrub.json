@@ -1271,6 +1271,43 @@
      "                // native: disable_upscaling, or the game's render scale is 1.0 already (a fork's LEGACY_RENDER_SCALE=1)"
     ]
    }
+  ],
+  "apps/larp/build.rs": [
+   {
+    "n": 9,
+    "hash": "32ec46a414a4c52c51d2",
+    "with": [
+     "/// Embeds `REBAR_BUILD_ID` (set by the release build to the commit",
+     "/// and a per-build nonce; `dev` otherwise) as `BUILD_ID` in `main.rs`. The",
+     "/// release script looks for that exact text in the executable it packages,",
+     "/// so it cannot ship an executable left over from an earlier build.",
+     "fn build_id() {",
+     "    println!(\"cargo:rerun-if-env-changed=REBAR_BUILD_ID\");",
+     "    let id = std::env::var(\"REBAR_BUILD_ID\").ok().filter(|v| !v.is_empty());",
+     "    println!(\"cargo:rustc-env=REBAR_BUILD_ID={}\", id.as_deref().unwrap_or(\"dev\"));",
+     "}"
+    ]
+   }
+  ],
+  "apps/larp/src/main.rs": [
+   {
+    "n": 4,
+    "hash": "815d19d8020e955caa3c",
+    "with": [
+     "/// The build's identity (`build.rs` `build_id`), kept in the executable as",
+     "/// `REBAR-BUILD-ID:<id>;` for the release script to check and logged at start.",
+     "#[used]",
+     "static BUILD_ID: &str = concat!(\"REBAR-BUILD-ID:\", env!(\"REBAR_BUILD_ID\"), \";\");"
+    ]
+   },
+   {
+    "n": 2,
+    "hash": "39488093eb8063589ce9",
+    "with": [
+     "    // Logs the whole marker so link-time optimisation cannot drop its text.",
+     "    tracing::info!(build = std::hint::black_box(BUILD_ID), \"rebar build\");"
+    ]
+   }
   ]
  }
 }
