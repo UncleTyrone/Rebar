@@ -536,28 +536,6 @@ pub(crate) fn writes_into(start: usize, end: usize, out: &mut Vec<(usize, u64)>)
     Some(now)
 }
 
-/// Downstream shadow call shape: when cold-skip marks are requested, fills
-/// them from a [`crate::shadow::cold_skip::Written`] journal of the pages
-/// this asking found dirty so chunk marks stay live on the refresh path.
-pub(crate) fn writes_marked(
-    start: usize,
-    end: usize,
-    _guarded: bool,
-    marks: Option<&mut Vec<(usize, u64)>>,
-) -> Option<(u64, Vec<(usize, u64)>)> {
-    let (asked, written) = writes(start, end)?;
-    if let Some(marks) = marks {
-        let mut journal = crate::shadow::cold_skip::Written::new();
-        for &(page, at) in &written {
-            journal.insert(page, at);
-        }
-        let first = start / PAGE;
-        let last = end.div_ceil(PAGE);
-        journal.extend_noted(first, last, Some(marks), &mut Vec::new());
-    }
-    Some((asked, written))
-}
-
 /// Downstream dirty-4K helper: empty under larp's Journal (whole pages only).
 pub(crate) fn subpages(_start: usize, _end: usize) -> Vec<(usize, u64, u64, u16)> {
     Vec::new()
@@ -582,16 +560,6 @@ pub(crate) fn clean_guarded_or_journal(
 ) -> Option<u64> {
     None
 }
-
-/// Downstream guarded-marked path: fall back to [`writes_marked`].
-pub(crate) fn writes_guarded_marked(
-    start: usize,
-    end: usize,
-    marks: Option<&mut Vec<(usize, u64)>>,
-) -> Option<(u64, Vec<(usize, u64)>)> {
-    writes_marked(start, end, true, marks)
-}
-
 
 /// Guarded blocks of view memory.
 const BLOCK: usize = PAGE;
