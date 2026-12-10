@@ -264,7 +264,13 @@ if ($Continue) {
             Remove-Item -LiteralPath $stateFile -Force
             & git -C $repo update-ref -d refs/downstream/combined 2>&1 | Out-Null
             Write-Host 'Rename merge finished.'
-            exit 0
+            # take-larp's post-merge tag push was skipped while the rename was stopped; run it now
+            # (already-contained path). Branches are never pushed.
+            $args2 = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'take-larp.ps1'), '-Ref', $combined, '-Combined')
+            if ([bool]$state.noPushTags) { $args2 += '-NoPushTags' }
+            if ([bool]$state.noFetch) { $args2 += '-NoFetch' }
+            & powershell @args2
+            exit $LASTEXITCODE
         }
         exit (Invoke-Rename $combined $state)
     }

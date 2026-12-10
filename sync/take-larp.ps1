@@ -12,12 +12,15 @@
      sync/larp-sync.py and commits it as "larp <sha> renamed";
   4. merges that commit into the current branch (main) and removes the work tree;
   5. pushes to `origin` each larp tag that origin lacks, under larp's name but at origin's own `main`
-     (Rebar's tree, already published) once that contains larp's tagged commit; never at larp's own
-     commit, nor at an older Rebar commit: a pushed tag runs the workflows of the commit it names, and
-     larp's tree (and Rebar's before 2026-12-07) has larp's Codeberg and Radicle mirrors. Nothing
-     unpushed is published: a tag origin's main does not contain yet waits until the owner pushes main
-     and this runs again. Never forced: a tag already on origin is not touched. A larp tag whose name
-     the guard of sync/scrub.json matches is deleted here after the fetch and never pushed.
+     (Rebar's tree, already published); never at larp's own commit, nor at an older Rebar commit: a
+     pushed tag runs the workflows of the commit it names, and larp's tree (and Rebar's before
+     2026-12-07) has larp's Codeberg and Radicle mirrors. A mainline tag waits until origin's main
+     contains that commit (push main, then run this again). A release/channel tag whose commit is not
+     on larp's main is mirrored at origin's main as soon as origin has a published tip. Never forced:
+     a tag already on origin is not touched. A larp tag whose name the guard of sync/scrub.json
+     matches is deleted here after the fetch and never pushed. Tag push runs after every successful
+     sync (and on the already-up-to-date path), including when take-downstream finishes a rename via
+     -Continue; -NoPushTags turns it off. Branches are never pushed.
 
   Only those tags are pushed (owner's decision, 2026-12-07); branches never are. Rebar's own engine changes are sync/patches (see sync/README.md).
 
@@ -29,10 +32,10 @@
   The larp ref to take: `upstream/main` (default), or a PR head such as `refs/pull/123/head` fetched by hand.
 
 .PARAMETER NoFetch
-  Do not fetch first (neither commits nor tags), and push no tags.
+  Do not fetch first (neither commits nor tags). Tag push still runs unless -NoPushTags.
 
 .PARAMETER NoPushTags
-  Fetch larp's tags but do not push any to origin.
+  Do not push any tags to origin.
 
 .PARAMETER NoMerge
   Stop after the renamed commit: print its id and leave the work tree for inspection (no tags pushed).
@@ -112,11 +115,11 @@ function Get-RemoteTags([string]$Remote) {
 }
 
 function Push-LarpTags {
-    # Step 5: the larp tags origin lacks, each at origin's main once that contains larp's tagged commit.
-    # Never larp's own commit or an older Rebar one: pushing a tag runs the workflows of the commit it
-    # names, and those trees have larp's Codeberg and Radicle mirrors. origin's main is published
-    # already, so the tag publishes nothing new. Returns the note for the last line.
-    if ($NoFetch -or $NoPushTags) { return '' }
+    # Step 5: the larp tags origin lacks, each at origin's published main tip (never at larp's commit
+    # or an unpushed Rebar one: a tag runs the workflows of the commit it names). Mainline tags wait
+    # until origin's main contains their commit; release/channel tags that never land on larp's main
+    # are mirrored as soon as origin has a tip. Returns the note for the last line.
+    if ($NoPushTags) { return '' }
     $larpTags = Get-RemoteTags 'upstream'
     $ourTags = Get-RemoteTags 'origin'
     if ($null -eq $larpTags -or $null -eq $ourTags) {
@@ -128,6 +131,8 @@ function Push-LarpTags {
     $o = & git -C $repo fetch origin main 2>&1
     if ($LASTEXITCODE -ne 0) { Write-Warning 'Could not fetch origin main; no tags pushed.'; return ' No tags were pushed (origin main not fetched).' }
     $at = (G rev-parse 'refs/remotes/origin/main')[0].Trim()
+    $upstreamMain = $null
+    try { $upstreamMain = (G rev-parse 'refs/remotes/upstream/main')[0].Trim() } catch { $upstreamMain = $null }
     $waiting = New-Object System.Collections.Generic.List[string]
     $pushed = New-Object System.Collections.Generic.List[string]
     foreach ($t in $missing) {
@@ -138,7 +143,16 @@ function Push-LarpTags {
         }
         $commit = (G rev-parse ($t + '^{commit}'))[0].Trim()
         & git -C $repo merge-base --is-ancestor $commit $at
-        if ($LASTEXITCODE -ne 0) { [void]$waiting.Add($t); continue }
+        $onOriginMain = ($LASTEXITCODE -eq 0)
+        if (-not $onOriginMain) {
+            # Release/channel tags are not on larp's main; mirror the name at origin's tip now.
+            $onUpstreamMain = $false
+            if ($upstreamMain) {
+                & git -C $repo merge-base --is-ancestor $commit $upstreamMain
+                $onUpstreamMain = ($LASTEXITCODE -eq 0)
+            }
+            if ($onUpstreamMain) { [void]$waiting.Add($t); continue }
+        }
         $o = & git -C $repo push origin ('{0}:refs/tags/{1}' -f $at, $t) 2>&1
         if ($LASTEXITCODE -ne 0) {
             Write-Warning ("Pushing tag {0} failed: {1}" -f $t, (($o | ForEach-Object { "$_" }) -join ' ').Trim())
