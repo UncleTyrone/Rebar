@@ -358,7 +358,7 @@ pub fn resetting() {
 /// DLSS or FSR answers in place of the title's own upscaler (for the
 /// detour of its pick): the layer answers the title's FidelityFX path.
 pub fn answers() -> bool {
-    upscaler_of(taken()) != OWN
+    wanted() && NOT_USED.get().is_none() && upscaler_of(taken()) != OWN
 }
 
 /// The render size on the path DLSS or FSR answers for an output of `width` x
@@ -722,7 +722,10 @@ unsafe extern "C" fn ngx_log(message: *const u8, _level: u32, _feature: i32) {
     }
     // SAFETY: NGX passes a terminated string, valid for the call.
     let text = unsafe { std::ffi::CStr::from_ptr(message.cast()) };
-    tracing::debug!("NGX: the library says: {}", text.to_string_lossy().trim_end());
+    // This callback is registered only when LARP_DLSS_LOG=1. Keep it at INFO
+    // so an opt-in NGX capture is available in ordinary release builds too;
+    // the release logging cap intentionally filters DEBUG events.
+    tracing::info!("NGX: the library says: {}", text.to_string_lossy().trim_end());
 }
 
 /// Which layout the core's parameter maps have: an integer and a float set
@@ -749,19 +752,39 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
 }
 
 /// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else K.
+/// Read once, at NGX's start: a value it does not know is said once.
 fn preset() -> u32 {
-    match std::env::var("LARP_DLSS_PRESET") {
-        Ok(v) => {
-            let v = v.trim();
-            match v.parse::<u32>() {
-                Ok(n) => n,
-                Err(_) => match v.to_ascii_uppercase().as_bytes() {
-                    [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
-                    _ => PRESET_K,
-                },
-            }
-        }
-        Err(_) => PRESET_K,
+    let value = std::env::var("LARP_DLSS_PRESET").ok();
+    parse_preset(value.as_deref()).unwrap_or_else(|v| {
+        tracing::warn!(
+            "LARP_DLSS_PRESET=\"{v}\" is no preset NGX has (A to O, or 0 to 15): preset K is asked"
+        );
+        PRESET_K
+    })
+}
+
+/// `LARP_DLSS_JITTER`'s value as a flag: the word `negate`, in the switch
+/// words of `larp_core::switch` (trimmed, any case).
+fn parse_negate_jitter(value: Option<&str>) -> bool {
+    let value = value.map(std::ffi::OsStr::new);
+    larp_core::switch::word_in("LARP_DLSS_JITTER", value, &["negate"]).is_some()
+}
+
+/// `LARP_DLSS_PRESET`'s value as NGX's preset number: `A`..`O` are 1..15,
+/// and a number is taken as it is if NGX has it (0, its default, to 15).
+/// Unset or blank is K; anything else is the trimmed value, refused.
+fn parse_preset(value: Option<&str>) -> Result<u32, &str> {
+    let v = value.unwrap_or("").trim();
+    if v.is_empty() {
+        return Ok(PRESET_K);
+    }
+    match v.parse::<u32>() {
+        Ok(n @ 0..=15) => Ok(n),
+        Ok(_) => Err(v),
+        Err(_) => match v.to_ascii_uppercase().as_bytes() {
+            [c @ b'A'..=b'O'] => Ok(u32::from(c - b'A') + 1),
+            _ => Err(v),
+        },
     }
 }
 
@@ -785,10 +808,8 @@ fn rr_runtime_present(model: Option<&str>) -> bool {
         || std::path::Path::new(DLL).is_file()
 }
 
-/// Makes NGX ready on the host device, before the title runs: loads the
-/// core, initialises it with a project identifier, asks whether DLSS is
-/// there and checks the parameter maps' layout. Ok: the line to print;
-/// Err: why DLSS is not used.
+/// What NGX's header says of a failing result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ResultName {
     /// The header's name for it, without the `NVSDK_NGX_Result_` or
     /// `NVSDK_NGX_Result_FAIL_` before it.
@@ -898,6 +919,10 @@ pub(crate) fn ngx() -> Option<&'static Ngx> {
     NGX.get()
 }
 
+/// Makes NGX ready on the host device, before the title runs: loads the
+/// core, initialises it with a project identifier, asks whether DLSS is
+/// there and checks the parameter maps' layout. Ok: the line to print;
+/// Err: why DLSS is not used.
 pub fn prepare() -> Result<String, String> {
     let _zone = larp_tracy::zone!("upscaler: prepare");
     crate::streamline::load_dlss_int8();
@@ -991,7 +1016,7 @@ pub fn prepare() -> Result<String, String> {
         ));
     }
     let preset = preset();
-    let negate_jitter = std::env::var("LARP_DLSS_JITTER").as_deref() == Ok("negate");
+    let negate_jitter = parse_negate_jitter(std::env::var("LARP_DLSS_JITTER").ok().as_deref());
     let _ = NGX.set(Ngx {
         capability: get_capability,
         allocate,
@@ -1024,6 +1049,10 @@ pub fn mode_picked(picked: u32, answered: u32) {
     FORCED.fetch_add(u64::from(picked != answered), Relaxed);
 }
 
+/// What the card's time in the upscaler's evaluation goes under
+/// (`crate::cardzones`).
+pub(crate) const CARD_UPSCALING: &str = "layer: DLSS upscaling";
+
 /// A DLSS feature and the parameter map it is evaluated with. Released
 /// when the last share goes: the context's, and each host list's that
 /// evaluated it ([`crate::host::HostList::hold`]), let go once it has run.
@@ -1038,7 +1067,33 @@ struct Feature {
     auto_exposure: bool,
     /// None for Super Resolution, or whether RR packs roughness with normals.
     packed: Option<bool>,
-    last_evaluated: AtomicU64,
+    history: History,
+}
+
+/// Only the dispatch following a successful evaluation can reproject from
+/// this feature's history. The title's motion vectors span one frame.
+#[derive(Default)]
+struct History {
+    /// Context dispatches start at one. Zero means the feature has no history.
+    next_dispatch: AtomicU64,
+}
+
+impl History {
+    /// Called under the NGX lock, together with the evaluation.
+    fn needs_reset(&self, dispatch: u64, title_reset: bool) -> bool {
+        title_reset || self.next_dispatch.load(Relaxed) != dispatch
+    }
+
+    /// Whether the feature has a history that `dispatch` does not follow:
+    /// one or more dispatches since its last evaluation never reached NGX.
+    fn skipped(&self, dispatch: u64) -> bool {
+        let next = self.next_dispatch.load(Relaxed);
+        next != 0 && next != dispatch
+    }
+
+    fn evaluated(&self, dispatch: u64, result: u32) {
+        self.next_dispatch.store(if succeeded(result) { dispatch.wrapping_add(1) } else { 0 }, Relaxed);
+    }
 }
 
 impl Drop for Feature {
@@ -1486,7 +1541,7 @@ fn make_feature(
         output,
         auto_exposure,
         packed,
-        last_evaluated: AtomicU64::new(0),
+        history: History::default(),
     })
 }
 
@@ -1545,11 +1600,21 @@ fn release_idle(slot: &Mutex<FeatureSlot>) -> bool {
 
 impl Feature {
     fn needs_reset(&self, dispatch: u64, reset: bool) -> bool {
-        reset || self.last_evaluated.load(Relaxed).checked_add(1) != Some(dispatch)
+        if self.history.skipped(dispatch) && !reset {
+            // Said for the first few: a release build counts resets nowhere else.
+            static SAID: AtomicU64 = AtomicU64::new(0);
+            if SAID.fetch_add(1, Relaxed) < 3 {
+                tracing::info!(
+                    dispatch,
+                    "DLSS: history restarted, the upscaler did not get the dispatch before this one (said 3 times at most)"
+                );
+            }
+        }
+        self.history.needs_reset(dispatch, reset)
     }
 
     fn evaluated(&self, dispatch: u64, result: u32) {
-        self.last_evaluated.store(if succeeded(result) { dispatch } else { 0 }, Relaxed);
+        self.history.evaluated(dispatch, result);
     }
 }
 
@@ -1894,11 +1959,12 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             let Some(feature) = feature else {
                 if made {
                     state.after_foreign(list);
+                    crate::cardzones::own(list, crate::cardzones::AFTER_UPSCALER);
                 }
                 return;
             };
             let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
-            crate::cardzones::own(list, "layer: DLSS upscale");
+            crate::cardzones::own(list, CARD_UPSCALING);
             let sr_reset = reset || crate::rr::switching(false);
             let (result, sr_reset) = {
                 let _held = lock();
@@ -1947,6 +2013,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 },
             );
         }
+        crate::cardzones::own(list, crate::cardzones::AFTER_UPSCALER);
     });
     if !ran {
         SKIPPED.fetch_add(1, Relaxed);
@@ -2007,7 +2074,151 @@ pub(crate) fn report(frames: f64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{perf_quality, sanitize_pre_exposure};
+    use super::{
+        History, init_result_text, parse_negate_jitter, parse_preset, perf_quality, result_name, result_text,
+        sanitize_pre_exposure, succeeded,
+    };
+
+    const NGX_SUCCESS: u32 = 1;
+    const NGX_FAIL: u32 = 0xBAD0_0000;
+
+    const NAMES: [(u32, &str); 19] = [
+        (0xBAD0_0000, "Fail"),
+        (0xBAD0_0001, "FeatureNotSupported"),
+        (0xBAD0_0002, "PlatformError"),
+        (0xBAD0_0003, "FeatureAlreadyExists"),
+        (0xBAD0_0004, "FeatureNotFound"),
+        (0xBAD0_0005, "InvalidParameter"),
+        (0xBAD0_0006, "ScratchBufferTooSmall"),
+        (0xBAD0_0007, "NotInitialized"),
+        (0xBAD0_0008, "UnsupportedInputFormat"),
+        (0xBAD0_0009, "RWFlagMissing"),
+        (0xBAD0_000A, "MissingInput"),
+        (0xBAD0_000B, "UnableToInitializeFeature"),
+        (0xBAD0_000C, "OutOfDate"),
+        (0xBAD0_000D, "OutOfGPUMemory"),
+        (0xBAD0_000E, "UnsupportedFormat"),
+        (0xBAD0_000F, "UnableToWriteToAppDataPath"),
+        (0xBAD0_0010, "UnsupportedParameter"),
+        (0xBAD0_0011, "Denied"),
+        (0xBAD0_0012, "NotImplemented"),
+    ];
+
+    #[test]
+    fn every_failure_of_the_header_has_its_name() {
+        for (at, (result, name)) in NAMES.into_iter().enumerate() {
+            assert_eq!(result, 0xBAD0_0000 + at as u32, "{name}");
+            assert!(!succeeded(result), "{name}");
+            assert_eq!(result_name(result).map(|named| named.name), Some(name), "{result:#x}");
+        }
+    }
+
+    #[test]
+    fn every_name_has_a_meaning_of_its_own() {
+        let meanings: std::collections::BTreeSet<&str> =
+            NAMES.iter().filter_map(|&(result, _)| result_name(result)).map(|named| named.meaning).collect();
+        assert_eq!(meanings.len(), NAMES.len(), "{meanings:?}");
+        assert!(meanings.iter().all(|meaning| !meaning.is_empty()));
+    }
+
+    #[test]
+    fn a_result_the_header_names_is_shown_with_its_name_and_meaning() {
+        assert_eq!(
+            result_text(0xBAD0_0005),
+            "0xbad00005 (InvalidParameter: a parameter had the wrong value or type, or a required one was missing)"
+        );
+        assert_eq!(result_text(0xBAD0_0000), "0xbad00000 (Fail: a failure of no named kind)");
+        assert!(result_text(0xBAD0_0012).starts_with("0xbad00012 (NotImplemented: "));
+    }
+
+    #[test]
+    fn a_result_the_header_does_not_name_is_shown_as_its_number() {
+        for (result, shown) in [(0xBAD0_0013, "0xbad00013"), (1, "0x1"), (0x8007_000E, "0x8007000e")] {
+            assert_eq!(result_name(result).map(|named| named.name), None, "{shown}");
+            assert_eq!(result_text(result), shown);
+        }
+    }
+
+    #[test]
+    fn a_feature_init_result_is_shown_as_the_result_code_it_is() {
+        let shown = init_result_text(Some(0xBAD0_000B_u32 as i32));
+        assert!(shown.starts_with("0xbad0000b (UnableToInitializeFeature: "), "{shown}");
+        assert_eq!(init_result_text(Some(1)), "0x1");
+        assert_eq!(init_result_text(None), "not given");
+    }
+
+    #[test]
+    fn negate_jitter_flag_trims_environment_whitespace() {
+        assert!(parse_negate_jitter(Some("negate")));
+        assert!(parse_negate_jitter(Some(" negate \r\n")));
+        assert!(!parse_negate_jitter(None));
+        assert!(!parse_negate_jitter(Some("")));
+        assert!(!parse_negate_jitter(Some("on")));
+        assert!(!parse_negate_jitter(Some("negated")));
+    }
+
+    #[test]
+    fn negate_jitter_word_ignores_case() {
+        assert!(parse_negate_jitter(Some("NEGATE")));
+        assert!(parse_negate_jitter(Some(" Negate\r")));
+    }
+
+    #[test]
+    fn a_missed_dispatch_resets_history_once() {
+        let history = History::default();
+        assert!(history.needs_reset(1, false));
+        history.evaluated(1, NGX_SUCCESS);
+        assert!(!history.needs_reset(2, false));
+        assert!(history.needs_reset(3, false));
+        history.evaluated(3, NGX_SUCCESS);
+        assert!(!history.needs_reset(4, false));
+    }
+
+    #[test]
+    fn a_failed_camera_cut_is_retried_on_the_next_evaluation() {
+        let history = History::default();
+        history.evaluated(1, NGX_SUCCESS);
+        assert!(history.needs_reset(2, true));
+        history.evaluated(2, NGX_FAIL);
+        assert!(history.needs_reset(3, false));
+        history.evaluated(3, NGX_FAIL);
+        assert!(history.needs_reset(4, false));
+        history.evaluated(4, NGX_SUCCESS);
+        assert!(!history.needs_reset(5, false));
+        assert!(History::default().needs_reset(5, false));
+    }
+
+    #[test]
+    fn only_a_history_a_dispatch_does_not_follow_counts_as_skipped() {
+        let history = History::default();
+        assert!(!history.skipped(1));
+        history.evaluated(1, NGX_SUCCESS);
+        assert!(!history.skipped(2));
+        assert!(history.skipped(3));
+        history.evaluated(3, NGX_FAIL);
+        assert!(!history.skipped(4));
+    }
+
+    #[test]
+    fn the_dlss_preset_is_a_letter_or_a_number_ngx_knows_else_refused() {
+        // Unset or blank: K, nothing to say.
+        for value in [None, Some(""), Some("  "), Some("\t")] {
+            assert_eq!(parse_preset(value), Ok(11), "{value:?}");
+        }
+        assert_eq!(parse_preset(Some("L")), Ok(12));
+        assert_eq!(parse_preset(Some(" k ")), Ok(11));
+        assert_eq!(parse_preset(Some("13")), Ok(13));
+        assert_eq!(parse_preset(Some("0")), Ok(0));
+        assert_eq!(parse_preset(Some("15")), Ok(15));
+        // Refused, with the trimmed value for the warning: the caller asks K.
+        assert_eq!(parse_preset(Some("Z")), Err("Z"));
+        assert_eq!(parse_preset(Some(" z ")), Err("z"));
+        assert_eq!(parse_preset(Some("KL")), Err("KL"));
+        assert_eq!(parse_preset(Some("16")), Err("16"));
+        assert_eq!(parse_preset(Some("99")), Err("99"));
+        assert_eq!(parse_preset(Some("-1")), Err("-1"));
+        assert_eq!(parse_preset(Some("1.5")), Err("1.5"));
+    }
 
     #[test]
     fn sanitize_pre_exposure_guards_non_finite_and_non_positive() {

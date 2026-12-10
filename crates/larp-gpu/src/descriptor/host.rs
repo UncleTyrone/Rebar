@@ -5888,7 +5888,7 @@ mod tests {
         assert_eq!(next.lock().unwrap().words[0] & 0b1111, 0b1000);
         let old = give_back(&next, &kept, &kept_dynamic, 2, 4, 3, u32::MAX, |given| count = given);
         assert_eq!((count, old), (1, vec![5]));
-        let old = give_back(&next, &kept, &kept_dynamic, 2, 4, 9, 1, |_| panic!("nothing to give back"));
+        let old = give_back(&next, &kept, &kept_dynamic, 2, 4, 9, 1, |given| assert_eq!(given, 0, "nothing to give back"));
         assert!(old.is_empty());
     }
 
@@ -6092,7 +6092,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod slot_tests {
     use super::*;
 
     #[test]

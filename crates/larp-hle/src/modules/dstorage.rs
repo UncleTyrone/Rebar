@@ -235,7 +235,6 @@ fn staging_override() -> Option<u64> {
     static BYTES: OnceLock<Option<u64>> = OnceLock::new();
     *BYTES.get_or_init(|| {
         std::env::var("LARP_DSTORAGE_STAGING_MB")
-            .or_else(|_| std::env::var("LARP_DSTORAGE_WORKERS"))
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
             .map(|mb| mb.clamp(16, 512) << 20)
@@ -609,7 +608,6 @@ fn scheduler() -> Option<&'static Scheduler> {
         let parallelism = std::thread::available_parallelism().map_or(4, |n| n.get());
         let default_workers = dstorage_workers_for(total_ram_gib(), parallelism);
         let workers = std::env::var("LARP_DSTORAGE_WORKERS")
-            .or_else(|_| std::env::var("LARP_DSTORAGE_WORKERS"))
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
             .map(|n| n.clamp(1, 64))

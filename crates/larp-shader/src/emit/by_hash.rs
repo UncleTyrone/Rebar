@@ -886,7 +886,7 @@ mod tests {
         let aux = crate::aux_sources();
         assert!(!core.is_empty());
         assert_eq!(scoped.len(), 8);
-        assert_eq!(aux.len(), 5);
+        assert_eq!(aux.len(), 6);
         for s in scoped {
             assert!(!core.contains(s), "scoped source leaked into core sources");
             assert!(!aux.contains(s), "scoped source overlapped aux sources");
@@ -1310,11 +1310,6 @@ mod loops_open_tests {
             assert!(twice.is_empty(), "{name} names {twice:?} more than once");
         }
     }
-}
-
-#[cfg(test)]
-mod tiled_shadow_tests {
-    use super::stripped_gone_of;
 
     #[test]
     fn tiled_shadows_keep_distinct_routes_and_guarded_fallbacks() {

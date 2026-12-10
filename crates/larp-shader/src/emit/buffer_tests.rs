@@ -1093,6 +1093,7 @@ mod gpu {
 
         #[test]
         fn bitmask_isolates_each_fast_path_in_emitted_dxil() {
+            let _exact = crate::emit::exact_float();
             // 1. FMax/FMin: only bit 0 changes emitted DXIL.
             let max_body = [vop2(0x10, 0, 2, vgpr(1))];
             let dxil_0 = with_float_bits(0, || build_valu_cs(&max_body).dxil);
@@ -1239,6 +1240,7 @@ mod gpu {
 
         #[test]
         fn med3_bit2_matches_baseline_for_all_permutations_and_edge_cases() {
+            let _exact = crate::emit::exact_float();
             let single_cases: Vec<[u32; 4]> = EDGE_F32.iter().map(|&a| [a, 0, 0, 0]).collect();
             let configs: [(&str, u32, u32, [u32; 2]); 5] = [
                 ("perm0 (v, 0, 1)", 0.0f32.to_bits(), 1.0f32.to_bits(), vop3_med3(0, vgpr(1), 128, 242)),
@@ -1331,6 +1333,7 @@ mod gpu {
 
         #[test]
         fn wave32_non_nvidia_keeps_host_float_disabled_while_nvidia_enables_it() {
+            let _exact = crate::emit::exact_float();
             assert_eq!(crate::emit::lower::resolve_host_float_bits(0b111, false), 0);
             assert_eq!(crate::emit::lower::resolve_host_float_bits(0b111, true), 0b111);
             assert_eq!(crate::emit::lower::resolve_host_float_bits(0b101, true), 0b101);
@@ -2148,6 +2151,7 @@ mod gpu {
     /// choice there.
     #[test]
     fn a5_f32_to_f16_rtne_and_rtz_keep_the_console_bits_on_gpu() {
+        let _exact = crate::emit::exact_float();
         // Cases covering zeros, subnormals, normals, ties, 65504, 65519,
         // 65520, 65536, 1e10, +/-Inf, qNaN.
         let edge_f32: &[u32] = &[
@@ -2385,6 +2389,7 @@ mod gpu {
 
     #[test]
     fn a4_provably_finite_legacy_mul_and_const_max_min() {
+        let _exact = crate::emit::exact_float();
         // 1. Provably-finite non-negative legacy_mul: UIToFP(v1) * UIToFP(v2) -> byte-exact plain fmul even at bits=0!
         // v_cvt_f32_u32 v3, v1; v_cvt_f32_u32 v4, v2; v_mul_legacy_f32 / v_mul_f32 v0, v3, v4
         let finite_legacy = [
@@ -3167,6 +3172,7 @@ mod gpu {
     /// `sign` or `< 0` tells apart.
     #[test]
     fn legacy_mul_of_zero_is_plus_zero_whatever_the_signs() {
+        let _exact = crate::emit::exact_float();
         let (p0, n0) = (0.0f32.to_bits(), (-0.0f32).to_bits());
         let neg3 = (-3i32) as u32;
         // Both factors finite: `v_cvt_f32_i32` of `v1` and of `v2`.
@@ -3214,6 +3220,7 @@ mod gpu {
 
     #[test]
     fn s5_raw_buffer_load_i32_and_finite_legacy_mul() {
+        let _exact = crate::emit::exact_float();
         // 1. legacy_mul of `v_cvt_f32_i32 v3, v1` (provably finite) and `v2` (unproven
         // dynamic, may be Inf/NaN/0). A finite factor alone drops neither compare (the
         // other's zero sets the sign of a plain product), so bit 1 of `LARP_HOST_FLOAT`

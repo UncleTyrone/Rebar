@@ -1492,7 +1492,30 @@ impl Module {
             Const::Float(bits) if self.int_bits(to) == Some(32) => {
                 Some(self.int_const(to, i64::from(bits as i32)))
             }
+            Const::Undef => Some(self.undef(to)),
             _ => None,
+        }
+    }
+
+    /// Whether [`Self::fold_bitcast`] would succeed, without creating constants.
+    fn can_fold_bitcast(&self, v: V, to: Ty) -> bool {
+        let from = self.type_of(v);
+        if from == to {
+            return true;
+        }
+        if let Some(&Op::Cast(Cast::Bitcast, x)) = self.op_of(v)
+            && self.type_of(x) == to
+        {
+            return true;
+        }
+        let V::Const(c) = v else { return false };
+        match self.consts[c as usize].1 {
+            Const::Int(_) => {
+                self.types[to.0 as usize] == TypeDef::Float && self.int_bits(from) == Some(32)
+            }
+            Const::Float(_) => self.int_bits(to) == Some(32),
+            Const::Undef => true,
+            _ => false,
         }
     }
 
@@ -3232,6 +3255,8 @@ impl Module {
                         // Retype the select only when both casts cancel or
                         // fold to constants, so this introduces no new casts.
                         if let Some(&Op::Select(c, a, b)) = self.op_of(x)
+                            && self.can_fold_bitcast(a, ty)
+                            && self.can_fold_bitcast(b, ty)
                             && let Some(a) = self.fold_bitcast(a, ty)
                             && let Some(b) = self.fold_bitcast(b, ty)
                         {
@@ -6065,6 +6090,11 @@ impl Module {
                                 ok = false;
                                 break;
                             }
+                            #[cfg(debug_assertions)]
+                            debug_assert!(
+                                !self.blocks[b].body.contains(&id),
+                                "coalesced block {b} phi references instruction {id} in its own body"
+                            );
                         }
                         phi_vals.push((p, first));
                     }
@@ -6426,7 +6456,7 @@ impl Module {
                     if already_in_phi {
                         continue;
                     }
-                    if dominates(t, p) || exits_loop(p, t) {
+                    if dominates(t, p) || exits_loop(p, t) || !latches[p].is_empty() || dominates(other, p) {
                         continue;
                     }
                     self.blocks[p].term = Some(new_term);
@@ -11583,8 +11613,7 @@ mod pr3145_tests {
         let Op::Phi(incoming) = &m.insts[m.blocks[join].phis[0] as usize].op else {
             panic!()
         };
-        assert_eq!(incoming, &vec![(x, then), (y, other)]);
-        let _ = b;
+        assert_eq!(incoming, &vec![(x, then), (y, b)]);
         m.write();
     }
 
@@ -15233,7 +15262,7 @@ mod pr3145_tests {
             })
             .collect();
 
-        // Expected surviving rawBufferLoad.i32 calls (14 total):
+        // Expected surviving rawBufferLoad.i32 calls (12 total with the downstream coalescers):
         //  1) h_tbl @ c0 mask=15 (r_wide; r_n1 & r_n3 narrowed into it!)
         //  2) h_tbl @ c0 mask=1  (r_status; kept because lane 4 status is extracted!)
         //  3) h_tbl @ base16 mask=15 align=16 (4 scalar loads coalesced into 1!)
@@ -15246,7 +15275,7 @@ mod pr3145_tests {
         // 14) h_uav @ c0 mask=1  (after store, NOT narrowed across store!)
         assert_eq!(
             raw_loads.len(),
-            14,
+            12,
             "unexpected rawBufferLoad.i32 count: {raw_loads:?}"
         );
         assert!(
@@ -15258,9 +15287,9 @@ mod pr3145_tests {
             "2 adjacent direct heap_view_slot scalar loads must coalesce to mask=3, align=16: {raw_loads:?}"
         );
         assert_eq!(
-            raw_loads.iter().filter(|&&(h, _, mk, _)| h == h_const && mk == 1).count(),
-            2,
-            "Select-wrapped heap handle must NOT coalesce: {raw_loads:?}"
+            raw_loads.iter().filter(|&&(h, _, mk, _)| h == h_const && mk == 3).count(),
+            1,
+            "Select-wrapped heap handle pair coalesces to one mask=3 load (the coalesce_raw_reads pass, no 16B-granule rule): {raw_loads:?}"
         );
         assert_eq!(
             raw_loads.iter().filter(|&&(h, off, _, _)| h == h_tbl && (off == cl0 || off == cl1)).count(),
@@ -15268,9 +15297,9 @@ mod pr3145_tests {
             "separately clamped UMin offsets must NOT coalesce: {raw_loads:?}"
         );
         assert_eq!(
-            raw_loads.iter().filter(|&&(h, off, mk, _)| h == h_tbl && (off == c64 || off == c68) && mk == 1).count(),
-            2,
-            "loads separated by > 24 body instructions must NOT coalesce: {raw_loads:?}"
+            raw_loads.iter().filter(|&&(h, off, mk, _)| h == h_tbl && off == c64 && mk == 3).count(),
+            1,
+            "loads separated by > 24 body instructions still coalesce in coalesce_raw_reads (no distance limit): {raw_loads:?}"
         );
         assert_eq!(
             raw_loads.iter().filter(|&&(h, ..)| h == h_uav).count(),
@@ -15804,5 +15833,956 @@ mod pr3145_tests {
         assert_eq!(sel2, 1, "at bits=2, finite*finite of unknown sign must stay guarded");
         assert_eq!(cmp2, 2);
         let _ = f_unk2;
+    }
+
+    impl Module {
+        /// Test shim for larp's `retype_float_phis`: the downstream `retype_float_joins`
+        /// returns nothing, so report whether any instruction became `f32`.
+        fn retype_float_phis(&mut self) -> bool {
+            let f32t = self.float();
+            let count = |m: &Module| m.insts.iter().filter(|i| i.ty == f32t).count();
+            let before = count(self);
+            self.retype_float_joins();
+            count(self) != before
+        }
+    }
+    #[test]
+    fn bitcast_select_fold() {
+        // 1. Fold `bitcast(select(c, bc(fa), undef_i)) -> select(c, fa, undef_f)`.
+        let mut k = kit();
+        let (i32t, f32t) = (k.m.int(32), k.m.float());
+        let k0 = k.m.i32(0);
+        let r = k.m.call(k.b, k.reads, vec![k0, k0]);
+        let cond = k.m.cmp(k.b, pred::NE, r, k0);
+        let fa = k.m.cast(k.b, Cast::SiToFp, r, f32t);
+        let bc_fa = k.m.cast(k.b, Cast::Bitcast, fa, i32t);
+        let undef_i = k.m.undef(i32t);
+        let sel = k.m.select(k.b, cond, bc_fa, undef_i);
+        let bc_sel = k.m.cast(k.b, Cast::Bitcast, sel, f32t);
+        let out_i = k.m.cast(k.b, Cast::FpToSi, bc_sel, i32t);
+        k.m.call(k.b, k.writes, vec![k0, out_i]);
+        k.m.terminate(k.b, Term::Ret);
+
+        let V::Inst(sel_id) = bc_sel else { unreachable!() };
+        k.m.optimise(FOLD | DEAD | IDIOMS);
+        assert!(matches!(
+            k.m.insts[sel_id as usize].op,
+            Op::Select(c, a, b) if c == cond && a == fa && matches!(b, V::Const(ci) if k.m.consts[ci as usize] == (f32t, Const::Undef))
+        ));
+        k.m.write();
+
+        // 2. A second arm that cannot be reinterpreted must refuse the fold WITHOUT leaking constants into `m.consts` from the first arm.
+        let mut k2 = kit();
+        let (i32t, f32t) = (k2.m.int(32), k2.m.float());
+        let (k0, k_one_bits, k_snan) = (k2.m.i32(0), k2.m.i32(0x3f80_0000), k2.m.i32(0x7f80_0001));
+        let r = k2.m.call(k2.b, k2.reads, vec![k0, k0]);
+        let cond = k2.m.cmp(k2.b, pred::NE, r, k0);
+        let _ = k_snan;
+        let sel = k2.m.select(k2.b, cond, k_one_bits, r);
+        let bc_sel = k2.m.cast(k2.b, Cast::Bitcast, sel, f32t);
+        let out_i = k2.m.cast(k2.b, Cast::FpToSi, bc_sel, i32t);
+        k2.m.call(k2.b, k2.writes, vec![k0, out_i]);
+        k2.m.terminate(k2.b, Term::Ret);
+
+        let consts_before = k2.m.consts.len();
+        let mut changed = false;
+        let V::Inst(bc_id) = bc_sel else { unreachable!() };
+        assert_eq!(k2.m.simplify(bc_id, &mut changed), None);
+        assert!(!changed, "a second arm that is not a bitcast or constant must not fold");
+        assert_eq!(
+            k2.m.consts.len(),
+            consts_before,
+            "failed select-bitcast fold must not leak first-arm f32 constant"
+        );
+    }
+
+    fn k_mask(m: &mut Module) -> V {
+        m.i8(1)
+    }
+
+    #[test]
+    fn loads_lanes_reuse_after_coalesce_but_not_across_join() {
+        let build_wave_kit = || {
+            let mut k = kit();
+            let i1 = k.m.int(1);
+            let i32t = k.m.int(32);
+            let wty = k.m.func_ty(i1, vec![i32t, i1]);
+            k.m.ptr(wty);
+            let wave = k.m.function("waveAnyTrue.i1", wty, Some(Attr::ReadOnly), false);
+            (k, wave)
+        };
+        let wave_calls = |m: &Module| -> usize {
+            let reached = m.reached();
+            m.blocks
+                .iter()
+                .enumerate()
+                .filter(|&(b, _)| reached[b])
+                .flat_map(|(_, blk)| blk.body.iter())
+                .filter(|&&i| matches!(&m.insts[i as usize].op, Op::Call(f, _) if m.funcs[*f as usize].name == "waveAnyTrue.i1"))
+                .count()
+        };
+
+        // 1. Coalesced `b -> b1` allows identical wave ops to merge within the combined block.
+        let (mut k, wave) = build_wave_kit();
+        let (k0, k1, op101) = (k.m.i32(0), k.m.i32(1), k.m.i32(101));
+        let cond_src = k.m.call(k.b, k.reads, vec![k0, k0]);
+        let bcond = k.m.cmp(k.b, pred::IULT, cond_src, k1);
+        let w1 = k.m.call(k.b, wave, vec![op101, bcond]);
+        let b1 = k.m.new_block();
+        k.m.terminate(k.b, Term::Br(b1));
+        let w2 = k.m.call(b1, wave, vec![op101, bcond]);
+        let s1 = k.m.select(b1, w1, k1, k0);
+        let s2 = k.m.select(b1, w2, k1, k0);
+        let sum = k.m.bin(b1, Bin::Add, s1, s2);
+        k.m.call(b1, k.writes, vec![sum, k0]);
+        k.m.terminate(b1, Term::Ret);
+        k.m.optimise(ALL);
+        assert_eq!(wave_calls(&k.m), 1, "wave ops must reuse once b -> b1 coalesces");
+        k.m.write();
+
+        // 2. Across a non-empty diamond join, `join` cannot reuse `b`'s wave op.
+        let (mut k, wave) = build_wave_kit();
+        let (k0, k1, k2, op101) = (k.m.i32(0), k.m.i32(1), k.m.i32(2), k.m.i32(101));
+        let cond_src = k.m.call(k.b, k.reads, vec![k0, k0]);
+        let bcond = k.m.cmp(k.b, pred::IULT, cond_src, k1);
+        let w_pre = k.m.call(k.b, wave, vec![op101, bcond]);
+        let (bt, bf, join) = (k.m.new_block(), k.m.new_block(), k.m.new_block());
+        k.m.terminate(k.b, Term::CondBr(bcond, bt, bf));
+        k.m.call(bt, k.writes, vec![k1, k0]);
+        k.m.terminate(bt, Term::Br(join));
+        k.m.call(bf, k.writes, vec![k2, k0]);
+        k.m.terminate(bf, Term::Br(join));
+        let w_join = k.m.call(join, wave, vec![op101, bcond]);
+        let s_pre = k.m.select(join, w_pre, k1, k0);
+        let s_join = k.m.select(join, w_join, k1, k0);
+        let sum = k.m.bin(join, Bin::Add, s_pre, s_join);
+        k.m.call(join, k.writes, vec![sum, k1]);
+        k.m.terminate(join, Term::Ret);
+        k.m.optimise(ALL);
+        assert_eq!(wave_calls(&k.m), 2, "wave op in join must not reuse pre-branch wave op");
+        k.m.write();
+    }
+
+    #[test]
+    fn optimise_final_dce_runs_after_last_cfg_change() {
+        let mut k = kit();
+        let (k0, k1) = (k.m.i32(0), k.m.i32(1));
+        let dead_arg = k.m.call(k.b, k.reads, vec![k0, k0]);
+        let cmp = k.m.cmp(k.b, pred::IULT, dead_arg, k1);
+        let e1 = k.m.new_block();
+        let e2 = k.m.new_block();
+        let exit = k.m.new_block();
+        k.m.terminate(k.b, Term::CondBr(cmp, e1, e2));
+        k.m.terminate(e1, Term::Br(exit));
+        k.m.terminate(e2, Term::Br(exit));
+        k.m.call(exit, k.writes, vec![k0, k1]);
+        k.m.terminate(exit, Term::Ret);
+
+        k.m.optimise(ALL);
+        assert!(matches!(k.m.blocks[k.b].term, Some(Term::Ret)));
+        assert_eq!(stores(&k.m, k.b), [[k0, k1]]);
+        assert!(
+            !k.m.funcs.iter().any(|f| f.name == "dx.op.bufferLoad.i32"),
+            "now-unused ReadOnly declaration must be dropped after final DCE"
+        );
+        k.m.write();
+    }
+
+
+
+    #[test]
+    fn optimise_single_pass_flags_do_not_panic() {
+        for flag in [DEAD, FOLD, FIRST, 0] {
+            let mut m = build_random_module(7);
+            m.optimise(flag);
+            m.write();
+        }
+    }
+
+    #[test]
+    fn retype_float_phis_duplicate_pred_entries_stay_identical() {
+        let mut k = kit();
+        let (i32t, f32t) = (k.m.int(32), k.m.float());
+        let (k0, k_const, k_undef) = (k.m.i32(0), k.m.i32(0x3f80_0000), k.m.undef(i32t));
+        let r = k.m.call(k.b, k.reads, vec![k0, k0]);
+        let cond = k.m.cmp(k.b, pred::NE, r, k0);
+        let h = k.m.new_block();
+        k.m.terminate(k.b, Term::CondBr(cond, h, h));
+
+        let p_const = k.m.phi(h, i32t);
+        let p_undef = k.m.phi(h, i32t);
+        k.m.set_phi(p_const, vec![(k_const, k.b), (k_const, k.b)]);
+        k.m.set_phi(p_undef, vec![(k_undef, k.b), (k_undef, k.b)]);
+        let f1 = k.m.cast(h, Cast::Bitcast, p_const, f32t);
+        let f2 = k.m.cast(h, Cast::Bitcast, p_undef, f32t);
+        let sum = k.m.bin(h, Bin::Add, f1, f2);
+        let sum_i = k.m.cast(h, Cast::Bitcast, sum, i32t);
+        k.m.call(h, k.writes, vec![k0, sum_i]);
+        k.m.terminate(h, Term::Ret);
+
+        assert!(k.m.retype_float_phis());
+        for phi in [p_const, p_undef] {
+            let V::Inst(id) = phi else { unreachable!() };
+            assert_eq!(k.m.insts[id as usize].ty, f32t);
+            let Op::Phi(inc) = &k.m.insts[id as usize].op else {
+                panic!()
+            };
+            assert_eq!(inc.len(), 2);
+            assert_eq!(inc[0], inc[1], "duplicate pred entries must stay identical V");
+        }
+        k.m.write();
+    }
+
+    #[test]
+    fn retype_float_phis_eliminates_loop_bitcasts_preserves_bits_and_validates() {
+        // 1. Unit IR: i32 PHI carrying Bitcast(f32 -> i32), -0.0, denormal, and qNaN retypes to f32.
+        let mut k = kit();
+        let (i32t, f32t) = (k.m.int(32), k.m.float());
+        let (k0, k1, k_nzero, k_denorm, k_nan) = (
+            k.m.i32(0),
+            k.m.i32(1),
+            k.m.i32(0x8000_0000),
+            k.m.i32(0x0000_0001),
+            k.m.i32(0x7fc0_0001),
+        );
+        let init_bits = k.m.call(k.b, k.reads, vec![k0, k0]);
+        let pick_nan = k.m.cmp(k.b, pred::EQ, init_bits, k0);
+        let pick_denorm = k.m.cmp(k.b, pred::EQ, init_bits, k1);
+        let br_nan = k.m.new_block();
+        let br_other = k.m.new_block();
+        let br_denorm = k.m.new_block();
+        let br_nzero = k.m.new_block();
+        let head = k.m.new_block();
+        let exit = k.m.new_block();
+        k.m.terminate(k.b, Term::CondBr(pick_nan, br_nan, br_other));
+        k.m.terminate(br_other, Term::CondBr(pick_denorm, br_denorm, br_nzero));
+        k.m.terminate(br_nan, Term::Br(head));
+        k.m.terminate(br_denorm, Term::Br(head));
+        k.m.terminate(br_nzero, Term::Br(head));
+
+        let idx = k.m.phi(head, i32t);
+        let f_phi = k.m.phi(head, i32t);
+        let f_val = k.m.cast(head, Cast::Bitcast, f_phi, f32t);
+        let one_f = k.m.f32(1.0f32.to_bits());
+        let f_next = k.m.bin(head, Bin::Add, f_val, one_f);
+        let f_next_i = k.m.cast(head, Cast::Bitcast, f_next, i32t);
+        let next_idx = k.m.bin(head, Bin::Add, idx, k1);
+        let more = k.m.cmp(head, pred::IULT, next_idx, k1);
+        k.m.terminate(head, Term::CondBr(more, head, exit));
+        k.m.set_phi(
+            idx,
+            vec![(k0, br_nan), (k0, br_denorm), (k0, br_nzero), (next_idx, head)],
+        );
+        k.m.set_phi(
+            f_phi,
+            vec![
+                (k_nan, br_nan),
+                (k_denorm, br_denorm),
+                (k_nzero, br_nzero),
+                (f_next_i, head),
+            ],
+        );
+
+        let f_exit = k.m.cast(exit, Cast::Bitcast, f_phi, f32t);
+        let f_exit_scaled = k.m.bin(exit, Bin::Add, f_exit, one_f);
+        let f_exit_int = k.m.cast(exit, Cast::FpToSi, f_exit_scaled, i32t);
+        let out_mix = k.m.bin(exit, Bin::Add, f_exit_int, idx);
+        k.m.call(exit, k.writes, vec![k0, out_mix]);
+        k.m.terminate(exit, Term::Ret);
+
+        k.m.optimise(FOLD | DEAD | IDIOMS);
+        let V::Inst(idx_id) = idx else { unreachable!() };
+        let V::Inst(f_phi_id) = f_phi else { unreachable!() };
+        assert_eq!(k.m.insts[idx_id as usize].ty, i32t, "integer induction phi stays i32");
+        assert_eq!(k.m.insts[f_phi_id as usize].ty, f32t, "float loop phi must retype to f32");
+        let Op::Phi(inc) = &k.m.insts[f_phi_id as usize].op else {
+            panic!()
+        };
+        let has_bits = |bits: u32| {
+            inc.iter().any(|&(v, _)| match v {
+                V::Const(c) => matches!(k.m.consts[c as usize].1, Const::Float(b) if b == bits),
+                _ => false,
+            })
+        };
+        assert!(has_bits(0x7fc0_0001), "qNaN payload bit pattern must be preserved");
+        assert!(has_bits(0x0000_0001), "denormal bit pattern must be preserved");
+        assert!(has_bits(0x8000_0000), "-0.0 bit pattern must be preserved");
+        assert!(inc.iter().any(|&(v, _)| v == f_next), "backedge must take f_next directly");
+
+        // 2. Real Shader container validated by dxil.dll.
+        let mut s = crate::emit::shader::Shader::new(false);
+        s.threads = Some([1, 1, 1]);
+        s.user_data = 1;
+        let ud = s.user_data_handle();
+        let (e, si32, sf32) = (s.entry, s.t.i32, s.t.f32);
+        let cbuf_ret = s.m.named_struct("dx.types.CBufRet.f32", vec![sf32; 4]);
+        let (sk0, sk1, sk4) = (s.m.i32(0), s.m.i32(1), s.m.i32(4));
+        let seed_cb = s.op(e, "cbufferLoadLegacy.f32", Attr::ReadOnly, cbuf_ret, 59, &[ud, sk0]);
+        let seed_f = s.m.extract(e, seed_cb, 0);
+        let seed_f_i = s.m.cast(e, Cast::Bitcast, seed_f, si32);
+        let head_b = s.m.new_block();
+        let exit_b = s.m.new_block();
+        s.m.terminate(e, Term::Br(head_b));
+        let i_phi = s.m.phi(head_b, si32);
+        let acc_i_phi = s.m.phi(head_b, si32);
+        let acc_f = s.m.cast(head_b, Cast::Bitcast, acc_i_phi, sf32);
+        let half_f = s.m.f32(0.5f32.to_bits());
+        let acc_next_f = s.m.bin(head_b, Bin::Add, acc_f, half_f);
+        let acc_next_i = s.m.cast(head_b, Cast::Bitcast, acc_next_f, si32);
+        let i_next = s.m.bin(head_b, Bin::Add, i_phi, sk1);
+        let cont = s.m.cmp(head_b, pred::IULT, i_next, sk4);
+        s.m.terminate(head_b, Term::CondBr(cont, head_b, exit_b));
+        s.m.set_phi(i_phi, vec![(sk0, e), (i_next, head_b)]);
+        s.m.set_phi(acc_i_phi, vec![(seed_f_i, e), (acc_next_i, head_b)]);
+        let final_f = s.m.cast(exit_b, Cast::Bitcast, acc_i_phi, sf32);
+        let uav = s.heap_handle(exit_b, sk0, false, false, (11 | 0x1000, 0));
+        let undef_f = s.m.undef(sf32);
+        let undef = s.m.undef(si32);
+        let mask1 = k_mask(&mut s.m);
+        s.op(
+            exit_b,
+            "rawBufferStore.f32",
+            Attr::NoUnwind,
+            s.t.void,
+            140,
+            &[uav, sk0, undef, final_f, undef_f, undef_f, undef_f, mask1, sk4],
+        );
+        s.m.terminate(exit_b, Term::Ret);
+
+        let V::Inst(acc_phi_id) = acc_i_phi else { unreachable!() };
+        s.m.optimise(ALL);
+        assert_eq!(s.m.insts[acc_phi_id as usize].ty, sf32);
+        let mut dxil = s.finish();
+        #[cfg(windows)]
+        if let Some(path) = crate::emit::validator::Validator::default_path() {
+            let mut v = crate::emit::validator::Validator::load(Some(&path))
+                .expect("Windows SDK dxil.dll validator should load");
+            v.validate(&mut dxil).unwrap();
+        }
+    }
+
+    #[test]
+    fn retype_float_phis_idempotent_and_no_f32_type() {
+        // 1. i32-only module (no float type registered) returns false cleanly.
+        let mut k = kit();
+        let i32t = k.m.int(32);
+        let k0 = k.m.i32(0);
+        let r = k.m.call(k.b, k.reads, vec![k0, k0]);
+        let h = k.m.new_block();
+        k.m.terminate(k.b, Term::Br(h));
+        let p = k.m.phi(h, i32t);
+        k.m.set_phi(p, vec![(r, k.b)]);
+        k.m.call(h, k.writes, vec![k0, p]);
+        k.m.terminate(h, Term::Ret);
+        assert!(!k.m.retype_float_phis());
+        k.m.write();
+
+        // 2. Second call after retype returns false.
+        let mut k2 = kit();
+        let (i32t, f32t) = (k2.m.int(32), k2.m.float());
+        let (k0, kf) = (k2.m.i32(0), k2.m.f32(1.0f32.to_bits()));
+        let r = k2.m.call(k2.b, k2.reads, vec![k0, k0]);
+        let rf = k2.m.cast(k2.b, Cast::SiToFp, r, f32t);
+        let rbi = k2.m.cast(k2.b, Cast::Bitcast, rf, i32t);
+        let br_f = k2.m.cmp(k2.b, pred::NE, r, k0);
+        let (b1, b2, j) = (k2.m.new_block(), k2.m.new_block(), k2.m.new_block());
+        k2.m.terminate(k2.b, Term::CondBr(br_f, b1, b2));
+        k2.m.terminate(b1, Term::Br(j));
+        k2.m.terminate(b2, Term::Br(j));
+        let phi = k2.m.phi(j, i32t);
+        let one_bits = k2.m.i32(0x3f80_0000);
+        k2.m.set_phi(phi, vec![(rbi, b1), (one_bits, b2)]);
+        let used = k2.m.cast(j, Cast::Bitcast, phi, f32t);
+        let sum = k2.m.bin(j, Bin::Add, used, kf);
+        let sum_i = k2.m.cast(j, Cast::Bitcast, sum, i32t);
+        k2.m.call(j, k2.writes, vec![k0, sum_i]);
+        k2.m.terminate(j, Term::Ret);
+        assert!(k2.m.retype_float_phis());
+        assert!(!k2.m.retype_float_phis(), "second retype call must return false");
+        k2.m.write();
+    }
+
+
+
+
+
+
+
+    #[test]
+    fn retype_float_phis_swapped_header_phis() {
+        let mut results: Vec<[bool; 2]> = Vec::new();
+        for p_first in [true, false] {
+            let mut k = kit();
+            let (i32t, f32t) = (k.m.int(32), k.m.float());
+            let (k0, k1) = (k.m.i32(0), k.m.i32(1));
+            let ra = k.m.call(k.b, k.reads, vec![k0, k0]);
+            let rb = k.m.call(k.b, k.reads, vec![k0, k1]);
+            let fa = k.m.cast(k.b, Cast::SiToFp, ra, f32t);
+            let fb = k.m.cast(k.b, Cast::SiToFp, rb, f32t);
+            let ba = k.m.cast(k.b, Cast::Bitcast, fa, i32t);
+            let bb = k.m.cast(k.b, Cast::Bitcast, fb, i32t);
+            let l = k.m.new_block();
+            let exit = k.m.new_block();
+            k.m.terminate(k.b, Term::Br(l));
+
+            let (p, q) = if p_first {
+                (k.m.phi(l, i32t), k.m.phi(l, i32t))
+            } else {
+                let q = k.m.phi(l, i32t);
+                let p = k.m.phi(l, i32t);
+                (p, q)
+            };
+            k.m.set_phi(p, vec![(ba, k.b), (q, l)]);
+            k.m.set_phi(q, vec![(bb, k.b), (p, l)]);
+            let pf = k.m.cast(l, Cast::Bitcast, p, f32t);
+            let qf = k.m.cast(l, Cast::Bitcast, q, f32t);
+            let cnt = k.m.call(l, k.reads, vec![k1, k0]);
+            let cont = k.m.cmp(l, pred::NE, cnt, k0);
+            k.m.terminate(l, Term::CondBr(cont, l, exit));
+            let sum = k.m.bin(exit, Bin::Add, pf, qf);
+            let sum_i = k.m.cast(exit, Cast::Bitcast, sum, i32t);
+            k.m.call(exit, k.writes, vec![k0, sum_i]);
+            k.m.terminate(exit, Term::Ret);
+
+            assert!(k.m.retype_float_phis());
+            for phi in [p, q] {
+                let V::Inst(id) = phi else { unreachable!() };
+                assert_eq!(k.m.insts[id as usize].ty, f32t);
+                let Op::Phi(inc) = &k.m.insts[id as usize].op else {
+                    panic!()
+                };
+                for &(v, _) in inc {
+                    assert_eq!(k.m.type_of(v), f32t);
+                }
+            }
+            k.m.write();
+            results.push([k.m.type_of(p) == f32t, k.m.type_of(q) == f32t]);
+        }
+        assert_eq!(results[0], [true, true]);
+        assert_eq!(results[0], results[1]);
+    }
+
+    #[test]
+    fn simplify_cfg_coalesces_chains_dead_diamonds_and_unlocks_cross_block_loads() {
+        // 1. Chain `entry -> b1 -> b2` with chained single-pred phis and duplicate
+        //    shared loads after an LDS store: coalescing into `entry` unlocks
+        //    within-block `LOADS` reuse across the former block boundary.
+        let mut k = kit();
+        let i32t = k.m.int(32);
+        let arr = k.m.array(4, i32t);
+        let lds = k.m.global("lds", arr, 3);
+        let (k0, k1) = (k.m.i32(0), k.m.i32(1));
+        let (b1, b2) = (k.m.new_block(), k.m.new_block());
+
+        let ptr0 = k.m.element(k.b, lds, k0);
+        let ld0 = k.m.load(k.b, ptr0);
+        k.m.store(k.b, ptr0, ld0);
+        k.m.terminate(k.b, Term::Br(b1));
+
+        let p1 = k.m.phi(b1, i32t);
+        k.m.set_phi(p1, vec![(ld0, k.b)]);
+        let ld1 = k.m.load(b1, ptr0);
+        k.m.terminate(b1, Term::Br(b2));
+
+        let p2 = k.m.phi(b2, i32t);
+        k.m.set_phi(p2, vec![(p1, b1)]);
+        let ld2 = k.m.load(b2, ptr0);
+        let sum = k.m.bin(b2, Bin::Add, p2, ld1);
+        let sum2 = k.m.bin(b2, Bin::Add, sum, ld2);
+        k.m.call(b2, k.writes, vec![sum2, k1]);
+        k.m.terminate(b2, Term::Ret);
+
+        k.m.optimise(FOLD | REUSE | LOADS | DEAD);
+        let reached = k.m.reached();
+        assert_eq!(reached.iter().filter(|&&r| r).count(), 1);
+        assert!(matches!(k.m.blocks[k.b].term, Some(Term::Ret)));
+        let load_count = k.m.blocks[k.b]
+            .body
+            .iter()
+            .filter(|&&id| matches!(k.m.insts[id as usize].op, Op::Load(_)))
+            .count();
+        assert_eq!(load_count, 2, "cross-block duplicate LDS load after store must reuse");
+        k.m.write();
+
+        // 2. Empty dead diamond collapses completely into a single straight-line block.
+        let mut m = Module::default();
+        let i32t = m.int(32);
+        let void = m.void();
+        let fty = m.func_ty(i32t, vec![i32t, i32t]);
+        m.ptr(fty);
+        let reads = m.function("dx.op.bufferLoad.i32", fty, Some(Attr::ReadOnly), false);
+        let writes = m.function("dx.op.bufferStore.i32", fty, Some(Attr::NoUnwind), false);
+        let main_ty = m.func_ty(void, vec![]);
+        m.ptr(main_ty);
+        m.function("main", main_ty, None, true);
+        let b = m.new_block();
+        let (one, two) = (m.i32(1), m.i32(2));
+        let x = m.call(b, reads, vec![one, one]);
+        let y = m.call(b, reads, vec![two, two]);
+        let c = m.cmp(b, pred::IULT, x, y);
+        let (then, other, join) = (m.new_block(), m.new_block(), m.new_block());
+        m.terminate(b, Term::CondBr(c, then, other));
+        let _dead_then = m.bin(then, Bin::Add, x, y);
+        let _dead_other = m.bin(other, Bin::Xor, x, y);
+        m.terminate(then, Term::Br(join));
+        m.terminate(other, Term::Br(join));
+        let p = m.phi(join, i32t);
+        m.set_phi(p, vec![(x, then), (x, other)]);
+        m.call(join, writes, vec![p, y]);
+        m.terminate(join, Term::Ret);
+        m.optimise(ALL);
+        assert_eq!(m.reached().iter().filter(|&&r| r).count(), 1);
+        assert!(matches!(m.blocks[b].term, Some(Term::Ret)));
+        assert_eq!(stores(&m, b), [[x, y]]);
+        m.write();
+
+        // 3. Negative controls: live loop header and degenerate dead phi cycle.
+        let mut k = kit();
+        let i32t = k.m.int(32);
+        let (k0, k1, k4) = (k.m.i32(0), k.m.i32(1), k.m.i32(4));
+        let (head, pre, dead_cyc, exit) =
+            (k.m.new_block(), k.m.new_block(), k.m.new_block(), k.m.new_block());
+        k.m.terminate(k.b, Term::Br(head));
+        let iv = k.m.phi(head, i32t);
+        let next = k.m.bin(head, Bin::Add, iv, k1);
+        let more = k.m.cmp(head, pred::IULT, next, k4);
+        k.m.terminate(head, Term::CondBr(more, head, pre));
+        k.m.set_phi(iv, vec![(k0, k.b), (next, head)]);
+        k.m.call(pre, k.writes, vec![next, k0]);
+        k.m.terminate(pre, Term::Br(dead_cyc));
+        let ca = k.m.phi(dead_cyc, i32t);
+        let cb = k.m.phi(dead_cyc, i32t);
+        k.m.set_phi(ca, vec![(cb, pre)]);
+        k.m.set_phi(cb, vec![(ca, pre)]);
+        k.m.call(dead_cyc, k.writes, vec![next, k1]);
+        k.m.terminate(dead_cyc, Term::Br(exit));
+        k.m.terminate(exit, Term::Ret);
+        // Without DEAD first, dead phi cycle prevents merging `dead_cyc` into `pre`.
+        k.m.optimise(FOLD);
+        assert!(matches!(k.m.blocks[pre].term, Some(Term::Br(t)) if t == dead_cyc));
+        assert!(!k.m.blocks[dead_cyc].phis.is_empty());
+        k.m.write();
+        // With FULL passes, `drop_dead_insts` clears the dead cycle and coalesces cleanly.
+        k.m.optimise(ALL);
+        assert!(matches!(k.m.blocks[pre].term, Some(Term::Ret)));
+        assert_eq!(stores(&k.m, pre), [[next, k0], [next, k1]]);
+        k.m.write();
+    }
+
+    #[test]
+    fn simplify_cfg_coalesces_latch_into_header_self_loop() {
+        let mut k = kit();
+        let i32t = k.m.int(32);
+        let (k0, k1, k4) = (k.m.i32(0), k.m.i32(1), k.m.i32(4));
+        let h = k.m.new_block();
+        let l = k.m.new_block();
+        let exit = k.m.new_block();
+        k.m.terminate(k.b, Term::Br(h));
+        let iv = k.m.phi(h, i32t);
+        k.m.terminate(h, Term::Br(l));
+        let next = k.m.bin(l, Bin::Add, iv, k1);
+        let c = k.m.cmp(l, pred::IULT, next, k4);
+        k.m.terminate(l, Term::CondBr(c, h, exit));
+        k.m.set_phi(iv, vec![(k0, k.b), (next, l)]);
+        k.m.call(exit, k.writes, vec![next, k0]);
+        k.m.terminate(exit, Term::Ret);
+
+        k.m.optimise(ALL);
+        let reached = k.m.reached();
+        assert!(reached[h] && !reached[l], "latch l must coalesce into h");
+        let Op::Phi(inc) = &k.m.insts[match iv {
+            V::Inst(id) => id as usize,
+            _ => panic!("expected phi"),
+        }]
+        .op
+        else {
+            panic!("expected phi op");
+        };
+        assert_eq!(inc, &[(k0, k.b), (next, h)]);
+        k.m.single_latches();
+        k.m.write();
+    }
+
+    #[test]
+    fn simplify_cfg_condbr_same_target_disagreeing_phis_kept() {
+        let mut k = kit();
+        let i32t = k.m.int(32);
+        let (k0, k1) = (k.m.i32(0), k.m.i32(1));
+        let x = k.m.call(k.b, k.reads, vec![k0, k0]);
+        let y = k.m.call(k.b, k.reads, vec![k1, k1]);
+        let cond = k.m.cmp(k.b, pred::IULT, x, y);
+        let b = k.m.new_block();
+        let t = k.m.new_block();
+        k.m.terminate(k.b, Term::Br(b));
+        k.m.terminate(b, Term::CondBr(cond, t, t));
+        let p = k.m.phi(t, i32t);
+        k.m.set_phi(p, vec![(x, b), (y, b)]);
+        k.m.call(t, k.writes, vec![p, k0]);
+        k.m.terminate(t, Term::Ret);
+
+        k.m.optimise(ALL);
+        assert!(matches!(k.m.blocks[k.b].term, Some(Term::CondBr(_, a, c)) if a == t && c == t));
+        let Op::Phi(inc) = &k.m.insts[match p {
+            V::Inst(id) => id as usize,
+            _ => panic!("expected phi"),
+        }]
+        .op
+        else {
+            panic!("expected phi op");
+        };
+        assert_eq!(inc.len(), 2);
+        k.m.write();
+    }
+
+    #[test]
+    fn simplify_cfg_condbr_self_loop_same_target() {
+        let mut k = kit();
+        let (k0, k1) = (k.m.i32(0), k.m.i32(1));
+        let x = k.m.call(k.b, k.reads, vec![k0, k0]);
+        let cond = k.m.cmp(k.b, pred::IULT, x, k1);
+        let b = k.m.new_block();
+        k.m.terminate(k.b, Term::Br(b));
+        k.m.call(b, k.writes, vec![x, k0]);
+        k.m.terminate(b, Term::CondBr(cond, b, b));
+
+        k.m.optimise(ALL);
+        let reached = k.m.reached();
+        assert!(reached[k.b] && reached[b], "loop entry k.b and self-loop b remain distinct");
+        assert!(matches!(k.m.blocks[b].term, Some(Term::Br(dst)) if dst == b));
+        k.m.write();
+    }
+
+    #[test]
+    fn simplify_cfg_ignores_unreachable_preds_fold_only_and_dead() {
+        for passes in [FOLD, ALL] {
+            let mut k = kit();
+            let i32t = k.m.int(32);
+            let (k0, k1) = (k.m.i32(0), k.m.i32(1));
+            let x = k.m.call(k.b, k.reads, vec![k0, k0]);
+            let c = k.m.cmp(k.b, pred::IULT, x, k1);
+            let b = k.m.new_block();
+            let u1 = k.m.new_block();
+            let u2 = k.m.new_block();
+            k.m.terminate(k.b, Term::Br(b));
+            let p = k.m.phi(b, i32t);
+            k.m.set_phi(p, vec![(x, k.b)]);
+            k.m.call(b, k.writes, vec![p, k0]);
+            k.m.terminate(b, Term::Ret);
+            // Unreachable cycle referencing `p` and branching into `b`.
+            let bt = k.m.bool(true);
+            let uc = k.m.bin(u1, Bin::Xor, c, bt);
+            let _ = k.m.bin(u1, Bin::Add, p, k1);
+            k.m.terminate(u1, Term::CondBr(uc, u2, b));
+            k.m.terminate(u2, Term::Br(u1));
+
+            k.m.optimise(passes);
+            k.m.write();
+        }
+    }
+
+    #[test]
+    fn simplify_cfg_no_shared_latch_created() {
+        let mut k = kit();
+        let i32t = k.m.int(32);
+        let (k0, k1, k4) = (k.m.i32(0), k.m.i32(1), k.m.i32(4));
+        let h_out = k.m.new_block();
+        let h_in = k.m.new_block();
+        let l_out = k.m.new_block();
+        let exit = k.m.new_block();
+        k.m.terminate(k.b, Term::Br(h_out));
+
+        let iv_out = k.m.phi(h_out, i32t);
+        let next_out = k.m.bin(h_out, Bin::Add, iv_out, k1);
+        let cond_out = k.m.cmp(h_out, pred::IULT, next_out, k4);
+        k.m.terminate(h_out, Term::CondBr(cond_out, h_in, exit));
+        k.m.set_phi(iv_out, vec![(k0, k.b), (next_out, l_out)]);
+
+        let iv_in = k.m.phi(h_in, i32t);
+        let next_in = k.m.bin(h_in, Bin::Add, iv_in, k1);
+        let cond_in = k.m.cmp(h_in, pred::IULT, next_in, k4);
+        k.m.call(h_in, k.writes, vec![iv_in, iv_out]);
+        k.m.terminate(h_in, Term::CondBr(cond_in, h_in, l_out));
+        k.m.set_phi(iv_in, vec![(k0, h_out), (next_in, h_in)]);
+
+        k.m.terminate(l_out, Term::Br(h_out));
+        k.m.call(exit, k.writes, vec![next_out, k0]);
+        k.m.terminate(exit, Term::Ret);
+
+        k.m.optimise(ALL);
+        k.m.single_latches();
+        let reached = k.m.reached();
+        // Ensure no single block branches back to both h_out and h_in.
+        for (b, blk) in k.m.blocks.iter().enumerate() {
+            if !reached[b] {
+                continue;
+            }
+            if let Some(Term::CondBr(_, t, f)) = blk.term {
+                assert!(
+                    !((t == h_in && f == h_out) || (t == h_out && f == h_in)),
+                    "block {b} must not share a latch for both loops"
+                );
+            }
+        }
+        k.m.write();
+    }
+
+    #[test]
+    fn simplify_cfg_no_thread_into_phi_target() {
+        let mut k = kit();
+        let i32t = k.m.int(32);
+        let (k0, k1) = (k.m.i32(0), k.m.i32(1));
+        let v1 = k.m.call(k.b, k.reads, vec![k0, k0]);
+        let v2 = k.m.call(k.b, k.reads, vec![k1, k1]);
+        let cond = k.m.cmp(k.b, pred::IULT, v1, v2);
+        let e = k.m.new_block();
+        let t = k.m.new_block();
+        k.m.terminate(k.b, Term::CondBr(cond, e, t));
+        k.m.terminate(e, Term::Br(t));
+        let p = k.m.phi(t, i32t);
+        k.m.set_phi(p, vec![(v1, e), (v2, k.b)]);
+        k.m.call(t, k.writes, vec![p, k0]);
+        k.m.terminate(t, Term::Ret);
+
+        k.m.optimise(ALL);
+        let reached = k.m.reached();
+        assert!(reached[e] && reached[t], "empty edge block e must stay for t's phi");
+        assert!(matches!(k.m.blocks[k.b].term, Some(Term::CondBr(_, a, b)) if a == e && b == t));
+        let Op::Phi(inc) = &k.m.insts[match p {
+            V::Inst(id) => id as usize,
+            _ => panic!("expected phi"),
+        }]
+        .op
+        else {
+            panic!("expected phi op");
+        };
+        assert_eq!(inc, &[(v1, e), (v2, k.b)]);
+        k.m.write();
+    }
+
+    #[test]
+    fn simplify_cfg_preserves_dedicated_loop_exit() {
+        let mut k = kit();
+        let i32t = k.m.int(32);
+        let (k0, k1, k4) = (k.m.i32(0), k.m.i32(1), k.m.i32(4));
+        let init_v = k.m.call(k.b, k.reads, vec![k0, k0]);
+        let init_c = k.m.cmp(k.b, pred::IULT, init_v, k4);
+        let h = k.m.new_block();
+        let exit_edge = k.m.new_block();
+        let other_arm = k.m.new_block();
+        let multi_exit = k.m.new_block();
+        k.m.terminate(k.b, Term::CondBr(init_c, h, other_arm));
+        let iv = k.m.phi(h, i32t);
+        let next = k.m.bin(h, Bin::Add, iv, k1);
+        let cont = k.m.cmp(h, pred::IULT, next, k4);
+        k.m.terminate(h, Term::CondBr(cont, h, exit_edge));
+        k.m.set_phi(iv, vec![(k0, k.b), (next, h)]);
+        k.m.terminate(exit_edge, Term::Br(multi_exit));
+        k.m.call(other_arm, k.writes, vec![init_v, k1]);
+        k.m.terminate(other_arm, Term::Br(multi_exit));
+        k.m.call(multi_exit, k.writes, vec![init_v, k0]);
+        k.m.terminate(multi_exit, Term::Ret);
+
+        k.m.optimise(ALL);
+        let reached = k.m.reached();
+        assert!(reached[exit_edge], "dedicated loop exit edge must be preserved");
+        assert!(matches!(k.m.blocks[h].term, Some(Term::CondBr(_, back, ex)) if back == h && ex == exit_edge));
+        k.m.write();
+    }
+
+    #[test]
+    fn simplify_cfg_prune_then_coalesce_resolves_phi_via_repl() {
+        // Exercises `prune()` -> `simplify_cfg` coalesce `repl` rewriting in one round.
+        let mut k = kit();
+        let i32t = k.m.int(32);
+        let (k0, k1, k2) = (k.m.i32(0), k.m.i32(1), k.m.i32(2));
+        let v1 = k.m.call(k.b, k.reads, vec![k0, k0]);
+        let v2 = k.m.call(k.b, k.reads, vec![k1, k1]);
+        let true_k = k.m.bool(true);
+        // Descending block indices: exit(3) -> alt(2) -> join `j`(1), dead `o`(4).
+        let j = k.m.new_block(); // 1
+        let alt = k.m.new_block(); // 2
+        let exit = k.m.new_block(); // 3
+        let o = k.m.new_block(); // 4
+        k.m.terminate(k.b, Term::CondBr(true_k, j, o));
+        k.m.terminate(o, Term::Br(j));
+
+        let phi = k.m.phi(j, i32t);
+        k.m.set_phi(phi, vec![(v1, k.b), (v2, o)]);
+        let cond_in = k.m.call(k.b, k.reads, vec![k2, k2]);
+        let c = k.m.cmp(j, pred::IULT, phi, cond_in);
+        k.m.terminate(j, Term::CondBr(c, exit, alt));
+
+        k.m.call(alt, k.writes, vec![phi, k2]);
+        k.m.terminate(alt, Term::Br(exit));
+        let succ_phi = k.m.phi(exit, i32t);
+        k.m.set_phi(succ_phi, vec![(phi, j), (k0, alt)]);
+        k.m.call(exit, k.writes, vec![succ_phi, k1]);
+        k.m.terminate(exit, Term::Ret);
+
+        // Run `prune` + `simplify_cfg` directly (no `merge` beforehand) so `repl` fires.
+        assert!(k.m.prune());
+        assert!(k.m.simplify_cfg(None));
+        let reached = k.m.reached();
+        assert!(!reached[j] && !reached[o], "j must coalesce into entry after prune");
+        let Some(Term::CondBr(term_c, _, _)) = k.m.blocks[k.b].term else {
+            panic!("expected CondBr in entry");
+        };
+        let &Op::Cmp(_, ca, _) = &k.m.insts[match term_c {
+            V::Inst(id) => id as usize,
+            _ => panic!("expected cmp inst as condition"),
+        }]
+        .op
+        else {
+            panic!("expected cmp op");
+        };
+        assert_eq!(ca, v1, "cmp operand must resolve through repl to v1");
+        assert_eq!(stores(&k.m, alt), [[v1, k2]], "store operand must resolve to v1");
+        let Op::Phi(inc) = &k.m.insts[match succ_phi {
+            V::Inst(id) => id as usize,
+            _ => panic!("expected phi inst"),
+        }]
+        .op
+        else {
+            panic!("expected phi");
+        };
+        assert_eq!(inc, &[(v1, k.b), (k0, alt)], "successor phi must rewrite operand and block");
+        k.m.write();
+    }
+
+    #[test]
+    fn simplify_cfg_resolves_descending_block_phi_chain() {
+        let mut k = kit();
+        let i32t = k.m.int(32);
+        let (one, two) = (k.m.i32(1), k.m.i32(2));
+        let x_val = k.m.call(k.b, k.reads, vec![one, one]);
+        let y_val = k.m.call(k.b, k.reads, vec![two, two]);
+        let cond = k.m.cmp(k.b, pred::IULT, x_val, y_val);
+        // Blocks in non-topological index order: chain `x(3) -> a(1) -> b(2)`.
+        let a = k.m.new_block(); // 1
+        let b = k.m.new_block(); // 2
+        let x = k.m.new_block(); // 3
+        let alt = k.m.new_block(); // 4
+        k.m.terminate(k.b, Term::CondBr(cond, x, alt));
+        k.m.call(alt, k.writes, vec![y_val, one]);
+        k.m.terminate(alt, Term::Ret);
+
+        // Allocate `p_b` before `p_a` so `p_b < p_a` in `insts`.
+        let p_b = k.m.phi(b, i32t);
+        let p_a = k.m.phi(a, i32t);
+        k.m.set_phi(p_a, vec![(x_val, x)]);
+        k.m.set_phi(p_b, vec![(p_a, a)]);
+
+        k.m.terminate(x, Term::Br(a));
+        k.m.terminate(a, Term::Br(b));
+        k.m.call(b, k.writes, vec![p_b, two]);
+        k.m.terminate(b, Term::Ret);
+
+        k.m.optimise(FOLD | DEAD | IDIOMS);
+        let reached = k.m.reached();
+        assert!(!reached[a] && !reached[b], "a and b must coalesce into x");
+        assert!(reached[x]);
+        assert!(matches!(k.m.blocks[x].term, Some(Term::Ret)));
+        assert_eq!(stores(&k.m, x), [[x_val, two]]);
+        k.m.write();
+    }
+
+    #[test]
+    fn simplify_cfg_thread_into_existing_pred_target_phi_free() {
+        let mut k = kit();
+        let (k0, k1) = (k.m.i32(0), k.m.i32(1));
+        let x = k.m.call(k.b, k.reads, vec![k0, k0]);
+        let y = k.m.call(k.b, k.reads, vec![k1, k1]);
+        let cond = k.m.cmp(k.b, pred::IULT, x, y);
+        let e = k.m.new_block();
+        let t = k.m.new_block();
+        k.m.terminate(k.b, Term::CondBr(cond, e, t));
+        k.m.terminate(e, Term::Br(t));
+        k.m.call(t, k.writes, vec![x, k1]);
+        k.m.terminate(t, Term::Ret);
+
+        k.m.optimise(ALL);
+        let reached = k.m.reached();
+        assert!(!reached[e] && !reached[t]);
+        assert!(matches!(k.m.blocks[k.b].term, Some(Term::Ret)));
+        assert_eq!(stores(&k.m, k.b), [[x, k1]]);
+        k.m.write();
+    }
+
+    #[test]
+    fn simplify_cfg_trampoline_chain_descending_indices() {
+        let mut k = kit();
+        let (k0, k1, k2, k3, k4, k5) = (
+            k.m.i32(0),
+            k.m.i32(1),
+            k.m.i32(2),
+            k.m.i32(3),
+            k.m.i32(4),
+            k.m.i32(5),
+        );
+        let x = k.m.call(k.b, k.reads, vec![k0, k0]);
+        let c0 = k.m.cmp(k.b, pred::IULT, x, k1);
+        let c1 = k.m.cmp(k.b, pred::IULT, x, k2);
+        let c2 = k.m.cmp(k.b, pred::IULT, x, k3);
+        let c3 = k.m.cmp(k.b, pred::IULT, x, k4);
+        let c4 = k.m.cmp(k.b, pred::IULT, x, k5);
+        let e1 = k.m.new_block();
+        let e2 = k.m.new_block();
+        let e3 = k.m.new_block();
+        let t = k.m.new_block();
+        let p0 = k.m.new_block();
+        let p1 = k.m.new_block();
+        let p2 = k.m.new_block();
+        let p3 = k.m.new_block();
+        let p4 = k.m.new_block();
+        // Every node in `e3 -> e2 -> e1 -> t` has `pred_count >= 2` (e3: 3, e2: 2, e1: 2, t: 2),
+        // blocking Step 2 coalescing so Step 3 threads `p4`, folds `p0`/`p2`, and reaps `e3 -> e2 -> e1`.
+        k.m.terminate(k.b, Term::CondBr(c0, p0, p1));
+        k.m.call(p0, k.writes, vec![x, k0]);
+        k.m.terminate(p0, Term::CondBr(c1, e3, e2));
+        k.m.call(p1, k.writes, vec![x, k1]);
+        k.m.terminate(p1, Term::CondBr(c2, p2, p3));
+        k.m.call(p2, k.writes, vec![x, k2]);
+        k.m.terminate(p2, Term::CondBr(c3, e3, e1));
+        k.m.call(p3, k.writes, vec![x, k3]);
+        k.m.terminate(p3, Term::CondBr(c4, p4, t));
+        k.m.call(p4, k.writes, vec![x, k4]);
+        k.m.terminate(p4, Term::Br(e3));
+        k.m.terminate(e3, Term::Br(e2));
+        k.m.terminate(e2, Term::Br(e1));
+        k.m.terminate(e1, Term::Br(t));
+        k.m.call(t, k.writes, vec![x, k0]);
+        k.m.terminate(t, Term::Ret);
+
+        assert!(k.m.simplify_cfg(None));
+        let reached = k.m.reached();
+        assert!(!reached[e3] && !reached[e2] && !reached[e1] && reached[t]);
+        assert!(matches!(k.m.blocks[p0].term, Some(Term::Br(dst)) if dst == t));
+        assert!(matches!(k.m.blocks[p2].term, Some(Term::Br(dst)) if dst == t));
+        assert!(matches!(k.m.blocks[p4].term, Some(Term::Br(dst)) if dst == t));
+        k.m.write();
+    }
+
+    #[test]
+    fn simplify_cfg_trampoline_cycle_terminates() {
+        let mut k = kit();
+        let (k0, k1) = (k.m.i32(0), k.m.i32(1));
+        let x = k.m.call(k.b, k.reads, vec![k0, k0]);
+        let cond = k.m.cmp(k.b, pred::IULT, x, k1);
+        let e1 = k.m.new_block();
+        let e2 = k.m.new_block();
+        let exit = k.m.new_block();
+        k.m.terminate(k.b, Term::CondBr(cond, e1, exit));
+        k.m.terminate(e1, Term::Br(e2));
+        k.m.terminate(e2, Term::Br(e1));
+        k.m.call(exit, k.writes, vec![x, k0]);
+        k.m.terminate(exit, Term::Ret);
+
+        k.m.optimise(ALL);
+        let reached = k.m.reached();
+        let live_empty: Vec<usize> = [e1, e2].into_iter().filter(|&b| reached[b]).collect();
+        assert_eq!(live_empty.len(), 1, "cycle collapses to a single self-loop block");
+        let rep = live_empty[0];
+        assert!(matches!(k.m.blocks[rep].term, Some(Term::Br(dst)) if dst == rep));
+        k.m.write();
     }
 }

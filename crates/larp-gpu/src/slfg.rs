@@ -459,7 +459,7 @@ fn wide(path: &Path) -> Vec<u16> {
 /// omitting the DLSS folder causes larp's subsequent NGX DLSS Super Resolution
 /// init to fail with `0xBAD00004` (`FeatureNotFound`) unless `nvngx_dlss.dll`
 /// is duplicated into `<exe>\streamline` (issue #1080).
-fn plugin_search_paths(streamline_dir: &Path, dlss_dir: Option<&Path>) -> Vec<PathBuf> {
+pub(crate) fn plugin_search_paths(streamline_dir: &Path, dlss_dir: Option<&Path>) -> Vec<PathBuf> {
     let primary = std::path::absolute(streamline_dir).unwrap_or_else(|_| streamline_dir.to_path_buf());
     let mut dirs = vec![primary.clone()];
     if let Some(dlss) = dlss_dir {
@@ -948,13 +948,9 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
     }
     if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
-    if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
-    // Also drive the hybrid Streamline SDK module (`crate::streamline`) when
-    // it came up after the host device: keep its DLSS-G / tag / constants
-    // path live alongside this interposer path.
-    if crate::streamline::active() {
-        crate::streamline::feed_present(frame, wanted, inputs.as_ref());
-    }
+    // (Streamline's module, `crate::streamline`, never runs with this path:
+    // this one starts only where the module did not come up, and the host
+    // calls `before_present` only then. It feeds frames to the module itself.)
     if let Some(f) = inputs {
         state.kept.push(f.keep);
         if state.kept.len() > 4 {

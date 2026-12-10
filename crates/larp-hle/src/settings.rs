@@ -2112,7 +2112,9 @@ mod tests {
                     def.target,
                     Target::Field { .. } | Target::Sharpening | Target::Exposure
                 );
-                if named {
+                // A number (`80`, `20%`) is covered by the range the text names.
+                let numeric = c.text.trim_end_matches('%').parse::<f64>().is_ok();
+                if named && !numeric {
                     assert!(
                         listed.split(", ").any(|v| v == c.text),
                         "{}: {} not listed in `{listed}`",

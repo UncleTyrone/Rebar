@@ -1633,7 +1633,7 @@ pub fn heap_events(blake3_hex: &str, base: usize) {
 }
 
 #[cfg(test)]
-mod tests {
+mod card_range_tests {
     use super::{push_card_range, CARD_RANGES};
 
     const INPUTS: [(usize, usize); 5] = [

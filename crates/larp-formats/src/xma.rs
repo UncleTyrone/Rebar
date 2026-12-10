@@ -139,6 +139,26 @@ impl Cursor<'_> {
         }
         (0..n).try_fold(0, |v, _| Some(v << 1 | self.bit()?))
     }
+
+    /// A payload byte, MSB first. At a packet edge the individual bits
+    /// may be separated by a header and other streams' packets.
+    #[cfg(test)]
+    fn byte(&mut self) -> Option<u8> {
+        let in_packet = self.pos % PACKET_BITS;
+        if in_packet == 0 || in_packet > PACKET_BITS - 8 {
+            return self.bits(8).map(|v| v as u8);
+        }
+        let at = self.pos / 8;
+        let shift = self.pos % 8;
+        let first = *self.data.get(at)?;
+        let byte = if shift == 0 {
+            first
+        } else {
+            (first << shift) | (self.data.get(at + 1)? >> (8 - shift))
+        };
+        self.pos += 8;
+        Some(byte)
+    }
 }
 
 /// Reads the frame starting at bit `start` into `out` (cleared and reused),
@@ -204,10 +224,39 @@ fn read_frame_into_inner(
     if bits <= LENGTH_BITS as usize || bits == 0x7fff {
         return None;
     }
-    out.reserve(bits.div_ceil(8));
-    cursor.pos = start;
-    for _ in 0..bits / 8 {
-        out.push(cursor.bits(8)? as u8);
+    let need = bits.div_ceil(8);
+    out.reserve(need);
+    let mut cursor = Cursor { data, pos: start };
+    let mut rem_bytes = bits / 8;
+    while rem_bytes > 0 {
+        let in_packet = cursor.pos % PACKET_BITS;
+        if in_packet == 0 {
+            let previous = cursor.pos / PACKET_BITS;
+            if previous > 0 {
+                let skip = packet(data, previous - 1)?.skip as usize;
+                cursor.pos = (previous + skip) * PACKET_BITS;
+            }
+            cursor.pos += HEADER_BITS;
+        }
+        let in_packet = cursor.pos % PACKET_BITS;
+        let avail_bytes = (PACKET_BITS - in_packet) / 8;
+        if avail_bytes == 0 {
+            out.push(cursor.bits(8)? as u8);
+            rem_bytes -= 1;
+            continue;
+        }
+        let n = rem_bytes.min(avail_bytes);
+        let at = cursor.pos / 8;
+        let shift = cursor.pos & 7;
+        if shift == 0 {
+            out.extend_from_slice(data.get(at..at + n)?);
+        } else {
+            let src = data.get(at..at + n + 1)?;
+            let rshift = 8 - shift;
+            out.extend(src.windows(2).map(|pair| (pair[0] << shift) | (pair[1] >> rshift)));
+        }
+        cursor.pos += n * 8;
+        rem_bytes -= n;
     }
     let tail = (bits % 8) as u32;
     if tail != 0 {
@@ -325,15 +374,31 @@ struct Bits<'a> {
 }
 
 impl Bits<'_> {
+    #[inline(always)]
     fn peek32(&self) -> u32 {
-        let mut v = 0u64;
-        let byte = self.pos / 8;
-        for i in 0..5 {
-            v = v << 8 | *self.data.get(byte + i).unwrap_or(&0) as u64;
+        let byte = self.pos >> 3;
+        let shift = self.pos & 7;
+        if let Some(chunk) = self.data.get(byte..byte + 8) {
+            let raw = u64::from_be_bytes(chunk.try_into().unwrap());
+            ((raw << shift) >> 32) as u32
+        } else {
+            self.peek32_tail(byte, shift)
         }
-        (v << (24 + self.pos % 8) >> 32) as u32
     }
 
+    #[cold]
+    #[inline(never)]
+    fn peek32_tail(&self, byte: usize, shift: usize) -> u32 {
+        let mut buf = [0u8; 8];
+        if let Some(tail) = self.data.get(byte..) {
+            let n = tail.len().min(8);
+            buf[..n].copy_from_slice(&tail[..n]);
+        }
+        let raw = u64::from_be_bytes(buf);
+        ((raw << shift) >> 32) as u32
+    }
+
+    #[inline(always)]
     fn read(&mut self, n: u32) -> u32 {
         if n == 0 {
             return 0;
@@ -343,10 +408,12 @@ impl Bits<'_> {
         v
     }
 
+    #[inline(always)]
     fn bit(&mut self) -> bool {
         self.read(1) != 0
     }
 
+    #[inline(always)]
     fn signed(&mut self, n: u32) -> i32 {
         ((self.read(n) << (32 - n)) as i32) >> (32 - n)
     }
@@ -372,6 +439,8 @@ struct Vlc {
     /// or subtable `VLC_SUBTABLE_FLAG | (sub_bits << 24) | (base & 0x00ff_ffff)`.
     primary: [u32; 1 << VLC_PRIMARY_BITS],
     sub: Vec<u32>,
+    #[cfg(test)]
+    codes: Vec<(u32, u8, i32)>,
 }
 
 impl Vlc {
@@ -436,7 +505,12 @@ impl Vlc {
             }
             *slot = VLC_SUBTABLE_FLAG | ((sub_bits as u32) << 24) | (base as u32);
         }
-        Vlc { primary, sub }
+        Vlc {
+            primary,
+            sub,
+            #[cfg(test)]
+            codes,
+        }
     }
 
     #[inline(always)]
@@ -980,7 +1054,10 @@ impl Decoder {
         let mut b = Bits {
             data,
             pos: 0,
-            end: bits,
+            // Past the data there are only zeros to read. A count beyond it
+            // would never let a stereo tile header overread, and its loop
+            // takes no subframe on zero bits, so it would spin for good.
+            end: bits.min(data.len().saturating_mul(8)),
         };
         let len = b.read(LENGTH_BITS) as usize;
         let result = self.frame(&mut b, len);
@@ -990,9 +1067,18 @@ impl Decoder {
                 self.ch[c].out = [0.0; FRAME_SAMPLES + FRAME_SAMPLES / 2];
             }
         }
-        for i in 0..FRAME_SAMPLES {
-            for c in 0..self.channels {
-                out.push(to_i16(self.ch[c].out[i]));
+        out.reserve(FRAME_SAMPLES * self.channels);
+        if self.channels == 2 {
+            for (&l, &r) in self.ch[0].out[..FRAME_SAMPLES]
+                .iter()
+                .zip(&self.ch[1].out[..FRAME_SAMPLES])
+            {
+                out.push(to_i16(l));
+                out.push(to_i16(r));
+            }
+        } else {
+            for &s in &self.ch[0].out[..FRAME_SAMPLES] {
+                out.push(to_i16(s));
             }
         }
         for c in 0..self.channels {
@@ -2211,6 +2297,45 @@ mod tests {
                 decoder.flush(&mut pcm);
                 assert_eq!(pcm.len(), frames * per_frame + per_frame / 2);
             }
+        }
+    }
+
+    /// Where the frame after the one at `start`..`end` begins (the walk
+    /// without a carried frame index).
+    fn next_frame(data: &[u8], start: usize, end: usize) -> Option<usize> {
+        next_frame_indexed(data, start, end, None).0
+    }
+
+    /// Deterministic noise: xorshift64, as in BCPack's noise test.
+    struct Noise(u64);
+
+    impl Noise {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        /// A number below `n`.
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        /// `len` bytes of even noise, or of mostly zeros (`density` 1) or
+        /// mostly ones (2), which take other paths through a frame.
+        fn bytes(&mut self, len: usize, density: usize) -> Vec<u8> {
+            (0..len)
+                .map(|_| {
+                    let r = self.next();
+                    let (a, b, c) = (r as u8, (r >> 8) as u8, (r >> 16) as u8);
+                    match density {
+                        0 => a,
+                        1 => a & b & c,
+                        _ => a | b | c,
+                    }
+                })
+                .collect()
         }
     }
 

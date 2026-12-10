@@ -35,10 +35,16 @@
 //! which Streamline turns into the title's frame and the generated ones,
 //! each shown at its time. The frame's number is the one Reflex's markers
 //! carry ([`crate::reflex`]), so the constants and the present match.
+//!
+//! This module and the interposer's frame generation ([`crate::slfg`], which
+//! loads `sl.interposer.dll` itself, proxies the device and its queue and is
+//! picked with `LARP_FG_BACKEND=streamline`) never run together: the
+//! interposer starts only where this module did not come up
+//! ([`active`] false), and a frame is fed to one of them only.
 
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::{Acquire, Relaxed, Release}};
 
 use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::IDXGIFactory2;
@@ -53,14 +59,15 @@ const FEATURE_DLSS_G: u32 = 1000;
 
 /// `PreferenceFlags`.
 const DISABLE_CL_STATE_TRACKING: u64 = 1 << 0;
+/// `PreferenceFlags::eDisableDebugText`: keep Streamline's on-screen debug text off.
+const DISABLE_DEBUG_TEXT: u64 = 1 << 1;
 const USE_MANUAL_HOOKING: u64 = 1 << 2;
 /// Needed for slSetTagForFrame (tags by frame token); without it every tag is refused.
 const USE_FRAME_BASED_RESOURCE_TAGGING: u64 = 1 << 7;
-/// `PreferenceFlags::eDisableDebugText`: keep Streamline's on-screen debug text off.
-const DISABLE_DEBUG_TEXT: u64 = 1 << 8;
 
 const RESULT_OK: i32 = 0;
-const RESULT_WARN_OUT_OF_VRAM: i32 = 24;
+/// `sl::Result::eWarnOutOfVRAM` (`sl_result.h`, as `crate::slfg::abi` has it).
+const RESULT_WARN_OUT_OF_VRAM: i32 = 39;
 
 const BUFFER_DEPTH: u32 = 0;
 const BUFFER_MOTION_VECTORS: u32 = 1;
@@ -326,6 +333,35 @@ pub fn active() -> bool {
     matches!(API.get(), Some(Ok(_)))
 }
 
+/// Our swap chain is Streamline's proxy ([`swap_chain_made`]).
+static SWAP_CHAIN_PROXIED: AtomicBool = AtomicBool::new(false);
+
+/// Whether Streamline owns the swap chain that exists and generates frames
+/// at its present: set up ([`active`]) and the swap chain made through its
+/// factory proxy. Where the proxy was refused the swap chain is the
+/// system's and the layer's own generation ([`crate::dlssfg`]) stays.
+pub(crate) fn live() -> bool {
+    active() && SWAP_CHAIN_PROXIED.load(Acquire)
+}
+
+/// Said by the host where it made the swap chain: through Streamline's
+/// factory proxy (`proxied`) or, after that failed, the system's.
+pub(crate) fn swap_chain_made(proxied: bool, error: Option<&windows::core::Error>) {
+    SWAP_CHAIN_PROXIED.store(proxied, Release);
+    if proxied {
+        tracing::info!(
+            buffers = buffers(),
+            "Streamline: swap chain created through its factory proxy; DLSS frame generation presents and paces"
+        );
+    } else {
+        tracing::warn!(
+            error = error.map(|e| e.to_string()).unwrap_or_default(),
+            "Streamline: the swap chain through its factory proxy failed; the system's swap chain is used (the \
+             layer's own DLSS frame generation, if asked for)"
+        );
+    }
+}
+
 /// Swap-chain buffer count when Streamline owns the swap chain.
 /// Defaults to 2 (proven to engage RTX 50 flip metering); `LARP_SL_BUFFERS`
 /// overrides within `2..=8` for diagnostics.
@@ -351,81 +387,6 @@ pub fn status() -> Option<String> {
         Some(Err(why)) => Some(why.clone()),
         _ => None,
     }
-}
-
-/// Before a present of Reflex frame `frame` when the interposer path is not
-/// live: feed constants, tags and DLSS-G options through this module so the
-/// hybrid SDK surface stays on the live path. Not where the module owns the
-/// swap chain ([`live`]): `crate::dlssfg::streamline_before_present` feeds it
-/// there, and feeding it twice would give each frame two sets of constants.
-pub(crate) fn before_present(frame: u64, _size: [u32; 2]) {
-    if !active() || live() {
-        return;
-    }
-    let wanted = crate::dlssfg::asked_count();
-    let inputs = crate::dlssfg::for_streamline(wanted != 0 && frame != 0);
-    feed_present(frame, wanted, inputs.as_ref());
-}
-
-/// Shared present feed used by [`before_present`] and the interposer mirror.
-pub(crate) fn feed_present(frame: u64, wanted: u32, inputs: Option<&crate::dlssfg::ForStreamline>) {
-    // (No back buffer size is known here: DLSS-G is given none, as before it took one.)
-    if wanted == 0 {
-        let _ = dlssg(false, 1, [0, 0]);
-        return;
-    }
-    let Some(f) = inputs else {
-        let _ = dlssg(false, wanted.max(1), [0, 0]);
-        return;
-    };
-    let sl = f.constants(false);
-    let mut constants = Constants::default();
-    constants.view_to_clip = sl.camera_view_to_clip;
-    constants.clip_to_view = sl.clip_to_camera_view;
-    constants.clip_to_lens_clip = sl.clip_to_lens_clip;
-    constants.clip_to_prev_clip = sl.clip_to_prev_clip;
-    constants.prev_clip_to_clip = sl.prev_clip_to_clip;
-    constants.jitter = sl.jitter_offset;
-    constants.mvec_scale = sl.mvec_scale;
-    constants.pinhole_offset = sl.camera_pinhole_offset;
-    constants.position = sl.camera_pos;
-    constants.up = sl.camera_up;
-    constants.right = sl.camera_right;
-    constants.forward = sl.camera_fwd;
-    constants.near = sl.camera_near;
-    constants.far = sl.camera_far;
-    constants.fov = sl.camera_fov;
-    constants.aspect = sl.camera_aspect_ratio;
-    constants.depth_inverted = sl.depth_inverted;
-    constants.camera_motion_included = sl.camera_motion_included;
-    constants.motion_vectors_3d = sl.motion_vectors_3d;
-    constants.reset = sl.reset;
-    constants.orthographic = sl.orthographic_projection;
-    constants.motion_vectors_dilated = sl.motion_vectors_dilated;
-    constants.motion_vectors_jittered = sl.motion_vectors_jittered;
-    constants.min_relative_linear_depth_object_separation = sl.min_relative_linear_depth_object_separation;
-    let _ = set_constants(frame, &constants);
-    let extent = |wh: [u32; 2]| Extent {
-        top: 0,
-        left: 0,
-        width: wh[0],
-        height: wh[1],
-    };
-    const INPUT_STATE: u32 = 0x40;
-    let depth = Tag {
-        texture: &f.depth,
-        state: INPUT_STATE,
-        extent: extent(f.render),
-    };
-    let vectors = Tag {
-        texture: &f.vectors,
-        state: INPUT_STATE,
-        extent: extent(f.vectors_size),
-    };
-    // Our lists that wrote the copies were submitted already: tags valid until the present.
-    let _ = tag_for_present(frame, depth, vectors, None, false);
-    let _ = dlssg(true, wanted.max(1), [0, 0]);
-    let _ = dlssg_state(None);
 }
 
 /// Sets Streamline up for `device`: right after the host device is made,
@@ -572,10 +533,13 @@ pub(crate) fn load_dlss_int8() {
     });
 }
 
-/// The folder of Streamline's files.
+/// The folder of Streamline's files: `LARP_STREAMLINE_DIR`, else the first
+/// of `<exe>\streamline` and `<exe>\dlss` that holds the interposer
+/// ([`crate::slfg::dir`], read the same way for both paths), else
+/// `streamline` beside the program.
 fn folder() -> Option<std::path::PathBuf> {
-    if let Some(dir) = std::env::var_os("LARP_STREAMLINE_DIR").filter(|d| !d.is_empty()) {
-        return Some(dir.into());
+    if let Some(dir) = crate::slfg::dir() {
+        return Some(dir);
     }
     Some(std::env::current_exe().ok()?.parent()?.join("streamline"))
 }
@@ -645,22 +609,27 @@ fn load(device: &ID3D12Device) -> Result<Api, String> {
     };
     // Kept for the run: Streamline may read the preferences' strings later.
     // Its own folder first, then DLSS's (the module's comment).
-    let dlss = std::env::var_os("LARP_DLSS_PATH").filter(|p| !p.is_empty());
+    let dlss = crate::dlss::model_folder().map(std::path::PathBuf::from).filter(|d| d.is_dir());
     let paths: &'static [*const u16] = Box::leak(
-        std::iter::once(dir.as_os_str())
-            .chain(dlss.as_deref())
-            .map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr())
+        crate::slfg::plugin_search_paths(&dir, dlss.as_deref())
+            .iter()
+            .map(|p| Box::leak(wide(p.as_os_str()).into_boxed_slice()).as_ptr())
             .collect::<Vec<_>>()
             .into_boxed_slice(),
     );
+    let log_dir = std::env::var_os("LARP_STREAMLINE_LOG").filter(|v| !v.is_empty() && v != "0");
+    let log_path: *const u16 = match log_dir.as_deref() {
+        Some(p) => Box::leak(wide(p).into_boxed_slice()).as_ptr(),
+        None => std::ptr::null(),
+    };
     let features: &'static [u32; 3] = &[FEATURE_DLSS_G, FEATURE_REFLEX, FEATURE_PCL];
     let preferences = Preferences {
         base: Base::new(Guid(0x1ca10965, 0xbf8e, 0x432b, [0x8d, 0xa1, 0x67, 0x16, 0xd8, 0x79, 0xfb, 0x14]), 1),
         show_console: false,
-        log_level: 1,
+        log_level: if log_dir.is_some() { 2 } else { 1 },
         paths_to_plugins: paths.as_ptr(),
         num_paths_to_plugins: paths.len() as u32,
-        path_to_logs_and_data: std::ptr::null(),
+        path_to_logs_and_data: log_path,
         allocate_callback: std::ptr::null(),
         release_callback: std::ptr::null(),
         log_message_callback: Some(log_message),

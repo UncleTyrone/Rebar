@@ -582,29 +582,6 @@ mod tests {
         fn ptr(&self) -> This {
             self.0
         }
-
-        /// Waits until exactly `count` null-event callers are blocked in the
-        /// fence's wait. Read under `waiters`, which a caller holds from
-        /// counting itself until the wait releases it, so each one counted
-        /// is waiting on `changed`. The first such call makes the host
-        /// device first (see [`HANG_GUARD`]).
-        fn wait_until_blocked(&self, count: usize) {
-            let fence = fence(self.0);
-            let start = std::time::Instant::now();
-            loop {
-                let waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
-                let blocked = fence.blocked.load(Ordering::Relaxed);
-                drop(waiters);
-                if blocked == count {
-                    return;
-                }
-                assert!(
-                    start.elapsed() < HANG_GUARD,
-                    "{blocked} waiters blocked after {HANG_GUARD:?}, wanted {count}"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
     }
 
     impl Drop for TestFence {

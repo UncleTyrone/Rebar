@@ -410,4 +410,31 @@ mod tests {
         assert!(!budget_called, "native Windows path must not query the Wine budget gate");
         assert!(!card_called, "native Windows path must not try card-mapped allocation");
     }
+
+    #[test]
+    #[ignore = "requires D3D12 upload buffers"]
+    fn trimming_a_spare_preserves_the_indices_of_queued_uploads() {
+        let mut staging = Staging::new("test upload", |_, _| {});
+        let make = || Want { len: ARENA_PIECE_MOST, own: false, name: "test upload", made: |_, _| {} }.make().unwrap();
+        let first = staging.cut_with(ARENA_PIECE_MOST, make()).ok().unwrap();
+        for _ in 1..ARENA / ARENA_PIECE_MOST {
+            let piece = staging.cut(ARENA_PIECE_MOST).ok().unwrap();
+            staging.taken(piece.arena, 7);
+        }
+        let active = staging.cut_with(ARENA_PIECE_MOST, make()).ok().unwrap();
+        assert_eq!(first.arena, Some(0));
+        assert_eq!(active.arena, Some(1));
+
+        assert!(staging.trim(7, IDLE_MS).is_empty());
+        staging.taken(first.arena, 8);
+        assert!(staging.trim(7, IDLE_MS * 2).is_empty());
+        assert!(staging.trim(8, IDLE_MS * 3).is_empty());
+        let released = staging.trim(8, IDLE_MS * 4);
+        assert_eq!(released.as_slice(), &[first.buffer]);
+        assert!(staging.arenas[0].is_none());
+        staging.taken(active.arena, 9);
+        let _ = staging.cut_with(ARENA_PIECE_MOST, make()).ok().unwrap();
+        assert_eq!(staging.arenas.len(), 2);
+        assert_eq!(staging.arenas[1].as_ref().unwrap().usage.sent_in, 9);
+    }
 }
