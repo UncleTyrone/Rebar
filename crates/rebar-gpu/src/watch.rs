@@ -3075,7 +3075,8 @@ mod tests {
     fn asked_any_and_writes_ahead_into_reuse_buffer_and_honor_ahead_bounds() {
         let mut j = Journal {
             asked: 42,
-            written: BTreeMap::new(),
+            written: crate::shadow::cold_skip::Written::new(),
+            sub: BTreeMap::new(),
             found: Vec::new(),
             ahead: vec![(10, 20), (30, 40)],
             ahead_asked: 42,
@@ -3114,7 +3115,8 @@ mod tests {
 
         let mut j = Journal {
             asked: 100,
-            written: BTreeMap::new(),
+            written: crate::shadow::cold_skip::Written::new(),
+            sub: BTreeMap::new(),
             found: Vec::new(),
             ahead: vec![(0, 4096)],
             ahead_asked: 100,

@@ -1872,6 +1872,9 @@ mod tests {
                         | Target::Exposure
                         | Target::HdrPaperWhite
                         | Target::HdrPeakNits
+                        | Target::DrawScale
+                        | Target::CrowdDensity
+                        | Target::TrafficDensity
                 );
                 if named {
                     assert!(
