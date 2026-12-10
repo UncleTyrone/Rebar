@@ -206,10 +206,15 @@ pub fn status() -> String {
 /// The calls while the mode is on. A change of what is asked for is given
 /// to the driver first.
 /// The mode asked for; at least on while Streamline generates frames,
-/// which needs Reflex.
+/// which needs Reflex. Force on for the Streamline backend as soon as FG is
+/// asked — including while DLSS-G is deferred and the swap chain is not yet
+/// live — so markers run before FG arms.
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
-    if wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::asked_count() != 0 {
+    if wanted == Mode::Off as u8
+        && crate::dlssfg::asked_count() != 0
+        && (crate::slfg::live() || crate::slfg::backend_streamline())
+    {
         Mode::On as u8
     } else {
         wanted

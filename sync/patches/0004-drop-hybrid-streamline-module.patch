@@ -94,26 +94,20 @@ index 45c81ffa..4ec44b76 100644
  mod residency;
  pub mod resource;
 diff --git a/crates/larp-gpu/src/reflex.rs b/crates/larp-gpu/src/reflex.rs
-index 3b714c0a..09c33515 100644
+index 3b714c0a..bc8e176d 100644
 --- a/crates/larp-gpu/src/reflex.rs
 +++ b/crates/larp-gpu/src/reflex.rs
-@@ -209,14 +209,7 @@ pub fn status() -> String {
- /// which needs Reflex.
+@@ -210,8 +210,8 @@ pub fn status() -> String {
  fn wanted_now() -> u8 {
      let wanted = WANTED.load(Relaxed);
--    if wanted == Mode::Off as u8
+     if wanted == Mode::Off as u8
 -        && (crate::slfg::live() || crate::streamline::active())
--        && crate::dlssfg::asked_count() != 0
--    {
--        Mode::On as u8
--    } else {
--        wanted
--    }
-+    if wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::asked_count() != 0 { Mode::On as u8 } else { wanted }
- }
- 
- fn api() -> Option<&'static Api> {
-@@ -236,22 +229,6 @@ fn give(wanted: u8) {
+         && crate::dlssfg::asked_count() != 0
++        && (crate::slfg::live() || crate::slfg::backend_streamline())
+     {
+         Mode::On as u8
+     } else {
+@@ -236,22 +236,6 @@ fn give(wanted: u8) {
          return;
      }
      let on = wanted != Mode::Off as u8;
@@ -136,7 +130,7 @@ index 3b714c0a..09c33515 100644
      // Off with NVAPI never loaded: nothing to tell the driver.
      let api = if on { Some(API.get_or_init(load)) } else { API.get() };
      let active = match api {
-@@ -408,12 +385,6 @@ static NOT_RUN: AtomicU64 = AtomicU64::new(0);
+@@ -408,12 +392,6 @@ static NOT_RUN: AtomicU64 = AtomicU64::new(0);
  static REFUSED: AtomicU64 = AtomicU64::new(0);
  
  fn mark(api: &Api, frame: u64, kind: Kind) {
@@ -149,7 +143,7 @@ index 3b714c0a..09c33515 100644
      if api.streamline {
          if crate::slfg::pcl_marker(frame, kind as u32) != 0 {
              REFUSED.fetch_add(1, Relaxed);
-@@ -457,9 +428,7 @@ pub fn tick_begin() {
+@@ -457,9 +435,7 @@ pub fn tick_begin() {
      if sleep_enabled() {
          let _zone = larp_tracy::zone!("Reflex: the driver's sleep before the game tick");
          let before = Instant::now();
