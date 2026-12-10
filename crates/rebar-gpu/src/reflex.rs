@@ -206,19 +206,21 @@ pub fn status() -> String {
 /// The calls while the mode is on. A change of what is asked for is given
 /// to the driver first.
 /// The mode asked for; at least on while Streamline generates frames,
-/// which needs Reflex. Force on for the Streamline backend as soon as FG is
-/// asked — including while DLSS-G is deferred and the swap chain is not yet
-/// live — so markers run before FG arms.
+/// which needs Reflex. Force on once Streamline FG is live (or starting).
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
-    if wanted == Mode::Off as u8
-        && crate::dlssfg::asked_count() != 0
-        && (crate::slfg::live() || crate::slfg::backend_streamline())
-    {
+    if wanted == Mode::Off as u8 && crate::slfg::reflex_ready() && crate::dlssfg::asked_count() != 0 {
         Mode::On as u8
     } else {
         wanted
     }
+}
+
+/// Streamline FG just started mid-session: re-apply the Reflex mode through it
+/// (markers/sleep must use SL once DLSS-G is on).
+pub(crate) fn streamline_took_over() {
+    GIVEN.store(u8::MAX, Relaxed);
+    give(wanted_now());
 }
 
 fn api() -> Option<&'static Api> {
@@ -262,7 +264,7 @@ fn give(wanted: u8) {
             // SAFETY: the host device and a structure of the version it
             // names. The mode is the device's: a swap chain made later
             // takes it.
-            let status = if api.streamline {
+            let status = if crate::slfg::reflex_ready() || api.streamline {
                 crate::slfg::reflex_set(u32::from(on) + u32::from(boost))
             } else {
                 unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) }
@@ -394,7 +396,8 @@ static NOT_RUN: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 
 fn mark(api: &Api, frame: u64, kind: Kind) {
-    if api.streamline {
+    // Prefer Streamline once FG has started it mid-session (API may still be NVAPI).
+    if crate::slfg::reflex_ready() || api.streamline {
         if crate::slfg::pcl_marker(frame, kind as u32) != 0 {
             REFUSED.fetch_add(1, Relaxed);
         }
@@ -437,7 +440,7 @@ pub fn tick_begin() {
     if sleep_enabled() {
         let _zone = rebar_tracy::zone!("Reflex: the driver's sleep before the game tick");
         let before = Instant::now();
-        let refused = if api.streamline {
+        let refused = if crate::slfg::reflex_ready() || api.streamline {
             crate::slfg::reflex_sleep(frame) != 0
         } else {
             // SAFETY: the host device.
