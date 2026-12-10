@@ -196,7 +196,10 @@ Four rule tables in `larp-sync.py` (and `sync/scrub.json`) are about single larp
     signaling NaN constants, lane-varying ops never uniform, threading before split joins; DLSS: model folder,
     preset range, jitter word, NGX log level, result names, first-evaluation reset, card row; six frame-input
     copy slots (2026-12-10). Not carried: sharded journals and off-lock VirtualProtect (a design of their own),
-    `simplify_cfg` and the phone-call Opus converter (no safe paste), the medium overlay panel's worker.
+    the medium overlay panel's worker.
+  - `0009-opus-converter-and-simplify-cfg.patch`: the phone-call Opus converter (`Stream`, `Converter`,
+    `XApuConnect` processes 2 and 3, the #2036 guard) in `apu.rs` and the `simplify_cfg` pass in
+    `bitcode/opt.rs` (2026-12-10).
 
 ## Rebar's touch points in larp-owned files
 
