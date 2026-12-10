@@ -497,18 +497,29 @@ static TAKEN_FRAME: std::sync::Mutex<BTreeMap<usize, u64>> = std::sync::Mutex::n
 
 /// The taken buffers sharing a byte with `[at, at + len)`, for a log line:
 /// of each its start, its length and the frame it was taken in.
+/// Capped at 8 entries to avoid formatting multi-kilobyte strings while holding
+/// `OWNED` + `TAKEN_FRAME` locks during gameplay.
 fn taken_met(at: usize, len: usize) -> String {
+    const MAX_SHOWN: usize = 8;
     let end = at.saturating_add(len.max(1));
     let owned = owned_map();
     let frames = TAKEN_FRAME.lock().unwrap_or_else(|e| e.into_inner());
-    let mut met: Vec<String> = meeting(&owned.map, at, end)
-        .filter(|r| r.2 == Owner::Taken)
-        .map(|r| match frames.get(&r.0) {
-            Some(frame) => format!("{:#x}+{:#x} taken in frame {frame}", r.0, r.1 - r.0),
-            None => format!("{:#x}+{:#x}", r.0, r.1 - r.0),
-        })
-        .collect();
+    let mut total = 0usize;
+    let mut met: Vec<String> = Vec::with_capacity(MAX_SHOWN);
+    for r in meeting(&owned.map, at, end).filter(|r| r.2 == Owner::Taken) {
+        total += 1;
+        if met.len() < MAX_SHOWN {
+            let entry = match frames.get(&r.0) {
+                Some(frame) => format!("{:#x}+{:#x} taken in frame {frame}", r.0, r.1 - r.0),
+                None => format!("{:#x}+{:#x}", r.0, r.1 - r.0),
+            };
+            met.push(entry);
+        }
+    }
     met.reverse();
+    if total > MAX_SHOWN {
+        met.push(format!("... (+{} more)", total - MAX_SHOWN));
+    }
     met.join(", ")
 }
 

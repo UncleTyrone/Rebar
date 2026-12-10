@@ -203,10 +203,10 @@ pub fn status() -> String {
     }
 }
 
-/// The calls while the mode is on. A change of what is asked for is given
-/// to the driver first.
-/// The mode asked for; at least on while Streamline generates frames,
-/// which needs Reflex.
+/// The mode asked for; at least on while Streamline generates frames (the
+/// interposer's, or DLSS through the module), which needs Reflex. Frames are
+/// asked for whenever DLSS frame generation through the module is
+/// ([`crate::dlssfg::dlss_wanted`]), so this covers it.
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
     if wanted == Mode::Off as u8
@@ -219,6 +219,8 @@ fn wanted_now() -> u8 {
     }
 }
 
+/// The calls while the mode is on. A change of what is asked for is given
+/// to the driver first.
 fn api() -> Option<&'static Api> {
     let wanted = wanted_now();
     if GIVEN.load(Relaxed) != wanted {

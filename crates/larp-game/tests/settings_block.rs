@@ -26,6 +26,8 @@ fn settings_fields_fit_in_the_title_block() {
                 check_field(width_at, 4);
                 check_field(height_at, 4);
             }
+            // The draw scale scales a field of the block the title holds; it has none of its own.
+            Target::DrawScale => {}
             target => assert!(
                 !target.in_block(),
                 "unhandled block target for {}",

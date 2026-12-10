@@ -1172,9 +1172,12 @@ pub(crate) fn views_mapped(at: usize, len: usize) {
 ///
 /// 0 if it is; else why not: 1 the guards'
 /// lock is held, 2 some block is view memory the guards know but not
-/// read-only by us now (open for writing, absent, an alias), 3 some block
-/// is memory the guards do not keep (write-watched heaps, windows outside
-/// title memory, anything else).
+/// read-only by us now (an absent block, or one open for writing that
+/// shares the range with an absent one), 3 some block is memory the guards
+/// do not keep (write-watched heaps, windows outside title memory, anything
+/// else), 4 every block is known present view memory (open for writing, an
+/// alias) and none absent: readable in place under the vectored handler's
+/// backstop.
 pub(crate) fn read_only_why(at: usize, len: usize) -> u8 {
     if len == 0 {
         return 3;
@@ -1188,10 +1191,30 @@ pub(crate) fn read_only_why(at: usize, len: usize) -> u8 {
     if first_missing(&g.protected, first, last) == last {
         return 0;
     }
-    let known = |b: &usize| {
-        g.protected.contains(b) || g.absent.contains(b) || g.views.contains(b) || g.alias.contains_key(b) || g.alias_of.contains_key(b)
-    };
-    if (first..last).all(|b| known(&b)) { 2 } else { 3 }
+    // Check if every block is known non-absent title memory (e.g. open for writing
+    // PAGE_READWRITE or a known view): safe for in-place VEH-guarded read (never
+    // a thread stack PAGE_GUARD). Returns 4 so safecopy can avoid ReadProcessMemory.
+    let mut all_known = true;
+    let mut any_absent = false;
+    for b in first..last {
+        if g.absent.contains(&b) {
+            any_absent = true;
+            continue;
+        }
+        let known_present = g.protected.contains(&b)
+            || g.views.contains(&b)
+            || g.alias.contains_key(&b)
+            || g.alias_of.contains_key(&b);
+        if !known_present {
+            all_known = false;
+            break;
+        }
+    }
+    if all_known {
+        if any_absent { 2 } else { 4 }
+    } else {
+        3
+    }
 }
 
 /// Sets one block's protection; true if it was set.
