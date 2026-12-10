@@ -24,15 +24,13 @@ Console titles expect a 16 GB **Unified Memory Architecture (UMA)** where CPU an
 ---
 
 ### 3. How do I go Fullscreen?
-- Press **`Alt + Enter`** at any time in-game to toggle Borderless Fullscreen.
-- Or, in Rebar's `rebar.exe`, add `$env:REBAR_DISPLAY_MODE = 'borderless'` inside `Rebar\bin\launch.ps1` to start in Borderless Fullscreen automatically every time.
+Press `Alt + Enter` in-game to toggle borderless fullscreen. To start that way every time, add `$env:REBAR_DISPLAY_MODE = 'borderless'` to `Rebar\bin\launch.ps1`.
 
 ---
 
 ### 4. I don't see `series-s.cmd`, `series-x.cmd`, or `configure.cmd`!
-Two possibilities:
-1. **Windows hides file extensions by default:** Look for files simply named **`configure`**, **`series-s`**, and **`series-x`** (with gear/command icons) in your `Rebar\` folder.
-2. **You downloaded the GitHub *Source code* ZIP instead of the release FULL ZIP:** Always download the **`...-FULL.zip`** asset from [**Releases**](https://github.com/UncleTyrone/Rebar/releases/latest) (not "Source code (zip)"). The FULL zip contains the complete `Rebar\` folder (`configure.cmd`, `series-s.cmd`, `series-x.cmd`, `bin\rebar.exe`, `bin\dlss\`, `bin\fsr\`, `bin\D3D12\`, and `bin\shader-replace\`). Use the smaller **`...-UPDATE.zip`** only when updating an existing `Rebar\` folder.
+- **Windows may be hiding the file extensions.** Look for `configure`, `series-s` and `series-x` in your `Rebar\` folder.
+- **You may have the source code instead of the program.** Download the `...-FULL.zip` from [Releases](https://github.com/UncleTyrone/Rebar/releases), not "Source code (zip)". The `...-UPDATE.zip` is only for updating an existing `Rebar\` folder. See [which release to download](releases.md).
 
 ---
 
@@ -64,8 +62,10 @@ Two possibilities:
 ---
 
 ### 7. How do I switch between Gamepad and Keyboard/Mouse?
-- **Automatic (default, `REBAR_CONTROLS=auto`):** Both controller and keyboard/mouse work at the same time — just press a button on your controller or move the mouse. Direct 1:1 mouse camera (`REBAR_MOUSE_CAMERA=direct`) is on by default in `v1.1.10+` (set `REBAR_MOUSE_CAMERA=stick` to restore emulated right-stick).
-- **Force Gamepad-only or KBM-only:** Pick **Input mode** (`Auto` / `Keyboard & Mouse` / `Gamepad`) under **`F10` → Controls → Controller** (takes effect on next start), or set `$env:REBAR_CONTROLS = 'pad'` (or `'mnk'`) in `Rebar\bin\launch.ps1`. You can also choose button prompt icons (`Auto`, `Xbox`, `PlayStation`, `Keys`) right beside it in `F10`.
+Both work at the same time by default: press a controller button or move the mouse.
+
+- **To use only one:** set **Input mode** under `F10` → Controls → Controller and restart the game, or set `$env:REBAR_CONTROLS = 'pad'` (or `'mnk'`) in `Rebar\bin\launch.ps1`. The button icons can be changed beside it in `F10`.
+- **Mouse camera:** the mouse moves the camera directly. Set `REBAR_MOUSE_CAMERA=stick` to emulate the right stick instead.
 
 ---
 
@@ -76,12 +76,16 @@ Two possibilities:
 ---
 
 ### 9. What if I don't trust prebuilt `.exe` files?
-- Every single line added in Rebar (`main`) is public and auditable via GitHub commit diffs. If you never run prebuilt `.exe` binaries from the internet (good security practice!), simply install Rust + Visual Studio C++ Build Tools + Windows SDK and run `cargo build --release -p rebar` yourself.
+Rebar's history is open source (`GPL-3.0-or-later`); every change is in the commit history of `main`.
+
+If you'd rather not run a prebuilt `.exe`, [build it from source](../README.md#building-from-source).
 
 ---
 
 ### 10. Can I disable lens flares or the vignette effect?
-Yes, on game build 1.0.2.1. The `F10` menu has a **Vignette** row (`vignette` in `settings.ini`) that leaves out the darkened corners and edges, and experimental **Lens flares** (`lens_flares`) and **Film grain** (`film_grain`) rows; the last two are not yet confirmed in game. Each is on by default (the title's own look), changes while playing, and is set in the menu or `settings.ini` only (no variable). **Motion blur** has its own rows (`motion_blur`, `motion_blur_limit`, `motion_blur_scale`). There is no switch yet for depth of field or chromatic aberration. The **Untested** option **Lens flare resolution shift** (`lens_flares_screen_res_div_exponent`, values `0`–`4`) is a resolution control, not an on/off switch. For a useful bug report, include the Rebar build, GPU/driver, HDR state, frame-generation mode, and a comparison with the row at its default.
+Yes, on game build 1.0.2.1. The `F10` menu has a **Vignette** row (`vignette` in `settings.ini`) that leaves out the darkened corners and edges, and experimental **Lens flares** (`lens_flares`) and **Film grain** (`film_grain`) rows; the last two are not yet confirmed in game. Each is on by default (the title's own look), changes while playing, and is set in the menu or `settings.ini` only (no variable). **Motion blur** has its own rows (`motion_blur`, `motion_blur_limit`, `motion_blur_scale`). There is no switch yet for depth of field or chromatic aberration.
+
+The **Untested** option **Lens flare resolution shift** (`lens_flares_screen_res_div_exponent`, `0`–`4`) is a resolution control, not an on/off switch, and it is not a verified fix for HDR or frame-generation artifacts. For a useful bug report, include the Rebar build, GPU and driver, HDR state, frame-generation mode, a comparison with the row at its default, and whether the artifact goes away with HDR or frame generation off.
 
 ---
 

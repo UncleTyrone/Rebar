@@ -35,7 +35,8 @@ Stock `rebar` only supported keyboard-as-gamepad buttons with no mouse input. Ou
 | **Phone / D-Pad** | `T` for phone, arrow keys for D-pad | D-Pad Up / Down / Left / Right |
 | **Map** | `M` or `V` | View |
 | **Pause** | `Esc` or `P` | Menu |
-| **Rebar Settings Menu** | **`F10`** | — |
+| **Rebar Settings Menu** | **`F10`** | `View` + `Menu` (`Create` + `Options` on PlayStation), or `LB` + `RB` + `View` |
+| **First-person view** *(build 1.0.2.1)* | **`F7`** | — |
 | **Rebar Performance Overlay** | **`F9`** | — |
 | **Borderless Window Toggle** | **`Alt + Enter`** | — |
 
