@@ -10,12 +10,12 @@ The root [Cargo.toml](../Cargo.toml) defines a Rust workspace containing `apps/*
 | --- | --- |
 | [`apps/rebar`](../apps/rebar/src/main.rs) | Command-line front end: dispatch, inspection, translation, runtime startup and diagnostic reports. |
 | [`rebar-core`](../crates/rebar-core/src/lib.rs) | Shared configuration, filesystem policy, logging, localization and switches. |
-| [`rebar-pe`](../crates/rebar-pe/src/lib.rs) | Read-only PE32+ and COFF import-library analysis; not the place for executable patching. |
+| [`rebar-pe`](../crates/rebar-pe/src/lib.rs) | Read-only PE32+ analysis in [`image.rs`](../crates/rebar-pe/src/image.rs) and COFF import-library analysis in [`implib.rs`](../crates/rebar-pe/src/implib.rs); not the place for executable patching. |
 | [`rebar-loader`](../crates/rebar-loader/src/lib.rs) | Image preparation, native module loading, import resolution and TLS/thread lifecycle. |
 | [`rebar-hle`](../crates/rebar-hle/src/lib.rs) | Console system API implementations, import registry and host pass-through policy. |
 | [`rebar-gpu`](../crates/rebar-gpu/src/lib.rs) | Console graphics API implementation on host D3D12: resources, descriptors, queues, pipeline states and frame pacing. |
 | [`rebar-shader`](../crates/rebar-shader/src/lib.rs) | Shader container parsing, GFX10 translation and host shader emission. |
-| [`rebar-formats`](../crates/rebar-formats/src/lib.rs) | Pure platform data-format transformations, including texture layouts, BCPack and XMA. |
+| [`rebar-formats`](../crates/rebar-formats/src/lib.rs) | Pure platform data-format transformations: texture layouts in [`texture.rs`](../crates/rebar-formats/src/texture.rs), BCPack in [`bcpack.rs`](../crates/rebar-formats/src/bcpack.rs), and XMA in [`xma.rs`](../crates/rebar-formats/src/xma.rs). |
 | [`rebar-pipeline`](../crates/rebar-pipeline/src/lib.rs) | Deterministic offline converters and content-addressed caching of their outputs. |
 | [`rebar-game`](../crates/rebar-game/src/lib.rs) | Title-specific build identification, container formats, settings and hook definitions. |
 | [`rebar-tracy`](../crates/rebar-tracy/src/lib.rs) | Optional profiling instrumentation shared across subsystems. |
@@ -25,6 +25,7 @@ The root [Cargo.toml](../Cargo.toml) defines a Rust workspace containing `apps/*
 - The CLI coordinates commands and runtime startup. Shared configuration and logging live in `rebar-core`, rather than in individual commands.
 - `rebar-pe` reads image metadata. `rebar-loader` handles native loading and import binding; `rebar-hle` supplies console API implementations and decides which host imports are allowed. Keep parsing separate from runtime side effects.
 - Graphics calls cross into `rebar-gpu`. Shader translation is a separate concern in `rebar-shader`; pure format transformations belong in `rebar-formats`. Do not assume the offline conversion cache in `rebar-pipeline` is the same as the GPU's runtime pipeline or shader caches.
+- The `rebar-hle` DirectStorage submit-capacity benchmark and the limits of its measurements are described in [the benchmark guide](dstorage-submit-benchmark.md).
 - Title-specific behavior belongs in `rebar-game` where appropriate. Profiling instrumentation is exposed through `rebar-tracy` and the corresponding build feature.
 
 ## Choosing a first change

@@ -179,19 +179,22 @@ impl Pending {
         // are also kept resident unless opted out or Windows commit headroom is low.
         let compute = self.computes();
         let keep_drawn = !compute && keep_drawn_pipeline(&self.key);
+        // Loading draw history for the first time can publish a commit pause.
+        let commit_low = DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
         // A quad mask variant is kept once made, under the same commit
         // guard as the drawn ones: the runs list a few hundred
         // (`super::created::note_quad`) and make them while the title is
         // held; released there, each was made again at its first draw, and
         // drawn whole with its base pipeline until then ([`ready`]), which
         // shows (dithered clouds flickering).
-        let keep_quad = !compute && keeps_quad_variant(self.base.is_some(), DRAWN_COMMIT_LOW.load(Ordering::Relaxed));
+        let keep_quad = !compute && keeps_quad_variant(self.base.is_some(), commit_low);
         // One the title created during its world's load (`REBAR_KEEP_WORLD_LOAD`)
         // is made and kept too, as if a draw had asked for it, under the same
         // commit guard as the drawn ones and the quad mask variants.
-        let world = !compute
-            && kept_under_commit_guard(self.world.load(Ordering::Relaxed), DRAWN_COMMIT_LOW.load(Ordering::Relaxed));
-        let keep_resident = compute || keep_quad || keep_graphics_pipelines() || keep_drawn || world;
+        let world = !compute && kept_under_commit_guard(self.world.load(Ordering::Relaxed), commit_low);
+        let always_keep = compute || keep_graphics_pipelines();
+        let guarded = keep_drawn || keep_quad || world;
+        let keep_resident = always_keep || kept_under_commit_guard(guarded, commit_low);
         let warming = self.needs_blob_only(keep_resident);
         // A pipeline made only for its blob, whose blob the warm manifest
         // names and is on disk, is passed over without being described
@@ -243,30 +246,30 @@ impl Pending {
             super::manifest::SKIPPED.fetch_add(1, Ordering::Relaxed);
         }
         let Some(made) = warmed else {
-            let (lock, done) = &DONE;
-            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-            done.notify_all();
+            notify_done();
             return;
         };
-        if made.is_none() || !self.release_if_unasked(keep_resident) {
-            if world && made.is_some() {
+        // A worker or the progress thread can pause retention while the driver builds.
+        // A draw that asked meanwhile still wins under the queue lock in release_if_unasked.
+        let keep_finished = always_keep
+            || (made.is_some()
+                && retain_built_graphics(guarded, &GUARDED_BUILDS, &DRAWN_COMMIT_LOW, refresh_drawn_commit_guard));
+        if made.is_none() || !self.release_if_unasked(keep_finished) {
+            if world && keep_finished && made.is_some() {
                 WORLD_LOAD_KEPT.fetch_add(1, Ordering::Relaxed);
             }
             let kept = if compute { &KEPT_COMPUTE } else { &KEPT_FOR_DRAWS };
-            let prev = kept.fetch_add(u64::from(made.is_some()), Ordering::Relaxed);
-            if (keep_drawn || keep_quad || world) && made.is_some() && (prev + 1).is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE) {
-                refresh_drawn_commit_guard();
-            }
+            kept.fetch_add(u64::from(made.is_some()), Ordering::Relaxed);
             let _ = self.made.set(made);
+            // Full fence before reading `DONE_WAITERS` in `notify_done` so a waiter
+            // that increments `DONE_WAITERS` before re-checking `self.made.get()`
+            // can never miss a wakeup.
+            std::sync::atomic::fence(Ordering::SeqCst);
         } else {
             RELEASED.fetch_add(1, Ordering::Relaxed);
             drop(made);
         }
-        {
-            let (lock, done) = &DONE;
-            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-            done.notify_all();
-        }
+        notify_done();
         #[cfg(feature = "diagnostics")]
         if let Some((count, first, last)) = self.dropped.lock().unwrap_or_else(|e| e.into_inner()).take() {
             tracing::debug!(
@@ -448,6 +451,7 @@ const DRAWN_LOW_COMMIT_HEADROOM_BYTES: u64 = 4 << 30;
 const DRAWN_COMMIT_CHECK_STRIDE: u64 = 64;
 const COMMIT_SAMPLE_INTERVAL: Duration = Duration::from_secs(30);
 
+static GUARDED_BUILDS: AtomicU64 = AtomicU64::new(0);
 static DRAWN_COMMIT_LOW: AtomicBool = AtomicBool::new(false);
 static DRAWN_COMMIT_WARNED: AtomicBool = AtomicBool::new(false);
 
@@ -469,6 +473,24 @@ fn keep_drawn_pipelines_enabled() -> bool {
 
 fn drawn_commit_headroom_low(headroom_bytes: u64) -> bool {
     headroom_bytes < DRAWN_LOW_COMMIT_HEADROOM_BYTES
+}
+
+/// Count only candidates subject to the commit guard. An ordinary draw on every
+/// stride boundary of the overall graphics counter used to suppress every sample.
+fn retain_built_graphics(
+    guarded: bool,
+    builds: &AtomicU64,
+    low: &AtomicBool,
+    refresh: impl FnOnce(),
+) -> bool {
+    if !guarded || low.load(Ordering::Relaxed) {
+        return false;
+    }
+    let previous = builds.fetch_add(1, Ordering::Relaxed);
+    if previous % DRAWN_COMMIT_CHECK_STRIDE == DRAWN_COMMIT_CHECK_STRIDE - 1 {
+        refresh();
+    }
+    !low.load(Ordering::Relaxed)
 }
 
 fn refresh_drawn_commit_guard() {
@@ -628,6 +650,30 @@ static RELEASED: AtomicU64 = AtomicU64::new(0);
 
 /// Signalled whenever a worker has made a pipeline.
 static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+/// Active waiters sleeping on [`DONE`], updated with `SeqCst` so
+/// [`notify_done`] skips locking [`DONE`] when 0 without losing a wakeup (`#4037`).
+static DONE_WAITERS: AtomicUsize = AtomicUsize::new(0);
+
+struct DoneWaiter;
+impl DoneWaiter {
+    fn enter() -> Self {
+        DONE_WAITERS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for DoneWaiter {
+    fn drop(&mut self) {
+        DONE_WAITERS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn notify_done() {
+    if DONE_WAITERS.load(Ordering::SeqCst) != 0 {
+        let (lock, done) = &DONE;
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        done.notify_all();
+    }
+}
 
 /// Waiting allowed per title frame, over all threads.
 const WAIT_BUDGET: Duration = Duration::from_millis(500);
@@ -928,12 +974,13 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     if made_here_flag {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineMake, frame);
         make_here(p);
-    } else {
+    } else if p.made.get().is_none() {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineWait, frame);
         // A worker took it ([`claim`] saw it taken, and [`Queue::pop`] set
         // its maker under the same lock): it runs below normal, this thread
         // does not, so it is raised for as long as it makes it.
         boost_maker(p);
+        let _waiter = DoneWaiter::enter();
         let (lock, done) = &DONE;
         let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut said = Duration::from_secs(60);
@@ -1327,7 +1374,11 @@ static KEPT_MS: AtomicU64 = AtomicU64::new(0);
 /// worker that takes it raises itself then, the ask being made before
 /// ([`boost_on_pop`]).
 fn until_made(p: &Pending, left: Duration) {
+    if p.made.get().is_some() {
+        return;
+    }
     let started = Instant::now();
+    let _waiter = DoneWaiter::enter();
     let (lock, done) = &DONE;
     loop {
         boost_maker(p);
@@ -1673,11 +1724,14 @@ pub fn wait_until_all_made() {
     let waiting = WAITING.load(Ordering::Relaxed);
     feeder();
     AT_PHASES.store(true, Ordering::Relaxed);
+    AVAILABLE.notify_all();
+    sync_driver_compiler_priority(true);
     while WAITING.load(Ordering::Relaxed) > 0 {
         std::thread::sleep(Duration::from_millis(50));
     }
     AT_PHASES.store(false, Ordering::Relaxed);
     PHASES_DONE.store(true, Ordering::Relaxed);
+    sync_driver_compiler_priority(false);
     tracing::info!(
         queued_at_its_start = waiting,
         ms = began.elapsed().as_millis() as u64,
@@ -1751,6 +1805,7 @@ fn progress() {
                 if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
                     note_hold_ended();
                     HOLD.store(false, Ordering::Relaxed);
+                    sync_driver_compiler_priority(false);
                     let (shader_cache_hits, shader_cache_misses) = crate::shader_cache::counts();
                     // The `_s` times are thread-seconds summed over every
                     // thread since the start, as in the "host pipelines: all
@@ -1974,6 +2029,24 @@ impl Queue {
         Some(prev == NOT_QUEUED)
     }
 
+    /// The next pipeline asked for by a draw, for worker `worker` to make
+    /// (in play, past the workers that may take the queued ones,
+    /// [`in_world_worker_cap`]), marked as being made by it
+    /// ([`Pending::maker`]) under the queue's lock.
+    fn pop_requested(&mut self, worker: usize) -> Option<Arc<Pending>> {
+        self.done(worker);
+        let p = std::iter::from_fn(|| self.requested.pop_front())
+            .find(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED)?;
+        for key in p.stage_keys() {
+            if self.started.insert(key) {
+                self.compiling.push((worker, key));
+            }
+        }
+        p.queue_state.store(MAKING, Ordering::Relaxed);
+        p.maker.store(worker_id(worker), Ordering::Release);
+        Some(p)
+    }
+
     /// The next pipeline for worker `worker` to make, marked as being made
     /// by it ([`Pending::maker`]) under the queue's lock.
     fn pop(&mut self, worker: usize) -> Option<Arc<Pending>> {
@@ -1981,7 +2054,8 @@ impl Queue {
         // A requested entry can have been claimed by a title thread ([`claim`]).
         let requested = std::iter::from_fn(|| self.requested.pop_front())
             .find(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED);
-        // A queued entry can have been asked for since, and claimed.
+        // Compute pipelines ahead of graphics variants, then graphics with
+        // lookahead to avoid compiling the same brand-new shader on two workers.
         let p = requested
             .or_else(|| {
                 std::iter::from_fn(|| self.compute_queued.pop_front())
@@ -2059,10 +2133,48 @@ fn start(p: &Arc<Pending>, priority: u8) {
     }
 }
 
+/// How many pipeline workers may run concurrently during active gameplay
+/// (`!bulk_building()`): `(logical / 6).clamp(1, 3)` (2 on 6C/12T),
+/// overrideable via `REBAR_IN_WORLD_PIPELINE_WORKERS`.
+fn in_world_worker_cap() -> usize {
+    static CAP: OnceLock<usize> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let default = (logical / 6).clamp(1, 3);
+        let cap = std::env::var("REBAR_IN_WORLD_PIPELINE_WORKERS")
+            .ok()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .map(|n| n.max(1))
+            .unwrap_or(default);
+        tracing::info!(in_world_cap = cap, logical, "host pipeline workers: in-world concurrency cap");
+        cap
+    })
+}
+
+fn in_world_requested_cap() -> usize {
+    static CAP: OnceLock<usize> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+        (logical / 3).clamp(2, 3).max(in_world_worker_cap())
+    })
+}
+
 fn next(worker: usize) -> Arc<Pending> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    let cap = in_world_worker_cap();
+    let req_cap = in_world_requested_cap();
     loop {
-        if let Some(p) = queue.pop(worker) {
+        // During gameplay (!bulk_building()), cap background QUEUED
+        // workers to `in_world_worker_cap()` (2 on 6C/12T), while letting up to
+        // `req_cap` (4 on 6C/12T) drain on-screen REQUESTED pipelines quickly.
+        let popped = if bulk_building() || worker < cap {
+            queue.pop(worker)
+        } else if worker < req_cap {
+            queue.pop_requested(worker)
+        } else {
+            None
+        };
+        if let Some(p) = popped {
             return p;
         }
         queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
@@ -2086,7 +2198,8 @@ fn next(worker: usize) -> Arc<Pending> {
 /// while the title is held at its menu ([`hold_workers_for`]): the second
 /// count, of which those past the first leave when the hold ends.
 /// `REBAR_PRELOAD_THREADS` (or `REBAR_PRELOAD_CPU`) sets one count for both:
-/// `low`, `medium`, `high`, `max` or a number.
+/// `low`, `medium`, `high`, `max` or a number; `REBAR_PIPELINE_WORKERS=<n>`
+/// does too, and wins.
 fn worker_count() -> (usize, usize) {
     let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
     let ram_gib = total_ram_gib();
@@ -2094,14 +2207,20 @@ fn worker_count() -> (usize, usize) {
     let env_val = std::env::var("REBAR_PRELOAD_THREADS")
         .or_else(|_| std::env::var("REBAR_PRELOAD_CPU"))
         .ok();
-    let asked = match env_val.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+    // `REBAR_PIPELINE_WORKERS=<n>` (1 to 24) sets one count for both, ahead of
+    // `REBAR_PRELOAD_THREADS`.
+    let pipeline_workers = std::env::var("REBAR_PIPELINE_WORKERS")
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .map(|n| n.clamp(1, 24));
+    let asked = pipeline_workers.or_else(|| match env_val.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
         Some("low") => Some((logical / 4).max(1)),
         Some("medium" | "med") => Some((logical / 2).max(2)),
         Some("high") => Some((logical * 3 / 4).clamp(2, 24)),
         Some("max" | "full") => Some(logical.clamp(2, 32)),
         Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)),
         None => None,
-    };
+    });
     let (workers, while_held) = match asked {
         Some(n) => (n, n),
         None => (default, hold_workers_for(logical, ram_gib)),
@@ -2182,6 +2301,81 @@ fn worker_stack() -> Option<usize> {
     }
 }
 
+/// Remaining Windows system commit headroom (`MEMORYSTATUSEX::ullAvailPageFile`).
+fn avail_commit_bytes() -> Option<u64> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+    let mut mem = MemoryStatusEx {
+        dw_length: size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+    // SAFETY: valid initialized MEMORYSTATUSEX with dw_length == 64.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut mem) };
+    (ok != 0).then_some(mem.ull_avail_page_file)
+}
+
+/// Issue #129: during bulk first-time pipeline compilation, cap extra workers
+/// (`worker >= 2`) if Windows commit headroom drops below 4 GiB until it recovers
+/// above 6 GiB, preventing unbounded commit-charge exhaustion on high-core PCs.
+fn wait_for_commit_headroom(worker: usize) {
+    const LOW_BYTES: u64 = 4 << 30;
+    const RESUME_BYTES: u64 = 6 << 30;
+    const SAMPLE_STRIDE: u64 = 16;
+
+    static CHECKS: AtomicU64 = AtomicU64::new(0);
+    static THROTTLED: AtomicBool = AtomicBool::new(false);
+    static WARNED: AtomicBool = AtomicBool::new(false);
+
+    if worker < 2 {
+        return;
+    }
+    let already = THROTTLED.load(Ordering::Relaxed);
+    if !already && !CHECKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(SAMPLE_STRIDE) {
+        return;
+    }
+    let Some(mut avail) = avail_commit_bytes() else {
+        return;
+    };
+    if !already && avail >= LOW_BYTES {
+        return;
+    }
+    THROTTLED.store(true, Ordering::Relaxed);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            avail_mb = avail >> 20,
+            "host pipeline workers: low Windows commit headroom; throttling bulk compile to 2 workers until memory drains"
+        );
+    }
+    while avail < RESUME_BYTES {
+        std::thread::sleep(Duration::from_millis(100));
+        match avail_commit_bytes() {
+            Some(next) => avail = next,
+            None => break,
+        }
+    }
+    THROTTLED.store(false, Ordering::Relaxed);
+}
+
 /// Whether bulk startup/loading pipeline compilation is active (menu hold or
 /// render-phase wait, before gameplay). During bulk builds workers run at
 /// normal priority so Alt-Tabbing to another app (like a browser) does not
@@ -2234,6 +2428,218 @@ fn sync_worker_priority(bulk: bool, current_bulk: &mut Option<bool>) {
     }
 }
 
+/// Opt-in driver shader compiler thread throttling (`REBAR_THROTTLE_NV_COMPILER=1`).
+/// Disabled by default: lowering `"D3D Background Thread 0..N"` below `NORMAL`
+/// causes multi-second priority-inversion stalls whenever `rebar-list-*` waits
+/// synchronously inside `CreateGraphicsPipelineState`.
+fn sync_driver_compiler_priority(bulk: bool) {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if !*ENABLED.get_or_init(|| {
+        std::env::var("REBAR_THROTTLE_NV_COMPILER")
+            .is_ok_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("on"))
+    }) {
+        return;
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        use std::collections::HashMap;
+        use std::ffi::c_void;
+        use std::sync::atomic::AtomicU64;
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, LocalFree};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
+            Thread32Next,
+        };
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleA;
+        use windows_sys::Win32::System::ProcessStatus::{K32GetModuleInformation, MODULEINFO};
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, GetCurrentProcessId, OpenThread, SetThreadPriority,
+            THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
+            THREAD_QUERY_LIMITED_INFORMATION, THREAD_SET_LIMITED_INFORMATION,
+        };
+
+        #[link(name = "ntdll", kind = "raw-dylib")]
+        unsafe extern "system" {
+            fn NtQueryInformationThread(
+                thread: *mut c_void,
+                class: u32,
+                info: *mut c_void,
+                len: u32,
+                ret_len: *mut u32,
+            ) -> i32;
+        }
+
+        #[link(name = "kernelbase", kind = "raw-dylib")]
+        unsafe extern "system" {
+            fn GetThreadDescription(thread: *mut c_void, description: *mut *mut u16) -> i32;
+        }
+
+        // Throttle periodic sweeps to at most once every 5s when the state didn't change.
+        static LAST_STATE: AtomicU8 = AtomicU8::new(u8::MAX);
+        static LAST_SWEEP_MS: AtomicU64 = AtomicU64::new(0);
+        static LAST_CHANGED: AtomicUsize = AtomicUsize::new(0);
+        static START: OnceLock<Instant> = OnceLock::new();
+        let now_ms = START.get_or_init(Instant::now).elapsed().as_millis() as u64;
+        let want_state = u8::from(bulk);
+        let prev_state = LAST_STATE.load(Ordering::Relaxed);
+        let prev_ms = LAST_SWEEP_MS.load(Ordering::Relaxed);
+        if prev_state == want_state && now_ms.saturating_sub(prev_ms) < 5_000 {
+            return;
+        }
+        LAST_SWEEP_MS.store(now_ms, Ordering::Relaxed);
+        LAST_STATE.store(want_state, Ordering::Relaxed);
+
+        let module_range = |name: &std::ffi::CStr| -> Option<(usize, usize)> {
+            // SAFETY: querying module bounds in our own process.
+            unsafe {
+                let h = GetModuleHandleA(name.as_ptr().cast());
+                if h.is_null() {
+                    return None;
+                }
+                let mut mi: MODULEINFO = std::mem::zeroed();
+                if K32GetModuleInformation(
+                    GetCurrentProcess(),
+                    h,
+                    &mut mi,
+                    size_of::<MODULEINFO>() as u32,
+                ) == 0
+                {
+                    return None;
+                }
+                let base = mi.lpBaseOfDll as usize;
+                Some((base, base.saturating_add(mi.SizeOfImage as usize)))
+            }
+        };
+
+        let nvcomp = module_range(c"nvgpucomp64.dll");
+        let nvwgf = module_range(c"nvwgf2umx.dll");
+
+        // Enumerate all threads belonging to our own process via ToolHelp32.
+        let me = unsafe { GetCurrentProcessId() };
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return;
+        }
+        let mut tids: Vec<u32> = Vec::with_capacity(128);
+        let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
+        entry.dwSize = size_of::<THREADENTRY32>() as u32;
+        if unsafe { Thread32First(snap, &mut entry) } != 0 {
+            loop {
+                if entry.th32OwnerProcessID == me && entry.th32ThreadID != 0 {
+                    tids.push(entry.th32ThreadID);
+                }
+                entry.dwSize = size_of::<THREADENTRY32>() as u32;
+                if unsafe { Thread32Next(snap, &mut entry) } == 0 {
+                    break;
+                }
+            }
+        }
+        unsafe { CloseHandle(snap) };
+
+        // UTF-16 prefix for "D3D Background Thread" (D3D12Core.dll background shader compiler pool).
+        const D3D_BG_PREFIX: &[u16] = &[
+            b'D' as u16, b'3' as u16, b'D' as u16, b' ' as u16,
+            b'B' as u16, b'a' as u16, b'c' as u16, b'k' as u16,
+            b'g' as u16, b'r' as u16, b'o' as u16, b'u' as u16,
+            b'n' as u16, b'd' as u16, b' ' as u16, b'T' as u16,
+            b'h' as u16, b'r' as u16, b'e' as u16, b'a' as u16,
+            b'd' as u16,
+        ];
+
+        // Inspect thread descriptions ("D3D Background Thread *") and Win32 start addresses.
+        const THREAD_QUERY_SET_WIN32_START_ADDRESS: u32 = 9;
+        let mut direct_targets: Vec<u32> = Vec::new();
+        let mut d3d_bg_count = 0usize;
+        let mut nvwgf_by_start: HashMap<usize, Vec<u32>> = HashMap::new();
+        for tid in tids {
+            // SAFETY: querying description and start address of a thread in our own process.
+            let h = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, tid) };
+            if h.is_null() {
+                continue;
+            }
+            let mut desc_ptr: *mut u16 = std::ptr::null_mut();
+            let mut matched_desc = false;
+            if unsafe { GetThreadDescription(h, &mut desc_ptr) } >= 0 && !desc_ptr.is_null() {
+                // SAFETY: GetThreadDescription returns a NUL-terminated UTF-16 string.
+                unsafe {
+                    let mut len = 0usize;
+                    while len < D3D_BG_PREFIX.len() && *desc_ptr.add(len) != 0 {
+                        len += 1;
+                    }
+                    if len == D3D_BG_PREFIX.len()
+                        && std::slice::from_raw_parts(desc_ptr, len) == D3D_BG_PREFIX
+                    {
+                        matched_desc = true;
+                    }
+                    LocalFree(desc_ptr.cast());
+                }
+            }
+            if matched_desc {
+                unsafe { CloseHandle(h) };
+                direct_targets.push(tid);
+                d3d_bg_count += 1;
+                continue;
+            }
+            let mut start_addr = 0usize;
+            let st = unsafe {
+                NtQueryInformationThread(
+                    h,
+                    THREAD_QUERY_SET_WIN32_START_ADDRESS,
+                    (&raw mut start_addr).cast(),
+                    size_of::<usize>() as u32,
+                    std::ptr::null_mut(),
+                )
+            };
+            unsafe { CloseHandle(h) };
+            if st < 0 || start_addr == 0 {
+                continue;
+            }
+            if nvcomp.is_some_and(|(lo, hi)| start_addr >= lo && start_addr < hi) {
+                direct_targets.push(tid);
+            } else if nvwgf.is_some_and(|(lo, hi)| start_addr >= lo && start_addr < hi) {
+                nvwgf_by_start.entry(start_addr).or_default().push(tid);
+            }
+        }
+        for (_addr, group) in nvwgf_by_start {
+            if group.len() >= 3 {
+                direct_targets.extend(group);
+            }
+        }
+        if direct_targets.is_empty() {
+            return;
+        }
+        static IN_WORLD_PRIO: OnceLock<i32> = OnceLock::new();
+        let in_world_prio = *IN_WORLD_PRIO.get_or_init(|| {
+            std::env::var("REBAR_NV_COMPILER_PRIO")
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .map(|p| p.clamp(-15, 0))
+                .unwrap_or(THREAD_PRIORITY_BELOW_NORMAL)
+        });
+        let target_prio = if bulk { THREAD_PRIORITY_NORMAL } else { in_world_prio };
+        let mut changed = 0usize;
+        for tid in direct_targets {
+            let h = unsafe { OpenThread(THREAD_SET_LIMITED_INFORMATION, 0, tid) };
+            if !h.is_null() {
+                if unsafe { SetThreadPriority(h, target_prio) } != 0 {
+                    changed += 1;
+                }
+                unsafe { CloseHandle(h) };
+            }
+        }
+        let prev_changed = LAST_CHANGED.swap(changed, Ordering::Relaxed);
+        if changed > 0 && (prev_state != want_state || prev_changed != changed) {
+            tracing::info!(
+                threads = changed,
+                d3d_bg = d3d_bg_count,
+                bulk,
+                priority = target_prio,
+                "D3D12/NVIDIA driver shader compiler pool priority adjusted"
+            );
+        }
+    }
+}
+
 /// Starts the workers ([`worker_count`]) on first use.
 fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
@@ -2266,7 +2672,13 @@ fn workers() -> bool {
                         }
                         let asked = Instant::now();
                         let p = next(i);
-                        sync_worker_priority(bulk_building(), &mut current_bulk);
+                        let bulk = bulk_building();
+                        sync_worker_priority(bulk, &mut current_bulk);
+                        if !bulk {
+                            sync_driver_compiler_priority(false);
+                        } else {
+                            wait_for_commit_headroom(i);
+                        }
                         // A draw asked for it before this worker took it: a
                         // title thread may be waiting for it since it was
                         // queued, and found no maker to raise then
@@ -3013,6 +3425,28 @@ mod tests {
         assert!(!raised_now(false, true));
         assert!(!raised_now(true, false));
         assert!(!raised_now(false, false));
+    }
+
+    #[test]
+    fn guarded_pipeline_completions_sample_even_with_interleaved_demand_and_honor_a_pause() {
+        let builds = AtomicU64::new(0);
+        let low = AtomicBool::new(false);
+        // Guarded builds take the odd slots, ordinary draws all even slots.
+        // The last guarded completion samples low headroom before retaining its PSO.
+        for i in 1..=DRAWN_COMMIT_CHECK_STRIDE {
+            let keep = retain_built_graphics(true, &builds, &low, || low.store(true, Ordering::Relaxed));
+            assert_eq!(keep, i < DRAWN_COMMIT_CHECK_STRIDE);
+            assert!(!retain_built_graphics(false, &builds, &low, || panic!("ordinary draw sampled")));
+        }
+        assert_eq!(builds.load(Ordering::Relaxed), DRAWN_COMMIT_CHECK_STRIDE);
+
+        // A second speculative build already in flight sees the pause at completion.
+        let keep = retain_built_graphics(true, &builds, &low, || panic!("already paused"));
+        let unasked = pending("pixel", "background");
+        assert!(unasked.release_if_unasked(keep));
+        let demanded = pending("pixel", "a draw asked during the build");
+        demanded.asked.store(1, Ordering::Relaxed);
+        assert!(!demanded.release_if_unasked(keep));
     }
 
     #[test]

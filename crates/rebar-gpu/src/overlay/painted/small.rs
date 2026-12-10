@@ -3,7 +3,7 @@
 
 use super::super::panels::{self, Part};
 use super::canvas::{Align, Canvas};
-use super::paint::{O_WHITE, Snapshot};
+use super::paint::{O_CYAN, O_LABEL, O_WHITE, Snapshot};
 
 /// The reference's height: layouts are drawn for a screen of this many pixels and scaled to the
 /// screen's own.
@@ -20,18 +20,17 @@ pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
     let k = scale(height) * panels::scale();
     let mut parts: Vec<(String, i32, [u8; 3])> = vec![
         (format!("{:.0}", s.fps), 600, O_WHITE),
-        ("FPS".into(), 400, O_WHITE),
+        ("FPS".into(), 400, O_LABEL),
     ];
     if s.generation.0 > 1 {
-        // "60 FPS 120 FG": the rate shown, then its label, as the title's rate is; the whole line white.
-        parts.push((format!("{:.0}", s.screen_fps), 600, O_WHITE));
-        parts.push(("FG".into(), 400, O_WHITE));
+        parts.push(("FG".into(), 400, O_LABEL));
+        parts.push((format!("{:.0}", s.screen_fps), 600, O_CYAN));
     }
     if panels::shows(Part::SmallDetail) {
         parts.push((format!("{:.1}", s.frame_ms), 600, O_WHITE));
-        parts.push(("ms".into(), 400, O_WHITE));
+        parts.push(("ms".into(), 400, O_LABEL));
         if s.counted {
-            parts.push(("1%".into(), 400, O_WHITE));
+            parts.push(("1%".into(), 400, O_LABEL));
             parts.push((format!("{:.0}", s.low1_fps), 600, O_WHITE));
         }
     }
@@ -45,6 +44,7 @@ pub(super) fn paint(s: &Snapshot, height: u32) -> Canvas {
                 0.0
             } else if p.1 == 600
                 && parts[i - 1].1 == 400
+                && parts[i - 1].0 != "FG"
                 && parts[i - 1].0 != "1%"
             {
                 14.0

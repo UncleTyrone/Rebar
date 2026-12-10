@@ -123,9 +123,19 @@ pub(crate) const AFTER_UPSCALER: &str = "the title's work behind its upscaler di
 /// Whether the card's time is summed by what ran (`REBAR_CARD_TIMES` on, in
 /// the switch words of `rebar_core::switch`: `set REBAR_CARD_TIMES=0 && ...`
 /// stores `"0 "`, which is off).
+#[inline(always)]
 pub(crate) fn times() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| rebar_core::switch::on("REBAR_CARD_TIMES"))
+    if let Some(&on) = ON.get() {
+        return on;
+    }
+    times_init(&ON)
+}
+
+#[cold]
+#[inline(never)]
+fn times_init(on: &OnceLock<bool>) -> bool {
+    *on.get_or_init(|| rebar_core::switch::on("REBAR_CARD_TIMES"))
 }
 
 /// Whether lists take timestamps at all in this run.

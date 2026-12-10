@@ -827,8 +827,6 @@ struct State {
     kept: Vec<Box<dyn std::any::Any + Send>>,
     /// Render, motion-vector and output sizes of the last usable present.
     previous_sizes: Option<[[u32; 2]; 3]>,
-    /// Consecutive untagged presents while frame generation is still on.
-    untagged_run: u32,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -846,12 +844,6 @@ static QUIET: AtomicU32 = AtomicU32::new(0);
 /// shown: the generator did not start (about ten seconds of play; DLSS-G
 /// shows generated frames from its first presents on).
 const QUIET_PRESENTS: u32 = 600;
-
-/// Consecutive untagged presents with frame generation still on before we
-/// turn it off. Instant off across a fade or cut deadlocks Streamline's
-/// present mutex and stalls the submit thread until the title's watchdog
-/// null-writes.
-const UNTAGGED_OFF_AFTER: u32 = 120;
 
 /// The count of presents in a row without a generated frame after one more
 /// at which `shown` frames were shown for the title's one, and whether this
@@ -955,21 +947,20 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
     }
     if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
+    if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
+    // Also drive the hybrid Streamline SDK module (`crate::streamline`) when
+    // it came up after the host device: keep its DLSS-G / tag / constants
+    // path live alongside this interposer path.
+    if crate::streamline::active() {
+        crate::streamline::feed_present(frame, wanted, inputs.as_ref());
+    }
     if let Some(f) = inputs {
         state.kept.push(f.keep);
         if state.kept.len() > 4 {
             state.kept.remove(0);
         }
     }
-    if tagged {
-        state.untagged_run = 0;
-    } else if state.on {
-        state.untagged_run = state.untagged_run.saturating_add(1);
-    }
-    // Keep FG on through a short untagged stretch (fade / load cut). Menus
-    // and long loads still turn it off once the run reaches the limit.
-    let keep_on = tagged || (state.on && state.untagged_run < UNTAGGED_OFF_AFTER);
-    switch(functions, state, keep_on, wanted, size);
+    switch(functions, state, tagged, wanted, size);
     if tagged && state.on {
         state.previous_sizes = sizes;
     }
@@ -1091,11 +1082,6 @@ pub(crate) fn after_present() {
     // SAFETY: a structure to fill, no options.
     let code = unsafe { get_state(&viewport, &mut state, std::ptr::null()) };
     if code != 0 {
-        // Said once: without the state, what DLSS-G shows is not known (the panel says 1x).
-        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !SAID.swap(true, Relaxed) {
-            tracing::warn!(code, "Streamline: DLSS Frame Generation's state could not be read after a present (said once)");
-        }
         return;
     }
     FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
@@ -1147,9 +1133,7 @@ pub fn shown_per_frame() -> u32 {
 
 /// For the layer's menu: what Streamline does, or why it does not.
 pub(crate) fn status() -> Option<String> {
-    // The module owns frame generation when it is up; this interposer's
-    // status would otherwise hide that path.
-    if crate::streamline::active() || !backend_streamline() {
+    if !backend_streamline() {
         return None;
     }
     if let Some(why) = WHY_NOT.get() {
@@ -1185,7 +1169,7 @@ pub(crate) fn line(frames: f64) {
     if presents == 0 {
         return;
     }
-    tracing::info!(
+    tracing::debug!(
         "  Streamline frame generation: {presents} presents ({:.2} per title frame), {} tagged, {} without inputs, {} frames shown by DLSS-G, status {:#x}",
         presents as f64 / frames.max(1.0),
         TAGGED.swap(0, Relaxed),
