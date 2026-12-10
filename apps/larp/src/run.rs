@@ -155,7 +155,20 @@ pub fn run(
     //   LARP_PROMPTS=xbox: keep stock Xbox prompts
     {
         use larp_game::prompts::Style;
-        let asked = prompts_asked(std::env::var_os("LARP_PROMPTS").as_deref());
+        let env_prompts = std::env::var_os("LARP_PROMPTS");
+        let mut asked = prompts_asked(env_prompts.as_deref());
+        // Unset: the controls menu's `Prompts` in bindings.ini. `LARP_PROMPTS` overrides.
+        if env_prompts.is_none() {
+            use larp_hle::modules::gameinput::mnk::{self, PromptMode};
+            if mnk::enabled() {
+                asked = match mnk::prompt_mode() {
+                    PromptMode::Auto => PromptsAsked::Auto,
+                    PromptMode::Keys => PromptsAsked::Forced(Style::KeyCaps),
+                    PromptMode::PlayStation => PromptsAsked::Forced(Style::PlayStation),
+                    PromptMode::Xbox => PromptsAsked::Xbox,
+                };
+            }
+        }
         let at_start = match asked {
             PromptsAsked::Auto => auto_prompt_style(),
             PromptsAsked::Xbox => None,
@@ -198,6 +211,8 @@ pub fn run(
                 }
             }
         }
+        // DualSense adaptive triggers, R2 notch, PS5 rumble curve, light bar
+        // and USB haptics, before the title runs.
         larp_hle::modules::gameinput::install_dualsense_triggers();
     }
     // Reserve a virtual-only cushion below 4 GiB before the host D3D12 device
@@ -1005,7 +1020,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         ("mfg_unlocker", "LARP_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
         ("fg_backend", "LARP_FG_BACKEND", |v| (v == "streamline").then_some("streamline")),
         ("perf_overlay", "LARP_PERF_OVERLAY", |v| match v {
-            "mini" => Some("mini"),
+            "mini" | "small" | "simple" => Some("mini"),
             "1" | "medium" => Some("medium"),
             _ => None,
         }),
@@ -1070,9 +1085,8 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
 /// the process when its heartbeat has not changed for 30 one-second ticks,
 /// by writing to address 0 (`+0x23cf683`, which reads as a crash); larp
 /// feeds the heartbeat while a draw waits for its pipeline, but a stall
-/// elsewhere (stream-in, a long driver call) still trips it. In
-/// VIctory-NVIDIA every run on an RTX 5060 Laptop that ended at
-/// `+0x23cf683` had stood 30 s with its frames stopped first. The flag is
+/// elsewhere (stream-in, a long driver call) still trips it. Runs that
+/// ended at `+0x23cf683` had stood 30 s with their frames stopped first. The flag is
 /// set again every half second, as the title may clear it while it starts.
 /// Off by default: with it a real hang stays a hang instead of ending.
 struct QuietTitleWatchdog {

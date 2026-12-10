@@ -30,6 +30,13 @@ mod haptics;
 mod taps;
 mod playstation;
 mod ps5_trigger;
+pub mod mnk;
+pub(crate) use mnk::aim_settings;
+
+/// The F10 settings menu has the input.
+pub(crate) fn f10_open() -> bool {
+    mnk::MENU_OPEN.load(Ordering::Relaxed)
+}
 mod script;
 mod sdl;
 mod stats;
@@ -286,7 +293,7 @@ impl LastInput {
     }
 }
 
-fn note_input(input: LastInput) {
+pub(crate) fn note_input(input: LastInput) {
     LAST_INPUT.store(input.code(), Ordering::Relaxed);
 }
 
@@ -1003,6 +1010,9 @@ impl Hub {
             stats::poll_host(wait, typed.elapsed());
             (pads, keys)
         };
+        // Slot trails for the input stats. HID PlayStation pads are already
+        // merged into empty slots by the host source.
+        stats::host_pads(&pads, now());
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
         let keys = perf_key(keys);
@@ -1593,6 +1603,7 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
 }
 
 const RUMBLE_SET: u64 = 1 << 32;
+
 extern "system" fn unsupported<const SLOT: usize>(_: *const c_void) -> HRESULT {
     tracing::warn!(
         slot = format_args!("{SLOT:#x}"),
