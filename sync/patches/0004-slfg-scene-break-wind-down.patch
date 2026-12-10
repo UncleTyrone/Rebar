@@ -1,8 +1,38 @@
 diff --git a/crates/larp-gpu/src/slfg.rs b/crates/larp-gpu/src/slfg.rs
-index 805dc3fe..45562091 100644
+index 805dc3fe..52cc7639 100644
 --- a/crates/larp-gpu/src/slfg.rs
 +++ b/crates/larp-gpu/src/slfg.rs
-@@ -813,6 +813,15 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
+@@ -1,6 +1,5 @@
+ //! DLSS Frame Generation and Reflex through NVIDIA Streamline: the second
+-//! frame generation backend, ported from Darner (`darner-gpu::streamline`,
+-//! its Linux/NVIDIA fork "ultimate"), where it is the path that shows
++//! frame generation backend, the path that shows
+ //! generated frames under Proton.
+ //!
+ //! `LARP_FG_BACKEND` picks the backend of DLSS frame generation:
+@@ -86,10 +85,10 @@ pub fn backend_streamline() -> bool {
+ }
+ 
+ /// `LARP_FG_BACKEND` names Streamline (`streamline` or `sl`), as
+-/// [`larp_core::switch::word`] reads it.
++/// [`rebar_core::switch::word`] reads it.
+ fn asks_streamline(value: Option<&std::ffi::OsStr>) -> bool {
+     let backends = ["ngx", "streamline", "sl"];
+-    let backend = larp_core::switch::word_in("LARP_FG_BACKEND", value, &backends);
++    let backend = rebar_core::switch::word_in("LARP_FG_BACKEND", value, &backends);
+     matches!(backend, Some("streamline" | "sl"))
+ }
+ 
+@@ -456,7 +455,7 @@ fn wide(path: &Path) -> Vec<u16> {
+ /// followed by the DLSS model folder (`LARP_DLSS_PATH` / `<exe>\dlss`) when
+ /// distinct. Streamline's `sl.common` forwards all `paths_to_plugins` entries
+ /// to `NVSDK_NGX_FeatureCommonInfo::PathListInfo` on `slSetD3DDevice`, so
+-/// omitting the DLSS folder causes larp's subsequent NGX DLSS Super Resolution
++/// omitting the DLSS folder causes rebar's subsequent NGX DLSS Super Resolution
+ /// init to fail with `0xBAD00004` (`FeatureNotFound`) unless `nvngx_dlss.dll`
+ /// is duplicated into `<exe>\streamline` (issue #1080).
+ fn plugin_search_paths(streamline_dir: &Path, dlss_dir: Option<&Path>) -> Vec<PathBuf> {
+@@ -813,6 +812,15 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
  
  // Frame generation at the present.
  
@@ -18,19 +48,67 @@ index 805dc3fe..45562091 100644
  #[derive(Default)]
  struct State {
      /// Frame generation on, and the frames generated to each it was asked.
-@@ -828,6 +837,8 @@ struct State {
+@@ -828,6 +836,13 @@ struct State {
      kept: Vec<Box<dyn std::any::Any + Send>>,
      /// Render, motion-vector and output sizes of the last usable present.
      previous_sizes: Option<[[u32; 2]; 3]>,
 +    /// Last tagged inputs: reused once when the title drops them mid-FG.
 +    last_inputs: Option<LastInputs>,
++    /// Turn FG off in [`after_present`]: `slDLSSGSetOptions(OFF)` before
++    /// `Present` races Streamline's sync present mutex and skips the present.
++    pending_off: bool,
++    /// Back-buffer size for the deferred [`pending_off`] `switch`.
++    pending_off_size: [u32; 2],
  }
  
  static STATE: Mutex<Option<State>> = Mutex::new(None);
-@@ -940,15 +951,56 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+@@ -864,7 +879,7 @@ fn quiet_step(quiet: u32, shown: u32) -> (u32, bool) {
+ /// does on RTX 20/30 when its own start fails ("DLSS frame generation could
+ /// not start on this GPU", #4478): Streamline says supported, the options
+ /// are taken, and every present shows the title's frame alone. Never said
+-/// with OptiScaler beside `larp.exe`: the frames are then its generator's,
++/// with OptiScaler beside `rebar.exe`: the frames are then its generator's,
+ /// and DLSS-G's count of them is not its account.
+ fn refused(quiet: u32, optiscaler: bool) -> bool {
+     quiet >= QUIET_PRESENTS && !optiscaler
+@@ -893,12 +908,22 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+         if wanted != 0 {
+             once!(warn, "Streamline: a present without a Reflex frame number (Reflex refused?): frame generation needs Reflex");
+         }
+-        switch(functions, state, false, wanted, size);
++        if state.on {
++            state.pending_off = true;
++            state.pending_off_size = size;
++        } else {
++            switch(functions, state, false, wanted, size);
++        }
+         return;
+     }
+     let Some(token) = frame_token(sl, index(frame)) else {
+         once!(warn, frame, "Streamline: no frame token");
+-        switch(functions, state, false, wanted, size);
++        if state.on {
++            state.pending_off = true;
++            state.pending_off_size = size;
++        } else {
++            switch(functions, state, false, wanted, size);
++        }
+         return;
+     };
+     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
+@@ -940,15 +965,64 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
          );
          true
      });
+-    if !tagged && state.on {
+-        // A menu, load or rejected input invalidates the previous tags.
+-        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS]
+-            .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
+-        // SAFETY: null tags.
+-        unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
+-    }
+-    if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
+-    if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
 +    if tagged {
 +        if let Some(f) = inputs.as_ref() {
 +            state.last_inputs = Some(LastInputs {
@@ -41,78 +119,166 @@ index 805dc3fe..45562091 100644
 +            });
 +        }
 +    }
-+    // `slDLSSGSetOptions(OFF)` takes effect on the *next* Present. This Present
-+    // still runs with FG on, so null tags here deadlock Streamline's present
-+    // mutex across a fade. Re-tag the last inputs for one wind-down present,
-+    // turn FG off for the presents after, then null tags once it is off.
++    // Turning FG off *before* Present races Streamline's sync present mutex
++    // ("Couldn't lock the mutex on sync present") and wedges the submit
++    // thread. Keep FG on for this Present with the last tags, and ask for
++    // off in [`after_present`] so the next Present runs with FG off.
++    let want_on = tagged && wanted != 0;
 +    let mut present_tagged = tagged;
-     if !tagged && state.on {
--        // A menu, load or rejected input invalidates the previous tags.
--        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS]
--            .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
--        // SAFETY: null tags.
--        unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
--    }
--    if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
--    if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
-+        if let Some(last) = state.last_inputs.as_ref() {
-+            let mut depth = abi::Resource::texture(last.depth.as_raw(), INPUT_STATE);
-+            let mut vectors = abi::Resource::texture(last.vectors.as_raw(), INPUT_STATE);
-+            let tags = [
-+                abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(last.render)),
-+                abi::ResourceTag::new(
-+                    &mut vectors,
-+                    abi::BUFFER_MOTION_VECTORS,
-+                    abi::VALID_UNTIL_PRESENT,
-+                    abi::Extent::sized(last.vectors_size),
-+                ),
-+            ];
-+            // SAFETY: last present's input copies, still held in `kept` / `last_inputs`.
-+            let code = unsafe {
-+                (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut())
-+            };
-+            if code == 0 {
-+                present_tagged = true;
-+            } else {
-+                once!(
-+                    warn,
-+                    "Streamline: re-tag of last inputs for wind-down: {} ({code})",
-+                    abi::result_name(code)
-+                );
++    if state.on && !want_on {
++        if !tagged {
++            if let Some(last) = state.last_inputs.as_ref() {
++                let mut depth = abi::Resource::texture(last.depth.as_raw(), INPUT_STATE);
++                let mut vectors = abi::Resource::texture(last.vectors.as_raw(), INPUT_STATE);
++                let tags = [
++                    abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(last.render)),
++                    abi::ResourceTag::new(
++                        &mut vectors,
++                        abi::BUFFER_MOTION_VECTORS,
++                        abi::VALID_UNTIL_PRESENT,
++                        abi::Extent::sized(last.vectors_size),
++                    ),
++                ];
++                // SAFETY: last present's input copies, still held in `kept` / `last_inputs`.
++                let code = unsafe {
++                    (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut())
++                };
++                if code == 0 {
++                    present_tagged = true;
++                } else {
++                    once!(
++                        warn,
++                        "Streamline: re-tag of last inputs for wind-down: {} ({code})",
++                        abi::result_name(code)
++                    );
++                }
++            }
++            if !present_tagged {
++                let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS]
++                    .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
++                // SAFETY: null tags.
++                unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
 +            }
 +        }
-+        if !present_tagged {
-+            let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS]
-+                .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
-+            // SAFETY: null tags.
-+            unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
-+        }
++        state.pending_off = true;
++        state.pending_off_size = size;
++    } else {
++        state.pending_off = false;
++        switch(functions, state, want_on, wanted, size);
 +    }
 +    if present_tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
      // Also drive the hybrid Streamline SDK module (`crate::streamline`) when
      // it came up after the host device: keep its DLSS-G / tag / constants
      // path live alongside this interposer path.
-@@ -961,10 +1013,15 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+@@ -961,7 +1035,6 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
              state.kept.remove(0);
          }
      }
-+    // Off as soon as inputs drop: applies on the next Present; this one still
-+    // runs with FG on (and the re-tagged last inputs above).
-     switch(functions, state, tagged, wanted, size);
+-    switch(functions, state, tagged, wanted, size);
      if tagged && state.on {
          state.previous_sizes = sizes;
      }
-+    if !state.on {
-+        state.last_inputs = None;
-+    }
+@@ -1068,25 +1141,39 @@ unsafe extern "C" fn present_error(error: *const i32) {
+     once!(warn, hresult = format_args!("{:#x}", code as u32), "Streamline: DLSS Frame Generation: a present failed");
  }
  
- fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size: [u32; 2]) {
-@@ -1121,6 +1178,7 @@ pub(crate) fn resizing() {
+-/// After the present: what DLSS-G says it showed.
++/// After the present: what DLSS-G says it showed, and any deferred FG-off.
+ pub(crate) fn after_present() {
+     if !live() {
+         return;
+     }
+-    let Some(get_state) = FUNCTIONS.get().and_then(|f| f.dlssg_get_state) else { return };
+-    let on = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.on);
+-    if !on {
++    let Some(functions) = FUNCTIONS.get() else { return };
++    let mut held = STATE.lock().unwrap_or_else(|e| e.into_inner());
++    let Some(state) = held.as_mut() else { return };
++    if state.pending_off {
++        state.pending_off = false;
++        let size = state.pending_off_size;
++        let wanted = crate::dlssfg::asked_count();
++        switch(functions, state, false, wanted, size);
++        state.last_inputs = None;
++    }
++    if !state.on {
+         return;
+     }
+-    let mut state = abi::DlssgState::default();
++    let Some(get_state) = functions.dlssg_get_state else { return };
++    let mut dlssg = abi::DlssgState::default();
+     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
+     // SAFETY: a structure to fill, no options.
+-    let code = unsafe { get_state(&viewport, &mut state, std::ptr::null()) };
++    let code = unsafe { get_state(&viewport, &mut dlssg, std::ptr::null()) };
+     if code != 0 {
++        // Said once: without the state, what DLSS-G shows is not known (the panel says 1x).
++        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++        if !SAID.swap(true, Relaxed) {
++            tracing::warn!(code, "Streamline: DLSS Frame Generation's state could not be read after a present (said once)");
++        }
+         return;
+     }
+-    FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
+-    let (quiet, say) = quiet_step(QUIET.load(Relaxed), state.num_frames_actually_presented);
++    FG_PER.store(dlssg.num_frames_actually_presented.max(1), Relaxed);
++    let (quiet, say) = quiet_step(QUIET.load(Relaxed), dlssg.num_frames_actually_presented);
+     QUIET.store(quiet, Relaxed);
+     if say && refused(quiet, crate::mfg::optiscaler().is_some()) {
+         tracing::warn!(
+@@ -1095,11 +1182,11 @@ pub(crate) fn after_present() {
+             "Streamline: DLSS Frame Generation is on, but no generated frame was shown: the generator did not start; {REFUSED_ADVICE}"
+         );
+     }
+-    SHOWN.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
+-    let before = FG_STATUS.swap(state.status, Relaxed);
+-    if state.status != before {
++    SHOWN.fetch_add(u64::from(dlssg.num_frames_actually_presented), Relaxed);
++    let before = FG_STATUS.swap(dlssg.status, Relaxed);
++    if dlssg.status != before {
+         tracing::warn!(
+-            status = format_args!("{:#x}", state.status),
++            status = format_args!("{:#x}", dlssg.status),
+             "Streamline: DLSS Frame Generation status changed (0 ok, 1 output too small, 2 Reflex not seen, 4 HDR format, 8 constants invalid, 16 back buffer index not asked)"
+         );
+     }
+@@ -1121,6 +1208,8 @@ pub(crate) fn resizing() {
          s.on = false;
          s.generated = 0;
          s.previous_sizes = None;
 +        s.last_inputs = None;
++        s.pending_off = false;
          FG_PER.store(1, Relaxed);
          QUIET.store(0, Relaxed);
+     }
+@@ -1170,7 +1259,7 @@ pub(crate) fn line(frames: f64) {
+     if presents == 0 {
+         return;
+     }
+-    tracing::debug!(
++    tracing::info!(
+         "  Streamline frame generation: {presents} presents ({:.2} per title frame), {} tagged, {} without inputs, {} frames shown by DLSS-G, status {:#x}",
+         presents as f64 / frames.max(1.0),
+         TAGGED.swap(0, Relaxed),
+@@ -1222,8 +1311,8 @@ mod tests {
+ 
+     #[test]
+     fn plugin_search_paths_includes_distinct_dlss_folder_second() {
+-        let sl = Path::new(r"C:\Larp\bin\streamline");
+-        let dlss = Path::new(r"C:\Larp\bin\dlss");
++        let sl = Path::new(r"C:\Rebar\bin\streamline");
++        let dlss = Path::new(r"C:\Rebar\bin\dlss");
+         let paths = plugin_search_paths(sl, Some(dlss));
+         assert_eq!(paths.len(), 2);
+         assert!(same_path(&paths[0], sl));
+@@ -1232,8 +1321,8 @@ mod tests {
+ 
+     #[test]
+     fn plugin_search_paths_deduplicates_same_folder_and_omits_none() {
+-        let sl = Path::new(r"C:\Larp\bin\streamline");
+-        let sl_variant = Path::new(r"c:/larp/bin/streamline/");
++        let sl = Path::new(r"C:\Rebar\bin\streamline");
++        let sl_variant = Path::new(r"c:/rebar/bin/streamline/");
+         assert_eq!(plugin_search_paths(sl, Some(sl_variant)).len(), 1);
+         assert_eq!(plugin_search_paths(sl, None).len(), 1);
      }
