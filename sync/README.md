@@ -173,6 +173,12 @@ Four rule tables in `larp-sync.py` (and `sync/scrub.json`) are about single larp
     looks for its files in `REBAR_STREAMLINE_DIR`, then `REBAR_DLSS_PATH`, then `streamline` beside
     the program. The combined tree had started both and let the interposer drive frame generation
     (2026-12-10).
+  - `0005-unmake-shown-takes-the-slot-lock-once.patch`: `HostHeap::unmake_shown` took the slot's lock twice
+    (larp's stripe lock and the downstream's slot lock merged side by side), and a world entry that released
+    a texture hung the submitting thread on it for good (2026-12-10; found from the stall watcher's stacks).
+  - `0006-frame-generation-output-ceiling.patch`: with frame generation on, the title's frame clock slows so
+    that the pictures shown (the title's frame and what is generated to it) stay within 1000 a second, the
+    menus included (owner's request, 2026-12-10).
 
 ## Rebar's touch points in larp-owned files
 
