@@ -1914,24 +1914,78 @@ pub(crate) fn kept_bytes() -> u64 {
     with_mips(|m| m.store.kept_bytes)
 }
 
-/// The store's look at the card's memory once per frame (`Host::mips_send`,
-/// rebarcity #3035): avoids acquiring the global `MIPS` mutex on every split
-/// submission within the same frame.
+/// The latest title frame checked by a submission, plus one. Zero means
+/// no submission has checked the store yet.
+static SUBMISSION_TRIMMED: AtomicU64 = AtomicU64::new(0);
+
+/// Check the store at the first submission of each title frame. New kept
+/// textures enforce the same limit in `Store::release`. The caller holds
+/// the host submission lock, so repeated submissions take the fast path.
 ///
 /// NOTE: Do NOT call `ID3D12Device1::SetResidencyPriority` on `Hosted::made()`
-/// resources — they are placed resources (`CreatePlacedResource` inside D3D12MA
+/// resources - they are placed resources (`CreatePlacedResource` inside D3D12MA
 /// heaps), and the D3D12 spec forbids `SetResidencyPriority` on placed resources
 /// (triggers `DXGI_ERROR_INVALID_CALL` 0x887A0001 when VRAM crosses threshold).
 pub(crate) fn submission() {
-    static LAST_TRIM_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
-    let frame = crate::frame::current();
-    if LAST_TRIM_FRAME.load(Relaxed) == frame {
-        return;
+    if SUBMISSION_TRIMMED.load(Relaxed) <= crate::frame::current() {
+        trim_store_for_submission(&MIPS, &SUBMISSION_TRIMMED, crate::frame::current, Store::trim);
     }
-    if LAST_TRIM_FRAME.swap(frame, Relaxed) == frame {
-        return;
+}
+
+fn trim_store_for_submission(
+    mips: &Mutex<Option<Mips>>,
+    trimmed: &AtomicU64,
+    frame: impl FnOnce() -> u64,
+    trim: impl FnOnce(&mut Store),
+) {
+    let mut mips = mips.lock().unwrap_or_else(|e| e.into_inner());
+    // The frame may have advanced while we waited for the store.
+    let checked = frame() + 1;
+    if trimmed.load(Relaxed) < checked {
+        trim(&mut mips.get_or_insert_with(Mips::default).store);
+        trimmed.store(checked, Relaxed);
     }
-    with_mips(|m| m.store.trim());
+}
+
+#[test]
+fn mip_submissions_in_the_same_title_frame_skip_rechecking_the_store() {
+    let mips = Mutex::new(None);
+    let trimmed = AtomicU64::new(0);
+    let mut checks = 0;
+    for frame in [0, 0, 0, 1, 1, 3, 2, 3] {
+        trim_store_for_submission(&mips, &trimmed, || frame, |_| checks += 1);
+    }
+    assert_eq!(checks, 3);
+}
+
+#[test]
+fn concurrent_mip_submissions_recheck_under_the_store_lock() {
+    let mips = Mutex::new(None);
+    let trimmed = AtomicU64::new(0);
+    let frame = AtomicU64::new(0);
+    let checks = AtomicU64::new(0);
+    let ready = std::sync::Barrier::new(3);
+    let wait = std::sync::Barrier::new(3);
+
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                // Both callers miss the fast path in frame zero.
+                assert!(trimmed.load(Relaxed) <= frame.load(Relaxed));
+                ready.wait();
+                wait.wait();
+                trim_store_for_submission(&mips, &trimmed, || frame.load(Relaxed), |_| {
+                    checks.fetch_add(1, Relaxed);
+                });
+            });
+        }
+        ready.wait();
+        frame.store(1, Relaxed);
+        wait.wait();
+    });
+
+    assert_eq!(checks.load(Relaxed), 1);
+    assert_eq!(trimmed.load(Relaxed), 2);
 }
 
 /// Diagnostics builds with `REBAR_KEPT_CHECK=1` (read once): a change

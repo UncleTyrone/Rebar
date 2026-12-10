@@ -7338,8 +7338,8 @@ impl State {
         n: usize,
     ) -> Option<(usize, u64, *mut u32)> {
         // (The chunk's buffer is lent for this call, not counted: the list
-        // holds the chunk until its reset, `HostList::scratch_words`.)
-        let Some((buffer, offset, _, to)) = list.scratch_words(n) else {
+        // holds the chunk until its reset, `HostList::scratch_view`.)
+        let Some((buffer, offset, to)) = list.scratch_words(n) else {
             once!("draw: dropped, no scratch memory for a stage's table lists");
             return None;
         };
@@ -7354,7 +7354,7 @@ impl State {
             self.list_views.insert((heap_key, chunk), view);
             self.last_list_view = (heap_key, chunk, view);
         }
-        Some((chunk, offset, to.cast()))
+        Some((chunk, offset, to))
     }
 
     /// `words` written into `list`'s scratch memory ([`State::place`]):
