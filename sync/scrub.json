@@ -804,6 +804,23 @@
     "with": [
      "### 9. What if I don't trust prebuilt `.exe` files?"
     ]
+   },
+   {
+    "n": 1,
+    "hash": "f2bc41742228074346d5",
+    "with": [
+     "- **Crashed on launch after copying:** Do **NOT** copy `settings.ini` or `temp\\` from another build — only copy the **`saves`** and **`storage`** folders! Delete `Larp\\data\\7952987A\\settings.ini` if you accidentally copied another port's settings file."
+    ]
+   },
+   {
+    "n": 4,
+    "hash": "26a389d7e229d8ca4393",
+    "with": [
+     "### 9. What if I don't trust prebuilt `.exe` files?",
+     "LarpCity's history is open source (`GPL-3.0-or-later`); every change is in the commit history of `main`.",
+     "",
+     "If you'd rather not run a prebuilt `.exe`, [build it from source](../README.md#building-from-source)."
+    ]
    }
   ],
   "docs/releases.md": [
