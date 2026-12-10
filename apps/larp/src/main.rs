@@ -61,6 +61,11 @@ static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[global_allocator]
 static HEAP: larp_gpu::Counting<mimalloc::MiMalloc> = larp_gpu::Counting(mimalloc::MiMalloc);
 
+/// The build's identity (`build.rs` `build_id`), kept in the executable as
+/// `VODKA-BUILD-ID:<id>;` for the release script to check and logged at start.
+#[used]
+static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
+
 #[derive(Parser)]
 #[command(
     name = "larp",
@@ -245,6 +250,8 @@ fn parse_budget_mb(value: &str) -> Result<u64, String> {
 fn main() -> Result<()> {
     agility::choose();
     larp_core::logging::init();
+    // Logs the whole marker so link-time optimisation cannot drop its text.
+    tracing::info!(build = std::hint::black_box(BUILD_ID), "vodka build");
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
     let cli = Cli::parse();
