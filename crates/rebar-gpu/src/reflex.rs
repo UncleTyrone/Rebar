@@ -242,6 +242,9 @@ fn give(wanted: u8) {
         // Through the hybrid Streamline SDK (`crate::streamline`): DLSS-G
         // needs Reflex markers with the mode off too.
         let given = crate::streamline::reflex_mode(u32::from(wanted));
+        // The calls below ([`api`]) need an `Api` to be there: the one that
+        // names Streamline, as the interposer's frame generation has it.
+        let _ = API.get_or_init(|| Ok(through_streamline()));
         if given {
             tracing::info!(
                 mode = ?[Mode::Off, Mode::On, Mode::Boost][usize::from(wanted.min(2))],
@@ -302,21 +305,29 @@ fn give(wanted: u8) {
     GIVEN.store(wanted, Relaxed);
 }
 
+/// The `Api` of a run whose Reflex goes through Streamline (its module,
+/// `crate::streamline`, or the interposer's frame generation,
+/// `crate::slfg`): the sleep, the markers and the mode are Streamline's,
+/// so the NVAPI functions are never called.
+fn through_streamline() -> Api {
+    unsafe extern "C" fn unused_mode(_: *mut c_void, _: *mut SleepMode) -> i32 {
+        -1
+    }
+    unsafe extern "C" fn unused_sleep(_: *mut c_void) -> i32 {
+        -1
+    }
+    unsafe extern "C" fn unused_marker(_: *mut c_void, _: *mut Marker) -> i32 {
+        -1
+    }
+    Api { streamline: true, device: 0, set_sleep_mode: unused_mode, sleep: unused_sleep, marker: unused_marker }
+}
+
 fn load() -> Result<Api, String> {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     let host = crate::host::host().ok_or("no host device")?;
     if crate::slfg::reflex_ready() {
-        unsafe extern "C" fn unused_mode(_: *mut c_void, _: *mut SleepMode) -> i32 {
-            -1
-        }
-        unsafe extern "C" fn unused_sleep(_: *mut c_void) -> i32 {
-            -1
-        }
-        unsafe extern "C" fn unused_marker(_: *mut c_void, _: *mut Marker) -> i32 {
-            -1
-        }
         tracing::info!("Reflex: through Streamline (its frame generation needs Streamline's Reflex and PCL markers)");
-        return Ok(Api { streamline: true, device: 0, set_sleep_mode: unused_mode, sleep: unused_sleep, marker: unused_marker });
+        return Ok(through_streamline());
     }
     let name: Vec<u16> = "nvapi64.dll\0".encode_utf16().collect();
     // SAFETY: a terminated name.

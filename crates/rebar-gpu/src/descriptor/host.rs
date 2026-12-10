@@ -1397,6 +1397,18 @@ impl HostHeap {
         write_shift(self.shifts.as_ref().map(|s| &*s.1), index, shift);
     }
 
+    /// The shift in bytes currently recorded for host slot `slot` in this
+    /// heap's shift table (0 for non-raw views, out-of-range slots, or heaps
+    /// without a shift table; 0, 4, 8 or 12 for raw buffer views;
+    /// `SHIFT_STRUCTURE` for acceleration-structure views).
+    #[inline]
+    pub(crate) fn shift_of(&self, slot: u32) -> u32 {
+        self.shifts
+            .as_ref()
+            .and_then(|s| s.1.held.get(slot as usize))
+            .map_or(0, |h| u32::from(h.load(std::sync::atomic::Ordering::Acquire)))
+    }
+
     /// The table's buffer, for a list to hold.
     pub(crate) fn strides_buffer(&self) -> Option<&ID3D12Resource> {
         self.strides.as_ref().map(|s| &s.0)
@@ -2774,7 +2786,7 @@ impl<B> Shifts<B> {
 /// By the slot's one maker at a time: the thread a staging slot is with, a
 /// list's own slot, the title's writer of a slot of its heap.
 pub(super) fn write_shift<B>(shifts: Option<&Shifts<B>>, index: u32, shift: u32) {
-    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::atomic::Ordering::{Relaxed, Release};
     let Some((shifts, held)) = shifts.and_then(|s| Some((s, s.held.get(index as usize)?))) else {
         return;
     };
@@ -2785,7 +2797,7 @@ pub(super) fn write_shift<B>(shifts: Option<&Shifts<B>>, index: u32, shift: u32)
     if same {
         return;
     }
-    held.store(shift as u8, Relaxed);
+    held.store(u8::try_from(shift).unwrap_or(u8::MAX), Release);
     // SAFETY: inside the mapping; shaders read it while we write (a
     // dword, written with the slot's descriptor, which they read at the
     // same time likewise).
@@ -4857,6 +4869,7 @@ fn give_back<T>(
     let start = at as usize;
     let end = at.saturating_add(n).min(dynamic) as usize;
     if start >= end {
+        given(0);
         return Vec::new();
     }
     let mut guard = next.lock().unwrap_or_else(|e| e.into_inner());
@@ -5876,7 +5889,7 @@ mod tests {
         assert_eq!(next.lock().unwrap().words[0] & 0b1111, 0b1000);
         let old = give_back(&next, &kept, &kept_dynamic, 2, 4, 3, u32::MAX, |given| count = given);
         assert_eq!((count, old), (1, vec![5]));
-        let old = give_back(&next, &kept, &kept_dynamic, 2, 4, 9, 1, |_| panic!("nothing to give back"));
+        let old = give_back(&next, &kept, &kept_dynamic, 2, 4, 9, 1, |given| assert_eq!(given, 0, "nothing to give back"));
         assert!(old.is_empty());
     }
 
@@ -6080,7 +6093,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod dynamic_slots_tests {
+mod slot_tests {
     use super::*;
 
     #[test]

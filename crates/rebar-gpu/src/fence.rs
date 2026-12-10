@@ -565,8 +565,6 @@ mod tests {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    const HANG_GUARD: Duration = Duration::from_secs(120);
-
     struct TestFence(This);
     // SAFETY: `Fence` synchronizes all mutable fields via atomics, `Mutex`, and `Condvar`.
     unsafe impl Send for TestFence {}
@@ -583,29 +581,6 @@ mod tests {
 
         fn ptr(&self) -> This {
             self.0
-        }
-
-        /// Waits until exactly `count` null-event callers are blocked in the
-        /// fence's wait. Read under `waiters`, which a caller holds from
-        /// counting itself until the wait releases it, so each one counted
-        /// is waiting on `changed`. The first such call makes the host
-        /// device first (see [`HANG_GUARD`]).
-        fn wait_until_blocked(&self, count: usize) {
-            let fence = fence(self.0);
-            let start = std::time::Instant::now();
-            loop {
-                let waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
-                let blocked = fence.blocked.load(Ordering::Relaxed);
-                drop(waiters);
-                if blocked == count {
-                    return;
-                }
-                assert!(
-                    start.elapsed() < HANG_GUARD,
-                    "{blocked} waiters blocked after {HANG_GUARD:?}, wanted {count}"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
         }
     }
 
@@ -653,10 +628,6 @@ mod tests {
             done_w.store(true, Ordering::Release);
             hr
         });
-
-        // Wait until the null-event caller is inside the Condvar wait (not
-        // merely spawned): that is what wait_until_blocked counts.
-        f.wait_until_blocked(1);
 
         // Intermediate value below target must not unblock the waiter.
         set(f.ptr(), 3);

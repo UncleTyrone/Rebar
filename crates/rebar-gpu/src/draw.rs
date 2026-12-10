@@ -565,6 +565,9 @@ pub(crate) struct State {
     noted_pipelines: crate::host::FastSet<usize>,
     /// Buffered free-threaded `IUnknown` holds flushed via `HostList::keep_batch`.
     kept_unk: Vec<KeptUnk>,
+    /// True only right after [`State::clear_for_recycle`], so [`State::reset`]
+    /// on an untouched spare state can skip a redundant [`State::clear`].
+    recycled_clean: bool,
 }
 
 /// Free-threaded D3D12 `IUnknown` hold buffered on `State` until list close/cut.
@@ -1013,6 +1016,7 @@ impl State {
     /// shortcut: a list the title runs a second time without a reset then
     /// reads slots others may have taken (logged once).
     pub(crate) fn tables_done(&mut self) {
+        self.mark_used();
         self.memo.clear();
         self.input_vertex = None;
         self.input_index = None;
@@ -1432,6 +1436,62 @@ enum Source {
     Table(At),
     /// From this word of `Scratch::words` on.
     Own(usize),
+}
+
+/// Packed 2-bit raw-view shift (`shift >> 2` for shifts `4, 8, 12`) in bits
+/// `28..29` of a non-`BYTES_IN_HEAP` `t252` (`SLOT_TABLES`) word. Bit 31
+/// (`BYTES_IN_HEAP` / `CONSTANTS_IN_HEAP`) is unchanged; bit 30 is always 0.
+const PACKED_SHIFT_MASK: u32 = 0x3000_0000;
+/// Host descriptor slot mask for a non-`BYTES_IN_HEAP` `t252` word (bits `0..27`).
+const PACKED_SLOT_MASK: u32 = 0x0FFF_FFFF;
+
+#[inline]
+fn pack_shift_into_word(word: u32, shift: u32) -> u32 {
+    if word & rebar_shader::emit::BYTES_IN_HEAP != 0 {
+        return word;
+    }
+    let slot = word & PACKED_SLOT_MASK;
+    if shift != 0 && shift <= 12 && (shift & 3) == 0 {
+        slot | ((shift >> 2) << 28)
+    } else {
+        slot
+    }
+}
+
+#[inline]
+fn pack_table_word(word: u32, host: &crate::descriptor::host::HostHeap) -> u32 {
+    if word & rebar_shader::emit::BYTES_IN_HEAP != 0 {
+        return word;
+    }
+    let slot = word & PACKED_SLOT_MASK;
+    pack_shift_into_word(slot, host.shift_of(slot))
+}
+
+#[inline]
+fn table_word_slot(word: u32) -> u32 {
+    debug_assert_eq!(word & rebar_shader::emit::BYTES_IN_HEAP, 0);
+    word & PACKED_SLOT_MASK
+}
+
+#[inline]
+fn has_packed_shift(words: &[u32]) -> bool {
+    words.iter().any(|&w| (w & rebar_shader::emit::BYTES_IN_HEAP) == 0 && (w & PACKED_SHIFT_MASK) != 0)
+}
+
+#[inline]
+fn strip_table_word_shift(word: u32) -> u32 {
+    if word & rebar_shader::emit::BYTES_IN_HEAP == 0 {
+        word & PACKED_SLOT_MASK
+    } else {
+        word
+    }
+}
+
+#[inline]
+fn strip_table_words_shifts(words: &mut [u32]) {
+    for w in words {
+        *w = strip_table_word_shift(*w);
+    }
 }
 
 /// The staged slots (`crate::descriptor::stage::numbered`) a draw state's
@@ -2107,6 +2167,7 @@ struct Picks<T = crate::shadow::Shadow> {
     /// Cached snapshot of `(shadow, min_from, max_to)` for every entry in
     /// `spans`. Adding/removing a copy or moving an outer endpoint clears
     /// the cache immediately. A pass already using the old slice owns its own reference.
+    /// Avoids cloning ~6,000 `Arc<Shadow>`s and walking 12,000 `BTreeMap`s every frame.
     published: Option<std::sync::Arc<[(std::sync::Arc<T>, u64, u64)]>>,
 }
 
@@ -2510,7 +2571,10 @@ fn root_view(list: &HostList, memo: &mut Memo, address: u64, size: u64) -> Optio
         return crate::shadow::zeros();
     }
     let shadow = memo.find_ref(address, 1, Asker::RootCbv)?;
-    let len = shadow.left(address).min(1 << 16);
+    let left = shadow.left(address);
+    #[cfg(feature = "diagnostics")]
+    crate::copystat::ROOT_WINDOW_REACH.note(shadow.window(), size, left);
+    let len = left.min(1 << 16);
     let gpu = shadow.gpu(address);
     // Who asks: with the engine's size, it is what the reader may read.
     let ask = if size != 0 { Ask::sized(Who::RootCbv, size) } else { Ask::sizeless(Who::RootCbv) };
@@ -2899,6 +2963,7 @@ mod constant_span_tests {
         assert_eq!(constant_span(Some(&a), &a), 0..0);
         assert_eq!(constant_span(Some(&a), &b), 1..4);
     }
+
     #[test]
     fn changing_constants_reconstruct_every_word() {
         let mut seed = 23u64;
@@ -2986,8 +3051,24 @@ impl State {
     }
 
     pub(crate) fn reset(&mut self, pipeline: This) {
-        self.clear();
+        if !std::mem::take(&mut self.recycled_clean) {
+            self.clear();
+        }
         self.pipeline = pipeline as usize;
+    }
+
+    /// Marks this draw state dirty so the next [`Self::reset`] runs a full
+    /// [`Self::clear`] instead of skipping it.
+    #[inline]
+    pub(crate) fn mark_used(&mut self) {
+        self.recycled_clean = false;
+    }
+
+    /// Clears this state for `SPARE_STATES` reuse and marks it clean so an
+    /// untouched [`Self::reset`] avoids a duplicate [`Self::clear`].
+    pub(crate) fn clear_for_recycle(&mut self) {
+        self.clear();
+        self.recycled_clean = true;
     }
 
     /// What dropping it and taking `State::default()` did, keeping the
@@ -3071,6 +3152,7 @@ impl State {
             kept_ptrs,
             noted_pipelines,
             kept_unk,
+            recycled_clean,
         } = self;
         for &(heap, first, n) in dynamic.iter() {
             crate::descriptor::release_dynamic(heap, first, n);
@@ -3156,6 +3238,7 @@ impl State {
         kept_ptrs.clear();
         noted_pipelines.clear();
         kept_unk.reuse();
+        *recycled_clean = false;
     }
 
     /// Flushes buffered COM holds into `list`'s deferred holds under one lock
@@ -3628,57 +3711,80 @@ impl State {
 
     /// Viewports, scissors, the blend factor and the stencil reference: set
     /// on the host list lazily when `pending_replay` is set, or skipped when
-    /// bit-identical to the currently bound values.
-    pub(crate) fn set_viewports(&mut self, list: &HostList, viewports: &[D3D12_VIEWPORT]) {
-        if !self.pending_replay && viewports_eq(&self.viewports, viewports) {
-            return;
+    /// bit-identical to the currently bound values (an empty update is never
+    /// skipped). Each `cache_*` records the value and says whether to set it
+    /// on the host list now.
+    fn cache_viewports(&mut self, viewports: &[D3D12_VIEWPORT]) -> bool {
+        if !self.pending_replay && !self.viewports.is_empty() && viewports_eq(&self.viewports, viewports) {
+            return false;
         }
         self.viewports.clear();
         self.viewports.extend_from_slice(viewports);
-        if !self.pending_replay {
+        !self.pending_replay
+    }
+
+    pub(crate) fn set_viewports(&mut self, list: &HostList, viewports: &[D3D12_VIEWPORT]) {
+        if self.cache_viewports(viewports) {
             crate::draw::viewports(list, viewports);
         }
     }
 
-    pub(crate) fn set_scissors(&mut self, list: &HostList, rects: &[RECT]) {
-        if !self.pending_replay && rects_eq(&self.scissors, rects) {
-            return;
+    fn cache_scissors(&mut self, rects: &[RECT]) -> bool {
+        if !self.pending_replay && !self.scissors.is_empty() && rects_eq(&self.scissors, rects) {
+            return false;
         }
         self.scissors.clear();
         self.scissors.extend_from_slice(rects);
-        if !self.pending_replay {
+        !self.pending_replay
+    }
+
+    pub(crate) fn set_scissors(&mut self, list: &HostList, rects: &[RECT]) {
+        if self.cache_scissors(rects) {
             crate::draw::scissors(list, rects);
         }
     }
 
-    pub(crate) fn set_blend_factor(&mut self, list: &HostList, factor: Option<&[f32; 4]>) {
+    fn cache_blend_factor(&mut self, factor: Option<&[f32; 4]>) -> bool {
         let next = factor.copied().unwrap_or([1.0; 4]);
         if !self.pending_replay && self.blend.is_some_and(|cur| f32_array_eq(&cur, &next)) {
-            return;
+            return false;
         }
         self.blend = Some(next);
-        if !self.pending_replay {
+        !self.pending_replay
+    }
+
+    pub(crate) fn set_blend_factor(&mut self, list: &HostList, factor: Option<&[f32; 4]>) {
+        if self.cache_blend_factor(factor) {
+            let next = factor.copied().unwrap_or([1.0; 4]);
             crate::draw::blend_factor(list, Some(&next));
         }
     }
 
-    pub(crate) fn set_stencil_ref(&mut self, list: &HostList, reference: u32) {
+    fn cache_stencil_ref(&mut self, reference: u32) -> bool {
         if !self.pending_replay && self.stencil == Some(reference) {
-            return;
+            return false;
         }
         self.stencil = Some(reference);
-        if !self.pending_replay {
+        !self.pending_replay
+    }
+
+    pub(crate) fn set_stencil_ref(&mut self, list: &HostList, reference: u32) {
+        if self.cache_stencil_ref(reference) {
             crate::draw::stencil_ref(list, reference);
         }
     }
 
-    pub(crate) fn set_depth_bounds(&mut self, list: &HostList, min: f32, max: f32) {
+    fn cache_depth_bounds(&mut self, min: f32, max: f32) -> bool {
         let next = [min, max];
         if !self.pending_replay && self.depth_bounds.is_some_and(|cur| f32_array_eq(&cur, &next)) {
-            return;
+            return false;
         }
         self.depth_bounds = Some(next);
-        if !self.pending_replay {
+        !self.pending_replay
+    }
+
+    pub(crate) fn set_depth_bounds(&mut self, list: &HostList, min: f32, max: f32) {
+        if self.cache_depth_bounds(min, max) {
             crate::draw::depth_bounds(list, min, max);
         }
     }
@@ -3697,6 +3803,7 @@ impl State {
     /// Empty trailing lists and compute-only segments pay zero graphics state
     /// setup cost.
     pub(crate) fn replay(&mut self, list: &HostList) {
+        self.mark_used();
         crate::cardzones::own(list, crate::cardzones::START);
         self.part += 1;
         for block in &mut self.upload_blocks {
@@ -4615,7 +4722,10 @@ impl State {
                 null(buffer_null::NO_COPY);
                 return None;
             };
-            refresh_root_srv(list, s, address, size, s.left(address));
+            let left = s.left(address);
+            #[cfg(feature = "diagnostics")]
+            crate::copystat::ROOT_WINDOW_REACH.note(s.window(), size, left);
+            refresh_root_srv(list, s, address, size, left);
             (s.gpu(address), s.offset(address))
         };
         match (biased, offset & 15) {
@@ -6427,6 +6537,7 @@ impl State {
                 && built.writes == writes
                 && built.counts.moved == now.moved
                 && table_plan.half_dwords.is_empty()
+                && !(t.replaced && has_packed_shift(&built.words))
                 && reach as usize <= built.words.len()
                 && (built.counts == now || built.lasts_mask & built.counts.dirty_mask(now) == 0)
                 && (built.owed == 0
@@ -6539,7 +6650,10 @@ impl State {
                     Some((k, entry_kind(*built.entries.get(entry)?)))
                 }));
             }
-            let fast_table = stood.is_some() && twins.is_empty() && viewed.is_empty() && reach as usize <= len;
+            // A replaced program's table words carry no packed view shifts: a table that has some goes
+            // through the own copy, where they are stripped.
+            let strip_shifts = t.replaced && has_packed_shift(&built.words);
+            let fast_table = stood.is_some() && !strip_shifts && twins.is_empty() && viewed.is_empty() && reach as usize <= len;
             let own_start = if stood.is_some() && !fast_table {
                 let start = words.len();
                 words.extend_from_slice(&built.words);
@@ -6587,6 +6701,9 @@ impl State {
                     if let Some(w) = words.get_mut(start + k as usize) {
                         *w = word;
                     }
+                }
+                if t.replaced {
+                    strip_table_words_shifts(&mut words[start..]);
                 }
                 starts.push(Placed { slot, source: Source::Own(start), len: words.len() - start, chunk: 0, offset: 0 });
                 if cfg!(not(feature = "diagnostics"))
@@ -6692,7 +6809,7 @@ impl State {
                     Source::Table(table) => &self.built_ref(compute, table).words,
                     Source::Own(start) => &words[start..start + p.len],
                 };
-                crate::shows::listed(list_words, |slot| host.cpu(slot).ptr, || program_of(self.pipeline, t));
+                crate::shows::listed(list_words, |word| host.cpu(table_word_slot(word)).ptr, || program_of(self.pipeline, t));
             }
         }
         let view = if all_in_target && target != 0 && self.last_list_view.0 == heap_key && self.last_list_view.1 == target {
@@ -6860,7 +6977,9 @@ impl State {
                     // A single slot of the list's own with a view of the
                     // record: taken again for the same record, as at a walk
                     // again. (A constant view's bytes are taken anew.)
-                    Some(old) if Own::of(old) != Own::Place => Some((Own::of(old), built.words[k as usize])),
+                    Some(old) if Own::of(old) != Own::Place => {
+                        Some((Own::of(old), table_word_slot(built.words[k as usize])))
+                    }
                     _ => None,
                 };
                 if from_before {
@@ -6919,7 +7038,8 @@ impl State {
                 let word = &mut built.words[k as usize];
                 let kept = match Own::of(*e) {
                     Own::None => None,
-                    own => Some((own, *word)),
+                    Own::Place => Some((Own::Place, *word)),
+                    own => Some((own, table_word_slot(*word))),
                 };
                 let entry =
                     self.list_entry(list, title(k), host, heap_key, staged_here, handle(k), entry_kind(*e), reads.has(k), kept, None);
@@ -7067,7 +7187,7 @@ impl State {
         // in the thread's new set, and the list's word shows the same view
         // until the list ends (`stage::moved`), as a standing list's does.
         let record = crate::descriptor::staged_record(handle);
-        if !was_bytes && Own::of(old) == Own::None && crate::descriptor::stage::of_ended_set(word) {
+        if !was_bytes && Own::of(old) == Own::None && crate::descriptor::stage::of_ended_set(table_word_slot(word)) {
             tablefill::add(N::CarrySetEnded, 1);
             return;
         }
@@ -7108,10 +7228,16 @@ impl State {
         if title.is_none() {
             return Some(Lasts::List);
         }
-        if let Some(r) = crate::descriptor::staged_record(handle)
+        let slot = if word & rebar_shader::emit::BYTES_IN_HEAP == 0 {
+            Some(table_word_slot(word))
+        } else {
+            None
+        };
+        if let Some(slot) = slot
+            && let Some(r) = crate::descriptor::staged_record(handle)
             && let Some(q) = stage::quick(&r)
-            && q.index == word
-            && let Some(n) = stage::numbered(word)
+            && q.index == slot
+            && let Some(n) = stage::numbered(slot)
         {
             if self.seen.named.test(n)
                 && let Some(lasts) = self.seen.ready(list, n, kind, q.texture)
@@ -7122,7 +7248,7 @@ impl State {
                 return Some(lasts);
             }
             if let Some(taken) = stage::find(&r, &self.live)
-                && taken.index() == word
+                && taken.index() == slot
             {
                 return match readable(list, kind, taken.view(), Some(&taken)) {
                     Some(steady) if self.seen.named.test(n) => {
@@ -7338,7 +7464,7 @@ impl State {
                 count(staged_kind);
                 as_constants();
                 let lasts = ready.unwrap_or(if q.texture { Lasts::Textures } else { Lasts::Buffers });
-                return Some(Entry { word: q.index, owed: ready.is_none(), lasts, own: Own::None });
+                return Some(Entry { word: pack_table_word(q.index, host), owed: ready.is_none(), lasts, own: Own::None });
             }
         }
         // What follows a view's slot: its memory made readable if the stage
@@ -7401,7 +7527,7 @@ impl State {
                     count(staged_kind);
                     as_constants();
                     let lasts = ready.unwrap_or(if texture { Lasts::Textures } else { Lasts::Buffers });
-                    return Some(Entry { word: index, owed: ready.is_none(), lasts, own: Own::None });
+                    return Some(Entry { word: pack_table_word(index, host), owed: ready.is_none(), lasts, own: Own::None });
                 }
                 Got::Direct(view) | Got::Other(view) => Some(view),
                 Got::Refused(view) => {
@@ -7417,7 +7543,7 @@ impl State {
                     let steady = after(&view, None);
                     count(single_kind);
                     as_constants();
-                    return Some(Entry { word: index, owed: steady.is_none(), lasts: lasts_of(steady), own: Own::Refused });
+                    return Some(Entry { word: pack_table_word(index, host), owed: steady.is_none(), lasts: lasts_of(steady), own: Own::Refused });
                 }
                 Got::Gone => None,
             },
@@ -7500,7 +7626,7 @@ impl State {
                 let steady = after(&view, None);
                 count(single_kind);
                 as_constants();
-                Some(Entry { word: index, owed: steady.is_none(), lasts: lasts_of(steady), own: Own::View })
+                Some(Entry { word: pack_table_word(index, host), owed: steady.is_none(), lasts: lasts_of(steady), own: Own::View })
             }
             None => {
                 once!("table entry: one its layout names holds no view, it is given the null slot");
@@ -7545,8 +7671,9 @@ impl State {
         }
         readable(list, kind, &view, None);
         crate::tablefill::add(crate::tablefill::N::ByteViews, 1);
-        self.byte_views.insert(key, index);
-        Some(index)
+        let word = pack_table_word(index, host);
+        self.byte_views.insert(key, word);
+        Some(word)
     }
 
     /// A list's entry for `view`, at a place the shader moves halves
@@ -7569,7 +7696,7 @@ impl State {
         }
         readable(list, kind, view, None);
         crate::halves::add(crate::halves::N::Twins, 1);
-        Some(index)
+        Some(pack_table_word(index, host))
     }
 
     /// Diagnostics builds, at an entry of
@@ -8478,7 +8605,7 @@ fn split_report(frames: f64) {
         "  indirect dispatches of programs that take their first group's number, per frame: {:.1} executed as the \
          title made them ({cpu:.1} bounded by the CPU's caps, {writer:.1} by their writer's groups, {screen:.1} by \
          the screen's tiles, {unread:.1} with no bound read and nothing read that passes the limit); {split:.1} \
-         executed in two parts through our clamp pass ({} programs), by program, most first: {}",
+         executed in parts through our clamp pass ({} programs), by program, most first: {}",
         cpu + writer + screen + unread,
         by.len(),
         most.join(", "),
@@ -9001,16 +9128,46 @@ fn describe(view: Option<&View>) -> String {
             u64::from(d[10]) | u64::from(d[11]) << 32
         ),
         // The first four values, as a colour rectangle's constants are.
-        Some(View::Constant(address, size))
-            if *size >= 16 && crate::texture::committed(*address as *const u8, 16) =>
-        {
-            // Read through the kernel, not in place.
-            let mut bytes = [0u8; 16];
-            crate::host::read_into(*address as *const u8, &mut bytes);
-            let v: [f32; 4] = std::array::from_fn(|i| f32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap_or_default()));
-            format!("Constant({address:#x}, {size}) {v:?}")
+        Some(View::Constant(address, size)) if *size >= 16 => {
+            describe_constant(*address, *size)
         }
         Some(v) => format!("{v:?}").chars().take(60).collect(),
+    }
+}
+
+#[cfg(any(feature = "diagnostics", test))]
+fn describe_constant(address: u64, size: u32) -> String {
+    let label = format!("Constant({address:#x}, {size})");
+    match crate::host::constant_preview(address as usize) {
+        Some(values) => format!("{label} {values:?}"),
+        None => label,
+    }
+}
+
+#[cfg(test)]
+mod constant_note_tests {
+    use super::*;
+
+    #[test]
+    fn a_command_note_only_previews_constants_wholly_outside_taken_buffers() {
+        let values = [1.0_f32, 2.0, 3.0, 4.0, 5.0];
+        let address = values.as_ptr() as u64;
+        let note = || describe_constant(address, 16);
+        let label = format!("Constant({address:#x}, 16)");
+        let preview = format!("{label} [1.0, 2.0, 3.0, 4.0]");
+        // The adjacent four bytes belong to the GPU. The preview ends before them.
+        assert!(crate::regions::take(address as usize + 16, 4));
+        let adjacent = note();
+        assert!(crate::regions::untake(address as usize + 16));
+        assert_eq!(adjacent, preview);
+
+        // Only the last float overlaps. Its CPU bytes are still readable.
+        assert!(crate::regions::take(address as usize + 12, 4));
+        let overlapping = note();
+        assert!(crate::regions::untake(address as usize + 12));
+        assert_eq!(overlapping, label);
+        assert_eq!(note(), preview);
+        assert_eq!(describe_constant(0, 16), "Constant(0x0, 16)");
     }
 }
 
@@ -9139,6 +9296,164 @@ fn emit_topology(list: &HostList, topology: u32) {
 }
 
 #[cfg(test)]
+mod fixed_state_tests {
+    use super::*;
+
+    #[test]
+    fn f32_array_eq_is_bitwise_exact() {
+        assert!(f32_array_eq(&[0.0, 1.0, -0.0, 2.5], &[0.0, 1.0, -0.0, 2.5]));
+        assert!(!f32_array_eq(&[0.0, 1.0], &[-0.0, 1.0]));
+        assert!(f32_array_eq(&[f32::NAN], &[f32::NAN]));
+    }
+
+    #[test]
+    fn viewports_eq_checks_length_and_all_fields() {
+        let vp = D3D12_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: 3840.0,
+            Height: 2160.0,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        assert!(viewports_eq(&[vp], &[vp]));
+        assert!(!viewports_eq(&[vp], &[vp, vp]));
+        let mut neg_zero = vp;
+        neg_zero.TopLeftX = -0.0;
+        assert!(!viewports_eq(&[vp], &[neg_zero]));
+        let mut diff_depth = vp;
+        diff_depth.MaxDepth = 0.5;
+        assert!(!viewports_eq(&[vp], &[diff_depth]));
+    }
+
+    #[test]
+    fn empty_viewport_and_scissor_updates_are_never_suppressed() {
+        let mut state = State::default();
+        let vp = D3D12_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: 1920.0,
+            Height: 1080.0,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        let rect = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+
+        // Empty cache + empty update must always emit (not suppressed).
+        assert!(state.cache_viewports(&[]));
+        assert!(state.cache_viewports(&[]));
+        assert!(state.cache_scissors(&[]));
+        assert!(state.cache_scissors(&[]));
+
+        // Non-empty update emits once, then deduplicates.
+        assert!(state.cache_viewports(&[vp]));
+        assert!(!state.cache_viewports(&[vp]));
+        assert!(state.cache_scissors(&[rect]));
+        assert!(!state.cache_scissors(&[rect]));
+
+        // Bitwise difference (-0.0 vs +0.0) must emit.
+        let mut neg_vp = vp;
+        neg_vp.TopLeftX = -0.0;
+        assert!(state.cache_viewports(&[neg_vp]));
+        assert!(!state.cache_viewports(&[neg_vp]));
+
+        // Explicit empty update after non-empty must emit, clear cache, and let next non-empty emit.
+        assert!(state.cache_viewports(&[]));
+        assert!(state.cache_viewports(&[]));
+        assert!(state.cache_viewports(&[vp]));
+
+        assert!(state.cache_scissors(&[]));
+        assert!(state.cache_scissors(&[]));
+        assert!(state.cache_scissors(&[rect]));
+    }
+
+    #[test]
+    fn pipeline_switch_and_clear_preserve_and_reset_cached_fixed_state() {
+        let mut state = State::default();
+        let vp = D3D12_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: 2560.0,
+            Height: 1440.0,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        let rect = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        let blend = [1.0, 0.5, 0.25, 1.0];
+
+        assert!(state.cache_topology(4));
+        assert!(state.cache_viewports(&[vp]));
+        assert!(state.cache_scissors(&[rect]));
+        assert!(state.cache_blend_factor(Some(&blend)));
+        assert!(state.cache_stencil_ref(0x7F));
+        assert!(state.cache_depth_bounds(0.1, 0.9));
+
+        // Pipeline switch keeps fixed-function cache intact for subsequent deduplication.
+        state.set_pipeline(0xDEAD_BEEF as crate::object::This);
+        assert!(!state.cache_topology(4));
+        assert!(!state.cache_viewports(&[vp]));
+        assert!(!state.cache_scissors(&[rect]));
+        assert!(!state.cache_blend_factor(Some(&blend)));
+        assert!(!state.cache_stencil_ref(0x7F));
+        assert!(!state.cache_depth_bounds(0.1, 0.9));
+
+        // State::clear() (on list reset) invalidates every fixed-function cache entry.
+        state.clear();
+        // The replay is deferred to the next draw; once it has run, nothing is cached.
+        assert!(state.pending_replay);
+        state.pending_replay = false;
+        assert!(state.cache_topology(4));
+        assert!(state.cache_viewports(&[vp]));
+        assert!(state.cache_scissors(&[rect]));
+        assert!(state.cache_blend_factor(Some(&blend)));
+        assert!(state.cache_stencil_ref(0x7F));
+        assert!(state.cache_depth_bounds(0.1, 0.9));
+    }
+
+    #[test]
+    #[ignore = "benchmark"]
+    fn benchmark_fixed_state_cache_and_qi() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const CALLS: usize = 12_000;
+        let mut state = State::default();
+        let vp_a = D3D12_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: 2560.0,
+            Height: 1440.0,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        let vp_b = D3D12_VIEWPORT { Width: 1280.0, Height: 720.0, ..vp_a };
+        let rect_a = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        let rect_b = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
+
+        let t0 = Instant::now();
+        let mut emitted = 0usize;
+        for i in 0..CALLS {
+            // ~22% unique changes (every ~9th call), ~78% duplicates matching observed frame traffic.
+            let changed = i % 9 == 0;
+            let vp = if changed && (i / 9) % 2 == 1 { vp_b } else { vp_a };
+            let rect = if changed && (i / 9) % 2 == 1 { rect_b } else { rect_a };
+            emitted += usize::from(state.cache_topology(if changed && (i / 9) % 2 == 1 { 3 } else { 4 }));
+            emitted += usize::from(state.cache_viewports(black_box(&[vp])));
+            emitted += usize::from(state.cache_scissors(black_box(&[rect])));
+            emitted += usize::from(state.cache_stencil_ref(if changed && (i / 9) % 2 == 1 { 1 } else { 0 }));
+            emitted += usize::from(state.cache_depth_bounds(0.0, if changed && (i / 9) % 2 == 1 { 0.5 } else { 1.0 }));
+        }
+        let us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+        println!(
+            "fixed_state_cache ({} setter checks across 5 states = {} total): {us:.1} us ({:.2} ns/check), emitted={emitted}",
+            CALLS,
+            CALLS * 5,
+            (us * 1000.0) / (CALLS * 5) as f64
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -9249,6 +9564,93 @@ mod tests {
         assert!(picks.contains_key(&kept), "another heap's picks must stay");
         drop(guard);
         forget_heap_at(kept);
+    }
+
+    #[test]
+    fn recycled_clean_skips_redundant_clear_only_when_untouched() {
+        use super::State;
+
+        let mut state = Box::<State>::default();
+        state.set_pipeline(0x1234 as crate::object::This);
+        state.upload_block(0x1000, 64);
+        state.clear_for_recycle();
+        assert!(state.recycled_clean);
+        assert!(state.upload_blocks.is_empty());
+
+        // Inject a test-only probe into `upload_blocks` without calling `mark_used`
+        // to prove an untouched `reset()` genuinely skips the duplicate `clear()`.
+        state.upload_block(0x2000, 128);
+        state.reset(0x5678 as crate::object::This);
+        assert!(!state.recycled_clean);
+        assert_eq!(state.pipeline, 0x5678);
+        assert_eq!(state.upload_blocks.len(), 1);
+
+        // `mark_used()` must force a full `clear()` on the following `reset()`.
+        state.clear_for_recycle();
+        state.upload_block(0x3000, 64);
+        state.mark_used();
+        assert!(!state.recycled_clean);
+        state.reset(std::ptr::null());
+        assert!(!state.recycled_clean);
+        assert!(state.upload_blocks.is_empty());
+
+        // `tables_done()` must also clear `recycled_clean` so `tables_gone` is reset.
+        state.clear_for_recycle();
+        state.tables_done();
+        assert!(!state.recycled_clean);
+        assert!(state.tables_gone);
+        state.reset(std::ptr::null());
+        assert!(!state.tables_gone);
+    }
+
+    #[test]
+    #[ignore = "microbenchmark: compares State::clear + reset vs clear_for_recycle + reset in release"]
+    fn bench_recycled_clean_reset() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        use super::{Built, State};
+
+        const ITERS: usize = 50_000;
+        let pipe = 0x1234_usize as crate::object::This;
+
+        let make_warm_state = || {
+            let mut s = Box::<State>::default();
+            for slot in 0..8u32 {
+                s.set_table(true, slot, 0x1000 + u64::from(slot) * 0x100);
+                s.set_constants(true, slot, &[slot, slot + 1, slot + 2, slot + 3], 0);
+            }
+            for _ in 0..4 {
+                s.built_pool.recycle(Box::new(Built::default()));
+            }
+            s.clear();
+            s
+        };
+
+        let mut s_base = make_warm_state();
+        let t0 = Instant::now();
+        for _ in 0..ITERS {
+            s_base.clear();
+            s_base.reset(pipe);
+        }
+        let base_dt = t0.elapsed();
+        black_box(&s_base);
+
+        let mut s_opt = make_warm_state();
+        let t1 = Instant::now();
+        for _ in 0..ITERS {
+            s_opt.clear_for_recycle();
+            s_opt.reset(pipe);
+        }
+        let opt_dt = t1.elapsed();
+        black_box(&s_opt);
+
+        eprintln!(
+            "recycled_clean benchmark ({ITERS} cycles): baseline (2x clear)={:.2} us ({:.1} ns/cycle) | recycled_clean (1x clear)={:.2} us ({:.1} ns/cycle)",
+            base_dt.as_secs_f64() * 1e6,
+            base_dt.as_secs_f64() * 1e9 / ITERS as f64,
+            opt_dt.as_secs_f64() * 1e6,
+            opt_dt.as_secs_f64() * 1e9 / ITERS as f64,
+        );
     }
 
     #[test]
@@ -9370,35 +9772,6 @@ mod picks_tests {
 
     use super::{HeapPass, Mutex, Picked, Picks};
 
-    #[test]
-    fn spatial_watches_cover_boundaries_and_keep_shared_ranges_until_the_last_slot() {
-        let mut picks = Picks::<()>::default();
-        let bucket = 1 << super::WATCH_BUCKET_SHIFT;
-        let across = (bucket - 8, bucket + 8);
-        for (slot, watch) in [(0, across), (1, across), (2, (0, super::WATCH_LARGE + 1)), (3, (bucket + 8, bucket + 16))] {
-            picks.update(slot, Some(Picked { copy: None, watch, entry: None }));
-        }
-
-        let mut matching = Vec::new();
-        picks.slots_meeting(&[(bucket - 3, bucket - 2), (bucket, bucket + 8)], &mut matching);
-        matching.sort_unstable();
-        assert_eq!(matching, [0, 1, 2]);
-
-        picks.update(0, None);
-        matching.clear();
-        picks.slots_meeting(&[(bucket, bucket + 1)], &mut matching);
-        matching.sort_unstable();
-        assert_eq!(matching, [1, 2]);
-
-        picks.update(1, None);
-        picks.update(2, None);
-        matching.clear();
-        picks.slots_meeting(&[(bucket - 3, bucket + 8)], &mut matching);
-        assert!(matching.is_empty());
-        assert!(picks.large_watches.is_empty());
-        assert_eq!(picks.by_bucket.len(), 1);
-    }
-
     fn snap_sorted(picks: &mut Picks<u32>) -> Vec<(u32, u64, u64)> {
         let mut out: Vec<(u32, u64, u64)> =
             picks.published_spans().iter().map(|(s, from, to)| (**s, *from, *to)).collect();
@@ -9472,6 +9845,8 @@ mod picks_tests {
         assert_eq!(picks.views, 0);
         assert!(picks.by_entry.is_empty());
         assert!(picks.by_watch.is_empty());
+        assert!(picks.by_bucket.is_empty());
+        assert!(picks.large_watches.is_empty());
     }
 
     #[test]
@@ -9806,6 +10181,35 @@ mod picks_tests {
             "bench_published_spans_vs_rebuild (80k slots, 6.4k copies, {PASSES} passes): naive_spans={naive_spans_us:.2} us/pass, cached_spans={cached_spans_us:.2} us/pass, take_put_1k={take_put_us:.2} us/pass, update_noop_1k={update_noop_us:.2} us/pass"
         );
     }
+
+    #[test]
+    fn spatial_watches_cover_boundaries_and_keep_shared_ranges_until_the_last_slot() {
+        let mut picks = Picks::<()>::default();
+        let bucket = 1 << super::WATCH_BUCKET_SHIFT;
+        let across = (bucket - 8, bucket + 8);
+        for (slot, watch) in [(0, across), (1, across), (2, (0, super::WATCH_LARGE + 1)), (3, (bucket + 8, bucket + 16))] {
+            picks.update(slot, Some(Picked { copy: None, watch, entry: None }));
+        }
+
+        let mut matching = Vec::new();
+        picks.slots_meeting(&[(bucket - 3, bucket - 2), (bucket, bucket + 8)], &mut matching);
+        matching.sort_unstable();
+        assert_eq!(matching, [0, 1, 2]);
+
+        picks.update(0, None);
+        matching.clear();
+        picks.slots_meeting(&[(bucket, bucket + 1)], &mut matching);
+        matching.sort_unstable();
+        assert_eq!(matching, [1, 2]);
+
+        picks.update(1, None);
+        picks.update(2, None);
+        matching.clear();
+        picks.slots_meeting(&[(bucket - 3, bucket + 8)], &mut matching);
+        assert!(matching.is_empty());
+        assert!(picks.large_watches.is_empty());
+        assert_eq!(picks.by_bucket.len(), 1);
+    }
 }
 
 #[cfg(test)]
@@ -9872,5 +10276,67 @@ mod lasts_tests {
         }
         assert_eq!(pool.len(), 0);
         assert_eq!(pool.bytes(), 0);
+    }
+}
+
+#[cfg(test)]
+mod table_word_tests {
+    use super::{
+        PACKED_SHIFT_MASK, PACKED_SLOT_MASK, has_packed_shift, pack_shift_into_word, strip_table_word_shift,
+        strip_table_words_shifts, table_word_slot,
+    };
+
+    #[test]
+    fn pack_table_word_packs_raw_shifts_and_preserves_heap_words() {
+        let slot = 0x000A_BCDE;
+
+        // Raw buffer view shifts {0, 4, 8, 12} pack into bits 28..29.
+        assert_eq!(pack_shift_into_word(slot, 0), slot);
+        assert_eq!(pack_shift_into_word(slot, 4), slot | (1 << 28));
+        assert_eq!(pack_shift_into_word(slot, 8), slot | (2 << 28));
+        assert_eq!(pack_shift_into_word(slot, 12), slot | (3 << 28));
+
+        for shift in [0u32, 4, 8, 12] {
+            let packed = pack_shift_into_word(slot, shift);
+            assert_eq!(packed & rebar_shader::emit::BYTES_IN_HEAP, 0);
+            assert_eq!(packed & (1 << 30), 0);
+            assert_eq!(table_word_slot(packed), slot);
+            assert_eq!(((packed & PACKED_SHIFT_MASK) >> 28) << 2, shift);
+            // Idempotent when re-packed with the same shift.
+            assert_eq!(pack_shift_into_word(packed, shift), packed);
+        }
+
+        // Never pack RTAS SHIFT_STRUCTURE (0x80), shifts > 12, or unaligned shifts.
+        for shift in [1u32, 2, 3, 5, 6, 7, 9, 10, 11, 13, 16, 20, rebar_shader::emit::SHIFT_STRUCTURE, 255, 260] {
+            let packed = pack_shift_into_word(slot, shift);
+            assert_eq!(packed, slot, "unexpected shift bits packed for shift {shift}");
+            assert_eq!(packed & PACKED_SHIFT_MASK, 0);
+            assert_eq!(table_word_slot(packed), slot);
+        }
+
+        // BYTES_IN_HEAP / CONSTANTS_IN_HEAP words must NEVER be altered, even when bits 28..29 are set in units.
+        let heap_word = rebar_shader::emit::BYTES_IN_HEAP | 0x3234_5678;
+        assert_eq!(pack_shift_into_word(heap_word, 0), heap_word);
+        assert_eq!(pack_shift_into_word(heap_word, 4), heap_word);
+        assert_eq!(pack_shift_into_word(heap_word, 8), heap_word);
+        assert_eq!(pack_shift_into_word(heap_word, 12), heap_word);
+        assert_eq!(strip_table_word_shift(heap_word), heap_word);
+
+        // Replacement-shader stripping clears bits 28..29 on slots only, leaving BYTES_IN_HEAP intact.
+        let mut table = vec![
+            pack_shift_into_word(123, 0),
+            pack_shift_into_word(456, 4),
+            pack_shift_into_word(789, 8),
+            pack_shift_into_word(999_999, 12),
+            heap_word,
+        ];
+        assert!(has_packed_shift(&table));
+        strip_table_words_shifts(&mut table);
+        assert!(!has_packed_shift(&table));
+        assert_eq!(table, vec![123, 456, 789, 999_999, heap_word]);
+        assert_eq!(table[3] & PACKED_SLOT_MASK, 999_999);
+
+        // A table containing only shift-0 slots and BYTES_IN_HEAP words reports no packed shifts.
+        assert!(!has_packed_shift(&[0, 123, 999_999, heap_word]));
     }
 }

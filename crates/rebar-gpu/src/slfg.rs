@@ -197,8 +197,8 @@ pub(crate) fn buffers() -> u32 {
 /// The folder Streamline is loaded from: `REBAR_STREAMLINE_DIR`, else the
 /// first of the usual places that holds the interposer.
 pub fn dir() -> Option<PathBuf> {
-    if let Some(v) = std::env::var_os("REBAR_STREAMLINE_DIR").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(v));
+    if let Some(v) = rebar_core::config::env_path("REBAR_STREAMLINE_DIR") {
+        return Some(v);
     }
     usual_dirs().into_iter().find(|d| d.join(INTERPOSER).is_file())
 }
@@ -210,8 +210,8 @@ fn usual_dirs() -> Vec<PathBuf> {
         candidates.push(exe_dir.join("streamline"));
         candidates.push(exe_dir.join("dlss"));
     }
-    if let Some(dlss) = std::env::var_os("REBAR_DLSS_PATH").filter(|v| !v.is_empty()) {
-        candidates.push(PathBuf::from(dlss));
+    if let Some(dlss) = rebar_core::config::env_path("REBAR_DLSS_PATH") {
+        candidates.push(dlss);
     }
     candidates
 }
@@ -233,8 +233,8 @@ pub struct MissingFile {
 /// verified here: [`init`] does both.
 pub fn find_runtime() -> Result<PathBuf, MissingFile> {
     let Some(dir) = dir().filter(|d| d.join(INTERPOSER).is_file()) else {
-        let searched = match std::env::var_os("REBAR_STREAMLINE_DIR").filter(|v| !v.is_empty()) {
-            Some(v) => vec![PathBuf::from(v)],
+        let searched = match rebar_core::config::env_path("REBAR_STREAMLINE_DIR") {
+            Some(v) => vec![v],
             None => usual_dirs(),
         };
         return Err(MissingFile { file: INTERPOSER, searched });
@@ -458,7 +458,7 @@ fn wide(path: &Path) -> Vec<u16> {
 /// omitting the DLSS folder causes rebar's subsequent NGX DLSS Super Resolution
 /// init to fail with `0xBAD00004` (`FeatureNotFound`) unless `nvngx_dlss.dll`
 /// is duplicated into `<exe>\streamline` (issue #1080).
-fn plugin_search_paths(streamline_dir: &Path, dlss_dir: Option<&Path>) -> Vec<PathBuf> {
+pub(crate) fn plugin_search_paths(streamline_dir: &Path, dlss_dir: Option<&Path>) -> Vec<PathBuf> {
     let primary = std::path::absolute(streamline_dir).unwrap_or_else(|_| streamline_dir.to_path_buf());
     let mut dirs = vec![primary.clone()];
     if let Some(dlss) = dlss_dir {
@@ -955,6 +955,9 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
     }
     if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
+    // (Streamline's module, `crate::streamline`, never runs with this path:
+    // this one starts only where the module did not come up, and the host
+    // calls `before_present` only then. It feeds frames to the module itself.)
     if let Some(f) = inputs {
         state.kept.push(f.keep);
         if state.kept.len() > 4 {

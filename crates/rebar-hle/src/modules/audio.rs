@@ -642,7 +642,7 @@ const SAMPLES_PER_BLOCK: usize = BLOCK_BYTES / 2;
 /// Error status: the input ran out.
 const INPUT_INVALID: u32 = 4;
 
-/// XMA decode ahead / thread priority (downstream crackling cure).
+/// XMA decode ahead / thread priority (crackling cure).
 /// `REBAR_AUDIO_PRIORITY` defaults on. `REBAR_AUDIO_BUFFER_MS` defaults to
 /// 60 ms of lead (`0` or `off` disables it). A voice that just ran dry fills
 /// only one block on the next refill, so a short input is not exhausted
@@ -2465,7 +2465,16 @@ mod tests {
         assert!(produced(&xma()).unwrap() > 26 * SAMPLES_PER_BLOCK);
         let words = observed_context(1);
         assert_eq!(words.field(4, 31, 1), 1, "switched to the refilled input");
-        assert_eq!(words.field(2, 26, 6), 0, "input exhaustion flags cleared");
+        // The decode-ahead lead may take all of the short refill within this
+        // one pass, which sets the flags again; they were cleared first when
+        // the voice has not ended once more.
+        let ended = lock(&xma().slots[1].voice).as_ref().is_some_and(|v| v.ended);
+        let flags = words.field(2, 26, 6);
+        if ended {
+            assert_eq!(flags, INPUT_INVALID | 1 << 5, "refill used up again");
+        } else {
+            assert_eq!(flags, 0, "input exhaustion flags cleared");
+        }
 
         submit(DISABLE_XMA, &[1]);
         assert_eq!(produced(&xma()), None);

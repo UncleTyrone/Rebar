@@ -65,7 +65,7 @@ struct Clock {
     /// What the clock ticks at: `base`, or longer while frame generation
     /// would show more than [`OUTPUT_CEILING_FPS`] pictures a second.
     interval: Duration,
-    /// The interval the title and the frame-rate cap give ([`effective_interval`]).
+    /// The interval the title and the frame-rate cap give ([`paced`]).
     base: Duration,
     /// The tick number at `start` (ticks go on across interval changes).
     first: u64,
@@ -78,48 +78,27 @@ fn clock() -> std::sync::MutexGuard<'static, Option<Clock>> {
     CLOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Device method: a frame every `length` microseconds. The period is how
-/// many intervals a frame may take to reach the display (pipeline depth),
-/// not part of the rate.
-pub(crate) extern "system" fn set_interval(
-    _: This,
-    _output: This,
-    length: u32,
-    _period: u32,
-    _flags: u32,
-) -> HRESULT {
-    let asked = match length {
-        0 => SIXTIETH,
-        us => Duration::from_micros(u64::from(us)),
-    };
-    TITLE_INTERVAL_US.store(asked.as_micros() as u64, Ordering::Relaxed);
-    let interval = effective_interval(asked, CAP.load(Ordering::Relaxed));
-    tracing::info!(?asked, ?interval, "frame interval: asked by the title");
-    restart(interval);
-    S_OK
+/// The title's frame-rate cap as its settings last had it, in frames a
+/// second (0: none seen, or no cap), and the interval the title last asked
+/// for. Both are read and written only with the clock locked, so that a
+/// change of one is never overwritten by what was computed before it.
+static CAP: AtomicU32 = AtomicU32::new(0);
+static ASKED_NS: AtomicU64 = AtomicU64::new(SIXTIETH.as_nanos() as u64);
+
+/// The interval to pace by: the cap's where there is one, else `asked`.
+/// After a change of the cap in a run, the title goes on asking for the
+/// interval it had (#3556).
+fn paced(asked: Duration, cap: u32) -> Duration {
+    match cap {
+        0 => asked,
+        fps => Duration::from_nanos(1_000_000_000 / u64::from(fps)),
+    }
 }
 
-/// The display rate the title is told: one mode at 60 Hz (`dxgi::modes`).
-/// The title makes its frame interval a whole number of that display's
-/// periods, so a frame-rate cap above it still asks for 16.7 ms.
-const TOLD_DISPLAY_HZ: u32 = 60;
-/// The frame-rate cap the title's settings hold (`REBAR_FRAME_RATE` or
-/// `settings.ini`'s `frame_rate`, put in by `rebar_hle::settings`); 0 until
-/// one is known.
-static CAP: AtomicU32 = AtomicU32::new(0);
-/// The interval the title last asked for, in microseconds; 0 before it asks.
-static TITLE_INTERVAL_US: AtomicU64 = AtomicU64::new(0);
-
-/// The interval the clock ticks at for the title's `asked` one and the
-/// settings' `cap`: the title's own, unless the cap is above the display
-/// rate it is told, where the title cannot ask for less than one period
-/// of it; then a frame every `1 / cap` seconds (1 ms for 1000, the title's
-/// own "no limit").
-fn effective_interval(asked: Duration, cap: u32) -> Duration {
-    if cap <= TOLD_DISPLAY_HZ {
-        return asked;
-    }
-    asked.min(Duration::from_micros(1_000_000 / u64::from(cap)))
+/// [`paced`] with what is kept; the caller holds the clock's lock.
+fn current_interval() -> Duration {
+    let asked = Duration::from_nanos(ASKED_NS.load(Ordering::Relaxed));
+    paced(asked, CAP.load(Ordering::Relaxed))
 }
 
 /// The most pictures a second the player is shown, generated ones counted.
@@ -134,36 +113,53 @@ fn output_limited(base: Duration, generated: u32) -> Duration {
     base.max(Duration::from_micros(1_000_000 * (u64::from(generated) + 1) / OUTPUT_CEILING_FPS))
 }
 
-/// The settings' frame-rate cap, as the title is about to apply it: a cap
-/// above the told display's rate shortens the frame interval (see
-/// [`effective_interval`]); a change after the title asked for its interval
-/// takes effect at once.
-pub fn set_cap(cap: u32) {
-    if CAP.swap(cap, Ordering::Relaxed) == cap {
+/// The title's settings are about to be applied with this cap.
+pub fn set_cap(fps: u32) {
+    let mut clock = clock();
+    if CAP.swap(fps, Ordering::Relaxed) == fps {
         return;
     }
-    let asked = TITLE_INTERVAL_US.load(Ordering::Relaxed);
-    if asked == 0 {
-        return;
+    if let Some(c) = clock.as_mut() {
+        let interval = current_interval();
+        tracing::info!(?interval, "frame interval: the title's new cap");
+        restart(c, interval);
     }
-    let interval = effective_interval(Duration::from_micros(asked), cap);
-    tracing::info!(cap, ?interval, "frame interval: frame-rate cap changed");
-    restart(interval);
 }
 
 /// A new interval starts from now, after the last tick handed out.
-fn restart(interval: Duration) {
-    let first = LAST
-        .iter()
-        .map(|t| t.load(Ordering::Relaxed))
-        .max()
-        .unwrap_or(0);
-    *clock() = Some(Clock {
+fn restart(c: &mut Clock, interval: Duration) {
+    c.first = LAST.iter().map(|t| t.load(Ordering::Relaxed)).max().unwrap_or(0);
+    c.start = Instant::now();
+    c.interval = interval;
+    c.base = interval;
+}
+
+/// Device method: a frame every `length` microseconds. The period is how
+/// many intervals a frame may take to reach the display (pipeline depth),
+/// not part of the rate.
+pub(crate) extern "system" fn set_interval(
+    _: This,
+    _output: This,
+    length: u32,
+    _period: u32,
+    _flags: u32,
+) -> HRESULT {
+    let interval = match length {
+        0 => SIXTIETH,
+        us => Duration::from_micros(u64::from(us)),
+    };
+    tracing::info!(?interval, "frame interval: asked by the title");
+    let mut clock = clock();
+    ASKED_NS.store(interval.as_nanos() as u64, Ordering::Relaxed);
+    let interval = current_interval();
+    let c = clock.get_or_insert_with(|| Clock {
         start: Instant::now(),
         interval,
         base: interval,
-        first,
+        first: 0,
     });
+    restart(c, interval);
+    S_OK
 }
 
 /// Device method: events are scheduled at every tick.
@@ -197,8 +193,8 @@ fn next_tick(kind: u32) -> (u64, Duration, Duration) {
     let mut clock = clock();
     let c = clock.get_or_insert_with(|| Clock {
         start: Instant::now(),
-        interval: SIXTIETH,
-        base: SIXTIETH,
+        interval: current_interval(),
+        base: current_interval(),
         first: 0,
     });
     // Frame generation shows `1 + generated` pictures to each of the title's
@@ -361,18 +357,30 @@ mod tests {
     }
 
     #[test]
-    fn a_cap_above_the_told_display_shortens_the_interval() {
-        let period = Duration::from_micros(16_667);
-        let thirtieth = Duration::from_micros(33_333);
-        // At or below 60 the title's own interval stands.
-        assert_eq!(effective_interval(thirtieth, 0), thirtieth);
-        assert_eq!(effective_interval(thirtieth, 30), thirtieth);
-        assert_eq!(effective_interval(period, 60), period);
-        // Above it: one frame every 1 / cap seconds.
-        assert_eq!(effective_interval(period, 120), Duration::from_micros(8_333));
-        assert_eq!(effective_interval(period, 240), Duration::from_micros(4_166));
-        assert_eq!(effective_interval(period, 1000), Duration::from_micros(1_000));
-        // Never longer than the title asked.
-        assert_eq!(effective_interval(Duration::from_micros(500), 1000), Duration::from_micros(500));
+    fn the_cap_paces_in_place_of_a_stale_interval() {
+        let sixtieth = SIXTIETH;
+        assert_eq!(paced(sixtieth, 30), Duration::from_nanos(33_333_333));
+        assert_eq!(paced(sixtieth, 40), Duration::from_millis(25));
+        // A cap above the 60 Hz the title is told: one frame every 1 / cap seconds.
+        assert_eq!(paced(sixtieth, 120), Duration::from_nanos(8_333_333));
+        assert_eq!(paced(sixtieth, 1000), Duration::from_millis(1));
+        // No cap seen: the title's own.
+        assert_eq!(paced(sixtieth, 0), sixtieth);
+    }
+
+    #[test]
+    fn the_clock_keeps_to_the_cap_and_to_the_title_without_one() {
+        let interval = || clock().as_ref().map(|c| c.interval);
+        // A cap seen before the clock is made by a wait.
+        set_cap(40);
+        next_tick(ORIGIN);
+        assert_eq!(interval(), Some(Duration::from_millis(25)));
+        // The title asking for another interval does not undo it.
+        set_interval(std::ptr::null_mut(), std::ptr::null_mut(), 33_333, 0, 0);
+        assert_eq!(interval(), Some(Duration::from_millis(25)));
+        // The cap taken away: the title's last interval again.
+        set_cap(0);
+        assert_eq!(interval(), Some(Duration::from_micros(33_333)));
+        *clock() = None;
     }
 }

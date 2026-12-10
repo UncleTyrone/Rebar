@@ -493,6 +493,20 @@ fn pipeline_blobs_switch_turns_off_only_on_zero_or_off() {
     assert!(!blobs_switch(Some("OFF")));
 }
 
+#[test]
+fn prepare_host_skips_vkd3d_app_cache_when_blobs_are_off() {
+    assert_eq!(vkd3d_app_cache_config(true, true, false, ""), None);
+    assert_eq!(vkd3d_app_cache_config(true, true, false, "no_descriptor_heap"), None);
+    assert_eq!(vkd3d_app_cache_config(false, true, true, ""), None);
+    assert_eq!(vkd3d_app_cache_config(true, false, true, ""), None);
+    assert_eq!(vkd3d_app_cache_config(true, true, true, ""), Some(APP_CACHE.to_owned()));
+    assert_eq!(
+        vkd3d_app_cache_config(true, true, true, "no_descriptor_heap"),
+        Some(format!("no_descriptor_heap,{APP_CACHE}"))
+    );
+    assert_eq!(vkd3d_app_cache_config(true, true, true, "no_descriptor_heap,pipeline_library_app_cache"), None);
+}
+
 /// The only user of [`in_play`] among the tests, so no other test writes
 /// these counters.
 #[test]
@@ -518,4 +532,160 @@ fn in_play_splits_creations_from_their_blob_and_compiled() {
     driver.request(&store, BLOB_A, false);
     driver.assert_calls(&[Call::Accepted(BLOB_A)]);
     assert_eq!(in_play_counts(), (from_blob, compiled));
+}
+
+
+const MIB: u64 = 1 << 20;
+const GIB: u64 = 1 << 30;
+
+/// Whether `f`, run on a thread of its own, returns within `within`.
+fn returns_within<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+    within: Duration,
+) -> (std::sync::mpsc::Receiver<T>, bool) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    match rx.recv_timeout(within) {
+        Ok(v) => {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let _ = tx.send(v);
+            (rx, true)
+        }
+        Err(_) => (rx, false),
+    }
+}
+
+#[test]
+fn producers_wait_for_room_and_go_on_when_writers_drain() {
+    let gate = Arc::new(ByteGate::new());
+    assert!(gate.acquire(60, 100, Duration::from_secs(5)));
+    let waiting = Arc::clone(&gate);
+    let (rx, returned) =
+        returns_within(move || waiting.acquire(60, 100, Duration::from_secs(10)), Duration::from_millis(200));
+    assert!(!returned, "a producer over the cap must wait for room");
+    assert_eq!(gate.queued(), 60);
+    gate.release(60);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true), "room made, the producer goes on");
+    assert_eq!(gate.queued(), 60);
+    gate.release(60);
+    assert_eq!(gate.queued(), 0);
+}
+
+#[test]
+fn a_blob_over_the_cap_goes_alone_and_a_wait_is_bounded() {
+    let gate = ByteGate::new();
+    // Larger than the cap, into an empty queue: never a deadlock.
+    assert!(gate.acquire(500, 100, Duration::from_millis(50)));
+    // Nothing else fits beside it; the wait ends and the blob is not kept.
+    let began = Instant::now();
+    assert!(!gate.acquire(1, 100, Duration::from_millis(50)));
+    assert!(began.elapsed() < Duration::from_secs(5));
+    assert_eq!(gate.queued(), 500, "a blob refused room is not counted");
+    gate.release(500);
+    assert!(gate.acquire(1, 100, Duration::from_millis(50)));
+}
+
+#[test]
+fn only_pipeline_workers_wait_for_room() {
+    // A title thread (any thread not marked) never waits.
+    assert_eq!(room_patience(), Duration::ZERO);
+    let gate = ByteGate::new();
+    assert!(gate.acquire(90, 100, room_patience()));
+    let began = Instant::now();
+    assert!(!gate.acquire(20, 100, room_patience()));
+    assert!(began.elapsed() < Duration::from_secs(1));
+    // A pipeline worker does, up to its patience.
+    let worker = std::thread::spawn(|| {
+        waits_for_room();
+        room_patience()
+    });
+    assert_eq!(worker.join().unwrap(), ROOM_PATIENCE);
+    assert_eq!(room_patience(), Duration::ZERO, "marked on the worker's thread only");
+}
+
+#[test]
+fn queue_cap_tightens_as_commit_headroom_drops() {
+    assert_eq!(queue_cap(None), QUEUE_CAP);
+    assert_eq!(queue_cap(Some(64 * GIB)), QUEUE_CAP);
+    assert_eq!(queue_cap(Some(GIB)), GIB / 8);
+    assert_eq!(queue_cap(Some(0)), QUEUE_FLOOR);
+    let mut last = 0;
+    for headroom in (0..=8 * GIB).step_by(64 * MIB as usize) {
+        let cap = queue_cap(Some(headroom));
+        assert!(cap >= last && (QUEUE_FLOOR..=QUEUE_CAP).contains(&cap));
+        last = cap;
+    }
+}
+
+fn entry_job(name: String, blob: Arc<[u8]>) -> Job {
+    Job::Entry { dir: PathBuf::new(), pending: Arc::default(), name, blob, replace: false }
+}
+
+#[test]
+fn the_list_is_saved_ahead_of_a_backlog_of_entries_and_once() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    for i in 0..1000 {
+        tx.send(entry_job(format!("{i:032x}"), Arc::from(b"x".as_slice()))).unwrap();
+    }
+    let created = std::sync::atomic::AtomicBool::new(false);
+    // `save_soon` after the backlog: the flag, and a token to wake an idle writer.
+    created.store(true, Relaxed);
+    tx.send(Job::Created).unwrap();
+    drop(tx);
+    let order = std::cell::RefCell::new(Vec::new());
+    run_writer(
+        rx,
+        &created,
+        |_, _, name, _, _| order.borrow_mut().push(name),
+        || order.borrow_mut().push("save".into()),
+    );
+    let order = order.into_inner();
+    let saves: Vec<_> = order.iter().enumerate().filter(|(_, n)| *n == "save").map(|(i, _)| i).collect();
+    assert_eq!(saves, [0], "saved once, before the entries queued ahead of it");
+    assert_eq!(order.len(), 1001);
+}
+
+#[test]
+fn the_writer_drains_producers_under_the_cap_and_stops_at_shutdown() {
+    let gate = Arc::new(ByteGate::new());
+    let (tx, rx) = std::sync::mpsc::channel::<Job>();
+    let peak = Arc::new(AtomicU64::new(0));
+    let writer = {
+        let (gate, peak) = (Arc::clone(&gate), Arc::clone(&peak));
+        std::thread::spawn(move || {
+            let created = std::sync::atomic::AtomicBool::new(false);
+            run_writer(
+                rx,
+                &created,
+                |_, _, _, blob, _| {
+                    peak.fetch_max(gate.queued(), Relaxed);
+                    std::thread::sleep(Duration::from_micros(200));
+                    gate.release(blob.len() as u64);
+                },
+                || {},
+            );
+        })
+    };
+    let producers: Vec<_> = (0..8)
+        .map(|p| {
+            let (gate, tx) = (Arc::clone(&gate), tx.clone());
+            std::thread::spawn(move || {
+                for i in 0..50 {
+                    let blob: Arc<[u8]> = Arc::from(vec![0u8; 1024]);
+                    assert!(gate.acquire(1024, 8 * 1024, Duration::from_secs(30)));
+                    tx.send(entry_job(format!("{p}-{i}"), blob)).unwrap();
+                }
+            })
+        })
+        .collect();
+    for p in producers {
+        p.join().unwrap();
+    }
+    drop(tx);
+    let (_, stopped) = returns_within(move || writer.join().is_ok(), Duration::from_secs(30));
+    assert!(stopped, "the writer stops once its senders are gone");
+    assert_eq!(gate.queued(), 0);
+    assert!(peak.load(Relaxed) <= 8 * 1024, "never more queued than the cap");
 }
