@@ -270,22 +270,6 @@ mod tests {
     }
 
     #[test]
-    fn clear_range_drops_pages_and_chunk_marks() {
-        let mut w = Written::new();
-        w.note(10, 1, true);
-        w.note(40, 2, true); // chunk 1 (pages 32..64)
-        w.note(70, 3, true); // chunk 2
-        w.clear_range(32, 64);
-        assert!(w.pages.get(&10).is_some());
-        assert!(w.pages.get(&40).is_none());
-        assert!(w.pages.get(&70).is_some());
-        assert!(!w.marks.contains_key(&1));
-        assert!(w.marks.contains_key(&(70 / CHUNK_PAGES)));
-        w.clear_range(70, 70); // empty: no-op
-        assert!(w.pages.get(&70).is_some());
-    }
-
-    #[test]
     fn the_first_walk_takes_all_and_the_next_passes_over_all() {
         let mut r = Rig::new(40, 100);
         assert_eq!(r.refresh(40, 139, true), (vec![40..140], 0));

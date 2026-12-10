@@ -72,19 +72,15 @@ macro_rules! once {
 /// Whether DLSS frame generation goes through Streamline: only with
 /// `REBAR_FG_BACKEND=streamline` (or `sl`), or when `rebar run` picked it for
 /// MFG Unlocker ([`prefer`]). Else rebar's own NGX path, on Windows and
-/// under Wine alike. Streamline itself is not loaded until [`arm_tick`] —
-/// early `slInit` / device proxy / SL Reflex wedges Present at this title's
-/// load→world hand-off.
+/// under Wine alike.
 pub fn backend_streamline() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = asks_streamline(std::env::var_os("REBAR_FG_BACKEND").as_deref()) || PREFERRED.load(Acquire);
+        let on = asks_streamline(std::env::var_os("REBAR_FG_BACKEND").as_deref());
         if on {
-            tracing::info!(
-                "frame generation: Streamline backend asked (REBAR_FG_BACKEND=streamline); load deferred until steady world inputs"
-            );
+            tracing::info!("frame generation: Streamline backend asked for (REBAR_FG_BACKEND=streamline)");
         }
-        on
+        on || PREFERRED.load(Acquire)
     })
 }
 
@@ -151,15 +147,11 @@ struct Functions {
 static FUNCTIONS: OnceLock<Functions> = OnceLock::new();
 /// slInit said DLSS-G and Reflex are supported on this adapter.
 static SUPPORTED: AtomicBool = AtomicBool::new(false);
-/// Device handed to Streamline and the swap-chain queue proxy is ready.
+/// The device was handed over and the functions found.
 static FG_READY: AtomicBool = AtomicBool::new(false);
 static REFLEX_READY: AtomicBool = AtomicBool::new(false);
 /// Our swap chain is Streamline's proxy.
 static SWAP_CHAIN_PROXIED: AtomicBool = AtomicBool::new(false);
-/// Host should drop the presenter and make the swap chain through Streamline.
-static NEED_SWAP_RECREATE: AtomicBool = AtomicBool::new(false);
-/// [`start_after_load`] is running or finished (success or fail).
-static STARTING: AtomicBool = AtomicBool::new(false);
 /// Why Streamline is not in, for the menu's status.
 static WHY_NOT: OnceLock<String> = OnceLock::new();
 /// The card Streamline's support was checked on ([`default_adapter`]).
@@ -253,11 +245,24 @@ pub fn find_runtime() -> Result<PathBuf, MissingFile> {
     }
 }
 
-/// Notes that Streamline FG was asked for. Does **not** load the interposer:
-/// early `slInit` / device proxy wedges Present at this title's load hand-off
-/// even with DLSS-G unloaded. Real start is [`arm_tick`] after steady inputs.
+/// Loads Streamline and asks for DLSS-G, Reflex and PCL; call once, before
+/// the host device is made, and only with [`backend_streamline`] (the
+/// caller checks; this checks again). Fails soft: logged, and the plain
+/// present stays.
 pub(crate) fn init() {
-    let _ = backend_streamline();
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if !backend_streamline() {
+            return;
+        }
+        match load_and_init() {
+            Ok(()) => {}
+            Err(why) => {
+                tracing::warn!("Streamline frame generation (REBAR_FG_BACKEND=streamline): {why}; rebar's own present stays");
+                let _ = WHY_NOT.set(why);
+            }
+        }
+    });
 }
 
 fn load_and_init() -> Result<(), String> {
@@ -631,77 +636,29 @@ mod card_tests {
     }
 }
 
-/// At host device create: always `None` so the graphics queue is the system's.
-/// Streamline's device hand-over and swap-chain queue proxy happen in
-/// [`arm_tick`] after the load hand-off (early proxy wedges Present).
-pub(crate) fn device_made(_device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
-    None
-}
-
-/// True when the host should tear down the presenter and make the swap chain
-/// through Streamline (after [`arm_tick`] started it). Clears the flag.
-pub(crate) fn take_swap_recreate() -> bool {
-    NEED_SWAP_RECREATE.swap(false, AcqRel)
-}
-
-/// On the system's swap chain: count presents with depth/mvec; after
-/// [`ARM_AFTER`] in a row, `slInit` + device hand-over + Streamline swap chain
-/// so FG can run. Nothing of Streamline is loaded before this.
-pub(crate) fn arm_tick() {
-    if !backend_streamline() || live() || STARTING.load(Acquire) {
-        return;
-    }
-    let wanted = crate::dlssfg::asked_count();
-    let inputs = crate::dlssfg::for_streamline(wanted != 0);
-    {
-        let mut held = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        let state = held.get_or_insert_with(State::default);
-        if state.armed {
-            return;
-        }
-        if inputs.is_some() {
-            state.tagged_run = state.tagged_run.saturating_add(1);
-            if state.tagged_run < ARM_AFTER {
-                return;
-            }
-            state.armed = true;
-            tracing::info!(
-                tagged_run = state.tagged_run,
-                "Streamline: FG armed after steady input presents; starting Streamline now"
-            );
-        } else {
-            state.tagged_run = 0;
-            return;
-        }
-    }
-    STARTING.store(true, Release);
-    if let Err(why) = start_after_load() {
-        tracing::warn!("Streamline frame generation: {why}; staying on the system's present");
-        let _ = WHY_NOT.set(why);
-        STARTING.store(false, Release);
-    }
-}
-
-/// `slInit`, hand the host device to Streamline, make the swap-chain queue
-/// proxy, and ask the host to remake the swap chain through it.
-fn start_after_load() -> Result<(), String> {
-    let host = crate::host::host().ok_or("no host D3D12 device")?;
-    let device = &host.device;
-    load_and_init()?;
+/// The host device is made: it is handed to Streamline, and the direct
+/// queue is made through Streamline's device proxy. The native queue behind
+/// that proxy is returned for the host's own submissions (the swap chain is
+/// made on the proxy, [`swap_chain_factory`]); `None`: the host makes its
+/// queue as before.
+pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
     if !SUPPORTED.load(Acquire) {
-        return Err("Streamline features not supported on this adapter".into());
+        return None;
     }
     // SAFETY: a plain query of the device.
     let made = unsafe { device.GetAdapterLuid() };
     if let Some(why) = another_card(CHECKED_ON.get().copied(), made) {
         SUPPORTED.store(false, Release);
-        return Err(why);
+        tracing::warn!("Streamline frame generation: {why}; rebar's own present stays");
+        let _ = WHY_NOT.set(why);
+        return None;
     }
-    let sl = SL.get().ok_or("Streamline not loaded")?;
+    let sl = SL.get()?;
     // SAFETY: the native device.
     let code = unsafe { (sl.set_d3d_device)(device.as_raw()) };
     if code != 0 {
-        return Err(format!("slSetD3DDevice failed: {} ({code})", abi::result_name(code)));
+        tracing::warn!("Streamline: slSetD3DDevice failed: {} ({code}); frame generation through it stays off", abi::result_name(code));
+        return None;
     }
     let function = |feature: u32, name: &CStr| -> Option<*mut c_void> {
         let mut f = std::ptr::null_mut();
@@ -731,20 +688,13 @@ fn start_after_load() -> Result<(), String> {
     let reflex = functions.reflex_set_options.is_some() && functions.reflex_sleep.is_some() && functions.pcl_set_marker.is_some();
     let have = reflex && functions.dlssg_set_options.is_some() && functions.dlssg_get_state.is_some();
     let _ = FUNCTIONS.set(functions);
-    if !have {
-        return Err("DLSS-G or Reflex feature functions missing after start".into());
+    REFLEX_READY.store(reflex, Release);
+    let queue = if have { proxied_queue(sl, device) } else { None };
+    FG_READY.store(queue.is_some(), Release);
+    if queue.is_none() {
+        tracing::warn!("Streamline: DLSS Frame Generation stays off: the device hand-over did not complete");
     }
-    // Swap-chain queue through the proxy only; the host keeps submitting on
-    // the system graphics queue made at device create.
-    if proxied_queue(sl, device).is_none() {
-        return Err("no Streamline queue proxy for the swap chain".into());
-    }
-    REFLEX_READY.store(true, Release);
-    FG_READY.store(true, Release);
-    NEED_SWAP_RECREATE.store(true, Release);
-    crate::reflex::streamline_took_over();
-    tracing::info!("Streamline: started after load; remaking the swap chain for DLSS Frame Generation");
-    Ok(())
+    queue
 }
 
 fn proxied_queue(sl: &Sl, device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
@@ -862,20 +812,6 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
 
 // Frame generation at the present.
 
-/// Depth, motion-vector and constants of the last tagged present: held so a
-/// load/fade can re-tag them while FG stays on (see [`before_present`]).
-struct LastInputs {
-    depth: ID3D12Resource,
-    vectors: ID3D12Resource,
-    render: [u32; 2],
-    vectors_size: [u32; 2],
-    constants: abi::Constants,
-}
-
-// `abi::Constants` embeds a null `*mut BaseStructure` in its header; the rest is
-// plain data. Only the presenting thread reads or writes `LastInputs`.
-unsafe impl Send for LastInputs {}
-
 #[derive(Default)]
 struct State {
     /// Frame generation on, and the frames generated to each it was asked.
@@ -891,19 +827,9 @@ struct State {
     kept: Vec<Box<dyn std::any::Any + Send>>,
     /// Render, motion-vector and output sizes of the last usable present.
     previous_sizes: Option<[[u32; 2]; 3]>,
-    /// Last tagged inputs: reused when the title drops them mid-FG.
-    last_inputs: Option<LastInputs>,
-    /// Consecutive presents that had depth/mvec inputs; FG arms after [`ARM_AFTER`].
-    tagged_run: u32,
-    /// True once [`tagged_run`] has reached [`ARM_AFTER`]: tags and FG may run.
-    /// Stays set so a later fade does not wait to arm again.
-    armed: bool,
+    /// Consecutive untagged presents while frame generation is still on.
+    untagged_run: u32,
 }
-
-/// Presents with depth/mvec inputs in a row before Streamline is started at
-/// all. The intro has no inputs; any early Streamline (interposer / device
-/// proxy / SL Reflex) wedges Present at this title's load→world hand-off.
-const ARM_AFTER: u32 = 60;
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static FG_PER: AtomicU32 = AtomicU32::new(1);
@@ -920,6 +846,12 @@ static QUIET: AtomicU32 = AtomicU32::new(0);
 /// shown: the generator did not start (about ten seconds of play; DLSS-G
 /// shows generated frames from its first presents on).
 const QUIET_PRESENTS: u32 = 600;
+
+/// Consecutive untagged presents with frame generation still on before we
+/// turn it off. Instant off across a fade or cut deadlocks Streamline's
+/// present mutex and stalls the submit thread until the title's watchdog
+/// null-writes.
+const UNTAGGED_OFF_AFTER: u32 = 120;
 
 /// The count of presents in a row without a generated frame after one more
 /// at which `shown` frames were shown for the title's one, and whether this
@@ -965,25 +897,19 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
     let previous_sizes = state.previous_sizes.take();
     if frame == 0 {
         // Reflex is not active: no frame number, no markers, no generation.
-        // Do not call `slDLSSGSetOptions(OFF)` here: OFF around Present races
-        // Streamline's present mutex and skips the present.
         if wanted != 0 {
             once!(warn, "Streamline: a present without a Reflex frame number (Reflex refused?): frame generation needs Reflex");
         }
+        switch(functions, state, false, wanted, size);
         return;
     }
-    // Live only after [`arm_tick`] remade the swap chain through Streamline:
-    // tag and turn ON together on the first usable inputs (never Present with
-    // DLSS-G loaded and FG left OFF through a load hand-off).
-    state.armed = true;
-
     let Some(token) = frame_token(sl, index(frame)) else {
         once!(warn, frame, "Streamline: no frame token");
+        switch(functions, state, false, wanted, size);
         return;
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
     let sizes = inputs.as_ref().map(|f| [f.render, f.vectors_size, size]);
-    let mut saved_constants = None;
     let tagged = inputs.as_ref().is_some_and(|f| {
         let constants = f.constants(previous_sizes != sizes);
         // SAFETY: constants for this frame and viewport.
@@ -1019,80 +945,37 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
             mvec_scale = ?constants.mvec_scale,
             "Streamline: the first frame with depth and motion vectors tagged"
         );
-        saved_constants = Some(constants);
         true
     });
-    if tagged {
-        if let (Some(f), Some(constants)) = (inputs.as_ref(), saved_constants) {
-            state.last_inputs = Some(LastInputs {
-                depth: f.depth.clone(),
-                vectors: f.vectors.clone(),
-                render: f.render,
-                vectors_size: f.vectors_size,
-                constants,
-            });
-        }
+    if !tagged && state.on {
+        // A menu, load or rejected input invalidates the previous tags.
+        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS]
+            .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
+        // SAFETY: null tags.
+        unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
     }
-    // Upstream turns FG off and null-tags on the first untagged present. On this
-    // title that is every load/fade at multi-frame: OFF wedges Present, and
-    // null tags / missing constants while FG stays on make Streamline skip or
-    // hang Present. Re-apply last constants+tags and leave FG on; only
-    // [`resizing`] turns it off. Armed presents always want FG on when tagged.
-    let want_on = tagged && wanted != 0;
-    let mut present_tagged = tagged;
-    if state.on && !want_on {
-        if !tagged {
-            if let Some(last) = state.last_inputs.as_ref() {
-                // SAFETY: constants from a prior tagged present, for this frame token.
-                let code = unsafe { (sl.set_constants)(&last.constants, token, &viewport) };
-                if code != 0 {
-                    once!(
-                        warn,
-                        "Streamline: re-set constants across scene break: {} ({code})",
-                        abi::result_name(code)
-                    );
-                }
-                let mut depth = abi::Resource::texture(last.depth.as_raw(), INPUT_STATE);
-                let mut vectors = abi::Resource::texture(last.vectors.as_raw(), INPUT_STATE);
-                let tags = [
-                    abi::ResourceTag::new(
-                        &mut depth,
-                        abi::BUFFER_DEPTH,
-                        abi::VALID_UNTIL_PRESENT,
-                        abi::Extent::sized(last.render),
-                    ),
-                    abi::ResourceTag::new(
-                        &mut vectors,
-                        abi::BUFFER_MOTION_VECTORS,
-                        abi::VALID_UNTIL_PRESENT,
-                        abi::Extent::sized(last.vectors_size),
-                    ),
-                ];
-                // SAFETY: last present's input copies, still held in `kept` / `last_inputs`.
-                let code = unsafe {
-                    (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut())
-                };
-                if code == 0 {
-                    present_tagged = true;
-                } else {
-                    once!(
-                        warn,
-                        "Streamline: re-tag of last inputs across scene break: {} ({code})",
-                        abi::result_name(code)
-                    );
-                }
-            }
-        }
-    } else {
-        switch(functions, state, want_on, wanted, size);
+    if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
+    // Also drive the hybrid Streamline SDK module (`crate::streamline`) when
+    // it came up after the host device: keep its DLSS-G / tag / constants
+    // path live alongside this interposer path.
+    if crate::streamline::active() {
+        crate::streamline::feed_present(frame, wanted, inputs.as_ref());
     }
-    if present_tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
     if let Some(f) = inputs {
         state.kept.push(f.keep);
         if state.kept.len() > 4 {
             state.kept.remove(0);
         }
     }
+    if tagged {
+        state.untagged_run = 0;
+    } else if state.on {
+        state.untagged_run = state.untagged_run.saturating_add(1);
+    }
+    // Keep FG on through a short untagged stretch (fade / load cut). Menus
+    // and long loads still turn it off once the run reaches the limit.
+    let keep_on = tagged || (state.on && state.untagged_run < UNTAGGED_OFF_AFTER);
+    switch(functions, state, keep_on, wanted, size);
     if tagged && state.on {
         state.previous_sizes = sizes;
     }
@@ -1158,8 +1041,6 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
             }
         }
         if !on {
-            state.last_inputs = None;
-            state.tagged_run = 0;
             FG_PER.store(1, Relaxed);
             QUIET.store(0, Relaxed);
         }
@@ -1206,17 +1087,15 @@ pub(crate) fn after_present() {
     if !live() {
         return;
     }
-    let Some(functions) = FUNCTIONS.get() else { return };
-    let held = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    if !held.as_ref().is_some_and(|s| s.on) {
+    let Some(get_state) = FUNCTIONS.get().and_then(|f| f.dlssg_get_state) else { return };
+    let on = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.on);
+    if !on {
         return;
     }
-    drop(held);
-    let Some(get_state) = functions.dlssg_get_state else { return };
-    let mut dlssg = abi::DlssgState::default();
+    let mut state = abi::DlssgState::default();
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
     // SAFETY: a structure to fill, no options.
-    let code = unsafe { get_state(&viewport, &mut dlssg, std::ptr::null()) };
+    let code = unsafe { get_state(&viewport, &mut state, std::ptr::null()) };
     if code != 0 {
         // Said once: without the state, what DLSS-G shows is not known (the panel says 1x).
         static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1225,8 +1104,8 @@ pub(crate) fn after_present() {
         }
         return;
     }
-    FG_PER.store(dlssg.num_frames_actually_presented.max(1), Relaxed);
-    let (quiet, say) = quiet_step(QUIET.load(Relaxed), dlssg.num_frames_actually_presented);
+    FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
+    let (quiet, say) = quiet_step(QUIET.load(Relaxed), state.num_frames_actually_presented);
     QUIET.store(quiet, Relaxed);
     if say && refused(quiet, crate::mfg::optiscaler().is_some()) {
         tracing::warn!(
@@ -1235,11 +1114,11 @@ pub(crate) fn after_present() {
             "Streamline: DLSS Frame Generation is on, but no generated frame was shown: the generator did not start; {REFUSED_ADVICE}"
         );
     }
-    SHOWN.fetch_add(u64::from(dlssg.num_frames_actually_presented), Relaxed);
-    let before = FG_STATUS.swap(dlssg.status, Relaxed);
-    if dlssg.status != before {
+    SHOWN.fetch_add(u64::from(state.num_frames_actually_presented), Relaxed);
+    let before = FG_STATUS.swap(state.status, Relaxed);
+    if state.status != before {
         tracing::warn!(
-            status = format_args!("{:#x}", dlssg.status),
+            status = format_args!("{:#x}", state.status),
             "Streamline: DLSS Frame Generation status changed (0 ok, 1 output too small, 2 Reflex not seen, 4 HDR format, 8 constants invalid, 16 back buffer index not asked)"
         );
     }
@@ -1261,9 +1140,6 @@ pub(crate) fn resizing() {
         s.on = false;
         s.generated = 0;
         s.previous_sizes = None;
-        s.last_inputs = None;
-        s.tagged_run = 0;
-        s.armed = false;
         FG_PER.store(1, Relaxed);
         QUIET.store(0, Relaxed);
     }

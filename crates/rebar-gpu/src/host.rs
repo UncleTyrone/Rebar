@@ -3479,6 +3479,11 @@ fn create() -> windows::core::Result<Host> {
             crate::pix::mark_attached();
         }
         let device = create_host_device()?;
+        // Hybrid Streamline SDK path (`crate::streamline`): always attempted
+        // after the host device exists (DLSS-G / Reflex / PCL through it when
+        // the runtime is present). Swap-chain upgrade still goes through
+        // `streamline::upgrade_factory` below.
+        crate::streamline::init(&device);
         // Before anything else has a static sampler.
         crate::pipeline::samplers::prime(&device);
         crate::tdr::log();
@@ -12411,7 +12416,7 @@ impl Host {
         let mut lists: Vec<Option<ID3D12CommandList>> = Vec::with_capacity(2 * runs.len());
         // Where each run's lists start in `lists`.
         #[cfg(feature = "diagnostics")]
-        let mut firsts = (!late && timing_on()).then(|| Vec::with_capacity(runs.len()));
+        let mut firsts = (!late && timing()).then(|| Vec::with_capacity(runs.len()));
         // Reuse the submitting thread's `Batch` capacity across submissions.
         thread_local! {
             static BATCH_POOL: std::cell::RefCell<Batch> = std::cell::RefCell::new(Batch::default());
@@ -12923,7 +12928,7 @@ impl Host {
                         let on_slow = || {
                             #[cfg(feature = "diagnostics")]
                             {
-                                let held = if timing_on() { &runs[i..=i] } else { &runs[..] };
+                                let held = if timing() { &runs[i..=i] } else { &runs[..] };
                                 tracing::warn!(lists = held.len(), submission = this_submission, "host submission: not finished after 5 s; its lists follow");
                                 for (n, run) in held.iter().enumerate() {
                                     let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -13534,11 +13539,6 @@ impl HostList {
             crate::cardzones::close(self);
         } else {
             self.zones.reset();
-        }
-        let open = self.pix_depth.swap(0, Ordering::Relaxed);
-        for _ in 0..open {
-            // SAFETY: an open host list; balances open BeginEvent calls before Close.
-            unsafe { self.list.EndEvent() };
         }
         #[cfg(feature = "diagnostics")]
         if self.has_gpu_work() && let Some((heap, back)) = self.stamps() {
@@ -18863,17 +18863,6 @@ impl Host {
             }
         }
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
-        // Streamline FG: while DLSS-G is deferred, count steady inputs on the
-        // system's swap chain; once armed, remake through Streamline's proxy.
-        crate::slfg::arm_tick();
-        if crate::slfg::take_swap_recreate() {
-            tracing::info!("swap chain: remaking through Streamline for frame generation");
-            settle_now(WHY_SYNC);
-            crate::dlssfg::before_resize();
-            crate::slfg::resizing();
-            SHOWN_IN.store(0, Ordering::Release);
-            *presenter = None;
-        }
         // The window the swap chain was made for can be destroyed after it
         // (#1325: the title's first window went at frame 3 and another took
         // its place). Presents to a dead window show nothing, so the visible
@@ -18955,12 +18944,9 @@ impl Host {
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         // Streamline's frame generation (`crate::slfg`): the swap chain is
-        // its own and generates at our present; rebar's own stays out. While
-        // DLSS-G is deferred the swap chain is still the system's — do not
-        // fall through to NGX generation for the Streamline backend.
+        // its own and generates at our present; rebar's own stays out.
         let streamline = crate::slfg::live();
         if !streamline
-            && !crate::slfg::backend_streamline()
             && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
         {
             p.meter.frame(p.hwnd);
@@ -19076,8 +19062,11 @@ impl Host {
             {
                 let _zone = rebar_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
+                let frame = crate::reflex::presenting();
                 if streamline {
-                    crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
+                    crate::slfg::before_present(frame, [width, height]);
+                } else if crate::streamline::active() {
+                    crate::streamline::before_present(frame, [width, height]);
                 }
                 presented(p.swap_chain.Present(0, present_flags()));
                 if streamline {
@@ -19108,7 +19097,12 @@ impl Host {
         self.log_video_memory("right before the swap chain is made");
         // SAFETY: plain object creation for our window.
         unsafe {
-            let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+            let mut factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+            // With Streamline, its proxy: the swap chain made through it is
+            // Streamline's, which presents and paces DLSS-G's frames.
+            if let Some(proxy) = crate::streamline::upgrade_factory(&factory) {
+                factory = proxy;
+            }
             // Presents that the screen's refresh does not hold, where the
             // system has them ([`TEARING`]).
             let mut tearing = windows::core::BOOL(0);
@@ -20828,15 +20822,7 @@ mod alt_enter_tests {
     }
 
     fn a_window_before() -> Windowed {
-        Windowed {
-            hwnd: 1,
-            style: 0,
-            ex_style: 0,
-            placement: WINDOWPLACEMENT::default(),
-            topmost: false,
-            letterboxed: false,
-            monitor: 0,
-        }
+        Windowed { hwnd: 1, style: 0, ex_style: 0, placement: WINDOWPLACEMENT::default(), topmost: false }
     }
 
     /// The callback gets the mode the window ended in: borderless after a
@@ -22070,14 +22056,14 @@ pub(crate) mod pix_test_support {
             has_away: std::sync::atomic::AtomicBool::new(false),
             has_barrier: std::sync::atomic::AtomicBool::new(false),
             title: false,
-            compute: false,
             dirty: std::sync::atomic::AtomicBool::new(false),
             twins: Mutex::default(),
             pass_state: std::sync::atomic::AtomicBool::new(false),
             uses_changed: std::sync::atomic::AtomicU64::new(0),
             texture_writes: std::sync::atomic::AtomicU64::new(0),
+            prelude: OnceLock::new(),
             behind: OnceLock::new(),
-            leases: Mutex::new([None, None]),
+            leases: Mutex::new([None, None, None]),
             pipelines: Mutex::default(),
             budget: OnceLock::new(),
             card_budget: OnceLock::new(),
@@ -22091,11 +22077,6 @@ pub(crate) mod pix_test_support {
             card_closed: Mutex::default(),
             id: std::sync::atomic::AtomicU64::new(fresh_id()),
             refresh_epoch: std::sync::atomic::AtomicU64::new(0),
-            indirect_epoch: std::sync::atomic::AtomicU64::new(0),
-            gpu_work: std::sync::atomic::AtomicU8::new(0),
-            synced_twin: Mutex::new(None),
-            barrier_batches: Mutex::default(),
-            pending_close: std::sync::atomic::AtomicBool::new(false),
             _alive: Counted::new(),
             queries: crate::query::OnList::default(),
             zones: crate::cardzones::OnList::default(),
@@ -22291,7 +22272,7 @@ mod prelude_sends_tests {
 }
 
 #[cfg(test)]
-mod borderless_aspect_tests {
+mod borderless_tests {
     use super::{
         ASKED_BORDERLESS, ASKED_WINDOWED, Borderless, PerMonitorDpiAwareness, fit_aspect,
         startup_borderless,
