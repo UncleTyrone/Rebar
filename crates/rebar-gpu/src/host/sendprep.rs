@@ -8,10 +8,11 @@
 //! reads nor consume writes produced by an earlier group's flight. Duplicate
 //! title lists use the original batch so they share their detached recording.
 //!
-//! `REBAR_SEND_AS_PREPARED` defaults to live. Set it to `0` or `off` to disable
-//! splitting, or `report` to time proposed cuts in a single submission.
-//! `REBAR_SEND_AS_PREPARED_PARTS` allows two or three groups. The default three
-//! target a quarter, a quarter and a half of the batch's preparation weight.
+//! `REBAR_SEND_AS_PREPARED` defaults to off. Set it to `1` / `on` / `live` to
+//! enable splitting, or `report` to time proposed cuts in a single submission.
+//! Live splitting wedges Present at this title's load→world hand-off (~20 s
+//! stall → AV) on current hosts; 1.2.6 had no sendprep and survived. Opt in
+//! only for A/B. `REBAR_SEND_AS_PREPARED_PARTS` allows two or three groups.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -35,9 +36,9 @@ fn mode() -> u8 {
     static MODE: OnceLock<u8> = OnceLock::new();
     *MODE.get_or_init(|| {
         let m = match std::env::var("REBAR_SEND_AS_PREPARED").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
-            "0" | "off" => OFF,
+            "1" | "on" | "true" | "yes" | "live" => LIVE,
             "report" => REPORT,
-            _ => LIVE,
+            _ => OFF,
         };
         if m != OFF {
             FIRST_FRAME.store(crate::frame::current(), Relaxed);
