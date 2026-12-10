@@ -2997,6 +2997,22 @@ fn take_queued_pieces<T>(
     }
 }
 
+thread_local! {
+    static SPARE_QUEUED: std::cell::RefCell<Vec<Queued>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Returns `queued`'s capacity to the thread that drained it. Call after the
+/// vec has been drained.
+pub(crate) fn recycle_queued(mut queued: Vec<Queued>) {
+    queued.clear();
+    SPARE_QUEUED.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if queued.capacity() > slot.capacity() {
+            *slot = queued;
+        }
+    });
+}
+
 /// Flushes coalesced small writes, then takes the feed queue and every shard
 /// queue in [`SEQ`] order for submission `number`. `None` when nothing is
 /// ready to copy (unflushed small writes stay buffered and `QUEUED` stays set).
@@ -3026,7 +3042,8 @@ fn drain_queued(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
     };
     let mut sc = SUBMIT_COALESCE.lock().unwrap_or_else(|e| e.into_inner());
     QUEUED.store(!guard.pending_small.is_empty(), Ordering::Release);
-    let mut queued = std::mem::take(&mut guard.queued);
+    let mut queued = SPARE_QUEUED.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
+    std::mem::swap(&mut queued, &mut guard.queued);
     take_queued_pieces(&queued, |q| (q.arena, q.pieces), |arena| guard.staging.taken(arena, number));
     let (generation, small_min, small_max) = take_all(number, &mut queued, &mut sc);
     let heap_info = (!queued.is_empty() || !sc.writes.is_empty()).then(|| {
@@ -3149,6 +3166,7 @@ fn drain_queued(number: u64) -> Option<(Vec<Queued>, ID3D12Resource)> {
     drop(made);
     writers_done(generation);
     if queued.is_empty() {
+        recycle_queued(queued);
         return None;
     }
     if crate::cardzones::times() {
@@ -3214,6 +3232,7 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
             crate::host::retire(q.buffer);
         }
     }
+    recycle_queued(queued);
 }
 
 #[cfg(test)]

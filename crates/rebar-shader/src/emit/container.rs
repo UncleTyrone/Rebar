@@ -213,6 +213,7 @@ pub(crate) fn psv(p: &Psv) -> Vec<u8> {
     if let Some(max_vertices) = p.geometry {
         // Input primitive (3: triangles), output topology (5: triangle
         // strips), stream mask, position written; the vertex maximum.
+        // GS lists four stream output-vector counts; streams 1..3 stay 0.
         info[0..4].copy_from_slice(&3u32.to_le_bytes());
         info[4..8].copy_from_slice(&5u32.to_le_bytes());
         info[8..12].copy_from_slice(&1u32.to_le_bytes());

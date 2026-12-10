@@ -566,7 +566,7 @@ pub(crate) fn counts() -> [u64; 5] {
 }
 
 #[cfg(test)]
-mod tests {
+mod piece_tests {
     use super::*;
 
     #[test]

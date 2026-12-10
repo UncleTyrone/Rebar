@@ -92,7 +92,7 @@ const DEFAULT_MAP_DRAG_SENS: f32 = 2.5;
 const MIN_MAP_DRAG_SENS: f32 = 0.05;
 const MAX_MAP_DRAG_SENS: f32 = 50.0;
 /// A press moves this far (squared, client pixels) before it is a drag.
-const MAP_DRAG_THRESHOLD_SQ: i32 = 16;
+const MAP_DRAG_THRESHOLD_SQ: i64 = 16;
 /// A pulsed button is held at least this long and for this many polls of the pad.
 const PULSE_MIN_US: u64 = 60_000;
 const PULSE_MIN_POLLS: u32 = 2;
@@ -780,7 +780,9 @@ impl Ui {
                 Some((x - held.last.0, y - held.last.1, held.last_norm))
             } else {
                 let (dx, dy) = (x - held.origin.0, y - held.origin.1);
-                (dx * dx + dy * dy >= MAP_DRAG_THRESHOLD_SQ).then(|| {
+                // Signed 16-bit client coordinates can be 65,535 pixels apart.
+                let distance_sq = i64::from(dx).pow(2) + i64::from(dy).pow(2);
+                (distance_sq >= MAP_DRAG_THRESHOLD_SQ).then(|| {
                     held.dragged = true;
                     (dx, dy, held.last_norm)
                 })
@@ -851,10 +853,29 @@ fn accumulate_touchpad_drag(slot: &mut Option<DragStep>, dnx: f32, dny: f32) {
     }
 }
 
+fn map_open_for_touchpad() -> bool {
+    is_map_active() || crate::mouselook::map_active()
+}
+
+/// Touchpad pan queued while `mouselook` owns the map camera hook.
+pub(crate) fn take_touchpad_drag() -> Option<crate::modules::gameinput::menumouse::DragStep> {
+    let step = lock(&DRAG_STEP).take()?;
+    Some(crate::modules::gameinput::menumouse::DragStep {
+        prev_norm: step.prev_norm,
+        cur_norm: step.cur_norm,
+        dx_px: step.dx_px,
+        dy_px: step.dy_px,
+    })
+}
+
+pub(crate) fn take_touchpad_zoom() -> i32 {
+    WHEEL_DELTA.swap(0, Ordering::AcqRel)
+}
+
 /// Queues a PlayStation capacitive touchpad pan delta (in normalized viewport
 /// units) for the active world map camera.
 pub(crate) fn on_touchpad_drag(dnx: f32, dny: f32) {
-    if BASE.load(Ordering::Acquire) == 0 || !is_map_active() {
+    if !map_open_for_touchpad() {
         return;
     }
     if !dnx.is_finite() || !dny.is_finite() || (dnx == 0.0 && dny == 0.0) {
@@ -870,7 +891,7 @@ pub(crate) fn on_touchpad_drag(dnx: f32, dny: f32) {
 /// Queues a PlayStation capacitive touchpad pinch-zoom delta (in `WM_MOUSEWHEEL`
 /// units, 120 = 1 notch) pivoted around screen center on the active world map.
 pub(crate) fn on_touchpad_zoom(delta: i32) {
-    if BASE.load(Ordering::Acquire) == 0 || delta == 0 || !is_map_active() {
+    if delta == 0 || !map_open_for_touchpad() {
         return;
     }
     CURSOR_ACTIVE.store(false, Ordering::Relaxed);
@@ -1205,6 +1226,19 @@ mod tests {
         });
         assert_eq!(ui.moved(105, 100, [0.2, 0.1]), Some((5, 0, [0.1, 0.1])));
         assert_eq!(ui.moved(107, 103, [0.3, 0.2]), Some((2, 3, [0.2, 0.1])));
+    }
+
+    #[test]
+    fn map_drag_distance_handles_signed_message_coordinates() {
+        let lo = i32::from(i16::MIN);
+        let hi = i32::from(i16::MAX);
+        let origin = (lo, hi);
+        for (x, y) in [(lo + 4, hi), (hi, hi), (0, -1), (hi, lo)] {
+            let mut ui = Ui::new();
+            ui.lmb = Some(Held { origin, last: origin, last_norm: [0.0, 1.0], dragged: false });
+            assert_eq!(ui.moved(x, y, [1.0, 0.0]), Some((x - lo, y - hi, [0.0, 1.0])));
+            assert!(ui.lmb.unwrap().dragged);
+        }
     }
 
     #[test]

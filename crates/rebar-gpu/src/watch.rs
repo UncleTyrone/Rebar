@@ -17,8 +17,8 @@
 //! A system call writing into a guarded block fails (none is known to).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 /// The unit tracked and copied: 64 KiB, the console's page (the kernel's
 /// 4 KiB pages fold into it). Finer units made the checks of the world's
@@ -27,11 +27,192 @@ pub(crate) const PAGE: usize = 64 << 10;
 /// The kernel's page, the unit of its answers.
 const KERNEL_PAGE: usize = 4096;
 
+/// Per-block (64 KiB) epoch table (`REBAR_EPOCH_SHIFT`, 16..=30).
+/// Incremented for the block touched when a page is journaled, a guarded
+/// block is opened, or a clean block is dropped because another view of its
+/// bytes was mapped. Initial value is 1, so a cached epoch only matches
+/// after a real check has stored it.
+const REGION_BUCKETS: usize = 1 << 20;
+static REGION_EPOCHS: [AtomicU64; REGION_BUCKETS] = [const { AtomicU64::new(1) }; REGION_BUCKETS];
+
+fn region_shift() -> usize {
+    static SHIFT: OnceLock<usize> = OnceLock::new();
+    *SHIFT.get_or_init(|| {
+        std::env::var("REBAR_EPOCH_SHIFT")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map_or(16, |s| s.clamp(16, 30))
+    })
+}
+
+fn bump_region_epochs(start: usize, end: usize) {
+    if start >= end {
+        return;
+    }
+    let shift = region_shift();
+    let first = start >> shift;
+    let last = (end - 1) >> shift;
+    let count = last - first + 1;
+    if count >= REGION_BUCKETS {
+        for slot in &REGION_EPOCHS {
+            slot.fetch_add(1, Ordering::Release);
+        }
+    } else {
+        for r in first..=last {
+            REGION_EPOCHS[r & (REGION_BUCKETS - 1)].fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
+/// Hash of the per-block write/remap epochs across `[start, end)`.
+pub(crate) fn region_epoch(start: usize, end: usize) -> u64 {
+    if start >= end {
+        return 0;
+    }
+    let shift = region_shift();
+    let first = start >> shift;
+    let last = (end - 1) >> shift;
+    let count = last - first + 1;
+    let mut hash = 0u64;
+    if count >= REGION_BUCKETS {
+        for slot in &REGION_EPOCHS {
+            hash = hash.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(slot.load(Ordering::Acquire));
+        }
+    } else {
+        for r in first..=last {
+            hash = hash
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .wrapping_add(REGION_EPOCHS[r & (REGION_BUCKETS - 1)].load(Ordering::Acquire));
+        }
+    }
+    hash
+}
+
+/// Whether refreshes of stale write-watched pages copy only the 4 KiB
+/// sub-pages `GetWriteWatch` reported (`REBAR_DIRTY_4K=0` disables; on by default).
+pub(crate) fn dirty4k() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !matches!(std::env::var("REBAR_DIRTY_4K").as_deref(), Ok("0")))
+}
+
+fn record_sub_entry(sub: &mut BTreeMap<usize, (u64, u64, u16)>, page: usize, now: u64, before: u64, mask: u16) {
+    if before == now {
+        if let Some(entry) = sub.get_mut(&page)
+            && entry.0 == now
+        {
+            entry.2 |= mask;
+        }
+    } else {
+        sub.insert(page, (now, before, mask));
+    }
+}
+
+/// A whole-page (guard or `wrote`) note must not leave a stale 4 KiB mask
+/// that would skip a dirty byte on the next copy.
+fn promote_sub_whole(sub: &mut BTreeMap<usize, (u64, u64, u16)>, page: usize, now: u64, before: u64) {
+    if let Some(entry) = sub.get_mut(&page) {
+        let prev = if entry.0 == now { entry.1 } else { before };
+        *entry = (now, prev, u16::MAX);
+    }
+}
+
+const BITS_WORDS: usize = 1 << 10;
+const BITS_PIECES: usize = 1 << 15;
+type BitsPiece = [AtomicU64; BITS_WORDS];
+
+struct Bits([AtomicPtr<BitsPiece>; BITS_PIECES]);
+
+impl Bits {
+    const fn new() -> Bits {
+        Bits([const { AtomicPtr::new(std::ptr::null_mut()) }; BITS_PIECES])
+    }
+
+    fn piece(&self, word: usize) -> Option<&BitsPiece> {
+        let index = word / BITS_WORDS;
+        if index >= BITS_PIECES {
+            return None;
+        }
+        let ptr = self.0[index].load(Ordering::Acquire);
+        if ptr.is_null() {
+            return None;
+        }
+        // SAFETY: once published, a piece stays allocated for the process lifetime.
+        Some(unsafe { &*ptr })
+    }
+
+    fn set(&self, block: usize) {
+        let word = block / 64;
+        let index = word / BITS_WORDS;
+        if index >= BITS_PIECES {
+            return;
+        }
+        if self.0[index].load(Ordering::Acquire).is_null() {
+            let made = Box::into_raw(Box::new([const { AtomicU64::new(0) }; BITS_WORDS]));
+            if self.0[index]
+                .compare_exchange(std::ptr::null_mut(), made, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                // SAFETY: `made` was allocated here and never published.
+                drop(unsafe { Box::from_raw(made) });
+            }
+        }
+        if let Some(piece) = self.piece(word) {
+            piece[word % BITS_WORDS].fetch_or(1u64 << (block % 64), Ordering::SeqCst);
+        }
+    }
+
+    fn clear(&self, block: usize) {
+        let word = block / 64;
+        if let Some(piece) = self.piece(word) {
+            piece[word % BITS_WORDS].fetch_and(!(1u64 << (block % 64)), Ordering::SeqCst);
+        }
+    }
+
+    fn all(&self, first: usize, last: usize) -> bool {
+        let mut block = first;
+        while block < last {
+            let word = block / 64;
+            let until = ((word + 1) * 64).min(last);
+            let mask = (u64::MAX >> (64 - (until - block))) << (block % 64);
+            let Some(piece) = self.piece(word) else {
+                return false;
+            };
+            if piece[word % BITS_WORDS].load(Ordering::SeqCst) & mask != mask {
+                return false;
+            }
+            block = until;
+        }
+        first < last
+    }
+}
+
+/// Lock-free bitmap of 64 KiB blocks that are clean under [`GUARDS`] and whose
+/// writes are already in the journal. A fault clears its bit before the page
+/// is journaled, so a refresh cannot treat that block as clean.
+static PUBLISHED: Bits = Bits::new();
+
+/// `REBAR_LIGHT_REFRESH=0` disables the published-bitmap fast path; on by default.
+fn light_refresh() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !matches!(std::env::var("REBAR_LIGHT_REFRESH").as_deref(), Ok("0")))
+}
+
+/// The block left the clean set: drop its published bit and bump its epoch
+/// before the write is allowed to proceed or a refresh can sample it.
+fn note_opened_block(block: usize) {
+    PUBLISHED.clear(block);
+    let at = block * PAGE;
+    bump_region_epochs(at, at + PAGE);
+}
+
 struct Journal {
     /// Numbers the askings; 0 is "never".
     asked: u64,
-    /// Page number → the asking that last found it written.
-    written: BTreeMap<usize, u64>,
+    /// Page number to the asking that last found it written, with the
+    /// monotonic per-chunk marks [`crate::shadow::cold_skip`] reads.
+    written: crate::shadow::cold_skip::Written,
+    /// With [`dirty4k`]: `(last_ask, prev_ask, mask_4k)` per 64 KiB page.
+    sub: BTreeMap<usize, (u64, u64, u16)>,
     /// Room for the kernel's answer.
     found: Vec<usize>,
     /// Page ranges asked ahead for a submission's refreshes ([`ask_ahead`])
@@ -47,12 +228,66 @@ struct Journal {
 
 static JOURNAL: RwLock<Journal> = RwLock::new(Journal {
     asked: 0,
-    written: BTreeMap::new(),
+    written: crate::shadow::cold_skip::Written::new(),
+    sub: BTreeMap::new(),
     found: Vec::new(),
     ahead: Vec::new(),
     ahead_asked: 0,
     kept: false,
 });
+
+impl Journal {
+    /// Notes one 64 KiB page from `GetWriteWatch`. `mask` is the dirty 4 KiB
+    /// sub-pages (`u16::MAX` when the kernel's granularity is a whole page).
+    fn note_kernel_page(&mut self, page: usize, now: u64, mask: u16) {
+        let before = self.written.insert(page, now).unwrap_or(0);
+        if before != now {
+            bump_region_epochs(page * PAGE, page * PAGE + PAGE);
+        }
+        if dirty4k() {
+            record_sub_entry(&mut self.sub, page, now, before, mask);
+        }
+    }
+
+    /// A guard fault, `wrote`, or other whole-page note. Promotes any 4 KiB
+    /// mask so a later copy cannot skip bytes the kernel did not name.
+    fn note_whole_page(&mut self, page: usize, now: u64) {
+        let before = self.written.insert(page, now).unwrap_or(0);
+        if before != now {
+            bump_region_epochs(page * PAGE, page * PAGE + PAGE);
+        }
+        if dirty4k() {
+            promote_sub_whole(&mut self.sub, page, now, before);
+        }
+    }
+
+    /// Folds `self.found[..count]` (kernel addresses) into pages and notes each.
+    fn note_watched(&mut self, count: usize, granularity: usize, now: u64) {
+        let mut page = usize::MAX;
+        let mut mask = 0u16;
+        for i in 0..count {
+            let at = self.found[i];
+            let p = at / PAGE;
+            let bit = if granularity >= PAGE {
+                u16::MAX
+            } else {
+                1u16 << ((at % PAGE) / KERNEL_PAGE)
+            };
+            if p != page {
+                if page != usize::MAX {
+                    self.note_kernel_page(page, now, mask);
+                }
+                page = p;
+                mask = bit;
+            } else {
+                mask |= bit;
+            }
+        }
+        if page != usize::MAX {
+            self.note_kernel_page(page, now, mask);
+        }
+    }
+}
 
 /// Mirrors `Journal::kept` so callers can skip redundant `ask_ahead` /
 /// `ask_ahead_done` work without acquiring `GUARDS` or `JOURNAL`.
@@ -341,7 +576,7 @@ pub(crate) fn wrote(at: usize, len: usize) {
     let now = j.asked;
     j.ahead_asked = now;
     for page in at / PAGE..at.saturating_add(len).div_ceil(PAGE) {
-        j.written.insert(page, now);
+        j.note_whole_page(page, now);
     }
 }
 
@@ -403,15 +638,7 @@ fn ask_kernel(j: &mut Journal, first: usize, last: usize) -> bool {
         slow(started.elapsed().as_micros() as u64);
     }
     let now = j.ahead_asked;
-    let Journal { found, written, .. } = j;
-    let mut last_page = usize::MAX;
-    for &at in &found[..count] {
-        let page = at / PAGE;
-        if page != last_page {
-            last_page = page;
-            written.insert(page, now);
-        }
-    }
+    j.note_watched(count, granularity as usize, now);
     true
 }
 
@@ -520,45 +747,101 @@ pub(crate) fn writes_into(start: usize, end: usize, out: &mut Vec<(usize, u64)>)
     }
     j.asked += 1;
     let now = j.asked;
-    let Journal { found, written, .. } = j;
-    let mut last_page = usize::MAX;
-    for &at in &found[..count] {
-        let page = at / PAGE;
-        if page != last_page {
-            last_page = page;
-            written.insert(page, now);
-        }
-    }
+    j.note_watched(count, granularity as usize, now);
     for page in guarded {
-        written.insert(page, now);
+        j.note_whole_page(page, now);
     }
-    out.extend(written.range(first..last).map(|(&p, &w)| (p, w)));
+    out.extend(j.written.range(first..last).map(|(&p, &w)| (p, w)));
     Some(now)
 }
 
-/// Downstream dirty-4K helper: empty under rebar's Journal (whole pages only).
-pub(crate) fn subpages(_start: usize, _end: usize) -> Vec<(usize, u64, u64, u16)> {
-    Vec::new()
+/// `(page, last_ask, prev_ask, mask_4k)` for `[start, end)` when
+/// [`dirty4k`] is on. Empty when it is off, so the copy takes whole pages.
+pub(crate) fn subpages(start: usize, end: usize) -> Vec<(usize, u64, u64, u16)> {
+    if !dirty4k() || start >= end {
+        return Vec::new();
+    }
+    let (first, last) = (start / PAGE, end.div_ceil(PAGE));
+    let j = journal_read();
+    j.sub.range(first..last).map(|(&p, &(a, b, m))| (p, a, b, m)).collect()
 }
 
-/// Downstream clean-ahead fast path: unavailable under rebar's Journal.
+/// `Some(epoch)` when `[start, end)` is inside the ahead asking and either
+/// `clean_epoch` is still current or no journaled page is newer than
+/// `last_asked`. `Shadow::update_free` then skips the copy.
 pub(crate) fn clean_ahead_or_journal(
-    _start: usize,
-    _end: usize,
-    _last_asked: u64,
-    _clean_epoch: Option<u64>,
+    start: usize,
+    end: usize,
+    last_asked: u64,
+    clean_epoch: Option<u64>,
 ) -> Option<u64> {
-    None
+    if start >= end {
+        return None;
+    }
+    let (first, last) = (start / PAGE, end.div_ceil(PAGE));
+    if first >= last {
+        return None;
+    }
+    {
+        let j = journal_read();
+        if !ahead_covers(&j.ahead, first, last) {
+            return None;
+        }
+    }
+    let ep = region_epoch(start, end);
+    if clean_epoch == Some(ep) {
+        let j = journal_read();
+        return if ahead_covers(&j.ahead, first, last) { Some(ep) } else { None };
+    }
+    {
+        let j = journal_read();
+        if !ahead_covers(&j.ahead, first, last) {
+            return None;
+        }
+        if (&*j.written).range(first..last).any(|(_, &w)| w > last_asked) {
+            return None;
+        }
+    }
+    // A note bumps the epoch before it releases the journal write lock.
+    // If the epoch moved during the scan, fail closed.
+    if region_epoch(start, end) != ep {
+        return None;
+    }
+    let j = journal_read();
+    if ahead_covers(&j.ahead, first, last) { Some(ep) } else { None }
 }
 
-/// Downstream clean-guarded fast path: unavailable under rebar's Journal.
+/// `Some(epoch)` when every block of `[start, end)` is published clean and
+/// either `clean_epoch` is still current or the journal has nothing newer
+/// than `last_asked`. The published bit is cleared on the fault path before
+/// the page is journaled, so a journal-only check is not enough.
 pub(crate) fn clean_guarded_or_journal(
-    _start: usize,
-    _end: usize,
-    _last_asked: u64,
-    _clean_epoch: Option<u64>,
+    start: usize,
+    end: usize,
+    last_asked: u64,
+    clean_epoch: Option<u64>,
 ) -> Option<u64> {
-    None
+    if start >= end || !light_refresh() {
+        return None;
+    }
+    let (first, last) = (start / PAGE, end.div_ceil(PAGE));
+    if !PUBLISHED.all(first, last) {
+        return None;
+    }
+    let ep = region_epoch(start, end);
+    if clean_epoch == Some(ep) && PUBLISHED.all(first, last) {
+        return Some(ep);
+    }
+    {
+        let j = journal_read();
+        if (&*j.written).range(first..last).any(|(_, &w)| w > last_asked) {
+            return None;
+        }
+    }
+    if region_epoch(start, end) != ep || !PUBLISHED.all(first, last) {
+        return None;
+    }
+    Some(ep)
 }
 
 /// Guarded blocks of view memory.
@@ -860,6 +1143,12 @@ fn guard_view_locked(g: &mut Guards, first: usize, last: usize) -> Vec<usize> {
     let dirty_runs = missing_runs(&g.clean, first, last);
     if dirty_runs.is_empty() {
         // Nothing written, mapped or new since the range was last taken.
+        // Publish so a later refresh can skip this scan while the blocks stay clean.
+        if light_refresh() {
+            for block in first..last {
+                PUBLISHED.set(block);
+            }
+        }
         return written;
     }
     let mut uncommitted_until = first;
@@ -1146,6 +1435,7 @@ pub(crate) fn views_mapped(at: usize, len: usize) {
     crate::titleviews::aliases_of_range(at, len, MANY_VIEWS, |a| {
         let block = a / BLOCK;
         if g.protected.contains(&block) && g.clean.remove(&block) {
+            note_opened_block(block);
             ALIASES[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     });
@@ -1307,6 +1597,7 @@ fn open(g: &mut Guards, start: usize, end: usize) -> bool {
     if first + 1 == last && g.alias.is_empty() {
         if g.protected.remove(&first) {
             g.clean.remove(&first);
+            note_opened_block(first);
             set_block(first, windows_sys::Win32::System::Memory::PAGE_READWRITE);
             return true;
         }
@@ -1365,6 +1656,7 @@ fn open_into(g: &mut Guards, start: usize, end: usize, to_open: &mut Vec<usize>)
     if first + 1 == last && (g.alias.is_empty() || !g.alias.contains_key(&first)) {
         if g.protected.remove(&first) {
             g.clean.remove(&first);
+            note_opened_block(first);
             to_open.push(first);
             let _ = release_aliases(g, first);
             return true;
@@ -1384,6 +1676,7 @@ fn open_into(g: &mut Guards, start: usize, end: usize, to_open: &mut Vec<usize>)
     for block in blocks.into_iter().chain(shown) {
         if g.protected.remove(&block) {
             g.clean.remove(&block);
+            note_opened_block(block);
             // A block we made read-only.
             to_open.push(block);
             opened = true;
@@ -1897,6 +2190,7 @@ fn unguarded(at: usize, len: usize) {
         }
         if g.protected.remove(&first) {
             g.clean.remove(&first);
+            note_opened_block(first);
             let _opened = release_aliases(&mut g, first);
             #[cfg(feature = "diagnostics")]
             crate::vmcalls::aliases_released(_opened);
@@ -1942,6 +2236,7 @@ fn unguarded(at: usize, len: usize) {
         for block in blocks {
             g.protected.remove(&block);
             g.clean.remove(&block);
+            note_opened_block(block);
             // Its aliases elsewhere still show the old pages, read-only by us.
             let _opened = release_aliases(&mut g, block);
             #[cfg(feature = "diagnostics")]
@@ -2239,6 +2534,30 @@ pub(crate) mod calls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rewritten_page_advances_the_cold_skip_mark() {
+        let mut j = Journal {
+            asked: 1,
+            written: crate::shadow::cold_skip::Written::new(),
+            sub: BTreeMap::new(),
+            found: Vec::new(),
+            ahead: Vec::new(),
+            ahead_asked: 1,
+            kept: false,
+        };
+        j.note_kernel_page(0, 1, 0b0101);
+        let mut marks = Vec::new();
+        j.written.extend_noted(0, 1, Some(&mut marks), &mut Vec::new());
+        let first = marks[0].1;
+        j.note_kernel_page(0, 2, u16::MAX);
+        marks.clear();
+        j.written.extend_noted(0, 1, Some(&mut marks), &mut Vec::new());
+        assert!(marks[0].1 > first, "a second note of the same page must move the chunk mark");
+        if dirty4k() {
+            assert_eq!(j.sub.get(&0).map(|e| e.2), Some(u16::MAX));
+        }
+    }
 
     fn empty_guards() -> Guards {
         Guards {
@@ -2756,7 +3075,8 @@ mod tests {
     fn asked_any_and_writes_ahead_into_reuse_buffer_and_honor_ahead_bounds() {
         let mut j = Journal {
             asked: 42,
-            written: BTreeMap::new(),
+            written: crate::shadow::cold_skip::Written::new(),
+            sub: BTreeMap::new(),
             found: Vec::new(),
             ahead: vec![(10, 20), (30, 40)],
             ahead_asked: 42,
@@ -2795,7 +3115,8 @@ mod tests {
 
         let mut j = Journal {
             asked: 100,
-            written: BTreeMap::new(),
+            written: crate::shadow::cold_skip::Written::new(),
+            sub: BTreeMap::new(),
             found: Vec::new(),
             ahead: vec![(0, 4096)],
             ahead_asked: 100,

@@ -629,7 +629,7 @@ pub extern "system" fn SetThreadGroupAffinity(
 
 /// Caps title thread priority requests on 6-core/12-thread and smaller CPUs
 /// (`REBAR_TITLE_PRIORITY_MAX`, default `1` = `THREAD_PRIORITY_ABOVE_NORMAL` on
-/// <=12 logical processors, unclamped on larger CPUs; MiniXS #501).
+/// <=12 logical processors, unclamped on larger CPUs).
 fn title_priority_max() -> Option<i32> {
     static MAX: OnceLock<Option<i32>> = OnceLock::new();
     *MAX.get_or_init(|| {
@@ -648,7 +648,7 @@ fn title_priority_max() -> Option<i32> {
             tracing::info!(
                 max_priority = 1,
                 logical,
-                "title thread priority capped at ABOVE_NORMAL (+1) on <=12T CPU (MiniXS #501; REBAR_TITLE_PRIORITY_MAX=off disables)"
+                "title thread priority capped at ABOVE_NORMAL (+1) on <=12T CPU (REBAR_TITLE_PRIORITY_MAX=off disables)"
             );
             Some(1)
         } else {
@@ -709,7 +709,11 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONSOLE_PROCESSORS, largest_cache_mask};
+    use super::{
+        CONSOLE_PROCESSORS, CREATE_SUSPENDED, Mode, largest_cache_mask, parse_mode,
+        resume_created_thread,
+    };
+    use std::ffi::{OsStr, c_void};
 
     #[test]
     fn symmetric_l3_domains_choose_one_console_sized_domain() {
@@ -788,16 +792,6 @@ mod tests {
     fn no_l3_cache_data_returns_an_empty_mask() {
         assert_eq!(largest_cache_mask(&[], u64::MAX), 0);
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        CONSOLE_PROCESSORS, CREATE_SUSPENDED, Mode, largest_cache_mask, parse_mode,
-        resume_created_thread,
-    };
-    use std::ffi::c_void;
-    use std::ffi::OsStr;
 
     #[test]
     fn cores_mode_reads_each_word_whatever_its_case() {
@@ -840,83 +834,5 @@ mod tests {
             |_| panic!("a caller-suspended thread must stay suspended"),
             |_| panic!("a caller-suspended thread must stay open"),
         ));
-    }
-
-    #[test]
-    fn symmetric_l3_domains_choose_one_console_sized_domain() {
-        let first = 0xffff;
-        let second = 0xffff_0000;
-        assert_eq!(
-            largest_cache_mask(&[(32, second), (32, first)], first | second),
-            first
-        );
-    }
-
-    #[test]
-    fn symmetric_l3_domains_smaller_than_console_keep_the_union() {
-        let first = 0x0fff;
-        let second = 0x0fff_0000;
-        assert_eq!(
-            largest_cache_mask(&[(32, first), (32, second)], first | second),
-            first | second
-        );
-    }
-
-    #[test]
-    fn symmetric_l3_tie_uses_the_exact_console_processor_threshold() {
-        let fourteen = (1u64 << CONSOLE_PROCESSORS) - 1;
-        let second_fourteen = fourteen << 16;
-        assert_eq!(
-            largest_cache_mask(
-                &[(32, second_fourteen), (32, fourteen)],
-                fourteen | second_fourteen
-            ),
-            fourteen
-        );
-
-        let thirteen = (1u64 << (CONSOLE_PROCESSORS - 1)) - 1;
-        let second_thirteen = thirteen << 16;
-        assert_eq!(
-            largest_cache_mask(
-                &[(32, second_thirteen), (32, thirteen)],
-                thirteen | second_thirteen
-            ),
-            thirteen | second_thirteen
-        );
-    }
-
-    #[test]
-    fn unequal_l3_sizes_keep_the_largest_domain() {
-        let first = 0xffff;
-        let second = 0xffff_0000;
-        assert_eq!(
-            largest_cache_mask(&[(32, first), (96, second)], first | second),
-            second
-        );
-    }
-
-    #[test]
-    fn a_single_largest_l3_domain_keeps_existing_selection() {
-        let larger_cache = 0x0fff;
-        let smaller_cache = 0xffff_0000;
-        assert_eq!(
-            largest_cache_mask(
-                &[(96, larger_cache), (32, smaller_cache)],
-                larger_cache | smaller_cache
-            ),
-            larger_cache
-        );
-    }
-
-    #[test]
-    fn selected_l3_mask_is_limited_to_the_fastest_class() {
-        let first = 0xffff;
-        let fastest = 0x00ff;
-        assert_eq!(largest_cache_mask(&[(96, first)], fastest), fastest);
-    }
-
-    #[test]
-    fn no_l3_cache_data_returns_an_empty_mask() {
-        assert_eq!(largest_cache_mask(&[], u64::MAX), 0);
     }
 }

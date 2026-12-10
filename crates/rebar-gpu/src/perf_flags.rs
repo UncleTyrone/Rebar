@@ -1,6 +1,6 @@
 //! Environment-variable feature flags for GPU CPU-overhead optimizations.
-//! Every optimization defaults to ON; set `<FLAG>=0` or `<FLAG>=off` to
-//! disable it for A/B testing without rebuilding.
+//! Every optimization defaults to ON; set `<FLAG>=0`, `<FLAG>=off`, `<FLAG>=false` or
+//! `<FLAG>=no` to disable it for A/B testing without rebuilding.
 
 use std::sync::OnceLock;
 
@@ -14,13 +14,13 @@ pub(crate) fn env_bool(cell: &OnceLock<bool>, var: &str, label: &str) -> bool {
 }
 
 /// Whether a flag's value leaves its optimization on: unset, or anything but
-/// `0` / `off`. The value is trimmed first: `set REBAR_OPT_COPY_BATCH=0 ` in a
+/// `0` / `off` / `false` / `no` (any case). The value is trimmed first: `set REBAR_OPT_COPY_BATCH=0 ` in a
 /// `.cmd` keeps the space, and the switch must still turn the path off.
 fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
     value
         .and_then(|v| v.to_str())
         .map(str::trim)
-        .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"))
+        .is_none_or(|v| v != "0" && !["off", "false", "no"].iter().any(|off| v.eq_ignore_ascii_case(off)))
 }
 
 #[inline]
@@ -88,7 +88,7 @@ mod tests {
 
     #[test]
     fn zero_or_off_turn_it_off_even_with_spaces() {
-        for v in ["0", "off", "OFF", "Off", "0 ", " 0", "off ", "\t0\r\n"] {
+        for v in ["0", "off", "OFF", "Off", "false", "FALSE", "no", "No", "0 ", " 0", "off ", "\t0\r\n"] {
             assert!(
                 !flag_on(Some(OsStr::new(v))),
                 "{v:?} should turn the flag off"

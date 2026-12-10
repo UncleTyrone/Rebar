@@ -1225,7 +1225,7 @@ fn trigger(frame: u64, why: String, named: u64) {
 fn base() -> PathBuf {
     crate::capture::folder()
         .cloned()
-        .or_else(|| std::env::var_os("REBAR_DATA_DIR").map(PathBuf::from))
+        .or_else(|| rebar_core::config::env_path("REBAR_DATA_DIR"))
         .unwrap_or_else(|| PathBuf::from("."))
 }
 

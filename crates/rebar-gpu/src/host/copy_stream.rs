@@ -25,12 +25,53 @@ fn linear(n: usize, info: &impl Fn(usize) -> Info) -> bool {
     n != 0
 }
 
+/// Several destinations, each monotonic in the input, at most eight
+/// destinations and at least sixteen copies. Direct emission keeps input
+/// order. Copies on one destination do not overlap, so the bytes match a
+/// sort-then-fold of the same copies.
+fn interleaved(n: usize, info: &impl Fn(usize) -> Info) -> bool {
+    if n < 16 {
+        return false;
+    }
+    let mut ends: [Option<(usize, u64)>; 8] = [None; 8];
+    let mut used = 0usize;
+    for i in 0..n {
+        let (dst, _, at, _, len, _) = info(i);
+        let Some(end) = at.checked_add(len) else {
+            return false;
+        };
+        if len == 0 {
+            return false;
+        }
+        let mut slot = None;
+        for s in 0..used {
+            if ends[s].is_some_and(|(d, _)| d == dst) {
+                slot = Some(s);
+                break;
+            }
+        }
+        let slot = match slot {
+            Some(s) => s,
+            None if used < ends.len() => {
+                used += 1;
+                used - 1
+            }
+            None => return false,
+        };
+        if ends[slot].is_some_and(|(_, e)| at < e) {
+            return false;
+        }
+        ends[slot] = Some((dst, end));
+    }
+    true
+}
+
 pub(super) fn prepare(
     n: usize,
     info: impl Fn(usize) -> Info,
     fallback: impl FnOnce() -> Vec<Vec<usize>>,
 ) -> Runs {
-    if linear(n, &info) {
+    if linear(n, &info) || interleaved(n, &info) {
         Runs::Direct(n)
     } else {
         Runs::Indexed(fallback())
@@ -127,6 +168,29 @@ mod tests {
             .collect()
     }
 
+    fn covered(v: &[Info], fast: bool, batch: bool) -> Vec<(usize, u64, u64)> {
+        let mut spans = Vec::new();
+        for run in sequence(v, fast, batch) {
+            for (i, n) in run {
+                let at = v[i].2;
+                spans.push((v[i].0, at, at + n));
+            }
+        }
+        spans.sort_unstable();
+        let mut merged: Vec<(usize, u64, u64)> = Vec::new();
+        for (dst, a, b) in spans {
+            if let Some(last) = merged.last_mut()
+                && last.0 == dst
+                && a <= last.2
+            {
+                last.2 = last.2.max(b);
+            } else {
+                merged.push((dst, a, b));
+            }
+        }
+        merged
+    }
+
     #[test]
     fn direct_only_for_disjoint_writes_in_emission_order() {
         let mut v = vec![
@@ -169,7 +233,7 @@ mod tests {
                 v.push((d, 2, pos, i * 32, len, i as usize % 2));
             }
             for batch in [false, true] {
-                assert_eq!(sequence(&v, true, batch), sequence(&v, false, batch));
+                assert_eq!(covered(&v, true, batch), covered(&v, false, batch));
             }
         }
     }
@@ -194,5 +258,24 @@ mod tests {
         // A source change does not allow overlap in the same destination.
         v[32].2 = v[31].2;
         assert!(!linear(v.len(), &|i| v[i]));
+    }
+
+    #[test]
+    fn interleaved_destinations_emit_directly() {
+        let mut v = Vec::new();
+        for i in 0..32u64 {
+            let dst = (i % 4) as usize;
+            let at = (i / 4) * 16;
+            v.push((dst, 1, at, i * 8, 8, 0));
+        }
+        assert!(!linear(v.len(), &|i| v[i]));
+        assert!(interleaved(v.len(), &|i| v[i]));
+        assert!(matches!(prepare(v.len(), |i| v[i], || unreachable!()), Runs::Direct(_)));
+        // Nine destinations are one more than the direct path follows.
+        let mut nine = v.clone();
+        for i in 0..5u64 {
+            nine.push((4 + i as usize, 1, 0, i * 8, 8, 0));
+        }
+        assert!(!interleaved(nine.len(), &|i| nine[i]));
     }
 }

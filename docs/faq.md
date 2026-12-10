@@ -71,8 +71,8 @@ Both work at the same time by default: press a controller button or move the mou
 ---
 
 ### 8. Copying saves crashed Rebar or started a new game from scratch!
-- **Started from scratch:** The active profile directory is normally `Rebar\data\7952987A\` when using the bundled `series-s.cmd` / `series-x.cmd` launchers, which set `REBAR_DATA_DIR` to the package's `data` folder. For a custom launcher, check its `REBAR_DATA_DIR`; `rebar.exe config` prints the effective `data_dir` when run in the same environment. If `REBAR_DATA_DIR` is unset, the Windows default is `%LOCALAPPDATA%\rebar\data`. Copy **both** `saves\` **and** `storage\` into that profile directory, with no extra nested folder.
-- **Crashed on launch after copying:** Do **NOT** copy `settings.ini` or `temp\` from another build — only copy the **`saves`** and **`storage`** folders! Delete `Rebar\data\7952987A\settings.ini` if you accidentally copied another port's settings file.
+- **Started from scratch:** The active profile directory is normally `Rebar\data\7952987A\` when using the bundled `series-s.cmd` / `series-x.cmd` launchers, which set `REBAR_DATA_DIR` to the package's `data` folder. For a custom launcher, check its `REBAR_DATA_DIR`; `rebar.exe config` prints the effective `data_dir` when run in the same environment. If `REBAR_DATA_DIR` is unset, the Windows default is `%LOCALAPPDATA%\rebar\data`. Follow the [save migration steps](setup-and-quickstart.md#4-migrating-game-saves) to back up the destination and copy both folders without merging save slots.
+- **Crashed on launch after copying:** Do **NOT** copy `settings.ini` or `temp\` from another build — only copy the **`saves`** and **`storage`** folders! If you accidentally copied the other port's `settings.ini`, close the game and move that file from the destination profile to a backup folder.
 
 ---
 
@@ -91,7 +91,7 @@ The **Untested** option **Lens flare resolution shift** (`lens_flares_screen_res
 ---
 
 ### 11. Why does one key trigger two actions (for example, Space both jumps and confirms)?
-On foot, `controls.ini` bindings are independent, not context-sensitive overrides: if the same physical key is assigned to several actions, every matching Xbox button is sent while that key is held. (In a vehicle some keys change role: the handbrake key sends **A**, and Shift and Ctrl lean.) In the reported configuration, `sprint = SPACE` and `confirm = SPACE` both send **A**, while `jump = SPACE` sends **X**, which is melee in this title, not jump; together, Space sends **A + X**. With the **Modern PC** layout (the default), give actions that should stay separate different keys, for example `sprint = SHIFT`, `confirm = ENTER` and `jump = SPACE` (`jump` is Xbox X), as that layout ships. The **Classic PC** layout binds `sprint = SPACE` on purpose, because under the title's Default pad scheme **A** jumps; on Classic, keep `sprint` on Space and move `confirm` and `jump` off it instead. See [Controls & Input](controls-and-input.md) for the default layout and custom binding instructions.
+On foot, `controls.ini` bindings are independent, not context-sensitive overrides: if the same physical key is assigned to several actions, every matching Xbox button is sent while that key is held. (In a vehicle some keys change role: the handbrake key sends **A**, and Shift and Ctrl lean.) In the reported configuration, `sprint = SPACE` and `confirm = SPACE` both send **A**, while `jump = SPACE` sends **X**, which is melee in this title, not jump; together, Space sends **A + X**. The **Classic PC** layout (the default) binds `sprint = SPACE` on purpose, because under the title's Default pad scheme **A** jumps: keep `sprint` on Space and give `confirm` and `jump` other keys, as Classic ships them (`confirm = ENTER`, `jump = B`). On the **Modern PC** layout, give actions that should stay separate different keys, for example `sprint = SHIFT`, `confirm = ENTER` and `jump = SPACE` (`jump` is Xbox X), as that layout ships. See [Controls & Input](controls-and-input.md) for the default layout and custom binding instructions.
 
 ### 12. Where are the cache and data folders, and can I move them?
 - **Defaults:** a direct `rebar.exe` run uses `%LOCALAPPDATA%\rebar\cache` for derived data and `%LOCALAPPDATA%\rebar\data` for saves and settings; on Linux both default under `$XDG_CACHE_HOME/rebar`, else `~/.cache/rebar`. The packaged Windows launchers set them to `Rebar\cache` and `Rebar\data`.
@@ -101,3 +101,11 @@ On foot, `controls.ini` bindings are independent, not context-sensitive override
 
 ### 13. Can I change the title's recording-thread count?
 On builds with a supported recording-thread hook, `REBAR_SUBRENDER_WORKERS` can request 6–8 recording threads. Leave it unset to use the highest supported count, or set it to `5` to keep the title's built-in count. Values outside the supported range are ignored; unsupported title builds stay at five threads.
+
+---
+
+### 14. Why do pipelines still take a long time to load at the menu on repeat launches with NVIDIA on Windows?
+
+Even when `rebar` finds its pipeline blobs, NVIDIA's driver can have more work to do. Its separate disk cache holds compiled shaders and evicts older entries when it approaches its size limit. In **NVIDIA Control Panel → Manage 3D settings → Global Settings → Shader Cache Size**, try a larger limit that fits your free disk space, or **Unlimited** if you have room. Keep the caches intact and compare repeat launches with the same build and settings. [NVIDIA's Shader Cache Size reference](https://www.nvidia.com/content/Control-Panel-Help/vLatest/en-us/mergedProjects/nv3D/Manage_3D_Settings_%28reference%29.htm)
+
+On `v1.1.12`, one RTX 5070 Ti user (driver 621.47) kept extra pipelines resident, selected **Unlimited**, and also moved a legacy driver cache file. The next two menu waits took 1 min 45 s and 1 min 6 s as the cache grew. Those timings include cache warming. [Setup and timings from issue #2512](https://github.com/UncleTyrone/Rebar/issues/2512)

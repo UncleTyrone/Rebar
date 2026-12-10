@@ -86,6 +86,7 @@ pub(crate) fn class(pool: Pool) -> Class {
         | Pool::RayTracing
         | Pool::FrameGen
         | Pool::Sharpen
+        | Pool::RayReconstruction
         | Pool::Upload
         | Pool::ReadBack
         | Pool::Diagnostics
@@ -450,8 +451,9 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 
 /// Whether a copy of title memory of `bytes` may be made in the card's
 /// memory instead of the PC's (`crate::shadow`): with it the use stays
-/// under four fifths of the budget. Copies are made as the world loads,
-/// before its textures and targets are on the card: the fifth is theirs.
+/// under four fifths of the budget ([`placement_cap`]). Copies are made as
+/// the world loads, before its textures and targets are on the card: the
+/// fifth is theirs.
 /// With no figures, it may. What was allowed since the frame's look is
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
@@ -461,15 +463,39 @@ pub(crate) fn may_place(bytes: u64) -> bool {
     let mut look = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     refresh_look(&mut look, host);
     let Some(f) = look.figures else { return true };
-    if bytes > placement_room_since(f, look.placed) {
+    if bytes > placement_room_since(f, look.placed, upscaler_on()) {
         return false;
     }
     look.placed += bytes;
     true
 }
 
-fn placement_room_since(f: Figures, placed: u64) -> u64 {
-    (f.budget / 10 * 8).saturating_sub(f.used.saturating_add(placed))
+fn placement_room_since(f: Figures, placed: u64, upscaler: bool) -> u64 {
+    placement_cap(f.budget, upscaler).saturating_sub(f.used.saturating_add(placed))
+}
+
+/// What the copies leave on a card under [`SHARE_UNDER`] for Ray
+/// Reconstruction or frame generation, past the fifth: their own targets
+/// and input copies, and what NGX and Streamline make for themselves, which
+/// no pool names. An estimate, not a measurement: at a 1440p render the
+/// guides are about 100 MB and frame generation's input copies 30 to 45 MB
+/// a frame held, and the runtimes' own share is not reported.
+const UPSCALER_ROOM: u64 = 512 << 20;
+
+/// The use the copies placed on the card may bring the card's to: four
+/// fifths of the budget, less [`UPSCALER_ROOM`] on a card under
+/// [`SHARE_UNDER`] with Ray Reconstruction or frame generation on. A copy
+/// past it is placed in the PC's memory, which costs reads over the bus;
+/// past the budget the system pages and the device is removed.
+fn placement_cap(budget: u64, upscaler: bool) -> u64 {
+    let cap = budget / 10 * 8;
+    if upscaler && budget < SHARE_UNDER { cap.saturating_sub(UPSCALER_ROOM) } else { cap }
+}
+
+/// Whether Ray Reconstruction or frame generation is on, so takes card
+/// memory of its own ([`placement_cap`]).
+fn upscaler_on() -> bool {
+    crate::rr::ready() || crate::dlssfg::generated_each() > 0
 }
 
 fn placement_room() -> u64 {
@@ -478,7 +504,7 @@ fn placement_room() -> u64 {
     };
     let mut look = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     refresh_look(&mut look, host);
-    look.figures.map_or(0, |f| placement_room_since(f, look.placed))
+    look.figures.map_or(0, |f| placement_room_since(f, look.placed, upscaler_on()))
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
@@ -508,6 +534,40 @@ pub(crate) fn tight_budget() -> bool {
         Some(&tight) => tight,
         None => figures().is_some_and(|f| *TIGHT.get_or_init(|| f.budget < SHARE_UNDER)),
     }
+}
+
+/// Whether the small host copies are packed into heaps they share
+/// (`crate::copyheaps`): on an AMD card whose budget is under
+/// [`SHARE_UNDER`], on Windows ([`packs_on`]), where a committed buffer of
+/// 64 KiB takes 256 KiB. Packing saves memory and nothing else, so other
+/// cards make each copy committed. `REBAR_PACK_COPIES=1` or `0` says it for
+/// the run, whatever the card.
+pub(crate) fn pack_copies() -> bool {
+    static ASKED: std::sync::LazyLock<Option<bool>> =
+        std::sync::LazyLock::new(|| match std::env::var("REBAR_PACK_COPIES").as_deref() {
+            Ok("1") => Some(true),
+            Ok("0") => Some(false),
+            _ => None,
+        });
+    // By the first figures there are, and then for the run, as
+    // [`share_pool`].
+    static BY_CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    ASKED.unwrap_or_else(|| match BY_CARD.get() {
+        Some(&pack) => pack,
+        None => figures().is_some_and(|f| {
+            *BY_CARD.get_or_init(|| {
+                packs_on(crate::host::host().is_some_and(|h| h.is_amd()), crate::host::on_wine(), f.budget)
+            })
+        }),
+    })
+}
+
+/// [`pack_copies`]' rule by the card: an AMD card's, with a budget under
+/// [`SHARE_UNDER`], on Windows' own driver. Under Wine the calls go to
+/// vkd3d-proton, whose small committed buffers were not measured, so there
+/// each copy stays committed (`REBAR_PACK_COPIES=1` still packs them).
+fn packs_on(amd: bool, wine: bool, budget: u64) -> bool {
+    amd && !wine && budget < SHARE_UNDER
 }
 
 /// Parses `REBAR_ALIAS_SHARE` using the shared switch words (case-insensitive,
@@ -607,6 +667,29 @@ mod tests {
     use std::ffi::OsStr;
 
     use super::*;
+
+    #[test]
+    fn copies_are_packed_only_on_an_amd_card_short_of_memory() {
+        let gb = |n: u64| n << 30;
+        // An 8 GB AMD card (a budget of about 6.5 to 7.4 GB): packed.
+        assert!(packs_on(true, false, gb(6) + (512 << 20)));
+        assert!(packs_on(true, false, gb(10) - 1));
+        // A larger AMD card, and any other vendor's: as before.
+        assert!(!packs_on(true, false, gb(10)));
+        assert!(!packs_on(true, false, gb(15)));
+        assert!(!packs_on(false, false, gb(6)));
+        assert!(!packs_on(false, false, gb(23)));
+    }
+
+    #[test]
+    fn copies_are_not_packed_by_default_under_wine() {
+        let gb = |n: u64| n << 30;
+        // The same 8 GB AMD card under vkd3d-proton: not measured there, so
+        // as before.
+        assert!(!packs_on(true, true, gb(6) + (512 << 20)));
+        assert!(!packs_on(true, true, gb(10) - 1));
+        assert!(!packs_on(false, true, gb(6)));
+    }
 
     #[test]
     fn alias_share_override_accepts_switch_words_and_whitespace() {
@@ -711,5 +794,38 @@ mod tests {
             run(&mut p, CALM, LOWER_FRAMES << MOST_BOUNCES);
         }
         assert!(p.bounces <= MOST_BOUNCES);
+    }
+
+    const GIB: u64 = 1 << 30;
+    /// A Series S-like budget: what the system gives an 8 GB card.
+    const EIGHT_GB_BUDGET: u64 = 71 * GIB / 10;
+
+    #[test]
+    fn an_eight_gb_card_keeps_room_for_the_upscaler_and_frame_generation() {
+        let plain = placement_cap(EIGHT_GB_BUDGET, false);
+        let upscaled = placement_cap(EIGHT_GB_BUDGET, true);
+        assert_eq!(plain, EIGHT_GB_BUDGET / 10 * 8, "with neither on, as before");
+        assert_eq!(plain - upscaled, UPSCALER_ROOM);
+        let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 4 * GIB };
+        assert_eq!(placement_room_since(f, 0, true), upscaled - 4 * GIB);
+        assert_eq!(placement_room_since(f, 0, false), plain - 4 * GIB);
+        // A placement that fits under four fifths but eats the upscaler's room is refused.
+        let f = Figures { used: upscaled, ..f };
+        assert_eq!(placement_room_since(f, 0, true), 0);
+        assert!(placement_room_since(f, 0, false) >= UPSCALER_ROOM);
+    }
+
+    #[test]
+    fn cards_with_room_place_as_before_with_the_upscaler_on() {
+        for budget in [SHARE_UNDER, 15 * GIB, 16 * GIB, 22 * GIB, 24 * GIB] {
+            assert_eq!(placement_cap(budget, true), budget / 10 * 8, "budget {} MB", budget >> 20);
+            assert_eq!(placement_cap(budget, false), budget / 10 * 8);
+        }
+    }
+
+    #[test]
+    fn the_target_is_unchanged_by_the_upscaler_room() {
+        let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 0 };
+        assert_eq!(f.target(), EIGHT_GB_BUDGET - EIGHT_GB_BUDGET / 32);
     }
 }

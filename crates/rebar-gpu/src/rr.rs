@@ -341,12 +341,33 @@ pub(crate) fn note_hit_distance(resource: usize) {
     *HIT.lock().unwrap_or_else(|e| e.into_inner()) = Some((resource, crate::queue::presented() + 1));
 }
 
+/// Whether `REBAR_RR_<name>` turns a part of the
+/// guides off: read once, as the environment is the launch's.
+fn turned_off(cell: &OnceLock<bool>, rebar: &str, alias: Option<&str>) -> bool {
+    *cell.get_or_init(|| env_flag(rebar).or_else(|| alias.and_then(env_flag)) == Some(false))
+}
+
+fn camera_off() -> bool {
+    static OFF: OnceLock<bool> = OnceLock::new();
+    turned_off(&OFF, "REBAR_RR_CAMERA", None)
+}
+
+fn translation_off() -> bool {
+    static OFF: OnceLock<bool> = OnceLock::new();
+    turned_off(&OFF, "REBAR_RR_TRANSLATION", None)
+}
+
+fn hit_off() -> bool {
+    static OFF: OnceLock<bool> = OnceLock::new();
+    turned_off(&OFF, "REBAR_RR_HIT", None)
+}
+
 pub(crate) fn view() -> Option<View> {
-    if env_flag("REBAR_RR_CAMERA") == Some(false) {
+    if camera_off() {
         return None;
     }
     let mut v = (*VIEW.lock().unwrap_or_else(|e| e.into_inner()))?;
-    if env_flag("REBAR_RR_TRANSLATION") == Some(false) {
+    if translation_off() {
         v.world_to_view[3] = [0.0, 0.0, 0.0, 1.0];
     }
     Some(v)
@@ -475,7 +496,7 @@ pub(crate) fn gather(
     }
     let mut held = Vec::new();
     let mut hit_tex = None;
-    if env_flag("REBAR_RR_HIT") != Some(false) {
+    if !hit_off() {
         let noted = *HIT.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((res, frame)) = noted
             && now.saturating_sub(frame) <= FRESH_FRAMES
@@ -533,14 +554,15 @@ pub(crate) fn gather(
             Ok(m) => m,
             Err(why) => return fallback(&why),
         };
-        let [albedo, specular, normals, hit_out, reactive_out] = made;
+        // The hit distance and reactive mask are made only where their input is.
+        let convert::Outputs { albedo, specular, normals, hit, reactive } = made;
         return Some(Guides {
             albedo,
             specular,
             normals,
             roughness: None,
-            hit: hit_tex.map(|_| hit_out),
-            reactive: color.map(|_| reactive_out),
+            hit,
+            reactive,
             specular_mv,
             packed: true,
             converted: true,

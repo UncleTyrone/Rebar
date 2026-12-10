@@ -633,10 +633,9 @@ fn shape_indexed(shape: &Shape, h: u64) -> Result<u32, usize> {
     }
 }
 
-/// Sets of a thread's 2-way [`SHAPE_NUMBERS`] cache (256 sets × 2 ways = 512
-/// entries: the same bound on a thread's memory as before, with fewer
-/// conflict misses).
-const SHAPE_NUMBERS_SETS: usize = 1 << 8;
+/// Sets of a thread's 2-way [`SHAPE_NUMBERS`] cache (4096 sets × 2 ways = 8192
+/// entries; about 1 MiB a translator thread once filled).
+const SHAPE_NUMBERS_SETS: usize = 1 << 12;
 
 /// Shapes numbered, by where the number was had: the thread's own list,
 /// [`SHAPE_INDEX`], under [`VIEWS`]' lock (diagnostics builds).

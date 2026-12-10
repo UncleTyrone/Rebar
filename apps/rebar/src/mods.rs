@@ -86,7 +86,7 @@ pub fn mfg_loaded() -> bool {
 /// `REBAR_MFG_UNLOCKER_DLL`, or the unlocker itself in rebar's folder
 /// ([`mfg_installed`]).
 fn mfg_asked() -> bool {
-    std::env::var_os("REBAR_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty())
+    rebar_core::config::env_path("REBAR_MFG_UNLOCKER_DLL").is_some()
         || rebar_hle::mfg::enabled()
         || mfg_installed().is_some()
 }
@@ -104,7 +104,7 @@ fn mfg_installed() -> Option<PathBuf> {
     installed_unlocker(
         found,
         rebar_hle::mfg::explicitly_off(),
-        rebar_hle::mfg::enabled() || std::env::var_os("REBAR_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty()),
+        rebar_hle::mfg::enabled() || rebar_core::config::env_path("REBAR_MFG_UNLOCKER_DLL").is_some(),
     )
 }
 
@@ -119,10 +119,7 @@ fn installed_unlocker(found: Option<PathBuf>, off: bool, asked: bool) -> Option<
 /// looked for, in order: `REBAR_MFG_UNLOCKER_DLL` alone when set, else the
 /// `mfg` folders, falling back to a `winmm.dll` proxy beside `rebar.exe`.
 fn mfg_candidates() -> Vec<PathBuf> {
-    if let Some(explicit) = std::env::var_os("REBAR_MFG_UNLOCKER_DLL")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-    {
+    if let Some(explicit) = rebar_core::config::env_path("REBAR_MFG_UNLOCKER_DLL") {
         return vec![explicit];
     }
     let mut dirs = Vec::new();
@@ -244,7 +241,7 @@ pub fn load_mfg() {
     if !mfg_asked() {
         return;
     }
-    let explicit_dll = std::env::var_os("REBAR_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty());
+    let explicit_dll = rebar_core::config::env_path("REBAR_MFG_UNLOCKER_DLL").is_some();
     let installed = mfg_installed();
     if let Some(dll) = &installed {
         tracing::info!(
@@ -476,6 +473,9 @@ pub fn load_mods() {
         return;
     }
     let mut dirs = Vec::new();
+    if let Some(dir) = std::env::var_os("REBAR_MODS_DIR").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(dir));
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(bin_dir) = exe.parent() {
             if let Some(root) = bin_dir.parent() {
@@ -892,7 +892,7 @@ mod fg_choice_tests {
 
     #[test]
     fn mfg_candidates_falls_back_to_winmm_beside_exe() {
-        if std::env::var_os("REBAR_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty()) {
+        if rebar_core::config::env_path("REBAR_MFG_UNLOCKER_DLL").is_some() {
             return;
         }
         let cands = mfg_candidates();

@@ -188,10 +188,10 @@ pub enum FovView {
 
 /// One of the title's screen effects the layer can leave out ([`Target::ScreenEffect`]),
 /// in the title's shaders as they are translated. The rows of [`SETTINGS`] set
-/// [`ScreenEffect::DepthOfField`] and [`ScreenEffect::HeatHaze`]; the vignette, the
-/// darker one when aiming or moving fast and the dark screen edges are left out by
-/// the `vignette` row ([`Target::Vignette`], `rebar_hle::screenfx`), so no row sets
-/// those three here and they stay as the title draws them.
+/// [`ScreenEffect::DepthOfField`], [`ScreenEffect::DarkEdges`],
+/// [`ScreenEffect::HeatHaze`] and [`ScreenEffect::AimVignette`].
+/// The composite-shader vignette ([`ScreenEffect::Vignette`]) is asked from the
+/// `vignette` row ([`Target::Vignette`]), which also drives `rebar_hle::screenfx`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenEffect {
     /// Depth of field: the circle of confusion made 0 (`rebar_gpu::shader_cache`).
@@ -468,6 +468,7 @@ pub const SETTINGS: &[Setting] = &[
             c("3840x2160", size(3840, 2160)),
             c("5120x1440", size(5120, 1440)),
             c("3440x1440", size(3440, 1440)),
+            c("3840x1200", size(3840, 1200)),
             c("2560x1440", size(2560, 1440)),
             c("1920x1080", size(1920, 1080)),
             c("1664x936", size(1664, 936)),
@@ -503,7 +504,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1) or DittoSR (its folder dittosr beside rebar.exe, or REBAR_DITTOSR_PATH), in place of the title's own, which renders at two thirds of the output size (off).",
+        about: "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1), DittoSR (its folder dittosr beside rebar.exe, or REBAR_DITTOSR_PATH) or Intel XeSS (any card; libxess.dll in xess\\ beside rebar.exe, or REBAR_XESS_PATH), in place of the title's own, which renders at two thirds of the output size (off).",
         target: Target::Upscaler,
         choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("dittosr", 3.0), c("xess", 4.0)],
         when: When::Reset,
@@ -664,7 +665,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        about: "Pictures generated between the title's frames: one to five to each (2x to 6x; FSR and DittoSR make one). Needs DLSS, FSR or DittoSR upscaling.",
+        about: "Pictures generated between the title's frames: one to five to each (2x to 6x; FSR and DittoSR make one; XeSS makes one on NVIDIA/AMD and up to three on Intel Arc). Needs DLSS, FSR, DittoSR or XeSS upscaling.",
         target: Target::FrameGeneration,
         choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0), c("5x", 4.0), c("6x", 5.0)],
         when: When::Now,
@@ -674,7 +675,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR's, MVFG, the layer's own (any card, up to 6x), DittoSR's (its ini's frame_gen=1), or Intel XeSS (any card; libxess_fg.dll + libxell.dll in xess\\ beside rebar.exe; 2x-4x, takes effect on restart). Each works with each upscaler.",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR's (2x on any card), MVFG, the layer's own (any card, up to 6x), DittoSR's (its ini's frame_gen=1), or Intel XeSS (any card; libxess_fg.dll + libxell.dll in xess\\ beside rebar.exe; 2x on NVIDIA/AMD, 2x-4x on Intel Arc, takes effect on restart). Each works with each upscaler.",
         target: Target::FrameGenerator,
         choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0), c("xess", 5.0)],
         when: When::Now,
@@ -742,7 +743,27 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::Vignette,
         choices: SWITCH,
         when: When::Now,
-        env: None,
+        env: Some("REBAR_VIGNETTE"),
+    },
+    Setting {
+        key: "aim_vignette",
+        page: Page::Picture,
+        label: "Aim and speed vignette",
+        about: "Experimental, game build 1.0.2.1 only. Off: no dark vignette when aiming or moving fast; the exposure then stays as it is too.",
+        target: Target::ScreenEffect(ScreenEffect::AimVignette),
+        choices: SWITCH,
+        when: When::Start("the title's code is patched for it once, before it runs"),
+        env: Some("REBAR_AIM_VIGNETTE"),
+    },
+    Setting {
+        key: "dark_edges",
+        page: Page::Picture,
+        label: "Dark screen edges",
+        about: "Experimental, partial: if square blocks show, turn it back on. Off: the top, bottom and sides are not darkened.",
+        target: Target::ScreenEffect(ScreenEffect::DarkEdges),
+        choices: SWITCH,
+        when: When::Start("the title's shaders are translated with it once, at start"),
+        env: Some("REBAR_DARK_EDGES"),
     },
     Setting {
         key: "film_grain",
@@ -1009,9 +1030,7 @@ mod picture_effect_tests {
 
     #[test]
     fn the_screen_effects_are_switches_of_the_menu_and_the_file_with_no_variable() {
-        for (key, target) in
-            [("vignette", Target::Vignette), ("film_grain", Target::FilmGrain), ("lens_flares", Target::LensFlares)]
-        {
+        for (key, target) in [("film_grain", Target::FilmGrain), ("lens_flares", Target::LensFlares)] {
             let s = option(key);
             assert_eq!(s.target, target);
             // F10 and settings.ini only: no variable for a look of the title's.
@@ -1021,6 +1040,26 @@ mod picture_effect_tests {
             // Left at default, the effect is as the title draws it.
             assert_eq!(target.layer_default(), Some("on"));
             assert!(!target.in_block());
+        }
+    }
+
+    /// The vignette is a switch of the menu and the file like the others, and
+    /// also the composite shader's strip (`REBAR_VIGNETTE`); the darker one when
+    /// aiming and the dark edges are patched at start (`REBAR_AIM_VIGNETTE`,
+    /// `REBAR_DARK_EDGES`).
+    #[test]
+    fn the_vignette_rows_have_their_variables() {
+        let s = option("vignette");
+        assert_eq!((s.target, s.env, s.when), (Target::Vignette, Some("REBAR_VIGNETTE"), When::Now));
+        assert!(!s.target.in_block());
+        for (key, effect, env) in [
+            ("aim_vignette", super::ScreenEffect::AimVignette, "REBAR_AIM_VIGNETTE"),
+            ("dark_edges", super::ScreenEffect::DarkEdges, "REBAR_DARK_EDGES"),
+        ] {
+            let s = option(key);
+            assert_eq!((s.target, s.env), (Target::ScreenEffect(effect), Some(env)));
+            assert!(matches!(s.when, When::Start(_)));
+            assert_eq!(s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(), [("off", 0.0), ("on", 1.0)]);
         }
     }
 

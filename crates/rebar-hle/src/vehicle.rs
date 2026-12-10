@@ -71,6 +71,15 @@ const MODEL_TYPE_MASK: u8 = 0x07;
 const MODEL_TYPE_VEHICLE: u8 = 5;
 const VEH_MODEL_TYPE_OFF: u64 = 0x1dc;
 const VEH_TYPE_AIRCRAFT_MASK: u32 = 0x62;
+/// Types 9, 10 and 11. A boat driver keeps Space as X (jump), not A (handbrake).
+const VEH_TYPE_BOAT_MASK: u32 = 0x0e00;
+const VEH_COMP_STRIDE: usize = 0x0abb_dfe4;
+const VEH_COMP_MAP: usize = 0x0abb_dff0;
+const VEH_COMP_POOLS: usize = 0x0abb_e000;
+const VEH_COMP_TAGS: usize = 0x0d;
+const VEH_TAGS_BITSET_OFF: u64 = 0x680;
+const VEH_TAG_MGR: usize = 0x0856_6280;
+const VEH_TAG_WHEELCHAIR: u32 = 0xb9c8_d333;
 /// The peds' component table: stride (u32), map (*u16), pools.
 const PED_COMP_STRIDE: usize = 0x0abb_eecc;
 const PED_COMP_MAP: usize = 0x0abb_eed8;
@@ -93,7 +102,10 @@ const VEH_SEAT_COMP_SLOT_OFF: usize = 0x77;
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static AC_AFTER: AtomicUsize = AtomicUsize::new(0);
 static AC_HOOKED: AtomicBool = AtomicBool::new(false);
+/// What `controls.ini` / the menu ask for now (live).
 static KEYBOARD_DRIVING: AtomicBool = AtomicBool::new(false);
+/// The image is build 1.0.2.1 and its base is known: the seat can be read.
+static BUILD_OK: AtomicBool = AtomicBool::new(false);
 static AUTO_CENTER_MODE: AtomicU8 = AtomicU8::new(AutoCenterMode::Auto as u8);
 static LAST_MOUSE_MOVE_US: AtomicU64 = AtomicU64::new(0);
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -190,14 +202,12 @@ fn ptr_ok_u16(at: u64) -> bool {
 
 /// Keyboard driving is on (and the build known).
 pub fn keyboard_driving() -> bool {
-    KEYBOARD_DRIVING.load(Ordering::Relaxed)
+    BUILD_OK.load(Ordering::Acquire) && KEYBOARD_DRIVING.load(Ordering::Relaxed)
 }
 
-/// Turns keyboard driving on or off live (MnK / F10), once [`install`] has run.
+/// Turns keyboard driving on or off live (`F10 -> Controls`); it works once the build is known.
 pub fn set_keyboard_driving(on: bool) {
-    if BASE.load(Ordering::Acquire) != 0 {
-        KEYBOARD_DRIVING.store(on, Ordering::Relaxed);
-    }
+    KEYBOARD_DRIVING.store(on, Ordering::Relaxed);
 }
 
 /// MnK / bindings.ini entry point used by `apps/rebar` (`install_for`): same
@@ -213,32 +223,51 @@ pub fn install_for(blake3_hex: &str, base: usize) {
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet.
 pub unsafe fn install(blake3_hex: &str, base: usize) {
-    // Hybrid bindings.ini stack (`mnk`) when it is on: its vehicle settings
-    // drive keyboard driving and auto-center. Else the mouse/controls.ini path.
-    let (driving, ac_mode) = if let Some(cfg) = crate::modules::gameinput::mnk::vehicle_settings() {
-        (cfg.keyboard_driving, cfg.auto_center)
+    // An explicit REBAR_* value wins (the launcher writes those). Otherwise
+    // bindings.ini, which ships keyboard driving on and auto-center `auto`.
+    // Else controls.ini. mouse::sync_atomics must not overwrite this later.
+    let mnk_cfg = crate::modules::gameinput::mnk::vehicle_settings();
+    let env_flag = |name: &str| -> Option<bool> {
+        std::env::var(name).ok().and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "on" | "yes" => Some(true),
+            "0" | "false" | "off" | "no" => Some(false),
+            _ => None,
+        })
+    };
+    let driving = if let Some(on) = env_flag("REBAR_KEYBOARD_DRIVING") {
+        on
+    } else if let Some(cfg) = mnk_cfg {
+        cfg.keyboard_driving
     } else {
-        (
-            mouse::keyboard_driving_wanted(),
-            mouse::vehicle_auto_center_mode(),
-        )
+        mouse::keyboard_driving_wanted()
+    };
+    let ac_mode = if let Some(mode) = std::env::var("REBAR_VEHICLE_AUTO_CENTER")
+        .ok()
+        .and_then(|v| AutoCenterMode::parse(&v))
+    {
+        mode
+    } else if let Some(cfg) = mnk_cfg {
+        cfg.auto_center
+    } else {
+        mouse::vehicle_auto_center_mode()
     };
     let hook_auto_center = ac_mode != AutoCenterMode::On || crate::mousehook::active();
     let weapon_read = mouse::weapon_read_wanted();
     let flight_keys = mouse::flight_keys_wanted();
-    if !driving && !hook_auto_center && !weapon_read && !flight_keys {
-        return;
-    }
     if !blake3_hex.to_ascii_lowercase().starts_with(BUILD_1_0_2_1) {
-        tracing::warn!(
-            "vehicle controls: not for this build, keyboard driving and the auto-center switch stay off"
-        );
+        if driving || hook_auto_center || weapon_read || flight_keys {
+            tracing::warn!(
+                "vehicle controls: not for this build, keyboard driving and the auto-center switch stay off"
+            );
+        }
         return;
     }
+    // (Always for this build, so that keyboard driving can be turned on from the menu while
+    // playing: the seat is read only where a feature that needs it is on.)
     BASE.store(base, Ordering::Release);
+    BUILD_OK.store(true, Ordering::Release);
     AUTO_CENTER_MODE.store(ac_mode as u8, Ordering::Release);
     if driving {
-        KEYBOARD_DRIVING.store(true, Ordering::Relaxed);
         tracing::info!(
             "vehicle controls: keyboard driving on (W / S are gas / brake at the wheel)"
         );
@@ -368,7 +397,9 @@ unsafe fn hold(ac: u64, h: f32, p: f32) {
 
 /// The title is in play: no front end, pause or map, and a local player.
 fn in_play(base: usize) -> bool {
-    if crate::mapmouse::is_map_active() {
+    // mapmouse owns the map only when its prologue was still intact.
+    // With mouse and keyboard on, mouselook hooks that prologue first.
+    if crate::mapmouse::is_map_active() || crate::mouselook::map_active() {
         return false;
     }
     // SAFETY: `.data` globals of the 1.0.2.1 image.
@@ -416,10 +447,10 @@ pub fn seat() -> Seat {
                 match vehicle_ped_is_in(base, player, handle) {
                     None => Seat::None,
                     Some(veh) if is_driver_of(base, veh, player) => {
-                        if is_aircraft(veh) {
-                            Seat::AircraftPilot
+                        if is_wheelchair_veh(base, veh) {
+                            Seat::Passenger
                         } else {
-                            Seat::Driver
+                            classify_driver_seat(vehicle_model_type(veh))
                         }
                     }
                     Some(_) => Seat::Passenger,
@@ -677,6 +708,7 @@ unsafe fn is_driver_of(base: usize, veh: u64, player: u64) -> bool {
 
 /// # Safety
 /// `veh` may be any value.
+#[cfg(test)]
 unsafe fn is_aircraft(veh: u64) -> bool {
     let veh = veh & !0x0f;
     if !ptr_ok(veh) {
@@ -692,6 +724,93 @@ unsafe fn is_aircraft(veh: u64) -> bool {
         }
         let veh_type = ((model_info + VEH_MODEL_TYPE_OFF) as *const u32).read_unaligned();
         veh_type <= 6 && (VEH_TYPE_AIRCRAFT_MASK >> veh_type) & 1 != 0
+    }
+}
+
+
+fn classify_driver_seat(veh_type: Option<u32>) -> Seat {
+    match veh_type {
+        Some(t) if t <= 31 && (VEH_TYPE_AIRCRAFT_MASK >> t) & 1 != 0 => Seat::AircraftPilot,
+        Some(t) if t <= 31 && (VEH_TYPE_BOAT_MASK >> t) & 1 != 0 => Seat::BoatDriver,
+        _ => Seat::Driver,
+    }
+}
+
+/// # Safety
+/// `veh` may be any value.
+unsafe fn vehicle_model_type(veh: u64) -> Option<u32> {
+    let veh = veh & !0x0f;
+    if !ptr_ok(veh) {
+        return None;
+    }
+    unsafe {
+        let model_info = ((veh + 0x20) as *const u64).read_unaligned();
+        if !ptr_ok(model_info)
+            || ((model_info + 0x99) as *const u8).read() & MODEL_TYPE_MASK != MODEL_TYPE_VEHICLE
+        {
+            return None;
+        }
+        Some(((model_info + VEH_MODEL_TYPE_OFF) as *const u32).read_unaligned())
+    }
+}
+
+/// Vehicle tag bitset (component `0x0d`). False when the tables are not this build's shape.
+/// `ecs_slot_ptr_with_size` rejects a stride above 512; a larger table fails closed
+/// (the chair stays `Seat::Driver`).
+unsafe fn veh_has_tag(base: usize, veh_handle: u32, tag_hash: u32) -> bool {
+    if (veh_handle & 0x003e_0000) != 0x0004_0000 {
+        return false;
+    }
+    let ent_idx = (veh_handle & INVALID_HANDLE_IDX) as usize;
+    unsafe {
+        let stride = ((base + VEH_COMP_STRIDE) as *const u32).read_unaligned() as usize;
+        let map = ((base + VEH_COMP_MAP) as *const u64).read_unaligned();
+        let pools = ((base + VEH_COMP_POOLS) as *const u64).read_unaligned();
+        let Some((comp, elem_size)) =
+            ecs_slot_ptr_with_size(ent_idx, stride, map, pools, VEH_COMP_TAGS)
+        else {
+            return false;
+        };
+        let mgr = ((base + VEH_TAG_MGR) as *const u64).read_unaligned();
+        if !ptr_ok(mgr) {
+            return false;
+        }
+        let table = ((mgr + 0x10) as *const u64).read_unaligned();
+        let limit = ((mgr + 0x3c) as *const i32).read_unaligned();
+        if !ptr_ok(table) || limit <= 0 {
+            return false;
+        }
+        let count = ((table + 0x14) as *const u32).read_unaligned();
+        let hashes = ((table + 0x18) as *const u64).read_unaligned();
+        if count == 0 || count > 8192 || !ptr_ok(hashes) {
+            return false;
+        }
+        let max_bits = (limit as u32).min(4096);
+        let Some(bit) = (0..count).find(|&i| {
+            ((hashes + u64::from(i) * 4) as *const u32).read_unaligned() == tag_hash
+        }) else {
+            return false;
+        };
+        if bit >= max_bits {
+            return false;
+        }
+        let word_off = VEH_TAGS_BITSET_OFF + u64::from(bit >> 5) * 4;
+        if word_off.checked_add(4).is_none_or(|end| end > elem_size) {
+            return false;
+        }
+        let word = ((comp + word_off) as *const u32).read_unaligned();
+        (word >> (bit & 31)) & 1 != 0
+    }
+}
+
+unsafe fn is_wheelchair_veh(base: usize, veh: u64) -> bool {
+    let veh = veh & !0x0f;
+    if !ptr_ok(veh) {
+        return false;
+    }
+    unsafe {
+        let veh_handle = ((veh + 0x9c) as *const u32).read_unaligned();
+        veh_has_tag(base, veh_handle, VEH_TAG_WHEELCHAIR)
     }
 }
 
@@ -754,6 +873,39 @@ mod tests {
         buf[off..off + 4].copy_from_slice(&val.to_ne_bytes());
     }
 
+    /// Keyboard driving follows the menu at once, and only on the supported build.
+    #[test]
+    fn keyboard_driving_follows_the_setting_live() {
+        let was = (
+            BUILD_OK.load(Ordering::Relaxed),
+            KEYBOARD_DRIVING.load(Ordering::Relaxed),
+        );
+        BUILD_OK.store(false, Ordering::Release);
+        set_keyboard_driving(true);
+        assert!(!keyboard_driving());
+        BUILD_OK.store(true, Ordering::Release);
+        assert!(keyboard_driving());
+        set_keyboard_driving(false);
+        assert!(!keyboard_driving());
+        BUILD_OK.store(was.0, Ordering::Release);
+        KEYBOARD_DRIVING.store(was.1, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn classify_driver_seat_separates_aircraft_boats_and_land_vehicles() {
+        for air in [1, 5, 6] {
+            assert_eq!(classify_driver_seat(Some(air)), Seat::AircraftPilot);
+        }
+        for boat in [9, 10, 11] {
+            assert_eq!(classify_driver_seat(Some(boat)), Seat::BoatDriver);
+        }
+        for land in [0, 2, 7, 8, 12, 13] {
+            assert_eq!(classify_driver_seat(Some(land)), Seat::Driver);
+        }
+        assert_eq!(classify_driver_seat(None), Seat::Driver);
+        assert_eq!(classify_driver_seat(Some(99)), Seat::Driver);
+    }
+
     #[test]
     fn helicopter_model_uses_aircraft_controls() {
         // is_aircraft clears the vehicle pointer's low four flag bits.
@@ -813,7 +965,7 @@ mod tests {
         ac_bytes[0x178..0x17c].copy_from_slice(&42.0f32.to_ne_bytes());
         ac_bytes[0x17c..0x180].copy_from_slice(&7.0f32.to_ne_bytes());
 
-        unsafe { hold_auto_center(ac.as_mut_ptr() as u64, 1.25, -0.35) };
+        unsafe { hold(ac.as_mut_ptr() as u64, 1.25, -0.35) };
 
         assert_eq!(out_vec, [1.25, -0.35, 0.0, 0.0]);
         let read_f32 = |off: usize| f32::from_ne_bytes(ac_bytes[off..off + 4].try_into().unwrap());

@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 pub(crate) fn folder() -> Option<&'static PathBuf> {
     static FOLDER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     FOLDER
-        .get_or_init(|| std::env::var_os("REBAR_CAPTURE").map(PathBuf::from))
+        .get_or_init(|| rebar_core::config::env_path("REBAR_CAPTURE"))
         .as_ref()
 }
 

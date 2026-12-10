@@ -26,11 +26,11 @@ use crate::{HleExport, HleModule};
 
 pub mod mouse;
 pub(crate) mod menumouse;
+pub mod mnk;
 mod haptics;
 mod taps;
-mod playstation;
+pub mod playstation;
 mod ps5_trigger;
-pub mod mnk;
 pub(crate) use mnk::aim_settings;
 
 /// The F10 settings menu has the input.
@@ -454,6 +454,11 @@ trait Source: Send {
 type Rumbler = Box<dyn FnMut(usize, u16, u16) + Send>;
 
 fn fallback(keys: &[KeyState]) -> PadState {
+    // Hybrid bindings.ini stack (`REBAR_MNK` / bindings.ini Enabled): when it
+    // is on, its sample owns the stand-in pad (menus, native look, wheel).
+    if let Some(pad) = mnk::sample(keys) {
+        return pad;
+    }
     if mouse::mnk_enabled() {
         return mouse::mnk_pad(keys);
     }
@@ -682,14 +687,26 @@ fn menu_poll_state_boundary_between_analog_drift_and_digital_close_button() {
     assert_eq!((held_past, btns_past), (menu::RIGHT, 0));
     assert!(!sw.active(held_past, btns_past, &vks_past, t1));
 
-    // Even if the stick was deflected past 0.5 at the moment of close, the
-    // swallow still clears cleanly at SWALLOW_MAX.
-    let held_past_close = PadState { buttons: B, left_x: 0.55, ..Default::default() };
-    let (h, b, v) = menu_poll_state(&[Some(held_past_close), None, None, None], &[]);
-    assert_eq!((h, b), (menu::BACK | menu::RIGHT, B));
+    // The same stick direction on both sides of closing F10 must not extend
+    // the block once the digital closer releases (#3646).
+    let held_left = PadState { left_x: -0.55, ..Default::default() };
+    let pads_left = [Some(held_left), None, None, None];
+    let (left, buttons, keys) = menu_poll_state(&pads_left, &[]);
+    assert_eq!((left, buttons), (menu::LEFT, 0));
+    let closing = PadState { buttons: B, ..held_left };
+    let (h, b, v) = menu_poll_state(&[Some(closing), None, None, None], &[]);
     let sw_deflected = menu::Swallow::start(h, b, &v, t0);
-    assert!(sw_deflected.active(held_past, btns_past, &vks_past, t1));
-    assert!(!sw_deflected.active(held_past, btns_past, &vks_past, t0 + menu::SWALLOW_MAX));
+    assert!(sw_deflected.active(h, b, &v, t1));
+    assert!(!sw_deflected.active(left, buttons, &keys, t1));
+
+    // A real D-pad or keyboard Left still blocks until it releases, even
+    // when the stick keeps producing that same menu action.
+    let dpad = menu::Swallow::start(menu::LEFT, LEFT, &[], t0);
+    assert!(dpad.active(left, LEFT, &[], t1));
+    assert!(!dpad.active(left, 0, &[], t1));
+    let arrow = menu::Swallow::start(menu::LEFT, 0, &[0x25], t0);
+    assert!(arrow.active(left, 0, &[0x25], t1));
+    assert!(!arrow.active(left, 0, &[], t1));
 
     // Controller close chord (View+Menu) with analog drift stays swallowed
     // across a slow (~1 s) hold while either chord button is held, then
@@ -1133,7 +1150,14 @@ impl State {
             // must not all become one turn of the camera on hand-off.
             mouse::discard_motion();
         }
-        let typed = if mapped { fallback(&keys) } else { PadState::default() };
+        // use (`REBAR_MNK` / bindings.ini): its sample merges on top via
+        // `with_keys` the same way the mouse stack does under `REBAR_CONTROLS=mnk`.
+        let typed = if mapped || mnk::enabled() {
+            fallback(&keys)
+        } else {
+            PadState::default()
+        };
+        stats::host_pads(&pads, now);
         let capture = mapped && mouse::mouse_captured();
         let fallback = (!any_pad).then(PadState::default);
         for (slot, pad) in pads.into_iter().chain([fallback]).enumerate() {
@@ -1219,6 +1243,8 @@ type Out = *mut *const c_void;
 /// The DLL's only export (ordinal 1): the input object, static and shared.
 pub extern "system" fn GameInputCreate(out: *mut This) -> HRESULT {
     tracing::debug!("GameInputCreate: called");
+    // Hybrid KBM window path (buttons, wheel, cursor, menu mouse, native look).
+    rebar_gpu::on_window_input(mnk::window_message);
     if out.is_null() {
         return E_INVALIDARG;
     }

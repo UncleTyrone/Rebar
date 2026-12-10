@@ -835,8 +835,13 @@ impl State {
             }
         }
         let asked = u64::from(n) * SLOT as u64;
-        if t.used() == t.budget() {
-            refuse(REFUSED_BUDGET, asked);
+        // A new small page commits 64 KiB. `allows` starves when that page
+        // does not fit; the bytes the title asked for are still summed.
+        // The hand-out is also one more of the refusals the streaming
+        // pressure reads (`pressure_sample`), as `refuse` counts it.
+        if !t.allows(PAGE as u64) {
+            REFUSED_TOTAL.fetch_add(1, Relaxed);
+            add(REFUSED_BUDGET_BYTES, asked);
             return None;
         }
         self.settle();
@@ -1219,16 +1224,6 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
             false
         }
     }
-}
-
-/// Allocates a resource map while the title's lock and allocator state are held.
-///
-/// # Safety
-/// As [`alloc_map`].
-#[cfg(test)]
-unsafe fn alloc_map_locked(t: &Locked, st: &mut State, map: *mut u8) -> bool {
-    // SAFETY: as [`alloc_map`].
-    unsafe { alloc_map_locked_inner(t, st, map) }.is_ok()
 }
 
 /// Allocates a resource map while the title's lock and allocator state are held,

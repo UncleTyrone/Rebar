@@ -62,6 +62,7 @@ impl Written {
 
     /// Clears tracked pages and chunk marks overlapping `[first, last)` in tests.
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn clear_range(&mut self, first: usize, last: usize) {
         if first >= last {
             return;
