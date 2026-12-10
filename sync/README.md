@@ -155,51 +155,20 @@ Four rule tables in `larp-sync.py` (and `sync/scrub.json`) are about single larp
   one with `git diff` in a larp worktree). Applied in name order, before `CUT` and the renaming, so every sync
   carries them; one that no longer applies stops the sync with git's message (larp changed those lines: redo the
   patch against the new larp, never edit the renamed files). Kept LF (`sync/patches/.gitattributes`).
-  - `0001-uncapped-frame-rate.patch`: a frame-rate cap above 60 (`REBAR_FRAME_RATE`, up to 1000 = no cap)
-    shortens the frame clock's interval to `1 / cap`. The title is told of one 60 Hz display and never asks
-    for less than 16.7 ms itself (owner's request, 2026-12-07).
-  - `0002-frame-generation-line-in-release.patch`: frame generation's figures (frames generated and presented a
-    second, the title's own frames, what was presented as it is and why) go in every build's log at info, with
-    the frame line every five seconds; larp gives them only in a diagnostics build (2026-12-07, to see whether
-    DLSS frame generation shows its frames in a player's log). Streamline's line too (presents a title frame,
-    frames DLSS-G showed, its status), and a warning once when DLSS-G's state cannot be read after a present.
-  - `0003-fps-line-fg-after-its-rate.patch`: the painted FPS line (`REBAR_PERF_OVERLAY=mini`) reads
-    "60 FPS 120 FG", the rate frame generation shows before its label as the title's rate is, all of it in
-    white (larp: "60 FPS FG 120", labels and the shown rate in colour; owner's request, 2026-12-08).
-  - `0004-streamline-module-frame-generation.patch`: when the Streamline module comes up it owns DLSS
-    frame generation (init, the factory proxy, the frame's tags and Reflex markers). The interposer path
-    stays for an explicit backend when the module did not come up, and keeps frame generation on
-    through a short untagged stretch so a fade does not turn it off on the first present. The module
-    looks for its files in `REBAR_STREAMLINE_DIR`, then `REBAR_DLSS_PATH`, then `streamline` beside
-    the program. The combined tree had started both and let the interposer drive frame generation
-    (2026-12-10).
-  - `0005-unmake-shown-takes-the-slot-lock-once.patch`: `HostHeap::unmake_shown` took the slot's lock twice
-    (larp's stripe lock and the downstream's slot lock merged side by side), and a world entry that released
-    a texture hung the submitting thread on it for good (2026-12-10; found from the stall watcher's stacks).
-  - `0006-frame-generation-output-ceiling.patch`: with frame generation on, the title's frame clock slows so
-    that the pictures shown (the title's frame and what is generated to it) stay within 1000 a second, the
-    menus included (owner's request, 2026-12-10).
-  - `0007-merge-losses-restored.patch`: what the audit of the combined line found lost between the two sides:
-    a retired resource's views are forgotten (`let_go`, `drop_retired`), a list with draws or dispatches recorded
-    is not skipped as empty, open PIX events are closed before a list closes, the fill wait's counters, the
-    `timing_on` gate, `REBAR_SKIP_PIPELINES` leaves culled shaders alone, DLSS's card names, the vignette,
-    aim-vignette and dark-edges rows with their variables, `REBAR_MODS_DIR` and `REBAR_PROMPTS=0`, and vehicle
-    setup once (2026-12-10).
-  - `0008-audit-restorations.patch`: the rest of the audit (`handoff/audit`) of the combined line against both
-    sides, as a diff of the files it touches from the combined tree with 0001-0007 applied to what main holds
-    (so it also carries the post-merge fixes main had made directly in those files): the write-watch journal's
-    cold-skip marks, epoch/clean-span skips, dirty 4 KiB sub-pages and published-block bitmap; the pipeline-blob
-    disk index and writer threads; the interleaved copy-run path and the fed-heap queue spare; small pages that
-    starve; the XMA dry hold, frame cursor, two decoder threads and the 60 ms lead; dstorage's staging variable;
-    boats and wheelchairs as seats, env over bindings.ini for vehicles, the map owned by mouselook; the
-    DualSense touchpad on the map; shader: LDS init of thread (0,0), perm lowering, the mbcnt lane number,
-    signaling NaN constants, lane-varying ops never uniform, threading before split joins; DLSS: model folder,
-    preset range, jitter word, NGX log level, result names, first-evaluation reset, card row; six frame-input
-    copy slots (2026-12-10). Not carried: sharded journals and off-lock VirtualProtect (a design of their own),
-    the medium overlay panel's worker.
-  - `0009-opus-converter-and-simplify-cfg.patch`: the phone-call Opus converter (`Stream`, `Converter`,
-    `XApuConnect` processes 2 and 3, the #2036 guard) in `apu.rs` and the `simplify_cfg` pass in
-    `bitcode/opt.rs` (2026-12-10).
+  - Four patches, regenerated as one diff of the combined line against Rebar's tree (2026-12-10, after the
+    combined line took larp 712074ef and the downstream v0.5.1), one per crate group:
+    `0001-gpu-post-merge.patch` (`rebar-gpu`), `0002-hle-post-merge.patch` (`rebar-hle`),
+    `0003-shader-post-merge.patch` (`rebar-shader`), `0004-formats-game-apps-docs-post-merge.patch` (the rest and
+    `docs/environment-variables.md`). Together they carry: a frame-rate cap above 60 and a frame-generation output
+    ceiling of 1000 pictures a second; frame generation's figures in release builds; the Streamline module owning
+    DLSS frame generation when it comes up (the interposer only if it did not) and its folder lookup
+    (`REBAR_STREAMLINE_DIR`, `REBAR_DLSS_PATH`, beside the program); the single slot lock in `unmake_shown`; what the
+    audits of the merge (`handoff/audit`, `handoff/audit2`) restored: write-watch journal fast paths, blob disk index
+    and writers, XMA hold/cursor/two threads, the phone-call Opus converter, `simplify_cfg`, XeSS as a frame
+    generator by name or number, parallel shader-store hashing, the pager's refusal count; the fixes the merged
+    tests and the diagnostics build needed; and the removal of other projects' names from comments.
+    When the combined line moves, `check-patches.ps1` shows what no longer applies; regenerate with the diff of the
+    combined tree (scrubbed) against `main`, in larp's names.
 
 ## Rebar's touch points in larp-owned files
 
