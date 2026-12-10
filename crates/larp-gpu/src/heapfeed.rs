@@ -232,6 +232,12 @@ const SMALL_MAX: usize = 4096;
 const COALESCE_GAP: u64 = 512;
 /// Maximum cached-RAM scratch buffered before forcing a flush to upload staging.
 const SCRATCH_CAP: usize = 4 << 20;
+/// Maximum buffered small writes. `SCRATCH_CAP` bounds the snapshotted payload
+/// bytes, but each announcement also keeps a `SmallWrite` and each flush plan a
+/// `CoalescedBlock` per sparse write, so the count is capped separately: the
+/// metadata peak stays below `MAX_PENDING_WRITES * (16 + 40)` B (~448 KiB on
+/// x64) however small the payload writes are.
+const MAX_PENDING_WRITES: usize = 8192;
 /// Maximum length of a single coalesced upload span (caps both `block_buf` and
 /// per-block upload staging allocation even under sparse 1-byte writes).
 const MAX_SPAN_BYTES: u64 = 256 << 10;
@@ -247,9 +253,18 @@ fn coalesce_on() -> bool {
     })
 }
 
+/// Whether a small write of `next` bytes must flush first: the buffered
+/// metadata (write count) or the snapshot scratch (payload bytes) would exceed
+/// its cap. Both are bounded independently of how small the writes are.
+fn pending_over_cap(pending: usize, scratch: usize, next: usize) -> bool {
+    pending >= MAX_PENDING_WRITES || scratch + next > SCRATCH_CAP
+}
+
 /// A snapshotted small fed-heap write buffered in `Feed::scratch`.
 /// Every entry has `len > 0`, so `scratch_off` is strictly monotonically
 /// increasing in chronological capture order across partial flush retries.
+/// At most `MAX_PENDING_WRITES` entries are buffered ([`pending_over_cap`]),
+/// bounding the coalescer's metadata independently of the payload bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SmallWrite {
     at: u64,
@@ -827,7 +842,7 @@ impl Feed {
         let byte_len = to - from;
         debug_assert!(byte_len > 0);
         if coalesce_on() && byte_len <= SMALL_MAX {
-            if self.scratch.len() + byte_len > SCRATCH_CAP {
+            if pending_over_cap(self.pending_small.len(), self.scratch.len(), byte_len) {
                 self.flush_pending(made)?;
             }
             let scratch_off = self.scratch.len();
@@ -888,13 +903,13 @@ impl Feed {
         #[cfg(feature = "diagnostics")]
         if let Some(model) = &mut self.model {
             let beside = &mut model[from - start..to - start];
-            take(from, beside.as_mut_ptr(), to - from);
-            // SAFETY: `data` is mapped upload memory of `to - from` bytes,
+            take(from, beside.as_mut_ptr(), byte_len);
+            // SAFETY: `data` is mapped upload memory of `byte_len` bytes,
             // apart from the model.
-            unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), data, to - from) };
+            unsafe { std::ptr::copy_nonoverlapping(beside.as_ptr(), data, byte_len) };
             return Ok(());
         }
-        take(from, data, to - from);
+        take(from, data, byte_len);
         Ok(())
     }
 }
@@ -2826,6 +2841,66 @@ mod coalesce_tests {
     }
 
     #[test]
+    fn pending_metadata_cap_bounds_sparse_one_byte_writes() {
+        // The predicate `queue()` uses: the count cap flips exactly at
+        // `MAX_PENDING_WRITES`, the scratch cap still bounds payload bytes.
+        assert!(!pending_over_cap(MAX_PENDING_WRITES - 1, 0, 1));
+        assert!(pending_over_cap(MAX_PENDING_WRITES, 0, 1));
+        assert!(!pending_over_cap(0, SCRATCH_CAP - 1, 1));
+        assert!(pending_over_cap(0, SCRATCH_CAP, 1));
+
+        // Adversarial feed: 1-byte writes 514 B apart (gap 513 > COALESCE_GAP),
+        // so none merge and each one needs its own `CoalescedBlock`. 16,384
+        // writes is two full cap windows plus change.
+        let step = COALESCE_GAP + 2;
+        let mut pending: Vec<SmallWrite> = Vec::new();
+        let mut scratch: Vec<u8> = Vec::new();
+        let mut peak_writes = 0usize;
+        let mut peak_metadata = 0usize;
+        let mut flushes = 0usize;
+        for i in 0..(MAX_PENDING_WRITES as u64 * 2) {
+            if pending_over_cap(pending.len(), scratch.len(), 1) {
+                // What `flush_pending` plans before handing blocks to staging.
+                let mut blocks = Vec::new();
+                coalesce_spans_into(
+                    &mut pending,
+                    0,
+                    &[],
+                    COALESCE_GAP,
+                    MAX_SPAN_BYTES,
+                    MAX_BRIDGED_GAP_BYTES,
+                    &mut blocks,
+                );
+                assert_eq!(blocks.len(), pending.len(), "sparse writes must not merge");
+                let retained = pending.len() * std::mem::size_of::<SmallWrite>()
+                    + blocks.len() * std::mem::size_of::<CoalescedBlock>();
+                assert!(retained <= 1 << 20, "flush metadata {retained} B over 1 MiB");
+                pending.clear();
+                scratch.clear();
+                flushes += 1;
+            }
+            let off = scratch.len() as u32;
+            scratch.push(0);
+            pending.push(SmallWrite { at: i * step, scratch_off: off, len: 1 });
+            peak_writes = peak_writes.max(pending.len());
+            assert!(pending.len() <= MAX_PENDING_WRITES, "buffered {} writes over the cap", pending.len());
+            // Worst-case plan for this buffered state: one block per write.
+            let metadata = pending.len()
+                * (std::mem::size_of::<SmallWrite>() + std::mem::size_of::<CoalescedBlock>());
+            peak_metadata = peak_metadata.max(metadata);
+            assert!(metadata <= 1 << 20, "buffered metadata {metadata} B over 1 MiB");
+        }
+        assert_eq!(peak_writes, MAX_PENDING_WRITES, "the cap must actually be reached");
+        assert_eq!(flushes, 1, "two cap windows need exactly one early flush");
+        assert_eq!(
+            peak_metadata,
+            MAX_PENDING_WRITES
+                * (std::mem::size_of::<SmallWrite>() + std::mem::size_of::<CoalescedBlock>())
+        );
+        assert_eq!(peak_metadata, 458_752, "x64 metadata budget changed");
+    }
+
+    #[test]
     fn retry_after_partial_flush_preserves_chronological_order() {
         let heap_start = 0x4000_0000usize;
         let mut scratch = Vec::new();
@@ -3550,341 +3625,5 @@ mod tests {
         });
         assert_eq!(checked, WRITERS * EACH);
         drop(uploads);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn old_outside(from: usize, to: usize, skip: &[(usize, usize)]) -> Vec<(usize, usize)> {
-        let mut out = Vec::new();
-        let mut at = from;
-        for &(a, b) in skip.iter().filter(|&&(a, b)| a < to && b > from) {
-            if a > at {
-                out.push((at, a));
-            }
-            at = at.max(b);
-        }
-        if at < to {
-            out.push((at, to));
-        }
-        out
-    }
-
-    #[test]
-    fn outside_stack_first_matches_reference_and_avoids_heap_alloc() {
-        // Common no-overlap fast path: 0 heap allocation.
-        let skip = [(0x1000, 0x2000), (0x5000, 0x6000)];
-        let pieces = outside(0x2000, 0x5000, &skip);
-        assert_eq!(pieces.spilled.capacity(), 0);
-        assert_eq!(pieces.into_iter().collect::<Vec<_>>(), vec![(0x2000, 0x5000)]);
-
-        // Empty range or fully skipped range.
-        assert!(outside(0x1200, 0x1800, &skip).into_iter().collect::<Vec<_>>().is_empty());
-        assert!(outside(0x3000, 0x3000, &skip).into_iter().collect::<Vec<_>>().is_empty());
-
-        // Spill past OUTSIDE_INLINE (7 disjoint pieces).
-        let many_skip: Vec<(usize, usize)> = (0..6).map(|i| (100 + i * 20, 110 + i * 20)).collect();
-        let got: Vec<_> = outside(90, 230, &many_skip).into_iter().collect();
-        let expected = old_outside(90, 230, &many_skip);
-        assert_eq!(got, expected);
-        assert_eq!(got.len(), 7);
-
-        // Randomized equivalence over 500 cases.
-        let mut seed = 0xCAFE_BABE_1357_2468u64;
-        let mut next = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        for _ in 0..500 {
-            let mut skip = Vec::new();
-            let mut cur = (next() % 40) as usize;
-            let n = (next() % 10) as usize;
-            for _ in 0..n {
-                let len = 1 + (next() % 20) as usize;
-                skip.push((cur, cur + len));
-                cur += len + 1 + (next() % 20) as usize;
-            }
-            let from = (next() % 250) as usize;
-            let to = from + (next() % 200) as usize;
-            let pieces = outside(from, to, &skip);
-            let got: Vec<_> = pieces.iter().copied().collect();
-            let got_into: Vec<_> = pieces.into_iter().collect();
-            let expected = old_outside(from, to, &skip);
-            assert_eq!(got, expected, "from={from} to={to} skip={skip:?}");
-            assert_eq!(got_into, expected);
-        }
-    }
-
-    #[test]
-    fn coalesce_span_merges_only_contiguous_arena_copies_and_tracks_pieces() {
-        // Touching arena cuts merge cleanly.
-        assert_eq!(can_coalesce_span(Some(0), 0, 1024, 256, 1, Some(0), 256, 1280, 512), Some(768));
-        // Non-16-aligned previous length -> next staging cut padded, offset does not touch -> no merge.
-        assert_eq!(can_coalesce_span(Some(0), 0, 1024, 20, 1, Some(0), 32, 1044, 16), None);
-        // Destination gap -> no merge (never overwrites gap bytes).
-        assert_eq!(can_coalesce_span(Some(0), 0, 1024, 256, 1, Some(0), 256, 1280 + 64, 256), None);
-        // Overlapping / out-of-order destination -> no merge.
-        assert_eq!(can_coalesce_span(Some(0), 0, 1024, 256, 1, Some(0), 256, 1024, 256), None);
-        // Different staging arena -> no merge.
-        assert_eq!(can_coalesce_span(Some(0), 0, 1024, 256, 1, Some(1), 256, 1280, 256), None);
-        // Standalone upload buffer (`arena: None`) -> never merged (each must retire separately).
-        assert_eq!(can_coalesce_span(None, 0, 1024, 256, 1, None, 256, 1280, 256), None);
-        // Piece count saturation guard.
-        assert_eq!(can_coalesce_span(Some(0), 0, 1024, 256, u32::MAX, Some(0), 256, 1280, 256), None);
-
-        // Simulate a stream of cuts and verify total `pieces` equals total cuts (preserving Staging::waiting).
-        struct FakeQueued {
-            arena: Option<usize>,
-            offset: u64,
-            at: u64,
-            len: u64,
-            pieces: u32,
-        }
-        let mut q: Vec<FakeQueued> = Vec::new();
-        let mut staging_offset = 0u64;
-        let mut total_cuts = 0u32;
-        for i in 0..200u64 {
-            let len: u64 = if i % 11 == 0 { 20 } else { 256 };
-            let at = if i % 25 == 0 { i * 1024 } else { q.last().map_or(0, |p| p.at + p.len) };
-            let offset = staging_offset;
-            staging_offset += len.next_multiple_of(16);
-            total_cuts += 1;
-            if let Some(prev) = q.last_mut()
-                && let Some(merged_len) =
-                    can_coalesce_span(prev.arena, prev.offset, prev.at, prev.len, prev.pieces, Some(0), offset, at, len)
-            {
-                prev.len = merged_len;
-                prev.pieces += 1;
-            } else {
-                q.push(FakeQueued { arena: Some(0), offset, at, len, pieces: 1 });
-            }
-        }
-        assert!(q.len() < 40, "expected substantial coalescing, got {} entries from 200 cuts", q.len());
-        assert_eq!(q.iter().map(|e| e.pieces).sum::<u32>(), total_cuts);
-    }
-
-    #[test]
-    fn staging_taken_decremented_once_per_coalesced_cut() {
-        // Mirrors `Staging::cut_current` (+1 waiting per cut) and `Staging::taken`
-        // (-1 waiting per call) across 2 arenas plus standalone (`arena: None`) cuts,
-        // exercising the exact `take_queued_pieces` drain helper used by `take_for_send` and `send`.
-        struct Entry {
-            arena: Option<usize>,
-            offset: u64,
-            at: u64,
-            len: u64,
-            pieces: u32,
-        }
-
-        let mut waiting = [0u32; 2];
-        let mut cuts_per_arena = [0u32; 2];
-        let mut standalone_cuts = 0u32;
-        let mut arena_off = [0u64; 2];
-        let mut queued: Vec<Entry> = Vec::new();
-
-        let mut push_cut = |arena: Option<usize>, at: u64, len: u64| {
-            let offset = match arena {
-                Some(i) => {
-                    waiting[i] += 1;
-                    cuts_per_arena[i] += 1;
-                    let off = arena_off[i];
-                    arena_off[i] += len.max(1).next_multiple_of(16);
-                    off
-                }
-                None => {
-                    standalone_cuts += 1;
-                    0
-                }
-            };
-            if let Some(prev) = queued.last_mut()
-                && let Some(merged_len) =
-                    can_coalesce_span(prev.arena, prev.offset, prev.at, prev.len, prev.pieces, arena, offset, at, len)
-            {
-                prev.len = merged_len;
-                prev.pieces += 1;
-            } else {
-                queued.push(Entry { arena, offset, at, len, pieces: 1 });
-            }
-        };
-
-        // 5 contiguous cuts in arena 0 -> coalesced into 1 entry with pieces == 5.
-        for i in 0..5u64 {
-            push_cut(Some(0), 0x1000 + i * 256, 256);
-        }
-        // Standalone cut (`arena: None`) -> never merges.
-        push_cut(None, 0x1500, 256);
-        // 4 contiguous cuts in arena 1 -> coalesced into 1 entry with pieces == 4.
-        for i in 0..4u64 {
-            push_cut(Some(1), 0x4000 + i * 512, 512);
-        }
-        // Non-16-aligned tail merges into the preceding aligned run, while the cut
-        // AFTER it (offset padded to 16 bytes) does NOT merge across the 12-byte pad.
-        push_cut(Some(1), 0x4800, 20);
-        push_cut(Some(1), 0x4814, 64);
-
-        assert_eq!(queued.len(), 4);
-        assert_eq!(queued[0].pieces, 5);
-        assert_eq!(queued[1].pieces, 1);
-        assert_eq!(queued[2].pieces, 5);
-        assert_eq!(queued[3].pieces, 1);
-        assert_eq!(waiting, [5, 6]);
-
-        let mut taken_per_arena = [0u32; 2];
-        let mut taken_none = 0u32;
-        take_queued_pieces(
-            &queued,
-            |e| (e.arena, e.pieces),
-            |arena| match arena {
-                Some(i) => {
-                    assert!(waiting[i] > 0, "Staging::taken underflow on arena {i}");
-                    waiting[i] -= 1;
-                    taken_per_arena[i] += 1;
-                }
-                None => taken_none += 1,
-            },
-        );
-        assert_eq!(waiting, [0, 0]);
-        assert_eq!(taken_per_arena, cuts_per_arena);
-        assert_eq!(taken_none, standalone_cuts);
-    }
-
-    #[test]
-    fn queued_mirror_concurrent_append_and_drain_never_hides_nonempty_queue() {
-        use std::sync::atomic::AtomicUsize;
-
-        // Mirrors the exact `FEED` + `QUEUED` protocol:
-        // - Producers hold mutex, either coalesce into `last_mut()` or push and
-        //   set `flag.store(true, Release)` only when transitioning empty -> non-empty.
-        // - Drainers gate on `flag.load(Acquire)`, take mutex, store `flag.store(false, Release)`,
-        //   and drain via `mem::take`.
-        struct MockFeed {
-            flag: AtomicBool,
-            queue: Mutex<Vec<(u64, u64, u32)>>, // (at, len, pieces)
-        }
-
-        let feed = Arc::new(MockFeed { flag: AtomicBool::new(false), queue: Mutex::new(Vec::new()) });
-        let stop = Arc::new(AtomicBool::new(false));
-        let drained_pieces = Arc::new(AtomicUsize::new(0));
-
-        const PRODUCERS: usize = 4;
-        const ITEMS_PER_PRODUCER: usize = 4_000;
-
-        let mut consumers = Vec::new();
-        for _ in 0..2 {
-            let f = Arc::clone(&feed);
-            let stop = Arc::clone(&stop);
-            let drained = Arc::clone(&drained_pieces);
-            consumers.push(std::thread::spawn(move || {
-                while !stop.load(Ordering::Acquire) {
-                    if f.flag.load(Ordering::Acquire) {
-                        let batch = {
-                            let mut q = f.queue.lock().unwrap();
-                            f.flag.store(false, Ordering::Release);
-                            if q.is_empty() {
-                                continue;
-                            }
-                            std::mem::take(&mut *q)
-                        };
-                        let pieces: usize = batch.iter().map(|&(_, _, p)| p as usize).sum();
-                        drained.fetch_add(pieces, Ordering::Relaxed);
-                    } else {
-                        std::thread::yield_now();
-                    }
-                }
-            }));
-        }
-
-        let mut producers = Vec::new();
-        for tid in 0..PRODUCERS {
-            let f = Arc::clone(&feed);
-            producers.push(std::thread::spawn(move || {
-                for i in 0..ITEMS_PER_PRODUCER {
-                    let mut q = f.queue.lock().unwrap();
-                    let at = ((tid * ITEMS_PER_PRODUCER + i) as u64) * 256;
-                    // Exercise both the coalescing branch (no flag write) and the empty -> non-empty branch.
-                    if let Some(prev) = q.last_mut()
-                        && prev.0 + prev.1 == at
-                    {
-                        prev.1 += 256;
-                        prev.2 += 1;
-                    } else {
-                        let was_empty = q.is_empty();
-                        q.push((at, 256, 1));
-                        if was_empty {
-                            f.flag.store(true, Ordering::Release);
-                        }
-                    }
-                }
-            }));
-        }
-
-        for p in producers {
-            p.join().unwrap();
-        }
-        stop.store(true, Ordering::Release);
-        for c in consumers {
-            c.join().unwrap();
-        }
-
-        // One final check using ONLY the `QUEUED` mirror: if anything remained in the queue,
-        // `flag` MUST be true (never hidden behind `false`).
-        if feed.flag.load(Ordering::Acquire) {
-            let batch = {
-                let mut q = feed.queue.lock().unwrap();
-                feed.flag.store(false, Ordering::Release);
-                std::mem::take(&mut *q)
-            };
-            let pieces: usize = batch.iter().map(|&(_, _, p)| p as usize).sum();
-            drained_pieces.fetch_add(pieces, Ordering::Relaxed);
-        }
-
-        assert!(
-            feed.queue.lock().unwrap().is_empty(),
-            "non-empty queue was hidden behind QUEUED == false"
-        );
-        assert!(!feed.flag.load(Ordering::Acquire));
-        assert_eq!(drained_pieces.load(Ordering::Relaxed), PRODUCERS * ITEMS_PER_PRODUCER);
-    }
-
-    #[test]
-    #[ignore = "manual release benchmark"]
-    fn benchmark_heapfeed_outside_and_coalesce() {
-        use std::hint::black_box;
-        use std::time::Instant;
-
-        // 1. outside() on 4 cards_own ranges x 2,000,000 announcements.
-        const ANNOUNCE: usize = 2_000_000;
-        let skip = [(0x10_0000, 0x20_0000), (0x40_0000, 0x50_0000), (0x80_0000, 0x90_0000), (0xC0_0000, 0xD0_0000)];
-        let ranges = [(0x25_0000, 0x25_1000), (0x35_0000, 0x45_0000), (0x01_0000, 0x02_0000), (0xE0_0000, 0xE1_0000)];
-
-        let t0 = Instant::now();
-        let mut old_bytes = 0usize;
-        for i in 0..ANNOUNCE {
-            let (from, to) = ranges[i & 3];
-            for (a, b) in old_outside(black_box(from), black_box(to), black_box(&skip)) {
-                old_bytes += b - a;
-            }
-        }
-        let old_outside_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-        let t1 = Instant::now();
-        let mut new_bytes = 0usize;
-        for i in 0..ANNOUNCE {
-            let (from, to) = ranges[i & 3];
-            for (a, b) in outside(black_box(from), black_box(to), black_box(&skip)) {
-                new_bytes += b - a;
-            }
-        }
-        let new_outside_ms = t1.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(old_bytes, new_bytes);
-
-        println!(
-            "heapfeed outside() ({ANNOUNCE} announcements, 4 cards_own ranges): old={old_outside_ms:.2} ms -> new={new_outside_ms:.2} ms ({:.2}x)",
-            old_outside_ms / new_outside_ms
-        );
     }
 }
