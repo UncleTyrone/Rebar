@@ -12,6 +12,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import support
@@ -225,6 +226,21 @@ class AnalyzeTests(unittest.TestCase):
         self.assertTrue(md_path.is_file())
         support.assert_valid_report(self, json.loads(report_path.read_text(encoding="utf-8")))
 
+    def test_unreadable_csv_still_writes_a_report(self):
+        # PresentMon can still hold the CSV open (a sharing violation on Windows).
+        real = analyze.read_text
+
+        def read_text(path):
+            if path.name.endswith(".presentmon.csv"):
+                raise PermissionError(13, "The process cannot access the file", str(path))
+            return real(path)
+
+        with mock.patch.object(analyze, "read_text", read_text):
+            code, report, _, _ = self.run_case()
+        self.assertEqual(code, 2)
+        self.assertIsNotNone(report)
+        self.assertIn("csv_unreadable", report["flags"])
+
     # -- fail: crash / device removal ---------------------------------------
 
     def test_crash_in_log(self):
@@ -241,6 +257,23 @@ class AnalyzeTests(unittest.TestCase):
         self.assertIn("crash", report["flags"])
         self.assertEqual(report["capture"]["title_exit_code"], -1073741819)
 
+    def test_crash_exit_code_as_rebar_logs_it(self):
+        # The lines rebar writes (rebar-hle's kernel module), coloured as a redirected log keeps them.
+        for line, expected in (
+            "2026-12-06T12:00:30.000000Z \x1b[32m INFO\x1b[0m \x1b[2mrebar_hle::modules::kernel\x1b[0m\x1b[2m:\x1b[0m "
+            "title: exits \x1b[3mcode\x1b[0m\x1b[2m=\x1b[0m-1073741819 \x1b[3mfrom\x1b[0m\x1b[2m=\x1b[0mtitle+0x1234\n",
+            -1073741819,
+        ), (
+            "2026-12-06T12:00:30.000000Z  INFO rebar_hle::modules::kernel: title: terminates the process "
+            "code=3221226505 from=title+0x1234\n",
+            -1073740791,
+        ):
+            with self.subTest(expected=expected):
+                code, report, _, _ = self.run_case(log_text=support.GOOD_LOG.replace("title exited with 0\n", "") + line)
+                self.assertEqual(code, 1)
+                self.assertIn("crash", report["flags"])
+                self.assertEqual(report["capture"]["title_exit_code"], expected)
+
     def test_device_removal_in_log(self):
         log = support.GOOD_LOG + "host GPU device removed after a submission of 3 lists; device removed: DXGI_ERROR_DEVICE_REMOVED (0x887A0005)\n"
         code, report, _, _ = self.run_case(log_text=log)
@@ -248,12 +281,34 @@ class AnalyzeTests(unittest.TestCase):
         self.assertEqual(report["status"], "fail")
         self.assertIn("device_removed", report["flags"])
 
+    def test_device_removal_in_rebar_gpu_wording(self):
+        for line in (
+            "2026-12-06T12:00:30.000000Z ERROR rebar_gpu::draw: host device: removed while buffer views of the heap "
+            "were made; one of: [] why=\"The GPU device instance has been reset (0x887A0007)\" slot=12\n",
+            "2026-12-06T12:00:30.000000Z ERROR rebar_gpu::host: device removal: 3 flights sent ahead\n",
+        ):
+            with self.subTest(line=line):
+                code, report, _, _ = self.run_case(log_text=support.GOOD_LOG + line)
+                self.assertEqual(code, 1)
+                self.assertIn("device_removed", report["flags"])
+
     def test_device_removal_exit_code_in_log(self):
         log = support.GOOD_LOG.replace("title exited with 0", "title exited with -2005270523")
         code, report, _, _ = self.run_case(log_text=log)
         self.assertEqual(code, 1)
         self.assertIn("device_removed", report["flags"])
         self.assertEqual(report["capture"]["title_exit_code"], -2005270523)
+
+    def test_title_abort_or_terminate_is_crash(self):
+        for line in (
+            "2026-12-06T12:00:30.000000Z ERROR rebar_hle::modules::kernel: title: aborts from=title+0x1234\n",
+            "2026-12-06T12:00:30.000000Z ERROR rebar_hle::modules::kernel: title: calls terminate from=title+0x1234\n",
+        ):
+            with self.subTest(line=line):
+                log = support.GOOD_LOG.replace("title exited with 0", "title exited with 3") + line
+                code, report, _, _ = self.run_case(log_text=log)
+                self.assertEqual(code, 1)
+                self.assertIn("crash", report["flags"])
 
     def test_unhandled_exception_is_crash(self):
         log = support.GOOD_LOG + "2026-12-06T12:00:30.000000Z ERROR rebar: unhandled exception 0xe06d7363\n"
