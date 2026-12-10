@@ -203,10 +203,10 @@ pub fn status() -> String {
     }
 }
 
-/// The calls while the mode is on. A change of what is asked for is given
-/// to the driver first.
-/// The mode asked for; at least on while Streamline generates frames,
-/// which needs Reflex.
+/// The mode asked for; at least on while Streamline generates frames (the
+/// interposer's, or DLSS through the module), which needs Reflex. Frames are
+/// asked for whenever DLSS frame generation through the module is
+/// ([`crate::dlssfg::dlss_wanted`]), so this covers it.
 fn wanted_now() -> u8 {
     let wanted = WANTED.load(Relaxed);
     if wanted == Mode::Off as u8
@@ -219,6 +219,8 @@ fn wanted_now() -> u8 {
     }
 }
 
+/// The calls while the mode is on. A change of what is asked for is given
+/// to the driver first.
 fn api() -> Option<&'static Api> {
     let wanted = wanted_now();
     if GIVEN.load(Relaxed) != wanted {
@@ -556,16 +558,8 @@ pub(crate) fn presenting() -> u64 {
     if ACTIVE.load(Relaxed) { PRESENTING.load(Relaxed) } else { 0 }
 }
 
-/// The frame the present being made carries (0: none), for its constants
-/// (`crate::dlssfg`, when the Streamline module is up). The markers of that
-/// present were stored with this number.
-pub(crate) fn presenting_frame() -> u64 {
-    PRESENTING.load(Relaxed)
-}
-
 /// The present [`present_begin`] opened has been made.
 pub(crate) fn present_end(frame: u64) {
-    PRESENTING.store(0, Relaxed);
     if frame != 0
         && let Some(api) = api()
     {

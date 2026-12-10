@@ -983,6 +983,7 @@ impl Decoder {
     /// ([`Decoder::carry`]); one of other channels is not taken.
     pub fn resume(&mut self, carry: &Carry) -> bool {
         if carry.samples.len() != FRAME_SAMPLES / 2 * self.channels
+            || carry.samples.iter().any(|sample| !sample.is_finite())
             || (0..self.channels).any(|c| {
                 let len = usize::from(carry.block_len[c]);
                 !(MIN_SUBFRAME..=FRAME_SAMPLES).contains(&len) || !len.is_power_of_two()
@@ -2548,6 +2549,26 @@ mod tests {
         put_at(&mut frame, &mut bw, 0, 2);
         set_bits(&mut frame, 0, LENGTH_BITS, bw as u32);
         (decoder, frame, bw)
+    }
+
+    #[test]
+    fn resume_rejects_non_finite_samples_without_clobbering_state() {
+        let mut dec = Decoder::new(1, 48_000);
+        let valid = Carry {
+            block_len: [128, 128],
+            samples: vec![0.125; FRAME_SAMPLES / 2],
+        };
+        assert!(dec.resume(&valid));
+        let before = dec.carry();
+
+        let mut bad = valid;
+        bad.samples[0] = f32::NAN;
+        assert!(!dec.resume(&bad));
+        assert_eq!(dec.carry(), before);
+
+        bad.samples[0] = f32::INFINITY;
+        assert!(!dec.resume(&bad));
+        assert_eq!(dec.carry(), before);
     }
 
     #[test]
