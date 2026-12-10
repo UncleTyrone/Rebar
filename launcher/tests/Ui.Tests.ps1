@@ -937,6 +937,27 @@ Assert-Equal "error" $app.DialogLog[$app.DialogLog.Count - 1].Kind "and shown in
 Invoke-UiAction -Handler "Get-NoSuchHandlerForTheTest" -Control $null -Info $null
 Assert-Equal ($errors + 2) $app.Errors.Count "a failing handler ends in the dialog instead of crashing"
 
+# ---------------------------------------------------------------- dialog queue (no overlapping popups)
+
+$qa = @{}
+Assert-Equal "now" (Enter-RebarDialogTurn $qa $false $null) "the first dialog takes the slot at once"
+Assert-True $qa.DialogBusy "and the slot is taken"
+Assert-Equal "queued" (Enter-RebarDialogTurn $qa $true @{ Title = "Download finished" }) "a notice asked while a dialog is open is queued (the caller carries on)"
+Assert-Equal 1 $qa.DialogQueue.Count "and waits in line"
+$qa.DialogQueue.Clear()
+$waitA = [pscustomobject]@{ Kind = "wait"; Request = $null; Frame = (New-Object System.Windows.Threading.DispatcherFrame) }
+$waitB = [pscustomobject]@{ Kind = "wait"; Request = $null; Frame = (New-Object System.Windows.Threading.DispatcherFrame) }
+[void]$qa.DialogQueue.Add($waitA); [void]$qa.DialogQueue.Add($waitB)
+Exit-RebarDialogTurn $qa
+Assert-False $waitA.Frame.Continue "when the open dialog closes the first question in line is let go"
+Assert-True $waitB.Frame.Continue "and the second still waits"
+Assert-True $qa.DialogBusy "the slot is handed on, never free in between"
+Exit-RebarDialogTurn $qa
+Assert-False $waitB.Frame.Continue "its turn comes after the first one closes"
+Exit-RebarDialogTurn $qa
+Assert-False $qa.DialogBusy "with nobody in line the slot is free again"
+Assert-Equal 0 $qa.DialogQueue.Count "and the queue is empty"
+
 # ---------------------------------------------------------------- renders
 
 $shotsDir = ""

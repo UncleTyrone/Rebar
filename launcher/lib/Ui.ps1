@@ -221,10 +221,72 @@ function New-RebarDialogWindow {
     [pscustomobject]@{ Window = $dlg.Root; Root = $dlg.Names.Root; Names = $n }
 }
 
+function Get-DialogQueueState($App) {
+    # The dialog queue lives on the app: Queue (waiting entries, first in first out) and Busy (one
+    # dialog is on screen, or its turn is reserved for one that is about to be).
+    if ($null -eq $App) { return $null }
+    if (-not $App.ContainsKey("DialogQueue") -or $null -eq $App.DialogQueue) { $App.DialogQueue = (New-Object System.Collections.Generic.List[object]) }
+    if (-not $App.ContainsKey("DialogBusy")) { $App.DialogBusy = $false }
+    $App
+}
+
+function Enter-RebarDialogTurn {
+    # Asks for the dialog slot. Only one dialog is ever on screen; the rest wait in order:
+    #   "now"    the slot is the caller's (nothing was open or waiting, or its turn came while it waited);
+    #   "queued" a notice (one button, nothing to answer) that will be shown, in order, once the ones
+    #            before it are closed. The caller carries on at once.
+    # A question (two or more buttons) holds the caller until its turn comes - the window keeps
+    # running meanwhile - because the caller needs the answer.
+    param($App, [bool]$Notice, $Request)
+    [void](Get-DialogQueueState $App)
+    $queue = $App.DialogQueue
+    if (-not $App.DialogBusy -and $queue.Count -eq 0) { $App.DialogBusy = $true; return "now" }
+    if ($Notice) {
+        [void]$queue.Add([pscustomobject]@{ Kind = "notice"; Request = $Request; Frame = $null })
+        Step-RebarDialogQueue $App
+        return "queued"
+    }
+    $entry = [pscustomobject]@{ Kind = "wait"; Request = $null; Frame = (New-Object System.Windows.Threading.DispatcherFrame) }
+    [void]$queue.Add($entry)
+    Step-RebarDialogQueue $App
+    # Already released by the step above (its turn was now): Continue is false and this returns at once.
+    [System.Windows.Threading.Dispatcher]::PushFrame($entry.Frame)
+    "now"
+}
+
+function Exit-RebarDialogTurn($App) {
+    # The dialog on screen is closed: the slot goes to the next in line.
+    if ($null -eq $App) { return }
+    [void](Get-DialogQueueState $App)
+    $App.DialogBusy = $false
+    Step-RebarDialogQueue $App
+}
+
+function Step-RebarDialogQueue($App) {
+    # Gives the free slot to the first in line: a waiting question is let go to show itself; a queued
+    # notice is shown from the dispatcher (never from inside the close of the dialog before it).
+    if ($null -eq $App) { return }
+    [void](Get-DialogQueueState $App)
+    if ($App.DialogBusy -or $App.DialogQueue.Count -eq 0) { return }
+    $next = $App.DialogQueue[0]
+    $App.DialogQueue.RemoveAt(0)
+    $App.DialogBusy = $true
+    if ($next.Kind -eq "wait") { $next.Frame.Continue = $false; return }
+    $request = $next.Request
+    $show = {
+        try { [void](Show-RebarDialogWindow -Request $request) }
+        catch { Exit-RebarDialogTurn (Get-RebarApp) }
+    }.GetNewClosure()
+    [void][System.Windows.Threading.Dispatcher]::CurrentDispatcher.BeginInvoke([System.Windows.Threading.DispatcherPriority]::Background, [System.Action]$show)
+}
+
 function Show-RebarDialog {
     # A styled modal dialog. Returns the label of the button pressed (the last one on Esc). When the
     # launcher runs headless (tests, -Shots) nothing is shown: the answer is the next one queued in
     # App.DialogAnswers, else the last button, and the dialog is recorded in App.DialogLog.
+    # Dialogs never overlap: one is on screen at a time, the others come after it in the order they
+    # were asked (Enter-RebarDialogTurn). A notice (one button) asked while another dialog is open
+    # returns at once and appears in its turn; a question waits for its turn, then returns its answer.
     param([string]$Title, [string]$Message, [string]$Details = "", [string]$Kind = "info", [string[]]$Buttons = @("OK"))
     $app = Get-RebarApp
     if ($null -ne $app -and $app.Headless) {
@@ -233,9 +295,29 @@ function Show-RebarDialog {
         $app.DialogLog.Add([pscustomobject]@{ Title = $Title; Message = $Message; Details = $Details; Kind = $Kind; Answer = $answer; Buttons = @($Buttons) })
         return $answer
     }
+    $request = @{ Title = $Title; Message = $Message; Details = $Details; Kind = $Kind; Buttons = @($Buttons) }
+    if ($null -eq $app) { return (Show-RebarDialogWindow -Request $request -NoQueue) }
+    $turn = Enter-RebarDialogTurn $app ($Buttons.Count -le 1) $request
+    if ($turn -eq "queued") { return [string]$Buttons[$Buttons.Count - 1] }
+    Show-RebarDialogWindow -Request $request
+}
+
+function Show-RebarDialogWindow {
+    # Shows one dialog now, modal, and returns the button pressed. The caller owns the slot
+    # (Enter-RebarDialogTurn); it is given back when the window closes, not when ShowDialog returns,
+    # so the next dialog does not wait on message loops that unwind later. -NoQueue: no slot (no app).
+    param($Request, [switch]$NoQueue)
+    $app = Get-RebarApp
+    $slot = @{ Held = (-not $NoQueue); App = $app }
+    try {
+    $Title = [string]$Request.Title; $Message = [string]$Request.Message; $Details = [string]$Request.Details
+    $Kind = [string]$Request.Kind; $Buttons = [string[]]@($Request.Buttons)
     $dlg = New-RebarDialogWindow -Title $Title -Message $Message -Details $Details -Kind $Kind -Buttons $Buttons
     if ($null -ne $app -and $null -ne $app.Window -and $app.Window.IsVisible) { $dlg.Window.Owner = $app.Window }
     else { $dlg.Window.WindowStartupLocation = "CenterScreen" }
+    $dlg.Window.add_Closed({
+            if ($slot.Held) { $slot.Held = $false; Exit-RebarDialogTurn $slot.App }
+        }.GetNewClosure())
     if ($null -ne $app -and $app.Animate) {
         $dlg.Window.add_ContentRendered({
                 param($s, $e)
@@ -256,6 +338,11 @@ function Show-RebarDialog {
     }
     [void]$dlg.Window.ShowDialog()
     [string]$dlg.Window.Tag
+    } catch {
+        # Never shown (or never closed properly): the slot must not stay taken, or no dialog would show again.
+        if ($slot.Held) { $slot.Held = $false; Exit-RebarDialogTurn $slot.App }
+        throw
+    }
 }
 
 # ---------------------------------------------------------------- motion
@@ -1623,6 +1710,7 @@ function New-RebarWindow {
         Elevated = $null; ContainmentLog = ""; ContainmentCommand = ""; Jobs = (New-Object System.Collections.Generic.List[object])
         Loading = $false; Page = ""; PageBusy = $false; PagePending = ""; PageNavSync = $false
         ShowingError = $false; SwitchTable = $null
+        DialogQueue = (New-Object System.Collections.Generic.List[object]); DialogBusy = $false
         BootStatusPending = $false; StartupUiPending = $false
         SaveKeys = @((Get-SaveChoices).Keys)
         PlayerLabels = @("Player 1 (the saves so far)", "Player 2", "Player 3", "Player 4"); OfferLegacyRoot = ""
