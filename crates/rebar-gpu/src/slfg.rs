@@ -812,15 +812,6 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
 
 // Frame generation at the present.
 
-/// Depth and motion-vector copies of the last tagged present: held so a
-/// scene break can re-tag them while FG stays on (see [`before_present`]).
-struct LastInputs {
-    depth: ID3D12Resource,
-    vectors: ID3D12Resource,
-    render: [u32; 2],
-    vectors_size: [u32; 2],
-}
-
 #[derive(Default)]
 struct State {
     /// Frame generation on, and the frames generated to each it was asked.
@@ -836,19 +827,6 @@ struct State {
     kept: Vec<Box<dyn std::any::Any + Send>>,
     /// Render, motion-vector and output sizes of the last usable present.
     previous_sizes: Option<[[u32; 2]; 3]>,
-    /// Last tagged inputs: reused when the title drops them mid-FG.
-    last_inputs: Option<LastInputs>,
-    /// DLSS-G may turn on: false through the intro cinematic and its fade.
-    /// Streamline still owns the swap chain and Reflex (frame pacing); only
-    /// `slDLSSGSetOptions(ON)` waits. Turning FG on for that first tagged
-    /// stretch wedges Present at multi-frame counts (load → fade crash).
-    fg_armed: bool,
-    /// Saw at least one tagged present while FG was wanted.
-    saw_tags: bool,
-    /// Saw an untagged present after [`saw_tags`] (the intro fade / load gap).
-    saw_untagged_after_tags: bool,
-    /// Consecutive tagged presents while wanted; arms without a gap if huge.
-    tagged_run: u32,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -894,11 +872,6 @@ fn refused(quiet: u32, optiscaler: bool) -> bool {
 /// What to do about [`refused`], for the log and the menu's status.
 const REFUSED_ADVICE: &str = "with MFG Unlocker on an RTX 20/30 card add OptiScaler (FGInput=dlssg, FGOutput=xefg), or set the frame generator to FSR and remove the unlocker: docs/frame-generation.md";
 
-/// Consecutive tagged presents with FG wanted that arm DLSS-G without an
-/// untagged gap (~30 s at 30 fps). The intro cinematic is far shorter; the
-/// usual arm is tagged → untagged (fade) → tagged (gameplay).
-const ARM_AFTER_TAGGED: u32 = 900;
-
 /// Before the present of frame `frame` (its Reflex number) of a picture of
 /// `size` (the back buffer's): the frame's constants and tags, and frame
 /// generation switched as the layer's setting asks. Call only on a swap
@@ -916,11 +889,10 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
     let previous_sizes = state.previous_sizes.take();
     if frame == 0 {
         // Reflex is not active: no frame number, no markers, no generation.
-        // Do not call `slDLSSGSetOptions(OFF)` here: OFF around Present races
-        // Streamline's present mutex and skips the present (see below).
         if wanted != 0 {
             once!(warn, "Streamline: a present without a Reflex frame number (Reflex refused?): frame generation needs Reflex");
         }
+        switch(functions, state, false, wanted, size);
         return;
     }
     let Some(token) = frame_token(sl, index(frame)) else {
@@ -966,91 +938,21 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         );
         true
     });
-    if tagged {
-        if let Some(f) = inputs.as_ref() {
-            state.last_inputs = Some(LastInputs {
-                depth: f.depth.clone(),
-                vectors: f.vectors.clone(),
-                render: f.render,
-                vectors_size: f.vectors_size,
-            });
-        }
+    if !tagged && state.on {
+        // A menu, load or rejected input invalidates the previous tags.
+        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS]
+            .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
+        // SAFETY: null tags.
+        unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
     }
-    // Arm DLSS-G only after the intro: Streamline stays the present path
-    // (RTX 50 pacing), but `slDLSSGSetOptions(ON)` during the first tagged
-    // stretch (cinematic) then a fade wedges Present even without OFF.
-    if tagged && wanted != 0 {
-        state.tagged_run = state.tagged_run.saturating_add(1);
-        state.saw_tags = true;
-        if !state.fg_armed
-            && (state.saw_untagged_after_tags || state.tagged_run >= ARM_AFTER_TAGGED)
-        {
-            state.fg_armed = true;
-            tracing::info!(
-                after_gap = state.saw_untagged_after_tags,
-                tagged_run = state.tagged_run,
-                "Streamline: DLSS Frame Generation armed (past intro fade, or long tagged run)"
-            );
-        }
-    } else {
-        if state.saw_tags {
-            state.saw_untagged_after_tags = true;
-        }
-        state.tagged_run = 0;
-    }
-    // Never call `slDLSSGSetOptions(OFF)` around Present: before or after,
-    // Streamline then skips the next Present ("Couldn't lock the mutex on
-    // sync/async present"), the submit thread wedges for 20s, and the title
-    // watchdog writes null. Keep FG on through untagged presents by
-    // re-tagging the last inputs; only [`resizing`] turns FG off.
-    let want_on = tagged && wanted != 0 && state.fg_armed;
-    let mut present_tagged = tagged;
-    if state.on && !want_on {
-        if !tagged {
-            if let Some(last) = state.last_inputs.as_ref() {
-                let mut depth = abi::Resource::texture(last.depth.as_raw(), INPUT_STATE);
-                let mut vectors = abi::Resource::texture(last.vectors.as_raw(), INPUT_STATE);
-                let tags = [
-                    abi::ResourceTag::new(&mut depth, abi::BUFFER_DEPTH, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(last.render)),
-                    abi::ResourceTag::new(
-                        &mut vectors,
-                        abi::BUFFER_MOTION_VECTORS,
-                        abi::VALID_UNTIL_PRESENT,
-                        abi::Extent::sized(last.vectors_size),
-                    ),
-                ];
-                // SAFETY: last present's input copies, still held in `kept` / `last_inputs`.
-                let code = unsafe {
-                    (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut())
-                };
-                if code == 0 {
-                    present_tagged = true;
-                } else {
-                    once!(
-                        warn,
-                        "Streamline: re-tag of last inputs across scene break: {} ({code})",
-                        abi::result_name(code)
-                    );
-                }
-            }
-            // Do not null-tag while FG is on: that races the async present mutex.
-        }
-    } else {
-        switch(functions, state, want_on, wanted, size);
-    }
-    if present_tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
-    // Also drive the hybrid Streamline SDK module (`crate::streamline`) when
-    // it came up after the host device: keep its DLSS-G / tag / constants
-    // path live alongside this interposer path.
-    if crate::streamline::active() {
-        crate::streamline::feed_present(frame, wanted, inputs.as_ref());
-    }
+    if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
     if let Some(f) = inputs {
         state.kept.push(f.keep);
         if state.kept.len() > 4 {
             state.kept.remove(0);
         }
     }
+    switch(functions, state, tagged, wanted, size);
     if tagged && state.on {
         state.previous_sizes = sizes;
     }
@@ -1217,7 +1119,6 @@ pub(crate) fn resizing() {
         s.on = false;
         s.generated = 0;
         s.previous_sizes = None;
-        s.last_inputs = None;
         FG_PER.store(1, Relaxed);
         QUIET.store(0, Relaxed);
     }

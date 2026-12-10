@@ -3479,11 +3479,6 @@ fn create() -> windows::core::Result<Host> {
             crate::pix::mark_attached();
         }
         let device = create_host_device()?;
-        // Hybrid Streamline SDK path (`crate::streamline`): always attempted
-        // after the host device exists (DLSS-G / Reflex / PCL through it when
-        // the runtime is present). Swap-chain upgrade still goes through
-        // `streamline::upgrade_factory` below.
-        crate::streamline::init(&device);
         // Before anything else has a static sampler.
         crate::pipeline::samplers::prime(&device);
         crate::tdr::log();
@@ -19067,11 +19062,8 @@ impl Host {
             {
                 let _zone = rebar_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
-                let frame = crate::reflex::presenting();
                 if streamline {
-                    crate::slfg::before_present(frame, [width, height]);
-                } else if crate::streamline::active() {
-                    crate::streamline::before_present(frame, [width, height]);
+                    crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
                 }
                 presented(p.swap_chain.Present(0, present_flags()));
                 if streamline {
@@ -19102,12 +19094,7 @@ impl Host {
         self.log_video_memory("right before the swap chain is made");
         // SAFETY: plain object creation for our window.
         unsafe {
-            let mut factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
-            // With Streamline, its proxy: the swap chain made through it is
-            // Streamline's, which presents and paces DLSS-G's frames.
-            if let Some(proxy) = crate::streamline::upgrade_factory(&factory) {
-                factory = proxy;
-            }
+            let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
             // Presents that the screen's refresh does not hold, where the
             // system has them ([`TEARING`]).
             let mut tearing = windows::core::BOOL(0);

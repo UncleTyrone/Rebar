@@ -58,9 +58,6 @@ use crate::object::This;
 /// (checked when the title loads; with neither, the title keeps its own).
 /// `REBAR_UPSCALER=off` (or `0`, its number) leaves the title's own, unhooked.
 pub fn wanted() -> bool {
-    // Title startup checks this before preparing either upscaler on the host device.
-    crate::streamline::load_mfg_unlocker();
-    crate::streamline::load_dlss_int8();
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| wanted_for(std::env::var("REBAR_UPSCALER").ok().as_deref()))
 }
@@ -878,7 +875,6 @@ pub(crate) fn model_folder() -> Option<String> {
 
 pub fn prepare() -> Result<String, String> {
     let _zone = rebar_tracy::zone!("upscaler: prepare");
-    crate::streamline::load_dlss_int8();
     let host = crate::host::host().ok_or("no host D3D12 device")?;
     let (module, core) = load_core()?;
     let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
