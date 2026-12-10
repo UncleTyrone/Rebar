@@ -8,6 +8,11 @@ Use the global `--lang <TAG>` option to choose the display language for a comman
 
 | Command | Description |
 |---|---|
+| `rebar.exe inspect <PE> [--imports] [--exports]` | Shows a PE image's headers, sections, imports, TLS, and build ID; the optional switches list imported or exported functions. |
+| `rebar.exe census [PATH ...] [--strict] [--missing]` | Summarises import coverage under the supplied paths, defaulting to `REBAR_GAME_DIR`; `--strict` excludes host pass-through and `--missing` lists uncovered imports. |
+| `rebar.exe lib-exports <LIB> [--list]` | Lists export pairs described by an import library; `--list` prints every pair instead of counts per DLL. |
+| `rebar.exe shader-info <PATH ...> [--verbose] [--disasm]` | Finds shader containers in files or directories (including uncompressed engine archives); `--disasm` also prints decoded native instructions and implies `--verbose`. |
+| `rebar.exe translate <PATH ...> [--validate] [--pipelines] [--list] [--jobs <N>]` | Translates shader containers and SGD5 files; `--validate` checks DXIL, `--pipelines` also creates host D3D12 pipelines, and `--jobs` sets worker threads (default: logical core count). |
 | `rebar.exe run "<game_exe>" --execute [--console series-x\|series-s] [--stream-budget <MB>] [--card-budget <MB>]` | Runs the title (normally invoked via `series-s.cmd` / `series-x.cmd`). `--stream-budget` caps memory for streamed textures and geometry. `--card-budget` caps the GPU memory budget used by the layer at the lower of the requested and system budgets. Each accepts 1 to 1,048,576 MiB and overrides its saved setting. |
 | `rebar.exe nv-profile` | Shows the current NVIDIA driver shader heap (`0x001ABC0F`) setting for `rebar.exe` (no Admin needed). |
 | `rebar.exe nv-profile --mb 2048` *(or `1024`)* | Creates/updates the `"Rebar (shader heap)"` NVIDIA driver profile (run from **Administrator** PowerShell/CMD). |
