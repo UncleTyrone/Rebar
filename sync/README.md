@@ -185,6 +185,18 @@ Four rule tables in `larp-sync.py` (and `sync/scrub.json`) are about single larp
     `timing_on` gate, `REBAR_SKIP_PIPELINES` leaves culled shaders alone, DLSS's card names, the vignette,
     aim-vignette and dark-edges rows with their variables, `REBAR_MODS_DIR` and `REBAR_PROMPTS=0`, and vehicle
     setup once (2026-12-10).
+  - `0008-audit-restorations.patch`: the rest of the audit (`handoff/audit`) of the combined line against both
+    sides, as a diff of the files it touches from the combined tree with 0001-0007 applied to what main holds
+    (so it also carries the post-merge fixes main had made directly in those files): the write-watch journal's
+    cold-skip marks, epoch/clean-span skips, dirty 4 KiB sub-pages and published-block bitmap; the pipeline-blob
+    disk index and writer threads; the interleaved copy-run path and the fed-heap queue spare; small pages that
+    starve; the XMA dry hold, frame cursor, two decoder threads and the 60 ms lead; dstorage's staging variable;
+    boats and wheelchairs as seats, env over bindings.ini for vehicles, the map owned by mouselook; the
+    DualSense touchpad on the map; shader: LDS init of thread (0,0), perm lowering, the mbcnt lane number,
+    signaling NaN constants, lane-varying ops never uniform, threading before split joins; DLSS: model folder,
+    preset range, jitter word, NGX log level, result names, first-evaluation reset, card row; six frame-input
+    copy slots (2026-12-10). Not carried: sharded journals and off-lock VirtualProtect (a design of their own),
+    `simplify_cfg` and the phone-call Opus converter (no safe paste), the medium overlay panel's worker.
 
 ## Rebar's touch points in larp-owned files
 
