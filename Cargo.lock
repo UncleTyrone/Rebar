@@ -246,6 +246,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rebar-deflate"
+version = "0.1.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "rebar-formats"
 version = "0.1.0"
 
@@ -288,10 +295,12 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "rebar-core",
+ "rebar-deflate",
  "rebar-formats",
  "rebar-game",
  "rebar-gpu",
  "rebar-loader",
+ "rebar-opus",
  "rebar-pe",
  "rebar-tracy",
  "opus-pure",
@@ -314,6 +323,13 @@ dependencies = [
  "thiserror",
  "tracing",
  "windows-sys",
+]
+
+[[package]]
+name = "rebar-opus"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

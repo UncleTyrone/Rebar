@@ -7,7 +7,7 @@
 //! (`crate::hostmem`), and the host pipelines made and being made. F9 (`rebar_hle`'s gameinput)
 //! goes through its sizes: small (one line painted by [`super::painted`]: the rate, the frame time
 //! and the 1 % low), medium (this panel, as text) and off. Shown from the start with
-//! `REBAR_PERF_OVERLAY` (`mini`, or `1` or `medium`). The settings menu, in the middle, shows
+//! `REBAR_PERF_OVERLAY` (`mini`, `small` or `simple`, or `1` or `medium`). The settings menu, in the middle, shows
 //! beside it.
 //!
 //! Hidden, a present reads one atomic here (and, at most every 50 ms, F9: [`poll_key`]). Shown, each of the title's frames at the host's present
@@ -17,7 +17,8 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-/// The panel's size: off, small or medium.
+/// The panel's size: off, small (FPS, frame time, 1% low; `simple` in
+/// `REBAR_PERF_OVERLAY`) or medium (the full panel).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Size {
     Off = 0,
@@ -48,7 +49,7 @@ fn toggles() -> u32 {
     }
     let start = match std::env::var("REBAR_PERF_OVERLAY").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
         "" | "0" | "off" => Size::Off,
-        "mini" | "small" => Size::Small,
+        "mini" | "small" | "simple" => Size::Small,
         _ => Size::Medium,
     };
     let _ = TOGGLES.compare_exchange(UNREAD, start as u32, Ordering::AcqRel, Ordering::Acquire);

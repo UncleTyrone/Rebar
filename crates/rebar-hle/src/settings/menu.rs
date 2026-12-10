@@ -343,6 +343,28 @@ pub fn is_open() -> bool {
     super::menu_open()
 }
 
+/// Whether the menu leaves out choice `index` (as [`index`] counts) of
+/// `def`: Native / DLAA on a Series S, where the title asserts at a native
+/// render size (`rebar_gpu::dlss` answers it as Quality there anyway).
+fn hidden(def: &rebar_game::settings::Setting, index: usize) -> bool {
+    matches!(def.target, Target::UpscalerScale)
+        && pick(index).is_some_and(|i| def.choices[i].value >= 0.98)
+        && rebar_gpu::console::current() == rebar_gpu::console::Console::SeriesS
+}
+
+/// The next choice from `from` by `step` (1 or `n - 1`) of `n`, past those
+/// the menu leaves out.
+fn step_choice(def: &rebar_game::settings::Setting, from: usize, step: usize, n: usize) -> usize {
+    let mut at = from;
+    for _ in 0..n {
+        at = (at + step) % n;
+        if !hidden(def, at) {
+            break;
+        }
+    }
+    at
+}
+
 fn nearest_sens_idx(sens: f32) -> usize {
     SENS_STEPS
         .iter()
@@ -711,14 +733,17 @@ fn act_on(s: &mut State, act: u32) {
         return;
     }
     if let Some(e) = s.menu.edit.filter(|_| !special(o)) {
-        let n = s.opts[o].def.choices.len() + 1;
+        let def = s.opts[o].def;
+        let n = def.choices.len() + 1;
         if act & (UP | LEFT) != 0 {
-            s.menu.edit = Some((e + n - 1) % n);
+            s.menu.edit = Some(step_choice(def, e, n - 1, n));
         } else if act & (DOWN | RIGHT) != 0 {
-            s.menu.edit = Some((e + 1) % n);
+            s.menu.edit = Some(step_choice(def, e, 1, n));
         } else if act & CONFIRM != 0 {
             s.menu.edit = None;
-            change(s, o, pick(e));
+            if !hidden(def, e) {
+                change(s, o, pick(e));
+            }
         } else if act & BACK != 0 {
             s.menu.edit = None;
         }

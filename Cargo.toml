@@ -22,6 +22,8 @@ rebar-pipeline = { path = "crates/rebar-pipeline" }
 rebar-game = { path = "crates/rebar-game" }
 rebar-tracy = { path = "crates/rebar-tracy" }
 rebar-ultrawide = { path = "crates/rebar-ultrawide" }
+rebar-deflate = { path = "crates/rebar-deflate" }
+rebar-opus = { path = "crates/rebar-opus" }
 
 # External crates
 anyhow = "1.0.104"
