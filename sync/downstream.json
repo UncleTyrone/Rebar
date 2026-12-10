@@ -10,9 +10,18 @@
     ".github/workflows/",
     "scripts/",
     "CHANGELOG.md",
-    "README.md"
+    "README.md",
+    "crates/larp-ultrawide/CREDITS.txt"
   ],
   "message_rules": [
+    {
+      "find": "Vk9ES0FfQlVJTERfSUQ=",
+      "with": "BUILD_ID"
+    },
+    {
+      "find": "Vk9ES0EtQlVJTEQtSUQ=",
+      "with": "BUILD-ID"
+    },
     {
       "find": "XCg/XHMqZ2l0aHViXC5jb20vb3V0Y29tZS9WSS1VbHRyYXdpZGVbXlxzLCldKlwpPw==",
       "with": ""
