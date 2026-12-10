@@ -3,7 +3,7 @@
 <div align="center">
 
 [![CI](https://github.com/UncleTyrone/Rebar/actions/workflows/ci.yml/badge.svg)](https://github.com/UncleTyrone/Rebar/actions/workflows/ci.yml)
-[![Latest Release](https://img.shields.io/github/v/release/UncleTyrone/Rebar?label=latest%20stable)](https://github.com/UncleTyrone/Rebar/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/UncleTyrone/Rebar?include_prereleases&filter=Rebar-*&label=latest%20Rebar)](https://github.com/UncleTyrone/Rebar/releases)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
 </div>
@@ -24,14 +24,17 @@ developer or publisher.
 
 A Rebar release is **one file: `rebar.exe`**. There is no zip, no `.cmd` launcher, and no `bin\`, `dlss\`, `fsr\`, `D3D12\` or `shader-replace\` folder to unpack. Put `rebar.exe` in any folder you like and double-click it: the launcher opens, and it gets everything else the game needs.
 
+**GitHub tag scheme.** Published Rebar builds use the same version string as the larp line they track, with a `Rebar-` prefix so they are never confused with larp's own tags (or with the plain `v*` tags the sync mirrors for history). Example: when the workspace version is `1.3.1-rc.3` (larp's `v1.3.1-rc.3`), the GitHub release tag is **`Rebar-v1.3.1-rc.3`**. The launcher's **Check for updates** only considers `Rebar-v*` releases and prefers a `rebar.exe` asset. Plain `v1.3.1-rc.3` tags on this repo are larp sync mirrors, not product downloads.
+
 | What | Where |
 |---|---|
+| **Release tag** | `Rebar-v` + the workspace version (e.g. `Rebar-v1.3.1-rc.3`). |
 | **In the release** | `rebar.exe`, nothing else. |
 | **Packed inside `rebar.exe`** | The launcher, the compiled replacement shaders, the reference launch profiles and switch catalog (the launcher's profiles and Game Settings come from them), and the runtime download scripts. |
 | **Unpacked at first start** | The launcher into `%LOCALAPPDATA%\rebar\launcher`, the shaders into `%LOCALAPPDATA%\rebar\shader-replace\`. Nothing is written beside `rebar.exe` for this. |
 | **Downloaded by the launcher** | Only when you agree, each from its vendor, and verified before use: the **D3D12 Agility SDK** (into `D3D12\` beside `rebar.exe`), **NVIDIA DLSS and Streamline** (`%LOCALAPPDATA%\rebar\dlss`), **AMD FSR** (`%LOCALAPPDATA%\rebar\fsr`) and the **MFG Unlocker** (`%LOCALAPPDATA%\rebar\mfg`). The launcher asks at start for what your settings need; **Build & Tools > Runtimes > Fetch missing** gets the rest at any time. |
 | **Your data** | `C:\Rebar` by default (**Settings > Folders** moves it): `data\` (saves and `settings.ini`, under `data\7952987A\`), `cache\`, `options.ini`, `controls.ini`, and the launcher's own `rebar-launcher-settings.json`. |
-| **Updating** | Download the new `rebar.exe` and replace the old one. Saves, settings, the shader cache and the downloaded runtimes stay where they are. |
+| **Updating** | Download the new `rebar.exe` from the newest `Rebar-v*` release (or use **Check for updates** in the launcher) and replace the old one. Saves, settings, the shader cache and the downloaded runtimes stay where they are. |
 
 `rebar.exe` needs the [Visual C++ 2015-2022 x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe), which most PCs already have; install it if `rebar.exe` does not start.
 
@@ -78,7 +81,7 @@ The guides under `docs\` are shared with the upstream project and describe its z
 <a name="5-step-quick-start"></a>
 <p align="center"><img src="docs/images/readme/banner-quick-start.png" alt="Quick Start" width="100%"></p>
 
-1. **Download `rebar.exe`** from [**Releases**](https://github.com/UncleTyrone/Rebar/releases/latest) and put it in any folder you like.
+1. **Download `rebar.exe`** from the newest [**`Rebar-v*` release**](https://github.com/UncleTyrone/Rebar/releases) and put it in any folder you like.
 2. **Double-click `rebar.exe`.** The launcher opens.
 3. **On Play, set your game folder** (**Browse...**: the unpacked folder with `game_scarlett_master.exe` and the `.rpf` files), and pick **Series X** (16 GB+ VRAM) or **Series S** (8-12 GB VRAM) and a profile.
 4. **Open PC Setup.** Fix anything yellow or red (**Apply all** does every auto-fixable item). On a laptop or dual-GPU PC, **Use High performance GPU** sets Windows' preference for this `rebar.exe` path.
@@ -98,11 +101,11 @@ The guides under `docs\` are shared with the upstream project and describe its z
 | **`exit -1073741819`** (`0xC0000005` on **AMD RX 9060 XT / 9070 / 9070 XT**) | If the fault is in **`amdxc64.dll`** during shader compilation, update your AMD driver and clear the shader cache (**Build & Tools > Open cache**, delete its contents) before relaunching. |
 | **`exit -1073740791`** (`WaterTarget: no host copy`) | **Wrong GPU or out of VRAM.** Set `rebar.exe` to **High Performance** in Windows Graphics Settings (fixes laptops/iGPUs), pick **Series S** on Play, and set `stream_budget = 2000` in `options.ini` (in `C:\Rebar`). |
 | **`exit -2147483645`** (`+0x3e42541` in `crashes.log` after title screen) | **Missing texture DB file.** Run **Hash Check**, or verify `<game_dir>\data\ttdb\graphics\ttdb_graphics.ttpf` (`34,411,776` bytes) exists — incomplete game dumps sometimes omit the `graphics\` subfolder. |
-| **`exit -2147483645`** (`+0x247af2d` at `System Init`, Frame 0) | **Custom output resolution assert.** **Fixed in [v4+](https://github.com/UncleTyrone/Rebar/releases/latest)** (`2560x1440`, `1920x1080`, `1664x936`, `1280x720` now launch cleanly via legacy UI layout + 2 MiB-aligned UI pool sizing). If it still happens, set **Game Settings > Display > Resolution** to **Default**. |
+| **`exit -2147483645`** (`+0x247af2d` at `System Init`, Frame 0) | **Custom output resolution assert.** **Fixed in current [Rebar-v* releases](https://github.com/UncleTyrone/Rebar/releases)** (`2560x1440`, `1920x1080`, `1664x936`, `1280x720` now launch cleanly via legacy UI layout + 2 MiB-aligned UI pool sizing). If it still happens, set **Game Settings > Display > Resolution** to **Default**. |
 | **`Error: no replacement shaders: none of these folders exists`** | The shaders packed into `rebar.exe` could not be unpacked into `%LOCALAPPDATA%\rebar\shader-replace\` (disk full, or the folder is not writable), or `REBAR_SHADER_REPLACE` points at a wrong folder. Free some space, and clear `REBAR_SHADER_REPLACE` in **Settings**' switch list. |
 | **Keyboard / Mouse / Controller doesn't respond at startup** | Wait for the pipeline compilation bar at the top of the screen to finish! For DualSense/controllers, also **close Steam and DS4Windows** so they don't hijack the controller. |
 | **Where is `controls.ini`? / How do I move my saves?** | `controls.ini` is optional — copy [`docs/controls.example.ini`](docs/controls.example.ini) to `C:\Rebar\controls.ini` to customize keys. For saves, copy **both** `saves\` and `storage\` into `C:\Rebar\data\7952987A\` (**Settings > Open saves** opens it) ([guide](docs/setup-and-quickstart.md#4-migrating-game-saves)). |
-| **Missing voice audio on phone calls** | **Fixed in [`v2026.12.05-enhanced-v5`](https://github.com/UncleTyrone/Rebar/releases/latest) and later releases** — ported `DECODE_CONVERT_OPUS` + `CONVERT_PCM` sample-rate conversion (`xapu.dll`) and XMA2 overlap carry/resume (`acphal.dll`). Replace your `rebar.exe` with the latest release. |
+| **Missing voice audio on phone calls** | **Fixed in current [Rebar-v* releases](https://github.com/UncleTyrone/Rebar/releases)** — ported `DECODE_CONVERT_OPUS` + `CONVERT_PCM` sample-rate conversion (`xapu.dll`) and XMA2 overlap carry/resume (`acphal.dll`). Replace your `rebar.exe` with the latest `Rebar-v*` build. |
 
 <a name="reporting-bugs-rebar-zip-logs"></a>
 <p align="center"><img src="docs/images/readme/banner-bugs.png" alt="Reporting Bugs (rebar zip-logs)" width="100%"></p>
@@ -158,7 +161,7 @@ Patches are unified diffs against the **combined** tip in larp's names (not pure
 Rebar tracks larp's **`main` continuously** (not only release tags), renamed, plus the combined performance merges. Version string is **1.3.1-rc.3** (workspace version = the larp release line taken). On top of that release's features (weather fix, recommend settings, MFG/OptiScaler detection, MnK fixes, residency fix default, phone-at-wheel Ctrl, alias pool `#4585`, …) you also get every later `main` fix that has been synced (blank start variables leave F10's choice via `env_chooses`, staged-descriptor clear on retire `#5145`, zip-logs pipeline folder, and so on) and the performance line above. `verify.ps1` / `build.ps1` / launcher SelfTest are the green bar.
 
 ### Release and packaging
-- **A release is `rebar.exe` alone** ([Releases: One File](#releases)). The launcher, larp's reference launch files, the runtime download scripts and the compiled replacement shaders are packed into the exe and unpacked under `%LOCALAPPDATA%\rebar`. A shader folder that ships beside the exe, a dev tree or an explicit `REBAR_SHADER_REPLACE` still wins.
+- **A release is `rebar.exe` alone** ([Releases: One File](#releases)), published under a **`Rebar-v*`** GitHub tag that matches the workspace version (e.g. `Rebar-v1.3.1-rc.3`). The launcher, larp's reference launch files, the runtime download scripts and the compiled replacement shaders are packed into the exe and unpacked under `%LOCALAPPDATA%\rebar`. A shader folder that ships beside the exe, a dev tree or an explicit `REBAR_SHADER_REPLACE` still wins.
 - **`scripts/build/`:**
   - `build.ps1` builds the release into `builds\rebar-<version>-release\rebar.exe`;
   - `verify.ps1` runs larp's CI steps, the launcher tests, the diagnostics build and the release build;
@@ -204,7 +207,7 @@ Since 2026-12-09 Rebar's `main` is the **combined line** renamed: larp under lar
 - **Patches** (`sync/patches/NNNN-*.patch`): against the **combined** tree in larp names; regenerate when `check-patches` fails after a tip move.
 - **Rebar-owned paths** (sync never overwrites): `launcher/`, `bat/`, `scripts/build/`, `scripts/get/`, `sync/`, `apps/rebar/build_rebar.rs`, `build_winres.rs`, `src/launcher_ui.rs`, `.github/workflows/rebar-mirror.yml`, this README and `docs/images/`, plus the marked lines in `build.rs` / `main.rs` and `AGENTS.md` section 0.
 - **Version.** Workspace version = the larp release line taken (**1.3.1-rc.3**).
-- **Tags.** `take-larp` / `take-downstream` push larp tags origin lacks (never forced) unless `-NoPushTags`.
+- **Tags.** Two different kinds: (1) plain **`v*`** tags that `take-larp` / `take-downstream` push when origin lacks them (larp history mirrors, never forced; `-NoPushTags` skips); (2) **`Rebar-v*`** tags you create when publishing a product release (`rebar.exe` only). The updater and the README badge only look at `Rebar-v*`.
 - **Checks after a sync:** `scrub-check.py`, `check-patches.ps1`, `verify.ps1`, `build.ps1`, `launcher\Rebar.ps1 -SelfTest`. Confirm `git rev-list --left-right --count upstream/main...main` is `0` on the left.
 
 Details: [`sync/README.md`](sync/README.md).
@@ -215,18 +218,20 @@ Details: [`sync/README.md`](sync/README.md).
 ### Rebar versions
 Rebar's version is the larp release it has taken. Each Rebar version has that larp release's changes plus [What's Added in Rebar](#whats-added-in-rebar). Rebar is built from larp's `main`, the Windows NVIDIA line. The AMD, Linux and Intel Arc releases below come from larp's own branches for those cards and are listed so the history is complete; Rebar has what of them larp has merged into `main`.
 
-| Rebar | Taken from larp | What Rebar added while this was the version |
-|---|---|---|
-| **1.3.1-rc.3** | `v1.3.1-rc.3` line + continuous `main` (combined tip through `#5145` / blank `env_chooses`, 0 behind `upstream/main`) | Combined performance engine line on every sync; WPF **PC Setup** / **Saves**; prepare-shaders; MnK / screen-effect / RR / ultrawide / audio / heap-path rows; `take-downstream` hardening; patches against the combined tip |
-| 1.3.0 | `v1.3.0` + larp `main` (`#2811`, `#432`) | larp's release tag merged with larp's `main`, so the two fixes larp's v1.3.0 lacks are in; the log header keeps its column with the longer name; this README's history and sync sections |
-| 1.2.6-rc.2 | `v1.2.6-rc.2` | No first-start "not a stable release" notice; **Block (admin)** and **Check** report in launcher popups; Rebar's own README (logo, banners, screenshots, the one-file release) |
-| 1.2.5 | `v1.2.5` | Engine patches `0002` (frame generation figures in release logs) and `0003` (the `60 FPS 120 FG` line); the FPS overlay option; Streamline frame generation with `REBAR_SL_BUFFERS=8` (smooth multi frame generation); frame generation recommended as a floor; runtime downloads run by the launcher itself; Game Settings in plain words |
-| 1.2.5-rc.1 | `v1.2.5-rc.1` | Engine patch `0001` (uncapped frame rate); recommendations for this PC as popups; the NVIDIA shader heap raised from the launcher and checked at Launch; Game Settings in categories; the frame-rate row to 240 and Unlimited; the frame generation multiplier; larp's PR and Radicle workflows left out; larp tags pushed by the sync |
-| 1.2.4 | `v1.2.4` | Boots straight into the intro; the startup music volume remembered; runtimes fetched from the Tools page; the network block packed into the exe; Rebar's own mirror workflow |
-| 1.2.3 | `v1.2.3` | The first version that follows larp's tags. A release is `rebar.exe` alone (launcher, reference files, fetchers and shaders packed in); no console flash on a double-click; the window shows before start-up work; `LarpCity` becomes `Rebar` |
-| (before 1.2.3) | larp `3a4c0c7` and later | The first renamed larp; the WPF launcher reading larp's switches live; the icon and version info; `bat\Rebar.bat` / `Runtimes.bat`; `scripts\get\` fetchers; `build.ps1` / `verify.ps1`; `sync\larp-sync.py` and `take-larp.ps1` |
+When you publish, tag the GitHub release **`Rebar-v` + this version** (attach `rebar.exe` only). Example: workspace `1.3.1-rc.3` → tag **`Rebar-v1.3.1-rc.3`**.
 
-Rebar has not published a GitHub release yet: build `rebar.exe` with `scripts\build\build.ps1` ([Building from Source](#building-from-source)).
+| Rebar | GitHub release tag | Taken from larp | What Rebar added while this was the version |
+|---|---|---|---|
+| **1.3.1-rc.3** | `Rebar-v1.3.1-rc.3` | `v1.3.1-rc.3` line + continuous `main` (combined tip through `#5145` / blank `env_chooses`, 0 behind `upstream/main`) | Combined performance engine line on every sync; WPF **PC Setup** / **Saves**; prepare-shaders; MnK / screen-effect / RR / ultrawide / audio / heap-path rows; `take-downstream` hardening; patches against the combined tip |
+| 1.3.0 | `Rebar-v1.3.0` | `v1.3.0` + larp `main` (`#2811`, `#432`) | larp's release tag merged with larp's `main`, so the two fixes larp's v1.3.0 lacks are in; the log header keeps its column with the longer name; this README's history and sync sections |
+| 1.2.6-rc.2 | `Rebar-v1.2.6-rc.2` | `v1.2.6-rc.2` | No first-start "not a stable release" notice; **Block (admin)** and **Check** report in launcher popups; Rebar's own README (logo, banners, screenshots, the one-file release) |
+| 1.2.5 | `Rebar-v1.2.5` | `v1.2.5` | Engine patches `0002` (frame generation figures in release logs) and `0003` (the `60 FPS 120 FG` line); the FPS overlay option; Streamline frame generation with `REBAR_SL_BUFFERS=8` (smooth multi frame generation); frame generation recommended as a floor; runtime downloads run by the launcher itself; Game Settings in plain words |
+| 1.2.5-rc.1 | `Rebar-v1.2.5-rc.1` | `v1.2.5-rc.1` | Engine patch `0001` (uncapped frame rate); recommendations for this PC as popups; the NVIDIA shader heap raised from the launcher and checked at Launch; Game Settings in categories; the frame-rate row to 240 and Unlimited; the frame generation multiplier; larp's PR and Radicle workflows left out; larp tags pushed by the sync |
+| 1.2.4 | `Rebar-v1.2.4` | `v1.2.4` | Boots straight into the intro; the startup music volume remembered; runtimes fetched from the Tools page; the network block packed into the exe; Rebar's own mirror workflow |
+| 1.2.3 | `Rebar-v1.2.3` | `v1.2.3` | The first version that follows larp's tags. A release is `rebar.exe` alone (launcher, reference files, fetchers and shaders packed in); no console flash on a double-click; the window shows before start-up work; `LarpCity` becomes `Rebar` |
+| (before 1.2.3) | — | larp `3a4c0c7` and later | The first renamed larp; the WPF launcher reading larp's switches live; the icon and version info; `bat\Rebar.bat` / `Runtimes.bat`; `scripts\get\` fetchers; `build.ps1` / `verify.ps1`; `sync\larp-sync.py` and `take-larp.ps1` |
+
+Build `rebar.exe` with `scripts\build\build.ps1`, then publish a GitHub release tagged `Rebar-v` + the workspace version and attach that exe only ([Building from Source](#building-from-source)).
 
 ### larp releases
 `#` numbers are [larp's](https://github.com/larpcity/larp) issues and pull requests. larp's notes write switches as `LARP_*`; in Rebar they are `REBAR_*`. "Cache" is the shader cache impact compared with the release before.

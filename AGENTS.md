@@ -13,6 +13,7 @@ Rebar's code is [larp](https://github.com/larpcity/larp) with its names changed 
 - **No other project is named in Rebar** (owner's decision, 2026-12-08): no other port, fork or launcher of the title, in code, comments, docs or this README. In larp's files the sync's scrub (`sync/scrub.json`) rewrites such lines; when a sync stops because its guard found a name, add a rule with `python -I sync/scrub-rule.py <larp ref> <larp path> <first> <last> [<replacement file>]` and sync again. `sync/scrub-check.py` (the first step of `verify.ps1`) checks the whole repository.
 - **If larp's rename rules need a change** (a new name that must not be renamed, a new URL), change `sync/larp-sync.py` (`TEXT_RULES`, `PATH_RULES`, `KEEP`), re-sync, and commit the script change on its own.
 - **Do not push** to `origin` or post anything without the owner's approval.
+- **Product release tags** are `Rebar-v` + the workspace version (e.g. workspace `1.3.1-rc.3` → GitHub tag/release **`Rebar-v1.3.1-rc.3`**), with **`rebar.exe` alone** as the asset. Plain `v*` tags are larp sync mirrors only. The launcher updater (`launcher/lib/Updater.ps1`) and the README badge only consider `Rebar-v*` releases.
 
 ## 1. Hard Invariants (Never Violate)
 - **PR #376 PSO blob scoping (`crates/rebar-gpu/src/pipeline/blobs.rs`):** Never weaken native Windows per-adapter / per-driver / per-PIX scoping. `legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory` must pass.

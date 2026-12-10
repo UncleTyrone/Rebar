@@ -179,11 +179,15 @@ a merge conflict can only come from larp editing the same spot:
 
 **Version.** larp's `Cargo.toml` says `version = "0.1.0"` and its releases exist only as git tags, so Rebar sets
 `[workspace.package] version` in `Cargo.toml` (and the matching `rebar*` entries in `Cargo.lock`) to the larp
-release it has taken (now `1.3.0`, tag `v1.3.0`). The launcher (status bar), `rebar.exe --version`,
+release it has taken (now `1.3.1-rc.3`, larp tag `v1.3.1-rc.3`). The launcher (status bar), `rebar.exe --version`,
 the `builds\rebar-<version>-release` folder and `launcher\tests\Core.Tests.ps1` all read that one number. After taking
 a new larp release tag (`git fetch upstream --tags`), set the number, run `cargo build --release -p rebar` once so
 `Cargo.lock` follows (`build.ps1` uses `--locked`), then `build.ps1`. A merge can conflict there only if larp edits
 that line.
+
+**Two tag kinds.** (1) Plain **`v*`** tags: what `take-larp.ps1` pushes when origin lacks them (larp history mirrors;
+never a product download). (2) **`Rebar-v*`** tags: what you create when publishing a Rebar release
+(`Rebar-v` + workspace version, e.g. `Rebar-v1.3.1-rc.3`). The updater and README only look at `Rebar-v*`.
 
 **A release is `rebar.exe` alone.** `build_rebar.rs` packs into the exe the launcher, larp's `docs/launchers` files (as `reference/`), `scripts/get/get-*.ps1` (flat, where the launcher looks for `get-runtimes.ps1`) and the compiled replacement shaders (`target/shader-replace`, all subfolders). The launcher unpacks to `%LOCALAPPDATA%\rebar\launcher`; `use_embedded_shaders` unpacks the shaders to `%LOCALAPPDATA%\rebar\shader-replace\<stamp>` and sets `REBAR_SHADER_REPLACE`, but only when that variable is unset and no `shader-replace` folder sits beside the exe (or one or two folders above it), so a shipped folder, a dev tree and an explicit setting all win. `build.ps1` leaves only `rebar.exe` in `builds\rebar-<version>-release`. The `.bat` launchers stay in `bat\` of the repository and are not shipped. Two owner-supplied files are packed when present at build time and never committed (`launcher/.gitignore`): `launcher/data/known-good.json` (the game file list for the launcher's Hash Check; a copy is in `sources\key\Whiplash\Whiplash-Launcher\data\`) and `launcher/ui/intro/media/startup-music.mp3`. Without them the launcher says so and goes on. Never run `cargo fmt` on `apps/rebar`: larp's files are not rustfmt-formatted.
 

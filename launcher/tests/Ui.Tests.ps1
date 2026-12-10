@@ -847,8 +847,8 @@ Assert-True ($e.SetupCheckRows.Children.Count -ge 3) "PC Setup lists checks"
 Update-CommunityLinks $app
 Assert-True ($e.CommunityLinkRows.Children.Count -ge 2) "Community links are listed"
 $app.UpdateInfo = [pscustomobject]@{
-    CurrentVersion = "1.0.0"; LatestVersion = "1.0.0"; UpdateAvailable = $false
-    ReleaseName = "test"; ReleaseUrl = "https://github.com/UncleTyrone/Rebar/releases/latest"
+    CurrentVersion = "1.0.0"; LatestVersion = "1.0.0"; LatestTag = "Rebar-v1.0.0"; UpdateAvailable = $false
+    ReleaseName = "test"; ReleaseUrl = "https://github.com/UncleTyrone/Rebar/releases"
     Notes = "n"; AssetUrl = $null; AssetSize = $null; ChecksumsUrl = $null; Source = "GitHub"; Error = ""
 }
 Update-UpdatePanel $app

@@ -5541,7 +5541,7 @@ function Update-UpdatePanel($App) {
     $App.El.UpdateCurrent.Text = "Installed: Rebar $ver"
     if ($null -eq $info) {
         $App.El.UpdateLatest.Text = "Not checked yet."
-        $App.El.UpdateNotes.Text = "Checks GitHub releases/latest for UncleTyrone/Rebar only."
+        $App.El.UpdateNotes.Text = "Checks GitHub for UncleTyrone/Rebar releases tagged Rebar-v* (rebar.exe only)."
         return
     }
     if ([string]$info.Error -ne "") {
@@ -5549,10 +5549,14 @@ function Update-UpdatePanel($App) {
         $App.El.UpdateNotes.Text = ""
         return
     }
+    $latestTag = ""
+    if ($null -ne $info.PSObject.Properties["LatestTag"]) { $latestTag = [string]$info.LatestTag }
+    $tag = if ($latestTag -ne "") { $latestTag } else { [string]$info.ReleaseName }
     if ([bool]$info.UpdateAvailable) {
-        $App.El.UpdateLatest.Text = "Update available: $($info.LatestVersion) ($($info.ReleaseName))"
+        $App.El.UpdateLatest.Text = "Update available: $($info.LatestVersion) ($tag)"
     } else {
-        $App.El.UpdateLatest.Text = "Up to date (latest $($info.LatestVersion))."
+        $suffix = if ($latestTag -ne "") { " / $latestTag" } else { "" }
+        $App.El.UpdateLatest.Text = "Up to date (latest $($info.LatestVersion)$suffix)."
     }
     $notes = [string]$info.Notes
     if ($notes.Length -gt 280) { $notes = $notes.Substring(0, 280).Trim() + "..." }

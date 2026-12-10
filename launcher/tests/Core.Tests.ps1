@@ -22,6 +22,12 @@ if ([IO.File]::Exists($cargo)) {
     Assert-Equal $cargoVersion (Get-RebarVersion) "the launcher version is the workspace Cargo.toml version"
 }
 
+# EMBED_STAMP is version+packhash; keep -rc.N / -testN, drop only the pack hash (update detect needs the full tag).
+Assert-equal "1.3.1-rc.3-test1" (ConvertFrom-RebarVersionStamp "1.3.1-rc.3-test1+deadbeefcafebabe") "stamp keeps test1 and drops the pack hash"
+Assert-equal "1.3.1-rc.3" (ConvertFrom-RebarVersionStamp "1.3.1-rc.3+aaaaaaaaaaaaaaaa") "stamp keeps rc.3 for the release line"
+Assert-equal "1.3.1-rc.3" (ConvertFrom-RebarVersionStamp "1.3.1-rc.3") "stamp without a hash is kept whole"
+Assert-True ($null -eq (ConvertFrom-RebarVersionStamp "not-a-version")) "non-version stamps are refused"
+
 # ---------------------------------------------------------------- folders
 
 $defaults = Get-DefaultFolders

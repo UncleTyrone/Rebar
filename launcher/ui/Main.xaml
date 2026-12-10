@@ -1211,7 +1211,7 @@
                     <TextBlock x:Name="UpdateNotes" Style="{StaticResource Caption}" FontSize="11" Margin="0,8,0,0" TextWrapping="Wrap" MaxHeight="72" Text=""/>
                     <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                       <Button x:Name="UpdateCheck" Content="Check for updates" MinHeight="30" Height="30" Padding="12,0" FontSize="12"
-                              ToolTip="Query GitHub releases/latest for UncleTyrone/Rebar"/>
+                              ToolTip="Query GitHub for UncleTyrone/Rebar releases tagged Rebar-v*"/>
                       <Button x:Name="UpdateOpen" Style="{StaticResource Primary}" Content="Open release" MinHeight="30" Height="30" Padding="12,0" FontSize="12" Margin="8,0,0,0"
                               ToolTip="Open the release page or download the FULL zip"/>
                     </StackPanel>
@@ -1478,7 +1478,9 @@
             </StackPanel>
           </Button>
         </Grid>
-        <TextBlock x:Name="StatusRight" Grid.Column="1" FontSize="11.5" Foreground="{StaticResource Dim}" Text="Rebar"/>
+        <!-- Right margin clears the startup-music island (play/pause + slider) when it floats over the status bar. -->
+        <TextBlock x:Name="StatusRight" Grid.Column="1" FontSize="11.5" Foreground="{StaticResource Dim}" Text="Rebar"
+                   Margin="0,0,176,0" HorizontalAlignment="Right" VerticalAlignment="Center"/>
       </Grid>
     </Border>
 

@@ -13,6 +13,17 @@
 
 # ---------------------------------------------------------------- version, exe, folders
 
+function ConvertFrom-RebarVersionStamp([string]$Raw) {
+    # EMBED_STAMP / version.txt is `version` or `version+packhash`. Keep the full semver
+    # (including -rc.N / -testN); drop only build metadata after '+'.
+    $v = ([string]$Raw).Trim()
+    if ($v -eq "") { return $null }
+    $plus = $v.IndexOf('+')
+    if ($plus -ge 0) { $v = $v.Substring(0, $plus).Trim() }
+    if ($v -match '^\d+\.\d+') { return $v }
+    $null
+}
+
 function Get-RebarVersion {
     # Rebar's version (status bar, logs bundle, run records). Preference: EMBED_STAMP.txt or version.txt written
     # into the launcher payload (rebar.exe's version), else the repository's Cargo.toml (running
@@ -35,8 +46,8 @@ function Get-RebarVersion {
         foreach ($name in @("EMBED_STAMP.txt", "version.txt")) {
             $stamp = [IO.Path]::Combine($root, $name)
             if ([IO.File]::Exists($stamp)) {
-                $v = ([IO.File]::ReadAllText($stamp)).Trim()
-                if ($v -match '^\d+\.\d+(\.\d+)?') { return $Matches[0] }
+                $parsed = ConvertFrom-RebarVersionStamp ([IO.File]::ReadAllText($stamp))
+                if ($null -ne $parsed) { return $parsed }
             }
         }
         foreach ($cargo in @([IO.Path]::GetFullPath([IO.Path]::Combine($root, "..\Cargo.toml")), [IO.Path]::Combine($root, "Cargo.toml"))) {

@@ -9,7 +9,8 @@ name: Mirror
 on:
   push:
     branches: [main, amd-test, linux-test]
-    tags: ['v*']
+    # v* = larp sync mirrors; Rebar-v* = published Rebar product releases (rebar.exe).
+    tags: ['v*', 'Rebar-v*']
   release:
     types: [published]
   workflow_dispatch:

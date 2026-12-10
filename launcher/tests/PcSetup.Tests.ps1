@@ -105,10 +105,36 @@ Assert-True ((Compare-RebarSemVer $a $b) -lt 0) "1.2.5 is older than 1.3.0"
 $c = ConvertTo-RebarSemVer "1.3.1-rc.3"
 $d = ConvertTo-RebarSemVer "1.3.1"
 Assert-True ((Compare-RebarSemVer $c $d) -lt 0) "pre-release sorts before the final"
+$test1 = ConvertTo-RebarSemVer "1.3.1-rc.3-test1"
+$rc3 = ConvertTo-RebarSemVer "1.3.1-rc.3"
+Assert-True ((Compare-RebarSemVer $test1 $rc3) -lt 0) "rc.3-test1 sorts before rc.3 so the release is an update"
+Assert-True ((Compare-RebarSemVer $rc3 $test1) -gt 0) "rc.3 is newer than rc.3-test1"
+Assert-equal 0 (Compare-RebarSemVer $rc3 $rc3) "identical tags compare equal"
+$test2 = ConvertTo-RebarSemVer "1.3.1-rc.3-test2"
+Assert-True ((Compare-RebarSemVer $test1 $test2) -lt 0) "test1 sorts before test2 on the same line"
+Assert-equal "1.3.1-rc.3" (ConvertFrom-RebarReleaseTag "Rebar-v1.3.1-rc.3") "Rebar-v prefix strips to the semver"
+Assert-equal "1.3.1-rc.3" (ConvertFrom-RebarReleaseTag "rebar-v1.3.1-rc.3") "prefix strip is case-insensitive"
+Assert-equal "1.3.1-rc.3" (ConvertFrom-RebarReleaseTag "v1.3.1-rc.3") "plain v tags still parse for compare"
+Assert-True (Test-RebarReleaseTag "Rebar-v1.3.1-rc.3") "Rebar-v1.3.1-rc.3 is a product release tag"
+Assert-True (Test-RebarReleaseTag "Rebar-1.3.1-rc.3") "Rebar- without the inner v is still accepted"
+Assert-False (Test-RebarReleaseTag "v1.3.1-rc.3") "plain larp sync tags are not Rebar product releases"
+Assert-equal 0 (Compare-RebarSemVer (ConvertTo-RebarSemVer "1.3.1-rc.3") (ConvertTo-RebarSemVer "Rebar-v1.3.1-rc.3")) "workspace version matches Rebar-v tag"
+Assert-True ((Compare-RebarSemVer (ConvertTo-RebarSemVer "1.3.1-rc.3-test1") (ConvertTo-RebarSemVer "Rebar-v1.3.1-rc.3")) -lt 0) "test1 sees Rebar-v1.3.1-rc.3 as newer"
+$pick = Select-RebarProductRelease @(
+    [pscustomobject]@{ tag_name = "v1.3.1-rc.3"; name = "larp sync" },
+    [pscustomobject]@{ tag_name = "Rebar-v1.3.1-rc.2"; name = "older rebar" },
+    [pscustomobject]@{ tag_name = "Rebar-v1.3.1-rc.3"; name = "current rebar" },
+    [pscustomobject]@{ tag_name = "Rebar-v1.3.1-rc.3-test1"; name = "test" }
+)
+Assert-equal "Rebar-v1.3.1-rc.3" ([string]$pick.tag_name) "product pick ignores plain v* and prefers rc.3 over test1"
+$exeAsset = Get-RebarReleaseAsset @([pscustomobject]@{ name = "notes.txt" }, [pscustomobject]@{ name = "rebar.exe" }, [pscustomobject]@{ name = "FULL.zip" }) ""
+Assert-equal "rebar.exe" ([string]$exeAsset.name) "one-file releases prefer rebar.exe over a zip"
 Assert-True ((Get-RebarUpdateRepo) -ceq "UncleTyrone/Rebar") "updates only query UncleTyrone/Rebar"
 Assert-True ((Get-RebarUpdateUserAgent) -match '^Rebar-Launcher/') "user-agent starts with Rebar-Launcher"
+Assert-equal "Rebar-" (Get-RebarReleaseTagPrefix) "product tags use the Rebar- prefix"
 $links = @(Get-RebarCommunityLinks)
 Assert-True (@($links | Where-Object { $_.Id -eq "fluxer" -and $_.Url -match 'fluxer\.gg/ujtj7ikc' }).Count -eq 1) "Fluxer link is the README URL"
+Assert-True (@($links | Where-Object { $_.Id -eq "releases" -and $_.Url -match '/releases$' -and $_.Url -notmatch 'latest' }).Count -eq 1) "releases link lists Rebar-v tags, not /latest alone"
 Assert-True (@($links | Where-Object { $_.Url -match '(?i)ko-fi|kofi' }).Count -eq 0) "no Ko-fi link"
 
 $keys = @(Get-PortedSwitchKeys)
