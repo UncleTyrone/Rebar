@@ -105,23 +105,31 @@ if (-not $NoFetch) {
     if ($newTags.Count -gt 0) { Write-Host ('New larp tags: ' + ($newTags -join ', ')) } else { Write-Host 'No new larp tags.' }
 }
 
-function Get-RemoteTags([string]$Remote) {
-    # name -> object id of each tag on a remote (the tag's own id, as `refs/tags/<name>` holds it locally)
+function Get-RemoteTagCommits([string]$Remote) {
+    # name -> peeled commit id of each tag on a remote (ls-remote; no local tags required).
+    # Prefer the peeled `^{}` line when present (annotated tags); else the tag ref itself (lightweight).
     $map = @{}
     $lines = & git -C $repo ls-remote --tags $Remote 2>&1
     if ($LASTEXITCODE -ne 0) { return $null }
-    foreach ($l in $lines) { if ("$l" -match '^([0-9a-f]{40})\s+refs/tags/([^^]+)$') { $map[$Matches[2]] = $Matches[1] } }
+    foreach ($l in $lines) {
+        if ("$l" -match '^([0-9a-f]{40})\s+refs/tags/([^^]+)\^\{\}$') {
+            $map[$Matches[2]] = $Matches[1]
+        } elseif ("$l" -match '^([0-9a-f]{40})\s+refs/tags/([^^]+)$') {
+            if (-not $map.ContainsKey($Matches[2])) { $map[$Matches[2]] = $Matches[1] }
+        }
+    }
     $map
 }
 
 function Push-LarpTags {
     # Step 5: the larp tags origin lacks, each at origin's published main tip (never at larp's commit
-    # or an unpushed Rebar one: a tag runs the workflows of the commit it names). Mainline tags wait
+    # or an unpushed Rebar one: a tag runs the workflows of the commit it names). Decided from
+    # ls-remote alone so a missing or stale local tag cannot block the push. Mainline tags wait
     # until origin's main contains their commit; release/channel tags that never land on larp's main
     # are mirrored as soon as origin has a tip. Returns the note for the last line.
     if ($NoPushTags) { return '' }
-    $larpTags = Get-RemoteTags 'upstream'
-    $ourTags = Get-RemoteTags 'origin'
+    $larpTags = Get-RemoteTagCommits 'upstream'
+    $ourTags = Get-RemoteTagCommits 'origin'
     if ($null -eq $larpTags -or $null -eq $ourTags) {
         Write-Warning 'Could not list the tags of upstream or origin; no tags pushed.'
         return ' No tags were pushed (could not list them).'
@@ -136,12 +144,17 @@ function Push-LarpTags {
     $waiting = New-Object System.Collections.Generic.List[string]
     $pushed = New-Object System.Collections.Generic.List[string]
     foreach ($t in $missing) {
-        $local = & git -C $repo rev-parse -q --verify ('refs/tags/' + $t) 2>$null
-        if ($LASTEXITCODE -ne 0 -or "$local".Trim() -ne $larpTags[$t]) {
-            Write-Warning ("Not pushing tag {0}: the local tag is not larp's." -f $t)
-            continue
+        $commit = [string]$larpTags[$t]
+        if (-not $commit) { Write-Warning ("Not pushing tag {0}: upstream has no peeled commit." -f $t); continue }
+        # Need the object locally for merge-base; fetch it if the earlier upstream fetch missed it.
+        & git -C $repo cat-file -e ($commit + '^{commit}') 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            $fo = & git -C $repo fetch upstream $commit 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                Write-Warning ("Not pushing tag {0}: could not fetch its commit {1}." -f $t, $commit.Substring(0, 8))
+                continue
+            }
         }
-        $commit = (G rev-parse ($t + '^{commit}'))[0].Trim()
         & git -C $repo merge-base --is-ancestor $commit $at
         $onOriginMain = ($LASTEXITCODE -eq 0)
         if (-not $onOriginMain) {
