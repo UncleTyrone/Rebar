@@ -26,6 +26,7 @@ The root [Cargo.toml](../Cargo.toml) defines a Rust workspace containing `apps/*
 - `rebar-pe` reads image metadata. `rebar-loader` handles native loading and import binding; `rebar-hle` supplies console API implementations and decides which host imports are allowed. Keep parsing separate from runtime side effects.
 - Graphics calls cross into `rebar-gpu`. Shader translation is a separate concern in `rebar-shader`; pure format transformations belong in `rebar-formats`. Do not assume the offline conversion cache in `rebar-pipeline` is the same as the GPU's runtime pipeline or shader caches.
 - The `rebar-hle` DirectStorage submit-capacity benchmark and the limits of its measurements are described in [the benchmark guide](dstorage-submit-benchmark.md).
+- For offline `rebar translate`, `REBAR_HOST_MAX_WAVE=32` selects the 32-lane host path and `REBAR_HOST_NVIDIA=1` enables NVIDIA-specific shader emission. These are translation overrides; they do not replace runtime GPU detection in `rebar-gpu` (`apps/rebar/src/translate.rs:180-190`).
 - Title-specific behavior belongs in `rebar-game` where appropriate. Profiling instrumentation is exposed through `rebar-tracy` and the corresponding build feature.
 
 ## Choosing a first change

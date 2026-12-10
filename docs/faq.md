@@ -97,3 +97,7 @@ On foot, `controls.ini` bindings are independent, not context-sensitive override
 - **Defaults:** a direct `rebar.exe` run uses `%LOCALAPPDATA%\rebar\cache` for derived data and `%LOCALAPPDATA%\rebar\data` for saves and settings; on Linux both default under `$XDG_CACHE_HOME/rebar`, else `~/.cache/rebar`. The packaged Windows launchers set them to `Rebar\cache` and `Rebar\data`.
 - **Moving them:** set `REBAR_CACHE_DIR` and `REBAR_DATA_DIR` in the environment that starts `rebar.exe`, or launch `rebar.exe` directly. The compiled pipeline cache can be moved separately with `REBAR_PIPELINE_CACHE_DIR` or `pipeline_cache_dir` in `data\<title id>\settings.ini`. `rebar.exe config` prints the paths actually in use.
 - **What is safe:** `cache` is derived data and can be recreated; `data` holds saves and must be kept. Both must stay outside the rebar source tree, which refuses game-derived output inside it.
+---
+
+### 13. Can I change the title's recording-thread count?
+On builds with a supported recording-thread hook, `REBAR_SUBRENDER_WORKERS` can request 6–8 recording threads. Leave it unset to use the highest supported count, or set it to `5` to keep the title's built-in count. Values outside the supported range are ignored; unsupported title builds stay at five threads.
