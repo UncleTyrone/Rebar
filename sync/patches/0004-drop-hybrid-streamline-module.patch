@@ -21,7 +21,7 @@ index a807ee5a..f511b648 100644
      let (module, core) = load_core()?;
      let init = export(module, c"NVSDK_NGX_D3D12_Init_ProjectID")?;
 diff --git a/crates/larp-gpu/src/host.rs b/crates/larp-gpu/src/host.rs
-index 9a926d23..a572867d 100644
+index 9a926d23..3c9429c4 100644
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
 @@ -3479,11 +3479,6 @@ fn create() -> windows::core::Result<Host> {
@@ -36,7 +36,25 @@ index 9a926d23..a572867d 100644
          // Before anything else has a static sampler.
          crate::pipeline::samplers::prime(&device);
          crate::tdr::log();
-@@ -19054,11 +19049,8 @@ impl Host {
+@@ -18855,6 +18850,17 @@ impl Host {
+             }
+         }
+         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
++        // Streamline FG: while DLSS-G is deferred, count steady inputs on the
++        // system's swap chain; once armed, remake through Streamline's proxy.
++        crate::slfg::arm_tick();
++        if crate::slfg::take_swap_recreate() {
++            tracing::info!("swap chain: remaking through Streamline for frame generation");
++            settle_now(WHY_SYNC);
++            crate::dlssfg::before_resize();
++            crate::slfg::resizing();
++            SHOWN_IN.store(0, Ordering::Release);
++            *presenter = None;
++        }
+         // The window the swap chain was made for can be destroyed after it
+         // (#1325: the title's first window went at frame 3 and another took
+         // its place). Presents to a dead window show nothing, so the visible
+@@ -19054,11 +19060,8 @@ impl Host {
              {
                  let _zone = larp_tracy::zone!("swap chain Present");
                  let called = std::time::Instant::now();
@@ -49,7 +67,7 @@ index 9a926d23..a572867d 100644
                  }
                  presented(p.swap_chain.Present(0, present_flags()));
                  if streamline {
-@@ -19089,12 +19081,7 @@ impl Host {
+@@ -19089,12 +19092,7 @@ impl Host {
          self.log_video_memory("right before the swap chain is made");
          // SAFETY: plain object creation for our window.
          unsafe {
@@ -143,7 +161,7 @@ index 3b714c0a..09c33515 100644
          } else {
              // SAFETY: the host device.
 diff --git a/crates/larp-gpu/src/slfg.rs b/crates/larp-gpu/src/slfg.rs
-index f9f0835c..93519c20 100644
+index f9f0835c..42bcabc8 100644
 --- a/crates/larp-gpu/src/slfg.rs
 +++ b/crates/larp-gpu/src/slfg.rs
 @@ -15,7 +15,7 @@
@@ -205,7 +223,34 @@ index f9f0835c..93519c20 100644
  /// when MFG Unlocker is asked for, the variable is not set and
  /// [`find_runtime`] found Streamline (the unlocker lets DLSS frame
  /// generation through only after Streamline's start). Call before the host
-@@ -258,7 +258,7 @@ pub(crate) fn init() {
+@@ -122,6 +122,7 @@ struct Sl {
+     _library: Library,
+     init: abi::SlInit,
+     is_feature_supported: abi::SlIsFeatureSupported,
++    set_feature_loaded: abi::SlSetFeatureLoaded,
+     set_tag_for_frame: abi::SlSetTagForFrame,
+     get_feature_requirements: abi::SlGetFeatureRequirements,
+     get_feature_version: abi::SlGetFeatureVersion,
+@@ -147,11 +148,17 @@ struct Functions {
+ static FUNCTIONS: OnceLock<Functions> = OnceLock::new();
+ /// slInit said DLSS-G and Reflex are supported on this adapter.
+ static SUPPORTED: AtomicBool = AtomicBool::new(false);
+-/// The device was handed over and the functions found.
++/// The device was handed over and the queue proxy is ready; the swap chain
++/// may still be the system's until [`arm_tick`] loads DLSS-G again.
+ static FG_READY: AtomicBool = AtomicBool::new(false);
+ static REFLEX_READY: AtomicBool = AtomicBool::new(false);
+ /// Our swap chain is Streamline's proxy.
+ static SWAP_CHAIN_PROXIED: AtomicBool = AtomicBool::new(false);
++/// Host should drop the presenter and make the swap chain through Streamline.
++static NEED_SWAP_RECREATE: AtomicBool = AtomicBool::new(false);
++/// DLSS-G was unloaded so the first swap chain is native (load/intro Present
++/// must not go through the DLSS-G Present hook; see NVIDIA Streamline #77).
++static DLSSG_DEFERRED: AtomicBool = AtomicBool::new(false);
+ /// Why Streamline is not in, for the menu's status.
+ static WHY_NOT: OnceLock<String> = OnceLock::new();
+ /// The card Streamline's support was checked on ([`default_adapter`]).
+@@ -258,7 +265,7 @@ pub(crate) fn init() {
          match load_and_init() {
              Ok(()) => {}
              Err(why) => {
@@ -214,7 +259,7 @@ index f9f0835c..93519c20 100644
                  let _ = WHY_NOT.set(why);
              }
          }
-@@ -455,7 +455,7 @@ fn wide(path: &Path) -> Vec<u16> {
+@@ -455,7 +462,7 @@ fn wide(path: &Path) -> Vec<u16> {
  /// followed by the DLSS model folder (`LARP_DLSS_PATH` / `<exe>\dlss`) when
  /// distinct. Streamline's `sl.common` forwards all `paths_to_plugins` entries
  /// to `NVSDK_NGX_FeatureCommonInfo::PathListInfo` on `slSetD3DDevice`, so
@@ -223,7 +268,15 @@ index f9f0835c..93519c20 100644
  /// init to fail with `0xBAD00004` (`FeatureNotFound`) unless `nvngx_dlss.dll`
  /// is duplicated into `<exe>\streamline` (issue #1080).
  fn plugin_search_paths(streamline_dir: &Path, dlss_dir: Option<&Path>) -> Vec<PathBuf> {
-@@ -649,7 +649,7 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
+@@ -548,6 +555,7 @@ fn load(path: &Path) -> Result<Sl, String> {
+     Ok(Sl {
+         init: get!(c"slInit", abi::SlInit),
+         is_feature_supported: get!(c"slIsFeatureSupported", abi::SlIsFeatureSupported),
++        set_feature_loaded: get!(c"slSetFeatureLoaded", abi::SlSetFeatureLoaded),
+         set_tag_for_frame: get!(c"slSetTagForFrame", abi::SlSetTagForFrame),
+         get_feature_requirements: get!(c"slGetFeatureRequirements", abi::SlGetFeatureRequirements),
+         get_feature_version: get!(c"slGetFeatureVersion", abi::SlGetFeatureVersion),
+@@ -649,7 +657,7 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
      let made = unsafe { device.GetAdapterLuid() };
      if let Some(why) = another_card(CHECKED_ON.get().copied(), made) {
          SUPPORTED.store(false, Release);
@@ -232,7 +285,105 @@ index f9f0835c..93519c20 100644
          let _ = WHY_NOT.set(why);
          return None;
      }
-@@ -812,6 +812,20 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
+@@ -690,13 +698,96 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
+     let _ = FUNCTIONS.set(functions);
+     REFLEX_READY.store(reflex, Release);
+     let queue = if have { proxied_queue(sl, device) } else { None };
+-    FG_READY.store(queue.is_some(), Release);
+     if queue.is_none() {
+         tracing::warn!("Streamline: DLSS Frame Generation stays off: the device hand-over did not complete");
++        return None;
+     }
++    // Unload DLSS-G before the first swap chain: with it loaded, Streamline
++    // hooks Present even while FG is OFF, and that Present path wedges on
++    // this title's load→world hand-off (~20 s stall → AV) whether or not we
++    // tag. NVIDIA's guide: create non-FG swap chains with the feature
++    // unloaded, load it, then make the FG swap chain (ProgrammingGuideDLSS_G
++    // §18 / Streamline #77). Reflex stays loaded.
++    // SAFETY: feature id and a boolean; Streamline copies what it needs.
++    let code = unsafe { (sl.set_feature_loaded)(abi::FEATURE_DLSS_G, false) };
++    if code != 0 {
++        tracing::warn!(
++            "Streamline: slSetFeatureLoaded(DLSS-G, false): {} ({code}); FG swap chain stays deferred off",
++            abi::result_name(code)
++        );
++        FG_READY.store(false, Release);
++        return queue;
++    }
++    DLSSG_DEFERRED.store(true, Release);
++    FG_READY.store(false, Release);
++    tracing::info!(
++        "Streamline: DLSS Frame Generation unloaded until the world has steady inputs; first swap chain is the system's"
++    );
+     queue
+ }
+ 
++/// True when the host should tear down the presenter and make the swap chain
++/// through Streamline (after [`arm_tick`] loaded DLSS-G again). Clears the flag.
++pub(crate) fn take_swap_recreate() -> bool {
++    NEED_SWAP_RECREATE.swap(false, AcqRel)
++}
++
++/// While the swap chain is still the system's: count presents that have
++/// depth/mvec inputs; after [`ARM_AFTER`] in a row, load DLSS-G and ask the
++/// host to remake the swap chain through Streamline so FG can run.
++pub(crate) fn arm_tick() {
++    if !backend_streamline() || live() || !DLSSG_DEFERRED.load(Acquire) {
++        return;
++    }
++    if FG_READY.load(Acquire) {
++        return;
++    }
++    let wanted = crate::dlssfg::asked_count();
++    let inputs = crate::dlssfg::for_streamline(wanted != 0);
++    {
++        let mut held = STATE.lock().unwrap_or_else(|e| e.into_inner());
++        let state = held.get_or_insert_with(State::default);
++        if state.armed {
++            return;
++        }
++        if inputs.is_some() {
++            state.tagged_run = state.tagged_run.saturating_add(1);
++            if state.tagged_run < ARM_AFTER {
++                return;
++            }
++            state.armed = true;
++            tracing::info!(
++                tagged_run = state.tagged_run,
++                "Streamline: FG armed after steady input presents; loading DLSS-G for a Streamline swap chain"
++            );
++        } else {
++            state.tagged_run = 0;
++            return;
++        }
++    }
++    let Some(sl) = SL.get() else { return };
++    // SAFETY: load the feature again for the FG swap chain. Exports kept from
++    // device_made stay valid across Streamline's load/unload of the plugin.
++    let code = unsafe { (sl.set_feature_loaded)(abi::FEATURE_DLSS_G, true) };
++    if code != 0 {
++        tracing::warn!(
++            "Streamline: slSetFeatureLoaded(DLSS-G, true): {} ({code}); frame generation stays off",
++            abi::result_name(code)
++        );
++        DLSSG_DEFERRED.store(false, Release);
++        return;
++    }
++    log_version(sl, abi::FEATURE_DLSS_G, "DLSS Frame Generation");
++    FG_READY.store(PROXIES.get().is_some(), Release);
++    if !FG_READY.load(Acquire) {
++        tracing::warn!("Streamline: no queue proxy; cannot make an FG swap chain");
++        DLSSG_DEFERRED.store(false, Release);
++        return;
++    }
++    NEED_SWAP_RECREATE.store(true, Release);
++    DLSSG_DEFERRED.store(false, Release);
++}
++
+ fn proxied_queue(sl: &Sl, device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
+     let mut raw = device.as_raw();
+     // SAFETY: an owned reference of ours; on success `raw` is a new proxy
+@@ -812,6 +903,20 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
  
  // Frame generation at the present.
  
@@ -253,7 +404,7 @@ index f9f0835c..93519c20 100644
  #[derive(Default)]
  struct State {
      /// Frame generation on, and the frames generated to each it was asked.
-@@ -827,8 +841,21 @@ struct State {
+@@ -827,8 +932,21 @@ struct State {
      kept: Vec<Box<dyn std::any::Any + Send>>,
      /// Render, motion-vector and output sizes of the last usable present.
      previous_sizes: Option<[[u32; 2]; 3]>,
@@ -266,16 +417,16 @@ index f9f0835c..93519c20 100644
 +    armed: bool,
  }
  
-+/// Presents with depth/mvec inputs in a row before the first tag and
-+/// `slDLSSGSetOptions(ON)`. Tags while FG is still OFF wedge Streamline Present
-+/// (~20 s submit stall → AV) on this title's load→world hand-off; wait until
-+/// inputs have been steady, then tag and turn ON together.
-+const ARM_AFTER: u32 = 300;
++/// Presents with depth/mvec inputs in a row on the native swap chain before
++/// DLSS-G is loaded and the Streamline swap chain is made. The intro has no
++/// inputs; the load→world hand-off is what wedged Present through Streamline's
++/// FG-off hook (~20 s stall → AV) — stay on the system's Present until then.
++const ARM_AFTER: u32 = 60;
 +
  static STATE: Mutex<Option<State>> = Mutex::new(None);
  static FG_PER: AtomicU32 = AtomicU32::new(1);
  static FG_STATUS: AtomicU32 = AtomicU32::new(0);
-@@ -889,19 +916,44 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+@@ -889,19 +1007,25 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
      let previous_sizes = state.previous_sizes.take();
      if frame == 0 {
          // Reflex is not active: no frame number, no markers, no generation.
@@ -287,29 +438,10 @@ index f9f0835c..93519c20 100644
 -        switch(functions, state, false, wanted, size);
          return;
      }
-+
-+    // Do not call `slSetConstants` / `slSetTagForFrame` until armed: feeding
-+    // DLSS-G while FG is still OFF wedges Streamline Present on this title
-+    // (~20 s submit stall → AV after ~165 tags with FG never ON). Count
-+    // steady input frames, then tag and turn ON on the same present.
-+    if !state.armed {
-+        if inputs.is_some() {
-+            state.tagged_run = state.tagged_run.saturating_add(1);
-+            if state.tagged_run >= ARM_AFTER {
-+                state.armed = true;
-+                tracing::info!(
-+                    tagged_run = state.tagged_run,
-+                    "Streamline: FG armed after steady input presents (tags and ON begin)"
-+                );
-+            } else {
-+                return;
-+            }
-+        } else {
-+            state.tagged_run = 0;
-+            UNTAGGED.fetch_add(1, Relaxed);
-+            return;
-+        }
-+    }
++    // Live only after [`arm_tick`] remade the swap chain through Streamline:
++    // tag and turn ON together on the first usable inputs (never Present with
++    // DLSS-G loaded and FG left OFF through a load hand-off).
++    state.armed = true;
 +
      let Some(token) = frame_token(sl, index(frame)) else {
          once!(warn, frame, "Streamline: no frame token");
@@ -322,7 +454,7 @@ index f9f0835c..93519c20 100644
      let tagged = inputs.as_ref().is_some_and(|f| {
          let constants = f.constants(previous_sizes != sizes);
          // SAFETY: constants for this frame and viewport.
-@@ -937,30 +989,80 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+@@ -937,30 +1061,80 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
              mvec_scale = ?constants.mvec_scale,
              "Streamline: the first frame with depth and motion vectors tagged"
          );
@@ -353,7 +485,7 @@ index f9f0835c..93519c20 100644
 +                constants,
 +            });
 +        }
-     }
++    }
 +    // Upstream turns FG off and null-tags on the first untagged present. On this
 +    // title that is every load/fade at multi-frame: OFF wedges Present, and
 +    // null tags / missing constants while FG stays on make Streamline skip or
@@ -406,7 +538,7 @@ index f9f0835c..93519c20 100644
 +        }
 +    } else {
 +        switch(functions, state, want_on, wanted, size);
-+    }
+     }
 +    if present_tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
      if let Some(f) = inputs {
          state.kept.push(f.keep);
@@ -418,7 +550,7 @@ index f9f0835c..93519c20 100644
      if tagged && state.on {
          state.previous_sizes = sizes;
      }
-@@ -1026,6 +1128,8 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
+@@ -1026,6 +1200,8 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
              }
          }
          if !on {
@@ -427,7 +559,7 @@ index f9f0835c..93519c20 100644
              FG_PER.store(1, Relaxed);
              QUIET.store(0, Relaxed);
          }
-@@ -1072,20 +1176,27 @@ pub(crate) fn after_present() {
+@@ -1072,20 +1248,27 @@ pub(crate) fn after_present() {
      if !live() {
          return;
      }
@@ -462,7 +594,7 @@ index f9f0835c..93519c20 100644
      QUIET.store(quiet, Relaxed);
      if say && refused(quiet, crate::mfg::optiscaler().is_some()) {
          tracing::warn!(
-@@ -1094,11 +1205,11 @@ pub(crate) fn after_present() {
+@@ -1094,11 +1277,11 @@ pub(crate) fn after_present() {
              "Streamline: DLSS Frame Generation is on, but no generated frame was shown: the generator did not start; {REFUSED_ADVICE}"
          );
      }
@@ -478,7 +610,7 @@ index f9f0835c..93519c20 100644
              "Streamline: DLSS Frame Generation status changed (0 ok, 1 output too small, 2 Reflex not seen, 4 HDR format, 8 constants invalid, 16 back buffer index not asked)"
          );
      }
-@@ -1120,6 +1231,9 @@ pub(crate) fn resizing() {
+@@ -1120,6 +1303,9 @@ pub(crate) fn resizing() {
          s.on = false;
          s.generated = 0;
          s.previous_sizes = None;
@@ -488,7 +620,7 @@ index f9f0835c..93519c20 100644
          FG_PER.store(1, Relaxed);
          QUIET.store(0, Relaxed);
      }
-@@ -1169,7 +1283,7 @@ pub(crate) fn line(frames: f64) {
+@@ -1169,7 +1355,7 @@ pub(crate) fn line(frames: f64) {
      if presents == 0 {
          return;
      }
@@ -497,7 +629,7 @@ index f9f0835c..93519c20 100644
          "  Streamline frame generation: {presents} presents ({:.2} per title frame), {} tagged, {} without inputs, {} frames shown by DLSS-G, status {:#x}",
          presents as f64 / frames.max(1.0),
          TAGGED.swap(0, Relaxed),
-@@ -1232,7 +1346,7 @@ mod tests {
+@@ -1232,7 +1418,7 @@ mod tests {
      #[test]
      fn plugin_search_paths_deduplicates_same_folder_and_omits_none() {
          let sl = Path::new(r"C:\Larp\bin\streamline");

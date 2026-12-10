@@ -18863,6 +18863,17 @@ impl Host {
             }
         }
         let mut presenter = self.presenter.lock().unwrap_or_else(|e| e.into_inner());
+        // Streamline FG: while DLSS-G is deferred, count steady inputs on the
+        // system's swap chain; once armed, remake through Streamline's proxy.
+        crate::slfg::arm_tick();
+        if crate::slfg::take_swap_recreate() {
+            tracing::info!("swap chain: remaking through Streamline for frame generation");
+            settle_now(WHY_SYNC);
+            crate::dlssfg::before_resize();
+            crate::slfg::resizing();
+            SHOWN_IN.store(0, Ordering::Release);
+            *presenter = None;
+        }
         // The window the swap chain was made for can be destroyed after it
         // (#1325: the title's first window went at frame 3 and another took
         // its place). Presents to a dead window show nothing, so the visible
@@ -18944,9 +18955,12 @@ impl Host {
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         // Streamline's frame generation (`crate::slfg`): the swap chain is
-        // its own and generates at our present; rebar's own stays out.
+        // its own and generates at our present; rebar's own stays out. While
+        // DLSS-G is deferred the swap chain is still the system's — do not
+        // fall through to NGX generation for the Streamline backend.
         let streamline = crate::slfg::live();
         if !streamline
+            && !crate::slfg::backend_streamline()
             && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
         {
             p.meter.frame(p.hwnd);
