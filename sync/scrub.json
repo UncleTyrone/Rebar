@@ -484,6 +484,13 @@
     "with": [
      "/// The recovery rule: establish a readable version before pruning"
     ]
+   },
+   {
+    "n": 1,
+    "hash": "d944a739b458b73aa5e3",
+    "with": [
+     "/// Ported 2026-12-09 (GPL-3.0-or-later)."
+    ]
    }
   ],
   "crates/larp-hle/src/mousehook.rs": [
