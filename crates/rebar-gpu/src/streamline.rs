@@ -16,7 +16,8 @@
 //! the driver's own ([`crate::reflex`]) and DLSS frame generation is not
 //! offered.
 //!
-//! The files are looked for in `REBAR_STREAMLINE_DIR`, else in the folder
+//! The files are looked for in `REBAR_STREAMLINE_DIR`, else in
+//! `REBAR_DLSS_PATH` when that folder holds the interposer, else in
 //! `streamline` beside the program: `sl.interposer.dll` (its signature is
 //! checked before it is loaded; it checks its plugins' itself), `sl.common`,
 //! `sl.dlss_g`, `sl.reflex`, `sl.pcl` and the model `nvngx_dlssg.dll`.
@@ -334,77 +335,6 @@ pub fn status() -> Option<String> {
     }
 }
 
-/// Before a present of Reflex frame `frame` when the interposer path is not
-/// live: feed constants, tags and DLSS-G options through this module so the
-/// hybrid SDK surface stays on the live path.
-pub(crate) fn before_present(frame: u64, _size: [u32; 2]) {
-    if !active() {
-        return;
-    }
-    let wanted = crate::dlssfg::asked_count();
-    let inputs = crate::dlssfg::for_streamline(wanted != 0 && frame != 0);
-    feed_present(frame, wanted, inputs.as_ref());
-}
-
-/// Shared present feed used by [`before_present`] and the interposer mirror.
-pub(crate) fn feed_present(frame: u64, wanted: u32, inputs: Option<&crate::dlssfg::ForStreamline>) {
-    if wanted == 0 {
-        let _ = dlssg(false, 1);
-        return;
-    }
-    let Some(f) = inputs else {
-        let _ = dlssg(false, wanted.max(1));
-        return;
-    };
-    let sl = f.constants(false);
-    let mut constants = Constants::default();
-    constants.view_to_clip = sl.camera_view_to_clip;
-    constants.clip_to_view = sl.clip_to_camera_view;
-    constants.clip_to_lens_clip = sl.clip_to_lens_clip;
-    constants.clip_to_prev_clip = sl.clip_to_prev_clip;
-    constants.prev_clip_to_clip = sl.prev_clip_to_clip;
-    constants.jitter = sl.jitter_offset;
-    constants.mvec_scale = sl.mvec_scale;
-    constants.pinhole_offset = sl.camera_pinhole_offset;
-    constants.position = sl.camera_pos;
-    constants.up = sl.camera_up;
-    constants.right = sl.camera_right;
-    constants.forward = sl.camera_fwd;
-    constants.near = sl.camera_near;
-    constants.far = sl.camera_far;
-    constants.fov = sl.camera_fov;
-    constants.aspect = sl.camera_aspect_ratio;
-    constants.depth_inverted = sl.depth_inverted;
-    constants.camera_motion_included = sl.camera_motion_included;
-    constants.motion_vectors_3d = sl.motion_vectors_3d;
-    constants.reset = sl.reset;
-    constants.orthographic = sl.orthographic_projection;
-    constants.motion_vectors_dilated = sl.motion_vectors_dilated;
-    constants.motion_vectors_jittered = sl.motion_vectors_jittered;
-    constants.min_relative_linear_depth_object_separation = sl.min_relative_linear_depth_object_separation;
-    let _ = set_constants(frame, &constants);
-    let extent = |wh: [u32; 2]| Extent {
-        top: 0,
-        left: 0,
-        width: wh[0],
-        height: wh[1],
-    };
-    const INPUT_STATE: u32 = 0x40;
-    let depth = Tag {
-        texture: &f.depth,
-        state: INPUT_STATE,
-        extent: extent(f.render),
-    };
-    let vectors = Tag {
-        texture: &f.vectors,
-        state: INPUT_STATE,
-        extent: extent(f.vectors_size),
-    };
-    let _ = tag(frame, None, depth, vectors, None);
-    let _ = dlssg(true, wanted.max(1));
-    let _ = dlssg_state();
-}
-
 /// Sets Streamline up for `device`: right after the host device is made,
 /// before any swap chain.
 pub(crate) fn init(device: &ID3D12Device) {
@@ -549,12 +479,24 @@ pub(crate) fn load_dlss_int8() {
     });
 }
 
-/// The folder of Streamline's files.
+/// The folder of Streamline's files: `REBAR_STREAMLINE_DIR`, else
+/// `REBAR_DLSS_PATH` when it holds the interposer, else `streamline`
+/// beside the program.
 fn folder() -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
     if let Some(dir) = std::env::var_os("REBAR_STREAMLINE_DIR").filter(|d| !d.is_empty()) {
-        return Some(dir.into());
+        candidates.push(std::path::PathBuf::from(dir));
     }
-    Some(std::env::current_exe().ok()?.parent()?.join("streamline"))
+    if let Some(dir) = std::env::var_os("REBAR_DLSS_PATH").filter(|d| !d.is_empty()) {
+        candidates.push(std::path::PathBuf::from(dir));
+    }
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("streamline"))) {
+        candidates.push(dir);
+    }
+    if let Some(found) = candidates.iter().find(|d| d.join("sl.interposer.dll").is_file()) {
+        return Some(found.clone());
+    }
+    candidates.into_iter().next()
 }
 
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
@@ -897,16 +839,9 @@ pub(crate) struct Tag<'a> {
 }
 
 /// Tags frame `frame`'s depth, motion vectors and (if there is one) its
-/// HUD-less picture on `list` (or with a null list when the writers were
-/// already submitted, as the interposer present path does): Streamline
+/// HUD-less picture on `list`, which runs before its present: Streamline
 /// copies each there.
-pub(crate) fn tag(
-    frame: u64,
-    list: Option<&ID3D12GraphicsCommandList>,
-    depth: Tag,
-    vectors: Tag,
-    hudless: Option<Tag>,
-) -> bool {
+pub(crate) fn tag(frame: u64, list: &ID3D12GraphicsCommandList, depth: Tag, vectors: Tag, hudless: Option<Tag>) -> bool {
     let Some(api) = api() else { return false };
     let Some(token) = token(api, frame) else { return false };
     let resource = |t: &Tag| {
@@ -947,10 +882,9 @@ pub(crate) fn tag(
         })
         .collect();
     let viewport = viewport();
-    let list_ptr = list.map_or(std::ptr::null_mut(), |l| l.as_raw());
     // SAFETY: tags of the SDK's layout over resources alive for the call;
-    // an open list of ours, or null when writers were already submitted.
-    let result = unsafe { (api.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, list_ptr) };
+    // an open list of ours.
+    let result = unsafe { (api.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, list.as_raw()) };
     said("slSetTagForFrame", result);
     result == 0
 }

@@ -955,12 +955,6 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
     }
     if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
-    // Also drive the hybrid Streamline SDK module (`crate::streamline`) when
-    // it came up after the host device: keep its DLSS-G / tag / constants
-    // path live alongside this interposer path.
-    if crate::streamline::active() {
-        crate::streamline::feed_present(frame, wanted, inputs.as_ref());
-    }
     if let Some(f) = inputs {
         state.kept.push(f.keep);
         if state.kept.len() > 4 {
@@ -1153,7 +1147,9 @@ pub fn shown_per_frame() -> u32 {
 
 /// For the layer's menu: what Streamline does, or why it does not.
 pub(crate) fn status() -> Option<String> {
-    if !backend_streamline() {
+    // The module owns frame generation when it is up; this interposer's
+    // status would otherwise hide that path.
+    if crate::streamline::active() || !backend_streamline() {
         return None;
     }
     if let Some(why) = WHY_NOT.get() {
