@@ -143,10 +143,10 @@ index 3b714c0a..09c33515 100644
          } else {
              // SAFETY: the host device.
 diff --git a/crates/larp-gpu/src/slfg.rs b/crates/larp-gpu/src/slfg.rs
-index 805dc3fe..f92c6100 100644
+index 805dc3fe..8f2e9013 100644
 --- a/crates/larp-gpu/src/slfg.rs
 +++ b/crates/larp-gpu/src/slfg.rs
-@@ -948,13 +948,6 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+@@ -948,20 +948,18 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
          unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
      }
      if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
@@ -160,6 +160,19 @@ index 805dc3fe..f92c6100 100644
      if let Some(f) = inputs {
          state.kept.push(f.keep);
          if state.kept.len() > 4 {
+             state.kept.remove(0);
+         }
+     }
+-    switch(functions, state, tagged, wanted, size);
++    // Upstream turns FG off on the first untagged present. On this title that
++    // hits every load/fade: `slDLSSGSetOptions(OFF)` then wedges the Streamline
++    // Present path at multi-frame counts (submit thread stuck ~20 s, watchdog).
++    // Null-tag as upstream does; leave FG on while still wanted.
++    let on = tagged || (state.on && wanted != 0);
++    switch(functions, state, on, wanted, size);
+     if tagged && state.on {
+         state.previous_sizes = sizes;
+     }
 diff --git a/crates/larp-gpu/src/streamline.rs b/crates/larp-gpu/src/streamline.rs
 deleted file mode 100644
 index cc1f8195..00000000

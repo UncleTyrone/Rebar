@@ -953,7 +953,12 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
             state.kept.remove(0);
         }
     }
-    switch(functions, state, tagged, wanted, size);
+    // Upstream turns FG off on the first untagged present. On this title that
+    // hits every load/fade: `slDLSSGSetOptions(OFF)` then wedges the Streamline
+    // Present path at multi-frame counts (submit thread stuck ~20 s, watchdog).
+    // Null-tag as upstream does; leave FG on while still wanted.
+    let on = tagged || (state.on && wanted != 0);
+    switch(functions, state, on, wanted, size);
     if tagged && state.on {
         state.previous_sizes = sizes;
     }
