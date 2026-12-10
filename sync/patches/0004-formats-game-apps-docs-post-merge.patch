@@ -270,6 +270,17 @@
      #[cfg(test)]
      codes: Vec<(u32, u8, i32)>,
  }
+@@ -601,8 +615,8 @@
+     let m = n / 2;
+     let built;
+     let rotations = match rotations().get(log2(n).wrapping_sub(7) as usize) {
+-        Some(plan) => plan,
+-        None => {
++        Some(plan) if plan.pre_re.len() == m => plan,
++        _ => {
+             built = Rotations::new(n);
+             &built
+         }
 --- a/crates/larp-game/src/settings.rs
 +++ b/crates/larp-game/src/settings.rs
 @@ -188,10 +188,10 @@

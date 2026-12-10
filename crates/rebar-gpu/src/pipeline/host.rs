@@ -2521,3 +2521,106 @@ mod root_signature_tests {
         assert_eq!(after_null_layout, state.describe_legacy());
     }
 }
+
+#[cfg(test)]
+mod borrowed_code_tests {
+    use super::*;
+
+    #[test]
+    fn borrowed_code_names_blobs_as_copied_code_did() {
+        let vs: Vec<u8> = (0..4096u32).map(|i| (i * 31 % 251) as u8).collect();
+        let ps: Vec<u8> = (0..777u32).map(|i| (i * 7 % 13) as u8).collect();
+        // The copies the names were made of before: a stage's bytes out of
+        // its description, none for an absent stage.
+        let copied = |code: Option<&[u8]>| -> Vec<u8> {
+            let desc = code.map_or(D3D12_SHADER_BYTECODE::default(), |c| D3D12_SHADER_BYTECODE {
+                pShaderBytecode: c.as_ptr().cast(),
+                BytecodeLength: c.len(),
+            });
+            if desc.pShaderBytecode.is_null() {
+                return Vec::new();
+            }
+            // SAFETY: points at `code`, alive here.
+            unsafe { std::slice::from_raw_parts(desc.pShaderBytecode.cast::<u8>(), desc.BytecodeLength) }.to_vec()
+        };
+        let root = [9u8, 8, 7];
+        let gs = [5u8; 33];
+        for (kind, code, state) in [
+            ("compute", vec![Some(&vs[..])], ""),
+            ("graphics", vec![Some(&vs[..]), Some(&ps[..])], "state"),
+            ("graphics", vec![Some(&vs[..]), None], "state"),
+            ("mesh triangles", vec![Some(&ps[..]), Some(&vs[..])], "mesh state"),
+        ] {
+            let borrowed: Vec<&[u8]> = code.iter().map(|c| c.unwrap_or(&[])).collect();
+            let copies: Vec<Vec<u8>> = code.iter().map(|&c| copied(c)).collect();
+            let copies: Vec<&[u8]> = copies.iter().map(|c| &c[..]).collect();
+            assert_eq!(
+                super::super::blobs::name(kind, &root, &borrowed, state),
+                super::super::blobs::name(kind, &root, &copies, state),
+                "{kind}"
+            );
+            let mut with_gs = borrowed.clone();
+            with_gs.push(&gs);
+            let mut copies_gs = copies.clone();
+            copies_gs.push(&gs);
+            assert_eq!(
+                super::super::blobs::name(kind, &root, &with_gs, state),
+                super::super::blobs::name(kind, &root, &copies_gs, state),
+            );
+        }
+        assert!(code_slice(None).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod quad_mask_tests {
+    use super::*;
+
+    /// A state that takes the quad mask: depth test on, depth format 20
+    /// (`DXGI_FORMAT_D32_FLOAT_S8X24_UINT`), triangles, one sample.
+    fn eligible() -> GraphicsState {
+        let mut g = GraphicsState::default();
+        g.depth.DepthEnable = true.into();
+        g.depth_format = DXGI_FORMAT(20);
+        g.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE(3);
+        g.samples.Count = 1;
+        g
+    }
+
+    #[test]
+    fn takes_quad_mask_accepts_depth_tested_single_sample_triangles() {
+        assert!(eligible().takes_quad_mask());
+    }
+
+    #[test]
+    fn takes_quad_mask_rejects_each_other_case() {
+        let mut g = eligible();
+        g.depth.DepthEnable = false.into();
+        assert!(!g.takes_quad_mask(), "depth test off");
+
+        let mut g = eligible();
+        g.depth_format = DXGI_FORMAT(40); // D32_FLOAT
+        assert!(!g.takes_quad_mask(), "other depth format");
+        g.depth_format = DXGI_FORMAT(0);
+        assert!(!g.takes_quad_mask(), "no depth format");
+
+        for topology in [0, 1, 2, 4] {
+            let mut g = eligible();
+            g.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE(topology);
+            assert!(!g.takes_quad_mask(), "topology type {topology}");
+        }
+
+        for count in [2, 4, 8] {
+            let mut g = eligible();
+            g.samples.Count = count;
+            assert!(!g.takes_quad_mask(), "{count} samples");
+        }
+    }
+
+    #[test]
+    fn the_default_state_does_not_take_the_quad_mask() {
+        // Topology undefined and no depth format: not prewarmed.
+        assert!(!GraphicsState::default().takes_quad_mask());
+    }
+}
+
