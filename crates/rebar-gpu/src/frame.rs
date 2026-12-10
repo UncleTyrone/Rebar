@@ -11,7 +11,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::object::{HRESULT, S_FALSE, S_OK, This};
@@ -62,7 +62,11 @@ fn sleep_then_spin(wait: Duration) {
 
 struct Clock {
     start: Instant,
+    /// What the clock ticks at: `base`, or longer while frame generation
+    /// would show more than [`OUTPUT_CEILING_FPS`] pictures a second.
     interval: Duration,
+    /// The interval the title and the frame-rate cap give ([`effective_interval`]).
+    base: Duration,
     /// The tick number at `start` (ticks go on across interval changes).
     first: u64,
 }
@@ -84,12 +88,71 @@ pub(crate) extern "system" fn set_interval(
     _period: u32,
     _flags: u32,
 ) -> HRESULT {
-    let interval = match length {
+    let asked = match length {
         0 => SIXTIETH,
         us => Duration::from_micros(u64::from(us)),
     };
-    tracing::info!(?interval, "frame interval: asked by the title");
-    // A new interval starts from now, after the last tick handed out.
+    TITLE_INTERVAL_US.store(asked.as_micros() as u64, Ordering::Relaxed);
+    let interval = effective_interval(asked, CAP.load(Ordering::Relaxed));
+    tracing::info!(?asked, ?interval, "frame interval: asked by the title");
+    restart(interval);
+    S_OK
+}
+
+/// The display rate the title is told: one mode at 60 Hz (`dxgi::modes`).
+/// The title makes its frame interval a whole number of that display's
+/// periods, so a frame-rate cap above it still asks for 16.7 ms.
+const TOLD_DISPLAY_HZ: u32 = 60;
+/// The frame-rate cap the title's settings hold (`REBAR_FRAME_RATE` or
+/// `settings.ini`'s `frame_rate`, put in by `rebar_hle::settings`); 0 until
+/// one is known.
+static CAP: AtomicU32 = AtomicU32::new(0);
+/// The interval the title last asked for, in microseconds; 0 before it asks.
+static TITLE_INTERVAL_US: AtomicU64 = AtomicU64::new(0);
+
+/// The interval the clock ticks at for the title's `asked` one and the
+/// settings' `cap`: the title's own, unless the cap is above the display
+/// rate it is told, where the title cannot ask for less than one period
+/// of it; then a frame every `1 / cap` seconds (1 ms for 1000, the title's
+/// own "no limit").
+fn effective_interval(asked: Duration, cap: u32) -> Duration {
+    if cap <= TOLD_DISPLAY_HZ {
+        return asked;
+    }
+    asked.min(Duration::from_micros(1_000_000 / u64::from(cap)))
+}
+
+/// The most pictures a second the player is shown, generated ones counted.
+pub const OUTPUT_CEILING_FPS: u64 = 1000;
+
+/// The interval of the title's frames that keeps `1 + generated` pictures to
+/// each of them within [`OUTPUT_CEILING_FPS`]: `base`, or longer.
+fn output_limited(base: Duration, generated: u32) -> Duration {
+    if generated == 0 {
+        return base;
+    }
+    base.max(Duration::from_micros(1_000_000 * (u64::from(generated) + 1) / OUTPUT_CEILING_FPS))
+}
+
+/// The settings' frame-rate cap, as the title is about to apply it: a cap
+/// above the told display's rate shortens the frame interval (see
+/// [`effective_interval`]); a change after the title asked for its interval
+/// takes effect at once.
+pub fn set_cap(cap: u32) {
+    if CAP.swap(cap, Ordering::Relaxed) == cap {
+        return;
+    }
+    let asked = TITLE_INTERVAL_US.load(Ordering::Relaxed);
+    if asked == 0 {
+        return;
+    }
+    let interval = effective_interval(Duration::from_micros(asked), cap);
+    tracing::info!(cap, ?interval, "frame interval: frame-rate cap changed");
+    restart(interval);
+}
+
+/// A new interval starts from now, after the last tick handed out.
+fn restart(interval: Duration) {
     let first = LAST
         .iter()
         .map(|t| t.load(Ordering::Relaxed))
@@ -98,9 +161,9 @@ pub(crate) extern "system" fn set_interval(
     *clock() = Some(Clock {
         start: Instant::now(),
         interval,
+        base: interval,
         first,
     });
-    S_OK
 }
 
 /// Device method: events are scheduled at every tick.
@@ -135,8 +198,24 @@ fn next_tick(kind: u32) -> (u64, Duration, Duration) {
     let c = clock.get_or_insert_with(|| Clock {
         start: Instant::now(),
         interval: SIXTIETH,
+        base: SIXTIETH,
         first: 0,
     });
+    // Frame generation shows `1 + generated` pictures to each of the title's
+    // frames: its clock slows so that they stay within the ceiling (in the
+    // menus too, where the title would otherwise run at thousands a second).
+    let wanted = output_limited(c.base, crate::dlssfg::generated_each());
+    if wanted != c.interval {
+        let first = LAST.iter().map(|t| t.load(Ordering::Relaxed)).max().unwrap_or(0);
+        tracing::info!(
+            base = ?c.base,
+            interval = ?wanted,
+            "frame interval: kept so that frame generation shows at most {OUTPUT_CEILING_FPS} pictures a second"
+        );
+        c.start = Instant::now();
+        c.first = first;
+        c.interval = wanted;
+    }
     let elapsed = c.start.elapsed().as_nanos();
     let interval = c.interval;
     let interval_ns = interval.as_nanos().max(1);
@@ -245,6 +324,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn output_is_kept_within_the_ceiling_with_frame_generation() {
+        let ms = Duration::from_micros(1_000);
+        assert_eq!(output_limited(ms, 0), ms);
+        assert_eq!(output_limited(ms, 1), Duration::from_micros(2_000));
+        assert_eq!(output_limited(ms, 5), Duration::from_micros(6_000));
+        // A title already slower than the ceiling needs is left as it is.
+        assert_eq!(output_limited(SIXTIETH, 5), SIXTIETH);
+    }
+
+    #[test]
     fn sleep_spin_split_keeps_zero_overhead_and_caps_spin_tail_at_1500us() {
         assert_eq!(sleep_spin_split(Duration::ZERO), (Duration::ZERO, Duration::ZERO));
         assert_eq!(
@@ -269,5 +358,21 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_millis(5));
 
         sleep_then_spin(Duration::MAX);
+    }
+
+    #[test]
+    fn a_cap_above_the_told_display_shortens_the_interval() {
+        let period = Duration::from_micros(16_667);
+        let thirtieth = Duration::from_micros(33_333);
+        // At or below 60 the title's own interval stands.
+        assert_eq!(effective_interval(thirtieth, 0), thirtieth);
+        assert_eq!(effective_interval(thirtieth, 30), thirtieth);
+        assert_eq!(effective_interval(period, 60), period);
+        // Above it: one frame every 1 / cap seconds.
+        assert_eq!(effective_interval(period, 120), Duration::from_micros(8_333));
+        assert_eq!(effective_interval(period, 240), Duration::from_micros(4_166));
+        assert_eq!(effective_interval(period, 1000), Duration::from_micros(1_000));
+        // Never longer than the title asked.
+        assert_eq!(effective_interval(Duration::from_micros(500), 1000), Duration::from_micros(500));
     }
 }

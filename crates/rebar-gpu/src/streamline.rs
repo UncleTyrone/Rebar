@@ -16,7 +16,8 @@
 //! the driver's own ([`crate::reflex`]) and DLSS frame generation is not
 //! offered.
 //!
-//! The files are looked for in `REBAR_STREAMLINE_DIR`, else in the folder
+//! The files are looked for in `REBAR_STREAMLINE_DIR`, else in
+//! `REBAR_DLSS_PATH` when that folder holds the interposer, else in
 //! `streamline` beside the program: `sl.interposer.dll` (its signature is
 //! checked before it is loaded; it checks its plugins' itself), `sl.common`,
 //! `sl.dlss_g`, `sl.reflex`, `sl.pcl` and the model `nvngx_dlssg.dll`.
@@ -601,12 +602,24 @@ pub(crate) fn load_dlss_int8() {
     });
 }
 
-/// The folder of Streamline's files.
+/// The folder of Streamline's files: `REBAR_STREAMLINE_DIR`, else
+/// `REBAR_DLSS_PATH` when it holds the interposer, else `streamline`
+/// beside the program.
 fn folder() -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
     if let Some(dir) = std::env::var_os("REBAR_STREAMLINE_DIR").filter(|d| !d.is_empty()) {
-        return Some(dir.into());
+        candidates.push(std::path::PathBuf::from(dir));
     }
-    Some(std::env::current_exe().ok()?.parent()?.join("streamline"))
+    if let Some(dir) = std::env::var_os("REBAR_DLSS_PATH").filter(|d| !d.is_empty()) {
+        candidates.push(std::path::PathBuf::from(dir));
+    }
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("streamline"))) {
+        candidates.push(dir);
+    }
+    if let Some(found) = candidates.iter().find(|d| d.join("sl.interposer.dll").is_file()) {
+        return Some(found.clone());
+    }
+    candidates.into_iter().next()
 }
 
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> {

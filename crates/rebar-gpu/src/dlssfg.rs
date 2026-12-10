@@ -3325,7 +3325,6 @@ fn pacer() {
 
 /// The report's line (diagnostics builds): what was counted since the last;
 /// none for a stretch it was off all through.
-#[cfg(feature = "diagnostics")]
 pub(crate) fn report(frames: f64) {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let seconds = held(&LAST).replace(Instant::now()).map_or(0.0, |last| last.elapsed().as_secs_f64());
@@ -3336,7 +3335,7 @@ pub(crate) fn report(frames: f64) {
     let per_second = |v: f64| if seconds > 0.0 { v / seconds } else { 0.0 };
     let [dlss, fsr, mvfg, ditto] = Generator::ALL.map(|g| g.index());
     for (name, index) in [("MVFG", mvfg), ("DittoSR", ditto)] {
-        tracing::debug!(
+        tracing::info!(
             "  frame generation by {name}: per second {:.1} frames generated; per frame of the title {:.2} failed; \
              since the start {} contexts made",
             per_second(take(&GENERATED[index])),

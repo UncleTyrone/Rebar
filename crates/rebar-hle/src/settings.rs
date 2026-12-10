@@ -1384,6 +1384,16 @@ pub unsafe fn applying(block: *mut u8) {
                 }
             }
         }
+        // The title paces by a 60 Hz display (one mode, `rebar_gpu::dxgi`):
+        // a cap above it reaches the frame clock this way, not through the
+        // interval the title asks for.
+        if o.def.env == Some("REBAR_FRAME_RATE") {
+            let cap = o.written().unwrap_or(was).round().clamp(0.0, 1000.0) as u32;
+            if first && cap > 60 {
+                println!("frame rate     a cap of {cap} frames a second: the frame clock ticks every {} us", 1_000_000 / cap);
+            }
+            rebar_gpu::frame::set_cap(cap);
+        }
     }
     if let Some(scale) = draw_scale {
         // SAFETY: `block` is writable (`BLOCK_SIZE` bytes) per caller contract.

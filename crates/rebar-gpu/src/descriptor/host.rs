@@ -1425,7 +1425,9 @@ impl HostHeap {
             .0
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let _made = self.made.lock(index);
+        // Taken once, held to the end: the slot's lock is not reentrant, and
+        // the decision and the null are one step to every making.
+        let mut made = self.made.lock(index);
         let shows = self.kept.get(index as usize).is_some_and(|k| {
             k.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|kept| kept.as_raw() == texture.as_raw())
         });
@@ -1442,7 +1444,6 @@ impl HostHeap {
             let [tag, i, generation] = super::read_record::<3>(handle);
             crate::texevents::nulled_naming((tag == VIEW_TAG).then(|| view_at(i, generation)).flatten().as_ref());
         }
-        let mut made = self.made.lock(index);
         self.unmake(&mut made, index);
         true
     }
