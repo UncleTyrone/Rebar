@@ -1269,7 +1269,7 @@ function Get-SwitchChoiceSpec {
             (& $c "1" "Forward" "on,true,yes"), (& $c "log" "Log only"), (& $c "all" "Forward and log"), (& $c "0" "Off" "off,false,no"))
         REBAR_CARD_TIMES = & $s "Records the card's time by kind of work in play.log. It can raise the frame time: leave it off when measuring frame rate." "off" @($off, $on)
         REBAR_STALL_S = & $s "Seconds without a new frame before the stall watcher logs what every thread waits on (with their stacks at three times that)." "20 s" @(
-            (& $c "0" "Off"), (& $c "10" "10 s"), (& $c "20" "20 s"), (& $c "40" "40 s"), (& $c "60" "60 s"))
+            (& $c "0" "Off"), (& $c "3" "3 s (stacks at 9 s, before the title gives up)"), (& $c "5" "5 s"), (& $c "10" "10 s"), (& $c "20" "20 s"), (& $c "40" "40 s"), (& $c "60" "60 s"))
         REBAR_SESSION_WATCH = & $s "A play.log line a minute with the frame rate, the wait for the card and memory by pool, and a warning when the wait jumps." "on" @(
             (& $c "0" "Off" "off,false,no"))
         REBAR_AGILITY = & $s "Runs on Windows' own D3D12 instead of the bundled Agility SDK, to track down 0x887A0005." "the bundled Agility SDK" @(
