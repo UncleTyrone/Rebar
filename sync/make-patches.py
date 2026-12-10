@@ -1,4 +1,4 @@
-"""Regenerate sync/patches: python sync/make-patches.py <combined larp sha> <its renamed sha>.\nDiffs scrub(combined tree) against main, in larp's names, one patch per crate group."""
+"""Regenerate sync/patches: python sync/make-patches.py <combined larp sha> <its renamed sha> [<resolved dir>].\nDiffs scrub(combined tree) against main, in larp's names, one patch per crate group."""
 import subprocess, os, sys, difflib, importlib.util
 
 repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -9,6 +9,7 @@ spec.loader.exec_module(ls)
 COMB = sys.argv[1]          # combined commit (larp names, raw)
 RENAMED = sys.argv[2]       # its renamed commit (Rebar names)
 OUTDIR = os.path.join(repo, "sync", "patches")
+RESOLVED = sys.argv[3] if len(sys.argv) > 3 else None  # dir of resolved files (path with / as __, larp names): base is then the raw combined tree
 
 def git(*a, check=True):
     r = subprocess.run(["git", "-C", repo] + list(a), capture_output=True)
@@ -20,14 +21,17 @@ def back(s):
     s = s.replace("UncleTyrone/Rebar", "larpcity/larp")
     return s.replace("REBAR", "LARP").replace("Rebar", "Larp").replace("rebar", "larp")
 
-names = git("diff", "--name-only", RENAMED, "HEAD", "--", "crates", "apps/rebar/src/mods.rs", "apps/rebar/src/run.rs", "docs/environment-variables.md").stdout.decode().split()
+if RESOLVED:
+    names = [back(n.replace("__", "/")) for n in os.listdir(RESOLVED)]
+else:
+    names = git("diff", "--name-only", RENAMED, "HEAD", "--", "crates", "apps/rebar/src/mods.rs", "apps/rebar/src/run.rs", "docs/environment-variables.md").stdout.decode().split()
 groups = {}
 for f in names:
-    if f.startswith("crates/rebar-gpu"):
+    if f.startswith(("crates/rebar-gpu", "crates/larp-gpu")):
         g = "gpu"
-    elif f.startswith("crates/rebar-hle"):
+    elif f.startswith(("crates/rebar-hle", "crates/larp-hle")):
         g = "hle"
-    elif f.startswith("crates/rebar-shader"):
+    elif f.startswith(("crates/rebar-shader", "crates/larp-shader")):
         g = "shader"
     else:
         g = "other"
@@ -41,9 +45,13 @@ for g, files in sorted(groups.items()):
         r = git("show", COMB + ":" + larp_path, check=False)
         base_raw = r.stdout.decode("utf-8") if r.returncode == 0 else ""
         crlf = "\r\n" in base_raw
-        base = ls.scrub(larp_path, base_raw).replace("\r\n", "\n")
-        head = git("show", "HEAD:" + f).stdout.decode("utf-8").replace("\r\n", "\n")
-        tgt = back(head)
+        if RESOLVED:
+            base = base_raw.replace("\r\n", "\n")
+            tgt = open(os.path.join(RESOLVED, larp_path.replace("/", "__")), encoding="utf-8", newline="").read().replace("\r\n", "\n")
+        else:
+            base = ls.scrub(larp_path, base_raw).replace("\r\n", "\n")
+            head = git("show", "HEAD:" + f).stdout.decode("utf-8").replace("\r\n", "\n")
+            tgt = back(head)
         a = base.splitlines(keepends=True)
         b = tgt.splitlines(keepends=True)
         d = list(difflib.unified_diff(a, b, "a/" + larp_path, "b/" + larp_path, n=3))

@@ -1,6 +1,6 @@
 --- a/apps/larp/src/mods.rs
 +++ b/apps/larp/src/mods.rs
-@@ -476,6 +476,9 @@
+@@ -473,6 +473,9 @@
          return;
      }
      let mut dirs = Vec::new();
@@ -47,7 +47,7 @@
      // The mouse on the world map (build 1.0.2.1 only), before the title runs.
      // SAFETY: the mapped title image; no title thread runs yet.
      unsafe { larp_hle::mapmouse::install(image.base()) };
-@@ -504,27 +513,26 @@
+@@ -530,27 +539,26 @@
  /// detoured to the FidelityFX path. Everything is checked first (the build's
  /// hooks, the imports, NGX, AMD's runtime and DittoSR's on the host device);
  /// each one missing is said, and with none the title is left as it is.
@@ -82,7 +82,7 @@
      };
      let imports = [
          ("ffxCreateContext", dlss::create_context as *const () as usize),
-@@ -534,7 +542,7 @@
+@@ -560,7 +568,7 @@
      ];
      if let Some((missing, _)) = imports.iter().find(|(symbol, _)| image.bound_import(DLL, symbol).is_none()) {
          not_used(&format!("no import {missing}"));
@@ -91,7 +91,7 @@
      }
      // Each upscaler readied by itself: one missing leaves the other.
      let mut ready = false;
-@@ -564,7 +572,7 @@
+@@ -590,7 +598,7 @@
          if let Some(hint) = std::env::current_exe().ok().as_deref().and_then(Path::parent).and_then(runtimes_hint) {
              println!("dlss           {hint}");
          }
@@ -100,7 +100,7 @@
      }
      // The imports first: only the FidelityFX path calls them, and it is not
      // taken until the pick is detoured. The console's FidelityFX code is
-@@ -573,16 +581,50 @@
+@@ -599,16 +607,50 @@
          image.hook_import(DLL, symbol, entry)?;
          tracing::debug!("hook: {symbol} (LARP_UPSCALER)");
      }
@@ -155,7 +155,7 @@
  }
  
  /// What to say where neither the `fsr` nor the `dlss` folder is in
-@@ -816,6 +858,9 @@
+@@ -842,6 +884,9 @@
  fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
      use larp_game::prompts::Style;
      let words = [
@@ -165,7 +165,7 @@
          "auto",
          "playstation",
          "ps",
-@@ -827,7 +872,7 @@
+@@ -853,7 +898,7 @@
          "xbox",
      ];
      match larp_core::switch::word_in("LARP_PROMPTS", value, &words) {
@@ -176,57 +176,79 @@
          _ => PromptsAsked::Auto,
 --- a/crates/larp-formats/src/xma.rs
 +++ b/crates/larp-formats/src/xma.rs
-@@ -75,7 +75,7 @@
- 
- /// Cached within-packet frame index from sequential
- /// [`read_frame_into_with_cursor`] calls so advancing within a packet is `O(1)`
--/// instead of rescanning from `first_frame_bit` on every frame (LarpCity `#3828`).
-+/// instead of rescanning from `first_frame_bit` on every frame (Larp `#3828`).
- #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
- pub struct PacketCursor {
-     data_ptr: usize,
-@@ -138,6 +138,26 @@
-             return Some((raw << shift) >> (32 - n));
-         }
-         (0..n).try_fold(0, |v, _| Some(v << 1 | self.bit()?))
-+    }
-+
-+    /// A payload byte, MSB first. At a packet edge the individual bits
-+    /// may be separated by a header and other streams' packets.
-+    #[cfg(test)]
-+    fn byte(&mut self) -> Option<u8> {
-+        let in_packet = self.pos % PACKET_BITS;
-+        if in_packet == 0 || in_packet > PACKET_BITS - 8 {
-+            return self.bits(8).map(|v| v as u8);
+@@ -226,41 +226,53 @@
+     }
+     let need = bits.div_ceil(8);
+     out.reserve(need);
+-    let mut cursor = Cursor { data, pos: start };
++    cursor.pos = start;
+     let mut rem_bytes = bits / 8;
+-    while rem_bytes > 0 {
+-        let in_packet = cursor.pos % PACKET_BITS;
+-        if in_packet == 0 {
+-            let previous = cursor.pos / PACKET_BITS;
+-            if previous > 0 {
+-                let skip = packet(data, previous - 1)?.skip as usize;
+-                cursor.pos = (previous + skip) * PACKET_BITS;
+-            }
+-            cursor.pos += HEADER_BITS;
+-        }
+-        let in_packet = cursor.pos % PACKET_BITS;
+-        let avail_bytes = (PACKET_BITS - in_packet) / 8;
+-        if avail_bytes == 0 {
+-            out.push(cursor.bits(8)? as u8);
+-            rem_bytes -= 1;
+-            continue;
+-        }
+-        let n = rem_bytes.min(avail_bytes);
+-        let at = cursor.pos / 8;
+-        let shift = cursor.pos & 7;
+-        if shift == 0 {
+-            out.extend_from_slice(data.get(at..at + n)?);
+-        } else {
+-            let src = data.get(at..at + n + 1)?;
+-            let rshift = 8 - shift;
+-            out.extend(src.windows(2).map(|pair| (pair[0] << shift) | (pair[1] >> rshift)));
+-        }
+-        cursor.pos += n * 8;
+-        rem_bytes -= n;
++    // A frame cut short leaves nothing in `out`.
++    let copied = (|| -> Option<()> {
++        while rem_bytes > 0 {
++            let in_packet = cursor.pos % PACKET_BITS;
++            if in_packet == 0 {
++                let previous = cursor.pos / PACKET_BITS;
++                if previous > 0 {
++                    let skip = packet(data, previous - 1)?.skip as usize;
++                    cursor.pos = (previous + skip) * PACKET_BITS;
++                }
++                cursor.pos += HEADER_BITS;
++            }
++            let in_packet = cursor.pos % PACKET_BITS;
++            let avail_bytes = (PACKET_BITS - in_packet) / 8;
++            if avail_bytes == 0 {
++                out.push(cursor.bits(8)? as u8);
++                rem_bytes -= 1;
++                continue;
++            }
++            let n = rem_bytes.min(avail_bytes);
++            let at = cursor.pos / 8;
++            let shift = cursor.pos & 7;
++            if shift == 0 {
++                out.extend_from_slice(data.get(at..at + n)?);
++            } else {
++                let src = data.get(at..at + n + 1)?;
++                let rshift = 8 - shift;
++                out.extend(src.windows(2).map(|pair| (pair[0] << shift) | (pair[1] >> rshift)));
++            }
++            cursor.pos += n * 8;
++            rem_bytes -= n;
 +        }
-+        let at = self.pos / 8;
-+        let shift = self.pos % 8;
-+        let first = *self.data.get(at)?;
-+        let byte = if shift == 0 {
-+            first
-+        } else {
-+            (first << shift) | (self.data.get(at + 1)? >> (8 - shift))
-+        };
-+        self.pos += 8;
-+        Some(byte)
-     }
- }
- 
-@@ -204,14 +224,23 @@
-     if bits <= LENGTH_BITS as usize || bits == 0x7fff {
-         return None;
-     }
--    out.reserve(bits.div_ceil(8));
-+    let need = bits.div_ceil(8);
-+    out.reserve(need);
-     cursor.pos = start;
-     for _ in 0..bits / 8 {
--        out.push(cursor.bits(8)? as u8);
-+        let Some(byte) = cursor.bits(8) else {
-+            out.clear();
-+            return None;
-+        };
-+        out.push(byte as u8);
++        Some(())
++    })();
++    if copied.is_none() {
++        out.clear();
++        return None;
      }
      let tail = (bits % 8) as u32;
      if tail != 0 {
@@ -239,95 +261,15 @@
      }
      let end = cursor.pos;
      let (next, next_frame_index) = next_frame_indexed(data, start, end, known_index);
-@@ -372,6 +401,10 @@
+@@ -439,6 +451,8 @@
      /// or subtable `VLC_SUBTABLE_FLAG | (sub_bits << 24) | (base & 0x00ff_ffff)`.
      primary: [u32; 1 << VLC_PRIMARY_BITS],
      sub: Vec<u32>,
 +    /// Raw `(code, len, symbol)` triples in table order; tests use these to
 +    /// build bitstreams that exercise the leaf and subtable paths.
-+    #[cfg(test)]
-+    codes: Vec<(u32, u8, i32)>,
+     #[cfg(test)]
+     codes: Vec<(u32, u8, i32)>,
  }
- 
- impl Vlc {
-@@ -436,7 +469,12 @@
-             }
-             *slot = VLC_SUBTABLE_FLAG | ((sub_bits as u32) << 24) | (base as u32);
-         }
--        Vlc { primary, sub }
-+        Vlc {
-+            primary,
-+            sub,
-+            #[cfg(test)]
-+            codes,
-+        }
-     }
- 
-     #[inline(always)]
-@@ -980,7 +1018,10 @@
-         let mut b = Bits {
-             data,
-             pos: 0,
--            end: bits,
-+            // Past the data there are only zeros to read. A count beyond it
-+            // would never let a stereo tile header overread, and its loop
-+            // takes no subframe on zero bits, so it would spin for good.
-+            end: bits.min(data.len().saturating_mul(8)),
-         };
-         let len = b.read(LENGTH_BITS) as usize;
-         let result = self.frame(&mut b, len);
-@@ -2040,7 +2081,10 @@
-         put_bits(&mut data, HEADER_BITS, LENGTH_BITS, 0x7fff);
-         put_bits(&mut data, HEADER_BITS + 64, LENGTH_BITS, 40);
- 
--        assert_eq!(next_frame(&data, HEADER_BITS + 64, HEADER_BITS + 104), None);
-+        assert_eq!(
-+            next_frame_indexed(&data, HEADER_BITS + 64, HEADER_BITS + 104, None).0,
-+            None
-+        );
-         assert_eq!(read_frame(&data, HEADER_BITS + 64).unwrap().next, None);
-     }
- 
-@@ -2057,6 +2101,39 @@
-                 mantissa * 2f32.powi((state % 24) as i32 - 4)
-             })
-             .collect()
-+    }
-+
-+    /// Deterministic noise: xorshift64, as in BCPack's noise test.
-+    struct Noise(u64);
-+
-+    impl Noise {
-+        fn next(&mut self) -> u64 {
-+            self.0 ^= self.0 << 13;
-+            self.0 ^= self.0 >> 7;
-+            self.0 ^= self.0 << 17;
-+            self.0
-+        }
-+
-+        /// A number below `n`.
-+        fn below(&mut self, n: usize) -> usize {
-+            (self.next() % n as u64) as usize
-+        }
-+
-+        /// `len` bytes of even noise, or of mostly zeros (`density` 1) or
-+        /// mostly ones (2), which take other paths through a frame.
-+        fn bytes(&mut self, len: usize, density: usize) -> Vec<u8> {
-+            (0..len)
-+                .map(|_| {
-+                    let r = self.next();
-+                    let (a, b, c) = (r as u8, (r >> 8) as u8, (r >> 16) as u8);
-+                    match density {
-+                        0 => a,
-+                        1 => a & b & c,
-+                        _ => a | b | c,
-+                    }
-+                })
-+                .collect()
-+        }
-     }
- 
-     /// Frames of noise, mono and stereo at each sample rate, with bit
 --- a/crates/larp-game/src/settings.rs
 +++ b/crates/larp-game/src/settings.rs
 @@ -188,10 +188,10 @@
@@ -345,7 +287,7 @@
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
  pub enum ScreenEffect {
      /// Depth of field: the circle of confusion made 0 (`larp_gpu::shader_cache`).
-@@ -503,7 +503,7 @@
+@@ -504,7 +504,7 @@
          key: "upscaler",
          page: Page::Picture,
          label: "Upscaler",
@@ -354,16 +296,7 @@
          target: Target::Upscaler,
          choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("dittosr", 3.0), c("xess", 4.0)],
          when: When::Reset,
-@@ -664,7 +664,7 @@
-         key: "frame_generation",
-         page: Page::Picture,
-         label: "Frame generation",
--        about: "Pictures generated between the title's frames: one to five to each (2x to 6x; FSR and DittoSR make one). Needs DLSS, FSR or DittoSR upscaling.",
-+        about: "Pictures generated between the title's frames: one to five to each (2x to 6x; FSR and DittoSR make one). Needs DLSS, FSR, DittoSR or XeSS upscaling.",
-         target: Target::FrameGeneration,
-         choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0), c("5x", 4.0), c("6x", 5.0)],
-         when: When::Now,
-@@ -742,7 +742,27 @@
+@@ -743,7 +743,27 @@
          target: Target::Vignette,
          choices: SWITCH,
          when: When::Now,
@@ -392,7 +325,7 @@
      },
      Setting {
          key: "film_grain",
-@@ -1009,9 +1029,7 @@
+@@ -1010,9 +1030,7 @@
  
      #[test]
      fn the_screen_effects_are_switches_of_the_menu_and_the_file_with_no_variable() {
@@ -403,7 +336,7 @@
              let s = option(key);
              assert_eq!(s.target, target);
              // F10 and settings.ini only: no variable for a look of the title's.
-@@ -1021,6 +1039,26 @@
+@@ -1022,6 +1040,26 @@
              // Left at default, the effect is as the title draws it.
              assert_eq!(target.layer_default(), Some("on"));
              assert!(!target.in_block());
@@ -452,9 +385,9 @@
  | `larp.exe recommend [<game_exe>] [--apply]` | Prints the settings that work best on this PC (card, memory, processor, display) beside the current ones, each with its reason and source. Changes nothing without `--apply`. See [recommended-settings.md](recommended-settings.md). |
  | `larp.exe config` | Displays active `LARP_GAME_DIR`, `LARP_CACHE_DIR`, and `LARP_DATA_DIR` paths. |
  
-@@ -63,7 +64,10 @@
+@@ -65,7 +66,10 @@
  |---|---|---|---|
- | `LARP_RESOLUTION` | `<WxH>`, `4k`/`2160p`, `1440p`, `1080p`, `936p`, `720p` | title default | Selects the output size at startup (`3840x2160`, `2560x1440`, `1920x1080`, `1664x936`, `1280x720`; lowers Series X VRAM usage below 4K while auto-patching the UI pool). On retail build 1.0.2.1, `3440x1440` and `5120x1440` enable native ultrawide output. `LARP_NATIVE_OUTPUT` and `LARP_NATIVE_SIZE` take precedence, in that order. |
+ | `LARP_RESOLUTION` | `<WxH>`, `4k`/`2160p`, `1440p`, `1080p`, `936p`, `720p` | title default | Selects the output size at startup (`3840x2160`, `2560x1440`, `1920x1080`, `1664x936`, `1280x720`; lowers Series X VRAM usage below 4K while auto-patching the UI pool). On retail build 1.0.2.1, `3440x1440`, `3840x1200`, and `5120x1440` enable native ultrawide output. These sizes are also available under F10 → Picture → Resolution and as `resolution` in `settings.ini`. `LARP_NATIVE_OUTPUT` and `LARP_NATIVE_SIZE` take precedence, in that order. |
  | `LARP_DISPLAY_MODE` | `windowed`, `borderless` (`fullscreen`/`exclusive`/`borderless-fullscreen` also accepted, all as borderless) | `windowed` | Enters borderless — a frameless window covering its monitor — at startup. `fullscreen` is not a separate exclusive mode: it posts the same borderless switch as `borderless`. |
 -| `LARP_FRAME_RATE` | `30`, `40`, `60`, or `<1..1000>` | unset (title's own) | Frame-rate cap the title aims for (the frame interval it asks for and the least step of its game clock). Wins over `settings.ini`. |
 +| `LARP_FRAME_RATE` | `30`, `40`, `60`, or `<1..1000>` | unset (title's own) | Frame-rate cap the title aims for (the frame interval it asks for and the least step of its game clock). Above 60 (the one display rate the title is told) the frame clock ticks every `1 / cap` seconds in place of the title's 16.7 ms; `1000` is no cap. Wins over `settings.ini`. |
@@ -464,7 +397,7 @@
  | `LARP_NO_TEARING` | `1`, `on`, `true` | unset (off) | Disables `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` and `DXGI_PRESENT_ALLOW_TEARING` even when the OS/driver supports them. Use when focused borderless/direct-flip presentation shows a tear band; leave unset when relying on VRR. Does not change the frame-rate cap. |
  | `LARP_DARK_TITLE` | `auto`, `1`, `0` | `auto` | Applies Windows 10/11 dark title bar (`auto` follows system theme). |
  | `LARP_SKIP_INTRO` | `0`, `1` | `0` | Skips the intro movie at start (the 3840x2160, 450-frame first movie), straight to the menu. No later movie is skipped. |
-@@ -76,16 +80,19 @@
+@@ -78,16 +82,19 @@
  | `LARP_DLSS_LOG` | `0`, `1` | `0` | For `1`, include NVIDIA NGX library log messages in `play.log` at info level (also works in ordinary release builds). |
  | `LARP_MFG_UNLOCKER_DLL` | `<path>` | unset | Explicit path to an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`). Setting this alone enables loading even without `LARP_MFG_UNLOCKER=1` and warns if the path is missing. |
  | `LARP_CVV` | `0`, `1`, `off`, `on` | `0` (`off`) | Opt-in NVIDIA NVAPI CPU-Visible VRAM (CVV) for NVIDIA GPUs with Resizable BAR / expanded BAR1 (> 256 MiB) when D3D12 `GPU_UPLOAD` is unavailable (e.g. RTX 20 Turing or Windows 10 / pre-24H2 RTX 30/40/50; also toggleable in `F10` -> `nvapi_cvv`, applies on next start). |
@@ -487,7 +420,7 @@
  | `LARP_FG_HUDLESS` | `0`, `off`, `false`, `no` to disable | on | Frame generation excludes the title's interface (DLSS-G `HUDLess` / FSR `HUDLessColor`) by capturing the frame before the UI composite. Set to `0` only if that capture misbehaves; frame generation then works as before it existed. |
  | `LARP_FG_PACE_MADE` | `0` to disable | on | Frame generation paces the shown frames from when the GPU has made the first generated one, not from the title's present. Before, the generated frame reached the screen a generation's GPU time late while the title's own frame kept its slot, so the gaps alternated short and long (judder at an even frame count). `0` restores the old timing. |
  | `LARP_FG_MIDFRAME` | `0`, `1` | on under Wine, off on Windows | Closed-loop GPU-work-midpoint pacing for 2x frame generation on the single graphics queue: when GPU-bound, inserts the waiting title picture halfway through the next frame's graphics command-list submissions and self-calibrates the split point from GPU fence completion intervals so generated and real presents land evenly instead of pairing on single-queue drivers (e.g. RADV `queueCount=1`). `0` disables; `1` opts in on native Windows. |
-@@ -148,18 +155,17 @@
+@@ -150,18 +157,17 @@
  | Variable | Values | Default | Description |
  |---|---|---|---|
  | `LARP_DSP_REVERB` | `0`, `1` | `1` | Set `0` to bypass the CPU convolution reverb. Convolution streams pass their dry input through with the DSP command's gain ramp; useful for comparing audio stutter, but changes the sound. |
@@ -511,7 +444,7 @@
  | `LARP_CACHE_DIR` | `<folder>` | unset (`%LOCALAPPDATA%\larp\cache`) | Root for all derived data (translated shaders, pipeline cache, images). An empty value is as unset; the launchers set it next to `larp.exe`. |
  | `LARP_DATA_DIR` | `<folder>` | unset (`%LOCALAPPDATA%\larp\data`) | Root for persistent local storage — what titles write and must keep (saves, settings), kept separate from the cache, which may be deleted at any time. An empty value is as unset; the launchers set it next to `larp.exe`. |
  | `LARP_NO_MODS` | `0`, `1` | `0` | Skips loading `.dll`/`.asi` files from `mods\` when `1`. |
-@@ -228,7 +234,7 @@
+@@ -233,7 +239,7 @@
  | `LARP_OPT_VIEW_MIRROR` | `0`/`off` to disable (takes effect on restart) | on | Skips redundant `null_for` D3D12 calls via per-slot `null_kind`, shadows `strides` to avoid no-op WC GPU memory flushes, and uses a lock-free `is_buffer` bitset in `HostHeap::note_buffer` (on top of the striped `HostHeap::made`). |
  | `LARP_OPT_LIST_REUSE` | `0`/`off` to disable (takes effect on restart) | on | Skips redundant `HostList::clear()` in `HostList::reset()` on already-released lists, guards empty `own_back()`, and batches `SPARE_STATES`/`IDLE` locks in `list::recycle()`. |
  | `LARP_OPT_RELEASE_HELD` | `0`/`off` to disable (takes effect on restart) | on | Skips contending on `RELEASING` during speculative `queue::release_held` calls (`try_lock` + `RECHECK` handoff), and drops completed release-only COM uploads/shadows on a bounded low-priority `larp-reaper` thread. |
@@ -520,7 +453,7 @@
  | `LARP_RESIDENCY_PRIORITY` | `0`, `off`, `false`, `no` to disable (takes effect on restart) | on | Sets tiered WDDM residency priorities (`ID3D12Device1::SetResidencyPriority`): `HIGH` for committed render targets, depth-stencil buffers, frame-generation/sharpening surfaces, and card buffer heaps; elevated (`NORMAL`–`HIGH` midpoint) for committed UAV textures, shader-writable card buffers, and CPU-visible VRAM (`GPU_UPLOAD` / NVAPI CVV); untouched `NORMAL` for read-only streamed textures; `LOW` for system-memory upload/read-back/shared heaps so WDDM evicts cold textures and staging memory before hot frame targets on 6–12 GiB GPUs. |
  | `LARP_RESIDENCY_ALIAS_POOL` | `0`, `off`, `false`, `no` to disable (takes effect on restart) | on | On cards with a budget under 10 GiB, also gives the shared alias pool's heap (the title's render targets and depth buffers placed in one heap) the `HIGH` residency priority that committed render targets get. Without it that heap is at the default priority and is what Windows moves off the card under pressure, after which the game can drop to a few fps until restart (#3789). On an 8 GB card (#4650) a drive fell from 25.9 to 7.7 fps with the wait for the GPU at 98 ms without it, and only to 18-20 fps with the wait at 3-15 ms with it. Has no effect on cards of 10 GiB or more (no shared alias pool there). Needs `LARP_RESIDENCY_PRIORITY` on. `0` restores the earlier behavior for A/B runs. |
  | `LARP_SESSION_WATCH` | `0`, `off`, `false`, `no` to disable | on | Writes a `session watch` line to `play.log` once a minute: the world's frame rate and GPU wait beside the run's best minute, and the layer's memory by pool with the change since the last line; a warning when the GPU wait steps to several times the best minute's, with what changed since the last good minute; and a summary across each scene break (a load, menu or cut to black). |
-@@ -236,11 +242,11 @@
+@@ -241,11 +247,11 @@
  | `LARP_DXC_JOBS` | `<1..16>` | `min(cores, 4)` | Build-time worker cap for parallel `dxc` replacement shader compilation in `apps/larp/build.rs`. Every source goes through the pool, largest first; each `dxc` peaks near 260 MB, so the default stays near 1 GB. |
  | `LARP_FSR_AUTO_EXPOSURE` | `0`, `off`, `false`, `no` to disable | title / FSR default | Experimental AMD FSR-only override: clears `FFX_UPSCALE_ENABLE_AUTO_EXPOSURE` when creating the FSR context. Unset preserves the title's flags. Ignored by DLSS and DittoSR. |
  | `LARP_FSR_PRE_EXPOSURE` | positive finite float (e.g. `0.25`) | title default | Experimental AMD FSR-only override for `DispatchUpscale::pre_exposure`. Invalid, zero, negative, NaN and infinite values are ignored. Ignored by DLSS and DittoSR. |

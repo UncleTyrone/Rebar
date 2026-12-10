@@ -16,7 +16,7 @@
  /// [`SHAPE_INDEX`], under [`VIEWS`]' lock (diagnostics builds).
 --- a/crates/larp-gpu/src/descriptor/host.rs
 +++ b/crates/larp-gpu/src/descriptor/host.rs
-@@ -1425,7 +1425,9 @@
+@@ -1437,7 +1437,9 @@
              .0
              .lock()
              .unwrap_or_else(|e| e.into_inner());
@@ -27,7 +27,7 @@
          let shows = self.kept.get(index as usize).is_some_and(|k| {
              k.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|kept| kept.as_raw() == texture.as_raw())
          });
-@@ -1442,7 +1444,6 @@
+@@ -1454,7 +1456,6 @@
              let [tag, i, generation] = super::read_record::<3>(handle);
              crate::texevents::nulled_naming((tag == VIEW_TAG).then(|| view_at(i, generation)).flatten().as_ref());
          }
@@ -35,128 +35,33 @@
          self.unmake(&mut made, index);
          true
      }
-@@ -4856,7 +4857,6 @@
-     let start = at as usize;
-     let end = at.saturating_add(n).min(dynamic) as usize;
-     if start >= end {
--        given(0);
-         return Vec::new();
-     }
-     let mut guard = next.lock().unwrap_or_else(|e| e.into_inner());
-@@ -6080,7 +6080,7 @@
- }
- 
- #[cfg(test)]
--mod tests {
-+mod dynamic_slots_tests {
-     use super::*;
- 
-     #[test]
 --- a/crates/larp-gpu/src/descriptor/stage.rs
 +++ b/crates/larp-gpu/src/descriptor/stage.rs
-@@ -2800,6 +2800,7 @@
-             met: AtomicBool::new(false),
-             resolved: None,
-             texture: None,
-+            is_texture: false,
-             used: AtomicU64::new(0),
-         })
-     }
-@@ -2862,7 +2863,10 @@
-     }
- 
-     fn init_page(table: &Table, page_idx: usize) {
--        let _ = table.0[page_idx].get_or_init(|| (0..PAGE).map(|_| Entry::default()).collect());
-+        let _ = table.0[page_idx].get_or_init(|| Page {
-+            live: AtomicU32::new(0),
-+            entries: (0..PAGE).map(|_| Entry::default()).collect(),
-+        });
-     }
- 
-     fn put_entry(
-@@ -3017,7 +3021,7 @@
-             for (p, page) in old_table.0.iter().enumerate() {
-                 let Some(page) = page.get() else { continue };
-                 swept_pages += 1;
--                for (n, e) in page.iter().enumerate() {
-+                for (n, e) in page.entries.iter().enumerate() {
-                     let used = e.used.load(Relaxed);
-                     if used == 0 {
-                         continue;
+@@ -2851,7 +2851,7 @@
+         let set = FrameSet::new();
+         set.add(heap, Framed {
+             view: View::Placed(false, placed, [0; 16]), slot: 1, index: heap.base + 1,
+-            range: (0, 256), stamp: 0, resolved: None, why: 0,
++            range: (0, 256), stamp: 0, resolved: None, why: 0, is_texture: false,
+         }, Some(buffer.clone()));
+         drop(set);
+         assert!(heap.free.lock().unwrap().is_empty());
 --- a/crates/larp-gpu/src/dlss.rs
 +++ b/crates/larp-gpu/src/dlss.rs
-@@ -687,7 +687,9 @@
-     }
-     // SAFETY: NGX passes a terminated string, valid for the call.
-     let text = unsafe { std::ffi::CStr::from_ptr(message.cast()) };
--    tracing::debug!("NGX: the library says: {}", text.to_string_lossy().trim_end());
-+    // Registered only when LARP_DLSS_LOG=1. INFO so a release build, whose
-+    // cap drops DEBUG, still shows the opt-in capture (`484f846d`).
-+    tracing::info!("NGX: the library says: {}", text.to_string_lossy().trim_end());
- }
- 
- /// Which layout the core's parameter maps have: an integer and a float set
-@@ -713,20 +715,33 @@
-     None
- }
- 
--/// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else K.
-+/// The preset asked (`LARP_DLSS_PRESET`: a letter A to O or a number 0 to 15),
-+/// else K. A value NGX has no preset for is said once and K is asked
-+/// (`823a7adc`, with K kept as the combined default).
- fn preset() -> u32 {
--    match std::env::var("LARP_DLSS_PRESET") {
--        Ok(v) => {
--            let v = v.trim();
--            match v.parse::<u32>() {
--                Ok(n) => n,
--                Err(_) => match v.to_ascii_uppercase().as_bytes() {
--                    [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
--                    _ => PRESET_K,
--                },
--            }
--        }
--        Err(_) => PRESET_K,
-+    let value = std::env::var("LARP_DLSS_PRESET").ok();
-+    parse_preset(value.as_deref()).unwrap_or_else(|v| {
-+        tracing::warn!(
-+            "LARP_DLSS_PRESET=\"{v}\" is no preset NGX has (A to O, or 0 to 15): preset K is asked"
-+        );
-+        PRESET_K
-+    })
-+}
-+
-+/// `LARP_DLSS_PRESET` as NGX's preset number. Unset or blank is K. A number
-+/// is kept only for 0 to 15; anything else is the trimmed value, refused.
-+fn parse_preset(value: Option<&str>) -> Result<u32, &str> {
-+    let v = value.unwrap_or("").trim();
-+    if v.is_empty() {
-+        return Ok(PRESET_K);
-+    }
-+    match v.parse::<u32>() {
-+        Ok(n @ 0..=15) => Ok(n),
-+        Ok(_) => Err(v),
-+        Err(_) => match v.to_ascii_uppercase().as_bytes() {
-+            [c @ b'A'..=b'O'] => Ok(u32::from(c - b'A') + 1),
-+            _ => Err(v),
-+        },
-     }
- }
- 
-@@ -909,8 +924,10 @@
+@@ -955,8 +955,10 @@
              std::mem::transmute::<usize, ReleaseFeature>(release),
          )
      };
 -    // The model's folder, searched after the program's own.
--    let model = std::env::var("LARP_DLSS_PATH").ok().filter(|p| !p.trim().is_empty());
+-    let model = folder_of(std::env::var("LARP_DLSS_PATH").ok());
 +    // The model's folder, searched after the program's own: the variable, else
-+    // `dlss` beside the program (`fbd0f96b`). Frame generation already uses
-+    // [`model_folder`]; init has to pass the same folder or NGX never sees it.
++    // `dlss` beside the program. Frame generation already uses [`model_folder`];
++    // init has to pass the same folder or NGX never sees it.
 +    let model = model_folder();
      // Kept for the run: NGX may look in the folder after init returns.
      let paths: &'static [*const u16] = Box::leak(
          model.as_deref().map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).into_iter().collect(),
-@@ -942,14 +959,14 @@
+@@ -988,14 +990,14 @@
          )
      };
      if !succeeded(result) {
@@ -173,7 +78,7 @@
      }
      let map = Map { params: caps, layout };
      let available = map.get_i32(c"SuperSampling.Available");
-@@ -964,13 +981,14 @@
+@@ -1010,9 +1012,10 @@
      }
      if available != Some(1) {
          return Err(format!(
@@ -186,25 +91,7 @@
          ));
      }
      let preset = preset();
--    let negate_jitter = std::env::var("LARP_DLSS_JITTER").as_deref() == Ok("negate");
-+    let negate_jitter = parse_negate_jitter(std::env::var("LARP_DLSS_JITTER").ok().as_deref());
-     let _ = NGX.set(Ngx {
-         capability: get_capability,
-         allocate,
-@@ -993,6 +1011,12 @@
-     ))
- }
- 
-+/// `LARP_DLSS_JITTER=negate`, trimmed and in any case (`7f1a213b`, `174ff250`).
-+fn parse_negate_jitter(value: Option<&str>) -> bool {
-+    let value = value.map(std::ffi::OsStr::new);
-+    larp_core::switch::word_in("LARP_DLSS_JITTER", value, &["negate"]).is_some()
-+}
-+
- /// The title's mode pick went through the detour: `picked` is what the
- /// title's function gave, `answered` what the title is told.
- pub fn mode_picked(picked: u32, answered: u32) {
-@@ -1029,7 +1053,7 @@
+@@ -1105,7 +1108,7 @@
          unsafe {
              let result = (ngx.release)(self.handle as *mut c_void);
              if !succeeded(result) {
@@ -213,7 +100,7 @@
              }
              (ngx.destroy)(self.params as *mut Params);
          }
-@@ -1319,7 +1343,7 @@
+@@ -1395,7 +1398,7 @@
      if !SAID.swap(true, Relaxed) {
          tracing::error!(
              what,
@@ -222,57 +109,11 @@
              "DLSS: a call failed; the title's upscaled picture is not written (said once; counted)"
          );
      }
-@@ -1484,6 +1508,9 @@
-     refused: Option<FeatureRequest>,
- }
- 
-+/// The card's name for the time the upscaler's own work takes.
-+pub(crate) const CARD_UPSCALING: &str = "layer: DLSS upscaling";
-+
- fn ensure_feature(
-     ngx: &Ngx,
-     ctx: &Context,
-@@ -1523,8 +1550,33 @@
- }
- 
- impl Feature {
-+    /// Zero in [`Self::last_evaluated`] means this feature has no history: it
-+    /// was just made, or the last evaluation failed (`61ad5b89`). The first
-+    /// dispatch of a context is 1, so `last + 1 == dispatch` would skip that
-+    /// reset.
-     fn needs_reset(&self, dispatch: u64, reset: bool) -> bool {
--        reset || self.last_evaluated.load(Relaxed).checked_add(1) != Some(dispatch)
-+        let last = self.last_evaluated.load(Relaxed);
-+        reset || last == 0 || last.wrapping_add(1) != dispatch
-+    }
-+
-+    fn skipped(&self, dispatch: u64) -> bool {
-+        let last = self.last_evaluated.load(Relaxed);
-+        last != 0 && last.wrapping_add(1) != dispatch
-+    }
-+
-+    /// [`needs_reset`], and, when a dispatch was missed, one line a release
-+    /// build can see (`7c2e53d1`, three times at most).
-+    fn reset_for(&self, dispatch: u64, title_reset: bool) -> bool {
-+        if self.skipped(dispatch) && !title_reset {
-+            static SAID: AtomicU64 = AtomicU64::new(0);
-+            if SAID.fetch_add(1, Relaxed) < 3 {
-+                tracing::info!(
-+                    dispatch,
-+                    "DLSS: history restarted, the upscaler did not get the dispatch before this one (said 3 times at most)"
-+                );
-+            }
-+        }
-+        self.needs_reset(dispatch, title_reset)
-     }
- 
-     fn evaluated(&self, dispatch: u64, result: u32) {
-@@ -1811,9 +1863,11 @@
+@@ -1905,9 +1908,10 @@
  
          if let Some(guides) = crate::rr::gather(list, render, ctx.flags, color_res.as_ref()) {
              let request = FeatureRequest { packed: Some(guides.packed), ..request };
-+            // Before the feature is made: its creation is part of this row
-+            // (`2b83a972`).
++            // Before the feature is made: its creation is part of this row.
 +            crate::cardzones::own(list, "layer: DLSS Ray Reconstruction");
              let (feature, made) = ensure_feature(ngx, ctx, &ctx.rr_feature, raw, render, request);
              if let Some(feature) = feature {
@@ -280,16 +121,7 @@
                  let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
                  let wtv = guides.view.map(|v| v.world_to_view);
                  let vtc = view_to_clip(planes, fov, render[0] as f32 / render[1].max(1) as f32, depth_inverted);
-@@ -1821,7 +1875,7 @@
-                 let rr_reactive = reactive.or_else(|| guides.reactive.as_ref().map(Interface::as_raw));
-                 let (result, rr_reset) = {
-                     let _held = lock();
--                    let rr_reset = feature.needs_reset(dispatch, rr_reset);
-+                    let rr_reset = feature.reset_for(dispatch, rr_reset);
-                     set_eval_common(&map, color, dlss_out, depth, vectors, exposure, jitter, scale, render, frame_ms, pre_exposure, rr_reset);
-                     map.set_resource(c"DLSS.Input.DiffuseAlbedo", guides.albedo.as_raw());
-                     map.set_resource(c"DLSS.Input.SpecularAlbedo", guides.specular.as_raw());
-@@ -1861,19 +1915,20 @@
+@@ -1955,16 +1959,16 @@
              if !crate::rr::ready() && release_idle(&ctx.rr_feature) {
                  crate::rr::release_guides();
              }
@@ -298,159 +130,30 @@
              let Some(feature) = feature else {
                  if made {
                      state.after_foreign(list);
+-                    crate::cardzones::own(list, crate::cardzones::AFTER_UPSCALER);
                  }
 +                crate::cardzones::own(list, crate::cardzones::AFTER_UPSCALER);
                  return;
              };
              let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
--            crate::cardzones::own(list, "layer: DLSS upscale");
+-            crate::cardzones::own(list, CARD_UPSCALING);
              let sr_reset = reset || crate::rr::switching(false);
              let (result, sr_reset) = {
                  let _held = lock();
--                let sr_reset = feature.needs_reset(dispatch, sr_reset);
-+                let sr_reset = feature.reset_for(dispatch, sr_reset);
-                 set_eval_common(&map, color, dlss_out, depth, vectors, exposure, jitter, scale, render, frame_ms, pre_exposure, sr_reset);
-                 map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", reactive.unwrap_or(std::ptr::null_mut()));
-                 // SAFETY: an open host list, a live feature and its map.
-@@ -1918,6 +1973,7 @@
-                 },
-             );
-         }
-+        crate::cardzones::own(list, crate::cardzones::AFTER_UPSCALER);
-     });
-     if !ran {
-         SKIPPED.fetch_add(1, Relaxed);
-@@ -1993,4 +2049,30 @@
-             }
-         }
-     }
--}
-+
-+    #[test]
-+    fn negate_jitter_trims_and_ignores_case() {
-+        assert!(super::parse_negate_jitter(Some("negate")));
-+        assert!(super::parse_negate_jitter(Some(" NEGATE\r\n")));
-+        assert!(!super::parse_negate_jitter(None));
-+        assert!(!super::parse_negate_jitter(Some("")));
-+        assert!(!super::parse_negate_jitter(Some("on")));
-+        assert!(!super::parse_negate_jitter(Some("negated")));
-+    }
-+
-+    #[test]
-+    fn the_dlss_preset_is_a_letter_or_a_number_ngx_knows_else_refused() {
-+        for value in [None, Some(""), Some("  "), Some("\t")] {
-+            assert_eq!(super::parse_preset(value), Ok(11), "{value:?}");
-+        }
-+        assert_eq!(super::parse_preset(Some("L")), Ok(12));
-+        assert_eq!(super::parse_preset(Some(" k ")), Ok(11));
-+        assert_eq!(super::parse_preset(Some("13")), Ok(13));
-+        assert_eq!(super::parse_preset(Some("0")), Ok(0));
-+        assert_eq!(super::parse_preset(Some("15")), Ok(15));
-+        assert_eq!(super::parse_preset(Some("Z")), Err("Z"));
-+        assert_eq!(super::parse_preset(Some("16")), Err("16"));
-+        assert_eq!(super::parse_preset(Some("99")), Err("99"));
-+        assert_eq!(super::parse_preset(Some("-1")), Err("-1"));
-+    }
-+}
 --- a/crates/larp-gpu/src/dlssfg.rs
 +++ b/crates/larp-gpu/src/dlssfg.rs
-@@ -852,7 +852,33 @@
-     camera: Option<Camera>,
- }
- 
--static COPIES: Mutex<Option<Arc<InputCopies>>> = Mutex::new(None);
-+/// Idle depth and motion-vector copies. A slot still held by a list or by
-+/// [`Inputs`] is in flight and must not be written. Six covers a 6x present
-+/// while the title frame is still being read (`317194ce`).
-+const COPY_SLOTS: usize = 6;
-+static COPIES: Mutex<Vec<Arc<InputCopies>>> = Mutex::new(Vec::new());
-+
-+#[derive(Debug, PartialEq, Eq)]
-+enum CopySlot {
-+    Reuse(usize),
-+    Replace(usize),
-+    New,
-+}
-+
-+/// An idle slot that `fits`, else an idle slot to replace, else a new slot
-+/// while the pool is under [`COPY_SLOTS`]. None: every slot is in flight.
-+fn copy_slot<T>(pool: &[Arc<T>], fits: impl Fn(&T) -> bool) -> Option<CopySlot> {
-+    let mut idle = None;
-+    for (index, copies) in pool.iter().enumerate() {
-+        if Arc::strong_count(copies) == 1 {
-+            if fits(copies) {
-+                return Some(CopySlot::Reuse(index));
-+            }
-+            idle = Some(index);
-+        }
-+    }
-+    idle.map(CopySlot::Replace).or_else(|| (pool.len() < COPY_SLOTS).then_some(CopySlot::New))
-+}
- 
- /// Inputs by the title list their dispatch was recorded into, until that
- /// list is submitted; and whether there are any.
-@@ -919,10 +945,7 @@
- fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<InputCopies>> {
-     let (depth_desc, depth_key) = describe(depth);
-     let (vectors_desc, vectors_key) = describe(vectors);
--    let mut slot = held(&COPIES);
--    if let Some(copies) = slot.as_ref().filter(|c| c.made_for == [depth_key, vectors_key]) {
--        return Some(copies.clone());
--    }
-+    let key = [depth_key, vectors_key];
-     // As the title's, less what only its own use needs: a copy is written
-     // by copies and read by the feature.
-     let like = |mut desc: D3D12_RESOURCE_DESC| {
-@@ -930,10 +953,16 @@
-         desc.Flags &= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
-         desc
-     };
-+    let mut pool = held(&COPIES);
-+    let replace = match copy_slot(&pool, |copies| copies.made_for == key)? {
-+        CopySlot::Reuse(index) => return Some(pool[index].clone()),
-+        CopySlot::Replace(index) => Some(index),
-+        CopySlot::New => None,
-+    };
-     let made = Arc::new(InputCopies {
-         depth: texture(&like(depth_desc), INPUT_REST)?,
-         vectors: texture(&like(vectors_desc), INPUT_REST)?,
--        made_for: [depth_key, vectors_key],
-+        made_for: key,
-     });
-     COPIES_MADE.fetch_add(1, Relaxed);
-     tracing::debug!(
-@@ -941,7 +970,11 @@
-         motion_vectors = format_args!("{}x{} format {}", vectors_key.0, vectors_key.1, vectors_key.2),
-         "frame generation: copies of the frame's depth and motion vectors made"
-     );
--    *slot = Some(made.clone());
-+    if let Some(index) = replace {
-+        pool[index] = made.clone();
-+    } else {
-+        pool.push(made.clone());
-+    }
-     Some(made)
- }
- 
-@@ -2256,7 +2289,8 @@
-         PENDING_ANY.store(false, Relaxed);
+@@ -3447,9 +3447,8 @@
      }
-     *held(&SUBMITTED) = None;
--    *held(&COPIES) = None;
-+    // In-flight copies stay until the list that holds them finishes.
-+    held(&COPIES).retain(|copies| Arc::strong_count(copies) > 1);
  }
  
- /// Takes up `wanted`, the generator and count asked for, at this present
-@@ -3291,7 +3325,6 @@
- 
- /// The report's line (diagnostics builds): what was counted since the last;
+-/// The report's line (diagnostics builds): what was counted since the last;
++/// The report's line (release builds too): what was counted since the last;
  /// none for a stretch it was off all through.
 -#[cfg(feature = "diagnostics")]
  pub(crate) fn report(frames: f64) {
      static LAST: Mutex<Option<Instant>> = Mutex::new(None);
      let seconds = held(&LAST).replace(Instant::now()).map_or(0.0, |last| last.elapsed().as_secs_f64());
-@@ -3302,7 +3335,7 @@
+@@ -3460,7 +3459,7 @@
      let per_second = |v: f64| if seconds > 0.0 { v / seconds } else { 0.0 };
      let [dlss, fsr, mvfg, ditto] = Generator::ALL.map(|g| g.index());
      for (name, index) in [("MVFG", mvfg), ("DittoSR", ditto)] {
@@ -459,118 +162,9 @@
              "  frame generation by {name}: per second {:.1} frames generated; per frame of the title {:.2} failed; \
               since the start {} contexts made",
              per_second(take(&GENERATED[index])),
-@@ -3840,6 +3873,23 @@
- }
- 
- #[cfg(test)]
-+mod copy_pool_tests {
-+    use super::{Arc, COPY_SLOTS, CopySlot, copy_slot};
-+
-+    #[test]
-+    fn input_copy_pool_uses_only_idle_slots() {
-+        let pool: Vec<_> = (0..COPY_SLOTS).map(Arc::new).collect();
-+        let mut in_flight = pool.clone();
-+        assert_eq!(copy_slot(&pool[..COPY_SLOTS - 1], |_| true), Some(CopySlot::New));
-+        assert_eq!(copy_slot(&pool, |_| true), None);
-+        let last = COPY_SLOTS - 1;
-+        in_flight.pop();
-+        assert_eq!(copy_slot(&pool, |&key| key == last), Some(CopySlot::Reuse(last)));
-+        assert_eq!(copy_slot(&pool, |&key| key == 0), Some(CopySlot::Replace(last)));
-+    }
-+}
-+
-+#[cfg(test)]
- mod midframe_tests {
-     use super::{Duration, Instant, Midframe};
- 
 --- a/crates/larp-gpu/src/draw.rs
 +++ b/crates/larp-gpu/src/draw.rs
-@@ -2105,11 +2105,9 @@
-     /// The slots whose view reads a copy.
-     views: u32,
-     /// Cached snapshot of `(shadow, min_from, max_to)` for every entry in
--    /// `spans`, rebuilt only when `spans_dirty` is set (a copy added/removed
--    /// or a span's outer `[min_from, max_to)` boundary changed). Avoids
--    /// cloning ~6,000 `Arc<Shadow>`s and walking 12,000 `BTreeMap`s every frame.
--    published: std::sync::Arc<[(std::sync::Arc<T>, u64, u64)]>,
--    spans_dirty: bool,
-+    /// `spans`. Adding/removing a copy or moving an outer endpoint clears
-+    /// the cache immediately. A pass already using the old slice owns its own reference.
-+    published: Option<std::sync::Arc<[(std::sync::Arc<T>, u64, u64)]>>,
- }
- 
- impl<T> Default for Picks<T> {
-@@ -2128,8 +2126,7 @@
-             seen_watches: Default::default(),
-             spans: Default::default(),
-             views: 0,
--            published: std::sync::Arc::from([]),
--            spans_dirty: false,
-+            published: None,
-         }
-     }
- }
-@@ -2319,15 +2316,15 @@
-                 }
-                 if span.from.is_empty() {
-                     self.spans.remove(&key);
--                    self.spans_dirty = true;
-+                    self.published = None;
-                 } else {
-                     if from_removed && *from == span.min_from {
-                         span.min_from = *span.from.keys().next().unwrap();
--                        self.spans_dirty = true;
-+                        self.published = None;
-                     }
-                     if to_removed && *to == span.max_to {
-                         span.max_to = *span.to.keys().next_back().unwrap();
--                        self.spans_dirty = true;
-+                        self.published = None;
-                     }
-                 }
-                 self.views -= 1;
-@@ -2354,11 +2351,11 @@
-                 *span.to.entry(*to).or_default() += 1;
-                 if *from < span.min_from {
-                     span.min_from = *from;
--                    self.spans_dirty = true;
-+                    self.published = None;
-                 }
-                 if *to > span.max_to {
-                     span.max_to = *to;
--                    self.spans_dirty = true;
-+                    self.published = None;
-                 }
-             } else {
-                 let mut from_map = std::collections::BTreeMap::new();
-@@ -2369,7 +2366,7 @@
-                     key,
-                     Span { shadow: shadow.clone(), from: from_map, to: to_map, min_from: *from, max_to: *to },
-                 );
--                self.spans_dirty = true;
-+                self.published = None;
-             }
-             self.views += 1;
-         }
-@@ -2400,13 +2397,12 @@
-     /// copy in `spans`, rebuilding only when a span was added, removed, or
-     /// changed its outer endpoints.
-     fn published_spans(&mut self) -> std::sync::Arc<[(std::sync::Arc<T>, u64, u64)]> {
--        if self.spans_dirty {
-+        let snapshot = self.published.get_or_insert_with(|| {
-             let built: Vec<_> =
-                 self.spans.values().map(|span| (span.shadow.clone(), span.min_from, span.max_to)).collect();
--            self.published = std::sync::Arc::from(built);
--            self.spans_dirty = false;
--        }
--        self.published.clone()
-+            std::sync::Arc::from(built)
-+        });
-+        snapshot.clone()
-     }
- 
-     /// What a look at a slot no event named found changed, as an index of
-@@ -6459,6 +6455,8 @@
+@@ -6566,6 +6566,8 @@
                      None
                  };
                  if !needs_byte_views || cached_own.is_some() {
@@ -579,7 +173,7 @@
                      if let Some(built) = self.built_mut_opt(compute, at) {
                          if built.counts != now {
                              if built.counts.buffers != now.buffers || built.counts.textures != now.textures {
-@@ -6501,7 +6499,7 @@
+@@ -6608,7 +6610,7 @@
                                      && let Some(View::Constant(address, size)) = crate::descriptor::view(table + k as u64 * 32)
                                  {
                                      let place = (std::ptr::from_ref(t) as usize, slot, dword);
@@ -588,518 +182,8 @@
                                  }
                              }
                          }
-@@ -9141,138 +9139,6 @@
- }
- 
- #[cfg(test)]
--mod fixed_state_tests {
--    use super::*;
--
--    #[test]
--
--    #[test]
--
--    #[test]
--    fn empty_viewport_and_scissor_updates_are_never_suppressed() {
--        let mut state = State::default();
--        let vp = D3D12_VIEWPORT {
--            TopLeftX: 0.0,
--            TopLeftY: 0.0,
--            Width: 1920.0,
--            Height: 1080.0,
--            MinDepth: 0.0,
--            MaxDepth: 1.0,
--        };
--        let rect = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
--
--        // Empty cache + empty update must always emit (not suppressed).
--        assert!(state.cache_viewports(&[]));
--        assert!(state.cache_viewports(&[]));
--        assert!(state.cache_scissors(&[]));
--        assert!(state.cache_scissors(&[]));
--
--        // Non-empty update emits once, then deduplicates.
--        assert!(state.cache_viewports(&[vp]));
--        assert!(!state.cache_viewports(&[vp]));
--        assert!(state.cache_scissors(&[rect]));
--        assert!(!state.cache_scissors(&[rect]));
--
--        // Bitwise difference (-0.0 vs +0.0) must emit.
--        let mut neg_vp = vp;
--        neg_vp.TopLeftX = -0.0;
--        assert!(state.cache_viewports(&[neg_vp]));
--        assert!(!state.cache_viewports(&[neg_vp]));
--
--        // Explicit empty update after non-empty must emit, clear cache, and let next non-empty emit.
--        assert!(state.cache_viewports(&[]));
--        assert!(state.cache_viewports(&[]));
--        assert!(state.cache_viewports(&[vp]));
--
--        assert!(state.cache_scissors(&[]));
--        assert!(state.cache_scissors(&[]));
--        assert!(state.cache_scissors(&[rect]));
--    }
--
--    #[test]
--    fn pipeline_switch_and_clear_preserve_and_reset_cached_fixed_state() {
--        let mut state = State::default();
--        let vp = D3D12_VIEWPORT {
--            TopLeftX: 0.0,
--            TopLeftY: 0.0,
--            Width: 2560.0,
--            Height: 1440.0,
--            MinDepth: 0.0,
--            MaxDepth: 1.0,
--        };
--        let rect = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
--        let blend = [1.0, 0.5, 0.25, 1.0];
--
--        assert!(state.cache_topology(4));
--        assert!(state.cache_viewports(&[vp]));
--        assert!(state.cache_scissors(&[rect]));
--        assert!(state.cache_blend_factor(Some(&blend)));
--        assert!(state.cache_stencil_ref(0x7F));
--        assert!(state.cache_depth_bounds(0.1, 0.9));
--
--        // Pipeline switch keeps fixed-function cache intact for subsequent deduplication.
--        state.set_pipeline(0xDEAD_BEEF as crate::object::This);
--        assert!(!state.cache_topology(4));
--        assert!(!state.cache_viewports(&[vp]));
--        assert!(!state.cache_scissors(&[rect]));
--        assert!(!state.cache_blend_factor(Some(&blend)));
--        assert!(!state.cache_stencil_ref(0x7F));
--        assert!(!state.cache_depth_bounds(0.1, 0.9));
--
--        // State::clear() (on list reset) invalidates every fixed-function cache entry.
--        state.clear();
--        assert!(state.cache_topology(4));
--        assert!(state.cache_viewports(&[vp]));
--        assert!(state.cache_scissors(&[rect]));
--        assert!(state.cache_blend_factor(Some(&blend)));
--        assert!(state.cache_stencil_ref(0x7F));
--        assert!(state.cache_depth_bounds(0.1, 0.9));
--    }
--
--    #[test]
--    #[ignore = "benchmark"]
--    fn benchmark_fixed_state_cache_and_qi() {
--        use std::hint::black_box;
--        use std::time::Instant;
--
--        const CALLS: usize = 12_000;
--        let mut state = State::default();
--        let vp_a = D3D12_VIEWPORT {
--            TopLeftX: 0.0,
--            TopLeftY: 0.0,
--            Width: 2560.0,
--            Height: 1440.0,
--            MinDepth: 0.0,
--            MaxDepth: 1.0,
--        };
--        let vp_b = D3D12_VIEWPORT { Width: 1280.0, Height: 720.0, ..vp_a };
--        let rect_a = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
--        let rect_b = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
--
--        let t0 = Instant::now();
--        let mut emitted = 0usize;
--        for i in 0..CALLS {
--            // ~22% unique changes (every ~9th call), ~78% duplicates matching observed frame traffic.
--            let changed = i % 9 == 0;
--            let vp = if changed && (i / 9) % 2 == 1 { vp_b } else { vp_a };
--            let rect = if changed && (i / 9) % 2 == 1 { rect_b } else { rect_a };
--            emitted += usize::from(state.cache_topology(if changed && (i / 9) % 2 == 1 { 3 } else { 4 }));
--            emitted += usize::from(state.cache_viewports(black_box(&[vp])));
--            emitted += usize::from(state.cache_scissors(black_box(&[rect])));
--            emitted += usize::from(state.cache_stencil_ref(if changed && (i / 9) % 2 == 1 { 1 } else { 0 }));
--            emitted += usize::from(state.cache_depth_bounds(0.0, if changed && (i / 9) % 2 == 1 { 0.5 } else { 1.0 }));
--        }
--        let us = t0.elapsed().as_secs_f64() * 1_000_000.0;
--        println!(
--            "fixed_state_cache ({} setter checks across 5 states = {} total): {us:.1} us ({:.2} ns/check), emitted={emitted}",
--            CALLS,
--            CALLS * 5,
--            (us * 1000.0) / (CALLS * 5) as f64
--        );
--    }
--}
--
--#[cfg(test)]
- mod tests {
-     use super::*;
- 
-@@ -9384,6 +9250,69 @@
-         drop(guard);
-         forget_heap_at(kept);
-     }
-+
-+    #[test]
-+    fn single_slots_are_taken_in_order_from_the_current_heap() {
-+        let mut slots = SingleSlots { heap: 4, remaining: 12..14 };
-+        assert_eq!(slots.take(4), Some(12));
-+        assert_eq!(slots.take(4), Some(13));
-+        assert_eq!(slots.take(4), None);
-+        let mut slots = SingleSlots { heap: 4, remaining: 14..16 };
-+        assert_eq!(slots.take(5), None);
-+        assert_eq!(slots.take(4), None);
-+    }
-+
-+    #[test]
-+    fn fixed_function_state_equality_checks_exact_bits() {
-+        let vp1 = D3D12_VIEWPORT {
-+            TopLeftX: 0.0,
-+            TopLeftY: 0.0,
-+            Width: 1920.0,
-+            Height: 1080.0,
-+            MinDepth: 0.0,
-+            MaxDepth: 1.0,
-+        };
-+        let mut vp_neg_zero = vp1;
-+        vp_neg_zero.TopLeftX = -0.0;
-+        assert!(viewports_eq(&[vp1], &[vp1]));
-+        assert!(!viewports_eq(&[vp1], &[vp_neg_zero]));
-+        assert!(!viewports_eq(&[vp1], &[vp1, vp1]));
-+
-+        let r1 = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
-+        let r2 = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
-+        assert!(rects_eq(&[r1], &[r1]));
-+        assert!(!rects_eq(&[r1], &[r2]));
-+
-+        assert!(f32_array_eq(&[0.0, 1.0], &[0.0, 1.0]));
-+        assert!(!f32_array_eq(&[0.0, 1.0], &[-0.0, 1.0]));
-+        assert!(f32_array_eq(&[f32::NAN, 1.0], &[f32::NAN, 1.0]));
-+    }
-+
-+    #[test]
-+    fn state_clear_and_replay_flags_behave_consistently() {
-+        let mut s = State::default();
-+        s.topology = 4;
-+        s.topology_set = true;
-+        s.host_topology = Some(4);
-+        s.host_pipeline = 0x1234;
-+        s.host_roots = [0x11, 0x22];
-+        s.host_heaps = [0x33, 0x44];
-+
-+        s.mark_replay_needed(true);
-+        assert!(s.pending_replay);
-+        assert!(s.dirty_targets);
-+        assert_eq!(s.host_pipeline, 0);
-+        assert_eq!(s.host_roots, [0; 2]);
-+        assert_eq!(s.host_heaps, [0; 2]);
-+        assert_eq!(s.host_topology, None);
-+        assert!(s.topology_set);
-+
-+        s.clear();
-+        assert!(s.pending_replay);
-+        assert!(!s.dirty_targets);
-+        assert!(!s.topology_set);
-+        assert_eq!(s.topology, 0);
-+    }
- }
- 
- fn map_hud_scissors_into(
-@@ -9440,6 +9369,35 @@
-     use std::sync::atomic::{AtomicU64, Ordering};
- 
-     use super::{HeapPass, Mutex, Picked, Picks};
-+
-+    #[test]
-+    fn spatial_watches_cover_boundaries_and_keep_shared_ranges_until_the_last_slot() {
-+        let mut picks = Picks::<()>::default();
-+        let bucket = 1 << super::WATCH_BUCKET_SHIFT;
-+        let across = (bucket - 8, bucket + 8);
-+        for (slot, watch) in [(0, across), (1, across), (2, (0, super::WATCH_LARGE + 1)), (3, (bucket + 8, bucket + 16))] {
-+            picks.update(slot, Some(Picked { copy: None, watch, entry: None }));
-+        }
-+
-+        let mut matching = Vec::new();
-+        picks.slots_meeting(&[(bucket - 3, bucket - 2), (bucket, bucket + 8)], &mut matching);
-+        matching.sort_unstable();
-+        assert_eq!(matching, [0, 1, 2]);
-+
-+        picks.update(0, None);
-+        matching.clear();
-+        picks.slots_meeting(&[(bucket, bucket + 1)], &mut matching);
-+        matching.sort_unstable();
-+        assert_eq!(matching, [1, 2]);
-+
-+        picks.update(1, None);
-+        picks.update(2, None);
-+        matching.clear();
-+        picks.slots_meeting(&[(bucket - 3, bucket + 8)], &mut matching);
-+        assert!(matching.is_empty());
-+        assert!(picks.large_watches.is_empty());
-+        assert_eq!(picks.by_bucket.len(), 1);
-+    }
- 
-     fn snap_sorted(picks: &mut Picks<u32>) -> Vec<(u32, u64, u64)> {
-         let mut out: Vec<(u32, u64, u64)> =
-@@ -9851,233 +9809,6 @@
- }
- 
- #[cfg(test)]
--mod tests {
--    use super::*;
--
--    #[test]
--    fn forgetting_a_heap_drops_only_that_heaps_picks() {
--        let (gone, kept) = (usize::MAX - 1, usize::MAX - 2);
--        {
--            let mut guard = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
--            let picks = guard.get_or_insert_with(Default::default);
--            picks.insert(gone, Picks::default());
--            picks.insert(kept, Picks::default());
--        }
--
--        forget_heap_at(gone);
--
--        let guard = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
--        let picks = guard.as_ref().expect("the cache is made");
--        assert!(!picks.contains_key(&gone), "the destroyed heap's picks must go");
--        assert!(picks.contains_key(&kept), "another heap's picks must stay");
--        drop(guard);
--        forget_heap_at(kept);
--    }
--
--    #[test]
--    fn single_slots_are_taken_in_order_from_the_current_heap() {
--        let mut slots = SingleSlots { heap: 4, remaining: 12..14 };
--        assert_eq!(slots.take(4), Some(12));
--        assert_eq!(slots.take(4), Some(13));
--        assert_eq!(slots.take(4), None);
--        let mut slots = SingleSlots { heap: 4, remaining: 14..16 };
--        assert_eq!(slots.take(5), None);
--        assert_eq!(slots.take(4), None);
--    }
--
--    #[test]
--    fn fixed_function_state_equality_checks_exact_bits() {
--        let vp1 = D3D12_VIEWPORT {
--            TopLeftX: 0.0,
--            TopLeftY: 0.0,
--            Width: 1920.0,
--            Height: 1080.0,
--            MinDepth: 0.0,
--            MaxDepth: 1.0,
--        };
--        let mut vp_neg_zero = vp1;
--        vp_neg_zero.TopLeftX = -0.0;
--        assert!(viewports_eq(&[vp1], &[vp1]));
--        assert!(!viewports_eq(&[vp1], &[vp_neg_zero]));
--        assert!(!viewports_eq(&[vp1], &[vp1, vp1]));
--
--        let r1 = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
--        let r2 = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
--        assert!(rects_eq(&[r1], &[r1]));
--        assert!(!rects_eq(&[r1], &[r2]));
--
--        assert!(f32_array_eq(&[0.0, 1.0], &[0.0, 1.0]));
--        assert!(!f32_array_eq(&[0.0, 1.0], &[-0.0, 1.0]));
--        assert!(f32_array_eq(&[f32::NAN, 1.0], &[f32::NAN, 1.0]));
--    }
--
--    #[test]
--    fn state_clear_and_replay_flags_behave_consistently() {
--        let mut s = State::default();
--        s.topology = 4;
--        s.topology_set = true;
--        s.host_topology = Some(4);
--        s.host_pipeline = 0x1234;
--        s.host_roots = [0x11, 0x22];
--        s.host_heaps = [0x33, 0x44];
--
--        s.mark_replay_needed(true);
--        assert!(s.pending_replay);
--        assert!(s.dirty_targets);
--        assert_eq!(s.host_pipeline, 0);
--        assert_eq!(s.host_roots, [0; 2]);
--        assert_eq!(s.host_heaps, [0; 2]);
--        assert_eq!(s.host_topology, None);
--        assert!(s.topology_set);
--
--        s.clear();
--        assert!(s.pending_replay);
--        assert!(!s.dirty_targets);
--        assert!(!s.topology_set);
--        assert_eq!(s.topology, 0);
--    }
--}
--
--#[cfg(test)]
--mod picks_tests {
--    use std::sync::Arc;
--
--    use super::{Picked, Picks};
--
--    fn snap_sorted(picks: &mut Picks<u32>) -> Vec<(u32, u64, u64)> {
--        let mut out: Vec<(u32, u64, u64)> =
--            picks.published_spans().iter().map(|(s, from, to)| (**s, *from, *to)).collect();
--        out.sort_unstable();
--        out
--    }
--
--    fn expected_from_slots(picks: &Picks<u32>) -> Vec<(u32, u64, u64)> {
--        let mut by_id: std::collections::BTreeMap<u32, (u64, u64)> = Default::default();
--        for picked in picks.slots.values() {
--            if let Some((shadow, from, to)) = &picked.copy {
--                by_id
--                    .entry(**shadow)
--                    .and_modify(|(min_f, max_t)| {
--                        *min_f = (*min_f).min(*from);
--                        *max_t = (*max_t).max(*to);
--                    })
--                    .or_insert((*from, *to));
--            }
--        }
--        by_id.into_iter().map(|(id, (f, t))| (id, f, t)).collect()
--    }
--
--    #[test]
--    fn spatial_watches_cover_boundaries_and_keep_shared_ranges_until_the_last_slot() {
--        let mut picks = Picks::<()>::default();
--        let bucket = 1 << super::WATCH_BUCKET_SHIFT;
--        let across = (bucket - 8, bucket + 8);
--        for (slot, watch) in [(0, across), (1, across), (2, (0, super::WATCH_LARGE + 1)), (3, (bucket + 8, bucket + 16))] {
--            picks.update(slot, Some(Picked { copy: None, watch, entry: None }));
--        }
--
--        let mut matching = Vec::new();
--        picks.slots_meeting(&[(bucket - 3, bucket - 2), (bucket, bucket + 8)], &mut matching);
--        matching.sort_unstable();
--        assert_eq!(matching, [0, 1, 2]);
--
--        picks.update(0, None);
--        matching.clear();
--        picks.slots_meeting(&[(bucket, bucket + 1)], &mut matching);
--        matching.sort_unstable();
--        assert_eq!(matching, [1, 2]);
--
--        picks.update(1, None);
--        picks.update(2, None);
--        matching.clear();
--        picks.slots_meeting(&[(bucket - 3, bucket + 8)], &mut matching);
--        assert!(matching.is_empty());
--        assert!(picks.large_watches.is_empty());
--        assert_eq!(picks.by_bucket.len(), 1);
--    }
--
--    #[test]
--    fn picks_cached_spans_skip_rebuild_on_unchanged_and_interior_updates() {
--        let mut picks = Picks::<u32>::default();
--        let a = Arc::new(1u32);
--        let b = Arc::new(2u32);
--
--        picks.update(0, Some(Picked { copy: Some((a.clone(), 100, 500)), watch: (100, 500), entry: Some(10) }));
--        picks.update(1, Some(Picked { copy: Some((a.clone(), 200, 400)), watch: (200, 400), entry: Some(11) }));
--        picks.update(2, Some(Picked { copy: Some((b.clone(), 0, 64)), watch: (0, 64), entry: None }));
--
--        let first = picks.published_spans();
--        assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
--        assert_eq!(snap_sorted(&mut picks), vec![(1, 100, 500), (2, 0, 64)]);
--
--        picks.update(0, Some(Picked { copy: Some((a.clone(), 100, 500)), watch: (100, 500), entry: Some(10) }));
--        picks.update(99, None);
--        let second = picks.published_spans();
--        assert!(Arc::ptr_eq(&first, &second));
--
--        picks.update(1, Some(Picked { copy: Some((a.clone(), 250, 350)), watch: (250, 350), entry: Some(11) }));
--        let third = picks.published_spans();
--        assert!(Arc::ptr_eq(&first, &third));
--        assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
--
--        picks.update(1, Some(Picked { copy: Some((a.clone(), 50, 600)), watch: (50, 600), entry: Some(11) }));
--        let fourth = picks.published_spans();
--        assert!(!Arc::ptr_eq(&first, &fourth));
--        assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
--        assert_eq!(snap_sorted(&mut picks), vec![(1, 50, 600), (2, 0, 64)]);
--
--        picks.update(1, None);
--        assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
--        assert_eq!(snap_sorted(&mut picks), vec![(1, 100, 500), (2, 0, 64)]);
--
--        picks.update(2, None);
--        assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
--        assert_eq!(snap_sorted(&mut picks), vec![(1, 100, 500)]);
--        assert_eq!(picks.views, 1);
--
--        picks.update(0, None);
--        assert_eq!(snap_sorted(&mut picks), Vec::<(u32, u64, u64)>::new());
--        assert_eq!(picks.views, 0);
--        assert!(picks.by_entry.is_empty());
--        assert!(picks.by_watch.is_empty());
--        assert!(picks.by_bucket.is_empty());
--        assert!(picks.large_watches.is_empty());
--    }
--
--    #[test]
--    fn picks_cached_spans_match_recomputation_across_churn() {
--        let mut picks = Picks::<u32>::default();
--        let copies: Vec<Arc<u32>> = (0..8u32).map(Arc::new).collect();
--        let mut state: u64 = 0x1234_5678_9abc_def0;
--        let mut next = || {
--            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
--            state >> 32
--        };
--
--        for _ in 0..2_000 {
--            let slot = (next() % 64) as u32;
--            let op = next() % 5;
--            let now = if op == 0 {
--                None
--            } else if op == 1 {
--                Some(Picked { copy: None, watch: (0x1000, 0x2000), entry: Some(slot % 16) })
--            } else {
--                let c = &copies[(next() % copies.len() as u64) as usize];
--                let from = (next() % 16) * 64;
--                let len = ((next() % 16) + 1) * 64;
--                Some(Picked {
--                    copy: Some((c.clone(), from, from + len)),
--                    watch: (from, from + len),
--                    entry: (next() % 2 == 0).then_some(slot % 16),
--                })
--            };
--            picks.update(slot, now);
--            assert_eq!(snap_sorted(&mut picks), expected_from_slots(&picks));
--        }
--    }
--}
--
--#[cfg(test)]
- mod lasts_tests {
-     use super::{
-         BUILT_KEEP_BYTES, BUILT_POOL_BUDGET_BYTES, BUILT_POOL_MOST, Built, BuiltPool, Counts, LASTS_SHIFT, Lasts, OWED,
---- a/crates/larp-gpu/src/fence.rs
-+++ b/crates/larp-gpu/src/fence.rs
-@@ -565,6 +565,8 @@
-     use std::sync::mpsc;
-     use std::time::{Duration, Instant};
- 
-+    const HANG_GUARD: Duration = Duration::from_secs(120);
-+
-     struct TestFence(This);
-     // SAFETY: `Fence` synchronizes all mutable fields via atomics, `Mutex`, and `Condvar`.
-     unsafe impl Send for TestFence {}
-@@ -652,6 +654,10 @@
-             hr
-         });
- 
-+        // Wait until the null-event caller is inside the Condvar wait (not
-+        // merely spawned): that is what wait_until_blocked counts.
-+        f.wait_until_blocked(1);
-+
-         // Intermediate value below target must not unblock the waiter.
-         set(f.ptr(), 3);
-         std::thread::sleep(Duration::from_millis(20));
 --- a/crates/larp-gpu/src/frame.rs
 +++ b/crates/larp-gpu/src/frame.rs
-@@ -11,7 +11,7 @@
- #![allow(clippy::not_unsafe_ptr_arg_deref)]
- 
- use std::sync::Mutex;
--use std::sync::atomic::{AtomicU64, Ordering};
-+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
- use std::time::{Duration, Instant};
- 
- use crate::object::{HRESULT, S_FALSE, S_OK, This};
 @@ -62,7 +62,11 @@
  
  struct Clock {
@@ -1107,52 +191,15 @@
 +    /// What the clock ticks at: `base`, or longer while frame generation
 +    /// would show more than [`OUTPUT_CEILING_FPS`] pictures a second.
      interval: Duration,
-+    /// The interval the title and the frame-rate cap give ([`effective_interval`]).
++    /// The interval the title and the frame-rate cap give ([`paced`]).
 +    base: Duration,
      /// The tick number at `start` (ticks go on across interval changes).
      first: u64,
  }
-@@ -84,12 +88,71 @@
-     _period: u32,
-     _flags: u32,
- ) -> HRESULT {
--    let interval = match length {
-+    let asked = match length {
-         0 => SIXTIETH,
-         us => Duration::from_micros(u64::from(us)),
-     };
--    tracing::info!(?interval, "frame interval: asked by the title");
--    // A new interval starts from now, after the last tick handed out.
-+    TITLE_INTERVAL_US.store(asked.as_micros() as u64, Ordering::Relaxed);
-+    let interval = effective_interval(asked, CAP.load(Ordering::Relaxed));
-+    tracing::info!(?asked, ?interval, "frame interval: asked by the title");
-+    restart(interval);
-+    S_OK
-+}
-+
-+/// The display rate the title is told: one mode at 60 Hz (`dxgi::modes`).
-+/// The title makes its frame interval a whole number of that display's
-+/// periods, so a frame-rate cap above it still asks for 16.7 ms.
-+const TOLD_DISPLAY_HZ: u32 = 60;
-+/// The frame-rate cap the title's settings hold (`LARP_FRAME_RATE` or
-+/// `settings.ini`'s `frame_rate`, put in by `larp_hle::settings`); 0 until
-+/// one is known.
-+static CAP: AtomicU32 = AtomicU32::new(0);
-+/// The interval the title last asked for, in microseconds; 0 before it asks.
-+static TITLE_INTERVAL_US: AtomicU64 = AtomicU64::new(0);
-+
-+/// The interval the clock ticks at for the title's `asked` one and the
-+/// settings' `cap`: the title's own, unless the cap is above the display
-+/// rate it is told, where the title cannot ask for less than one period
-+/// of it; then a frame every `1 / cap` seconds (1 ms for 1000, the title's
-+/// own "no limit").
-+fn effective_interval(asked: Duration, cap: u32) -> Duration {
-+    if cap <= TOLD_DISPLAY_HZ {
-+        return asked;
-+    }
-+    asked.min(Duration::from_micros(1_000_000 / u64::from(cap)))
-+}
-+
+@@ -97,6 +101,18 @@
+     paced(asked, CAP.load(Ordering::Relaxed))
+ }
+ 
 +/// The most pictures a second the player is shown, generated ones counted.
 +pub const OUTPUT_CEILING_FPS: u64 = 1000;
 +
@@ -1165,44 +212,30 @@
 +    base.max(Duration::from_micros(1_000_000 * (u64::from(generated) + 1) / OUTPUT_CEILING_FPS))
 +}
 +
-+/// The settings' frame-rate cap, as the title is about to apply it: a cap
-+/// above the told display's rate shortens the frame interval (see
-+/// [`effective_interval`]); a change after the title asked for its interval
-+/// takes effect at once.
-+pub fn set_cap(cap: u32) {
-+    if CAP.swap(cap, Ordering::Relaxed) == cap {
-+        return;
-+    }
-+    let asked = TITLE_INTERVAL_US.load(Ordering::Relaxed);
-+    if asked == 0 {
-+        return;
-+    }
-+    let interval = effective_interval(Duration::from_micros(asked), cap);
-+    tracing::info!(cap, ?interval, "frame interval: frame-rate cap changed");
-+    restart(interval);
-+}
-+
-+/// A new interval starts from now, after the last tick handed out.
-+fn restart(interval: Duration) {
-     let first = LAST
-         .iter()
-         .map(|t| t.load(Ordering::Relaxed))
-@@ -98,9 +161,9 @@
-     *clock() = Some(Clock {
+ /// The title's settings are about to be applied with this cap.
+ pub fn set_cap(fps: u32) {
+     let mut clock = clock();
+@@ -115,6 +131,7 @@
+     c.first = LAST.iter().map(|t| t.load(Ordering::Relaxed)).max().unwrap_or(0);
+     c.start = Instant::now();
+     c.interval = interval;
++    c.base = interval;
+ }
+ 
+ /// Device method: a frame every `length` microseconds. The period is how
+@@ -138,6 +155,7 @@
+     let c = clock.get_or_insert_with(|| Clock {
          start: Instant::now(),
          interval,
 +        base: interval,
-         first,
+         first: 0,
      });
--    S_OK
- }
- 
- /// Device method: events are scheduled at every tick.
-@@ -135,8 +198,24 @@
+     restart(c, interval);
+@@ -176,8 +194,24 @@
      let c = clock.get_or_insert_with(|| Clock {
          start: Instant::now(),
-         interval: SIXTIETH,
-+        base: SIXTIETH,
+         interval: current_interval(),
++        base: current_interval(),
          first: 0,
      });
 +    // Frame generation shows `1 + generated` pictures to each of the title's
@@ -1223,7 +256,7 @@
      let elapsed = c.start.elapsed().as_nanos();
      let interval = c.interval;
      let interval_ns = interval.as_nanos().max(1);
-@@ -245,6 +324,16 @@
+@@ -286,6 +320,16 @@
      use super::*;
  
      #[test]
@@ -1240,28 +273,16 @@
      fn sleep_spin_split_keeps_zero_overhead_and_caps_spin_tail_at_1500us() {
          assert_eq!(sleep_spin_split(Duration::ZERO), (Duration::ZERO, Duration::ZERO));
          assert_eq!(
-@@ -270,4 +359,20 @@
- 
-         sleep_then_spin(Duration::MAX);
+@@ -317,6 +361,9 @@
+         let sixtieth = SIXTIETH;
+         assert_eq!(paced(sixtieth, 30), Duration::from_nanos(33_333_333));
+         assert_eq!(paced(sixtieth, 40), Duration::from_millis(25));
++        // A cap above the 60 Hz the title is told: one frame every 1 / cap seconds.
++        assert_eq!(paced(sixtieth, 120), Duration::from_nanos(8_333_333));
++        assert_eq!(paced(sixtieth, 1000), Duration::from_millis(1));
+         // No cap seen: the title's own.
+         assert_eq!(paced(sixtieth, 0), sixtieth);
      }
--}
-+
-+    #[test]
-+    fn a_cap_above_the_told_display_shortens_the_interval() {
-+        let period = Duration::from_micros(16_667);
-+        let thirtieth = Duration::from_micros(33_333);
-+        // At or below 60 the title's own interval stands.
-+        assert_eq!(effective_interval(thirtieth, 0), thirtieth);
-+        assert_eq!(effective_interval(thirtieth, 30), thirtieth);
-+        assert_eq!(effective_interval(period, 60), period);
-+        // Above it: one frame every 1 / cap seconds.
-+        assert_eq!(effective_interval(period, 120), Duration::from_micros(8_333));
-+        assert_eq!(effective_interval(period, 240), Duration::from_micros(4_166));
-+        assert_eq!(effective_interval(period, 1000), Duration::from_micros(1_000));
-+        // Never longer than the title asked.
-+        assert_eq!(effective_interval(Duration::from_micros(500), 1000), Duration::from_micros(500));
-+    }
-+}
 --- a/crates/larp-gpu/src/heapfeed.rs
 +++ b/crates/larp-gpu/src/heapfeed.rs
 @@ -2997,6 +2997,22 @@
@@ -1313,17 +334,6 @@
  }
  
  #[cfg(test)]
---- a/crates/larp-gpu/src/heaps.rs
-+++ b/crates/larp-gpu/src/heaps.rs
-@@ -566,7 +566,7 @@
- }
- 
- #[cfg(test)]
--mod tests {
-+mod piece_tests {
-     use super::*;
- 
-     #[test]
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
 @@ -1862,6 +1862,18 @@
@@ -1381,16 +391,7 @@
      let release_done: Vec<ReleaseEntry> = {
          let mut retired = RETIRED_RELEASE.lock().unwrap_or_else(|e| e.into_inner());
          if retired.is_empty() {
-@@ -3471,7 +3483,7 @@
-                 tracing::warn!("device-removed data asked (LARP_D3D12_DRED) but this D3D12 gave no settings for it");
-             }
-         }
--        tracing::info!(build = build_name(), "LarpCity (github.com/larpcity/larp): larp build {}", build_name());
-+        tracing::info!(build = build_name(), "Larp (github.com/larpcity/larp): larp build {}", build_name());
-         let native = !on_wine();
-         // PIX can also launch this process with the GPU capturer already loaded.
-         let pix = native
-@@ -9328,13 +9340,14 @@
+@@ -9385,13 +9397,14 @@
                  }
                  retired_shadows.push(send.copy);
              }
@@ -1407,7 +408,7 @@
              }
              if !pieces.is_empty() || !retired_up.is_empty() || !retired_shadows.is_empty() {
                  retire_release(retired_bytes, (pieces, retired_up, retired_shadows));
-@@ -9513,7 +9526,7 @@
+@@ -9570,7 +9583,7 @@
              crate::heapfeed::send(self, number);
              return;
          }
@@ -1416,7 +417,7 @@
              return;
          };
          let copies: Vec<CopyUp<&ID3D12Resource>> = queued
-@@ -9528,11 +9541,12 @@
+@@ -9585,11 +9598,12 @@
              })
              .collect();
          if self.heap_scatter_send(number, &copies, prelude.as_deref_mut()) {
@@ -1430,7 +431,7 @@
              return;
          }
          if let Some(batch) = prelude.as_mut()
-@@ -9555,11 +9569,12 @@
+@@ -9612,11 +9626,12 @@
              })
              .collect();
          self.copy_send_refs(number, &refs);
@@ -1444,7 +445,7 @@
      }
  
      /// Keeps the surviving, disjoint bytes from the normal copy plan and
-@@ -12718,7 +12733,7 @@
+@@ -12776,7 +12791,7 @@
          }
          // Where each run's lists start in `lists`.
          #[cfg(feature = "diagnostics")]
@@ -1453,7 +454,7 @@
          // Reuse the submitting thread's `Batch` capacity across submissions.
          thread_local! {
              static BATCH_POOL: std::cell::RefCell<Batch> = std::cell::RefCell::new(Batch::default());
-@@ -12852,11 +12867,15 @@
+@@ -12910,11 +12925,15 @@
                          self.flush_prelude_sends(prelude);
                      }
                      sendprep::blocked();
@@ -1470,7 +471,7 @@
                  }
              }
              let had_deferred = list.run_deferred(&mut batch);
-@@ -13249,7 +13268,7 @@
+@@ -13307,7 +13326,7 @@
                          let on_slow = || {
                              #[cfg(feature = "diagnostics")]
                              {
@@ -1479,19 +480,7 @@
                                  tracing::warn!(lists = held.len(), submission = this_submission, "host submission: not finished after 5 s; its lists follow");
                                  for (n, run) in held.iter().enumerate() {
                                      let pipelines = run.pipelines.lock().unwrap_or_else(|e| e.into_inner()).clone();
-@@ -13867,6 +13886,11 @@
-         } else {
-             self.zones.reset();
-         }
-+        let open = self.pix_depth.swap(0, Ordering::Relaxed);
-+        for _ in 0..open {
-+            // SAFETY: an open host list; balances open BeginEvent calls before Close.
-+            unsafe { self.list.EndEvent() };
-+        }
-         #[cfg(feature = "diagnostics")]
-         if self.has_gpu_work() && let Some((heap, back)) = self.stamps() {
-             let count = (self.notes.lock().unwrap_or_else(|e| e.into_inner()).len() as u32).min(STAMPS - 1);
-@@ -14698,7 +14722,10 @@
+@@ -14751,7 +14770,10 @@
      /// [`HostList::run_deferred`] to avoid re-locking `self.deferred` after
      /// `at_close.run(false)`.
      fn skippable_after_steps(&self) -> bool {
@@ -1503,7 +492,7 @@
              && !self.queries.has_work()
              && (!self.has_dirty(DIRTY_NAMED) || self.named.lock().unwrap_or_else(|e| e.into_inner()).is_empty())
      }
-@@ -17284,6 +17311,14 @@
+@@ -17390,6 +17412,14 @@
                  tracing::info!("{line}");
              }
              crate::reflex::line();
@@ -1518,67 +507,18 @@
              crate::cardzones::report();
              crate::shadow::memory_line();
              crate::descriptor::fill_line();
-@@ -17315,7 +17350,7 @@
-             self.caption = Some(buffer);
-         }
-         let Some(caption) = &self.caption else { return };
--        let text = format!(" | LarpCity {} {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame", build_name());
-+        let text = format!(" | Larp {} {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame", build_name());
-         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
-         text.push(0);
-         // Setting the text waits for the window's thread (a title thread,
-@@ -21385,7 +21420,7 @@
-     }
- 
-     fn a_window_before() -> Windowed {
--        Windowed { hwnd: 1, style: 0, ex_style: 0, placement: WINDOWPLACEMENT::default(), topmost: false }
-+        Windowed { hwnd: 1, style: 0, ex_style: 0, placement: WINDOWPLACEMENT::default(), topmost: false, letterboxed: false, monitor: 0 }
-     }
- 
-     /// The callback gets the mode the window ended in: borderless after a
-@@ -22632,6 +22667,7 @@
-         let host_list = HostList {
-             list,
-             list7,
-+            compute: false,
-             deferred: Mutex::default(),
-             held_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
-             used_lately_copy: Default::default(),
-@@ -22649,9 +22685,8 @@
-             pass_state: std::sync::atomic::AtomicBool::new(false),
-             uses_changed: std::sync::atomic::AtomicU64::new(0),
-             texture_writes: std::sync::atomic::AtomicU64::new(0),
--            prelude: OnceLock::new(),
-             behind: OnceLock::new(),
--            leases: Mutex::new([None, None, None]),
-+            leases: Mutex::new([None, None]),
-             pipelines: Mutex::default(),
-             budget: OnceLock::new(),
-             card_budget: OnceLock::new(),
-@@ -22667,6 +22702,11 @@
-             card_closed: Mutex::default(),
-             id: std::sync::atomic::AtomicU64::new(fresh_id()),
-             refresh_epoch: std::sync::atomic::AtomicU64::new(0),
-+            indirect_epoch: std::sync::atomic::AtomicU64::new(0),
-+            gpu_work: std::sync::atomic::AtomicU8::new(GPU_EMPTY),
-+            synced_twin: Mutex::new(None),
-+            barrier_batches: Mutex::default(),
-+            pending_close: std::sync::atomic::AtomicBool::new(false),
-             _alive: Counted::new(),
-             queries: crate::query::OnList::default(),
-             zones: crate::cardzones::OnList::default(),
-@@ -22725,6 +22765,11 @@
-         let (mut host_list, _log) = mock_host_list();
+@@ -22883,6 +22913,11 @@
          assert!(!host_list.is_title());
          assert!(host_list.untouched());
-+        assert!(host_list.skippable_after_steps());
+         assert!(host_list.skippable_after_steps());
 +        // A recorded draw or dispatch is not an empty list.
 +        host_list.note_gpu_work();
 +        assert!(!host_list.skippable_after_steps());
 +        host_list.clear();
-         assert!(host_list.skippable_after_steps());
++        assert!(host_list.skippable_after_steps());
  
          host_list.mark_title();
+         assert!(host_list.is_title());
 --- a/crates/larp-gpu/src/host/copy_stream.rs
 +++ b/crates/larp-gpu/src/host/copy_stream.rs
 @@ -25,12 +25,53 @@
@@ -1700,42 +640,6 @@
 +        assert!(!interleaved(nine.len(), &|i| nine[i]));
 +    }
 +}
---- a/crates/larp-gpu/src/list/thin.rs
-+++ b/crates/larp-gpu/src/list/thin.rs
-@@ -1565,8 +1565,13 @@
-     /// Methods of the list table that a list written down may keep as they
-     /// are: they do not touch the list's host side, or only for PIX (a
-     /// front list has no host list, so its markers are logged only).
--    fn kept_as_is() -> [*const (); 6] {
-+    fn kept_as_is() -> [*const (); 11] {
-         [
-+            super::super::set_marker as *const (),
-+            super::super::begin_event as *const (),
-+            super::super::end_event as *const (),
-+            super::super::insert_gpu_marker as *const (),
-+            super::super::insert_timing_marker as *const (),
-             super::super::list_query as *const (),
-             super::super::list_release as *const (),
-             object::parent_device as *const (),
---- a/crates/larp-gpu/src/mips.rs
-+++ b/crates/larp-gpu/src/mips.rs
-@@ -3126,16 +3126,3 @@
-     }
- }
- 
--#[cfg(test)]
--mod kept_limit_tests {
--    use super::kept_limit;
--
--    #[test]
--    fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {
--        assert_eq!(kept_limit(0, None), 128 << 20);
--        assert_eq!(kept_limit(7680 << 20, None), 320 << 20);
--        assert_eq!(kept_limit(u64::MAX, None), 512 << 20);
--        assert_eq!(kept_limit(7680 << 20, Some(0)), 0);
--        assert_eq!(kept_limit(7680 << 20, Some(1024 << 20)), 1024 << 20);
--    }
--}
 --- a/crates/larp-gpu/src/overlay/painted/paint.rs
 +++ b/crates/larp-gpu/src/overlay/painted/paint.rs
 @@ -19,5 +19,3 @@
@@ -1860,7 +764,7 @@
                  "{v:?} should turn the flag off"
 --- a/crates/larp-gpu/src/pipeline.rs
 +++ b/crates/larp-gpu/src/pipeline.rs
-@@ -730,7 +730,7 @@
+@@ -772,7 +772,7 @@
          let value = std::env::var("LARP_SKIP_PIPELINES").unwrap_or_default();
          parse_skip_hashes(&value)
      });
@@ -1871,21 +775,24 @@
      shaders
 --- a/crates/larp-gpu/src/pipeline/blobs.rs
 +++ b/crates/larp-gpu/src/pipeline/blobs.rs
-@@ -40,11 +40,11 @@
+@@ -45,14 +45,14 @@
  //! - The list of the title's creations (`created`) is appended to by the
  //!   writer (at most every 20 s, from the sweep), and at the end.
  
 -use std::collections::{BTreeMap, HashMap, VecDeque};
 +use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
  use std::path::{Path, PathBuf};
- use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+ use std::sync::atomic::{
+     AtomicU64,
+     Ordering::{AcqRel, Relaxed, Release},
+ };
  use std::sync::mpsc::{Sender, channel};
--use std::sync::{Arc, Mutex, OnceLock};
-+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+-use std::sync::{Arc, Condvar, Mutex, OnceLock};
++use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
  use std::time::{Duration, Instant};
  
  use windows::Win32::Graphics::Direct3D12::*;
-@@ -182,7 +182,7 @@
+@@ -190,7 +190,7 @@
              return true;
          }
          self.entries.as_ref().is_some_and(|dir| {
@@ -1894,7 +801,7 @@
          })
      }
  }
-@@ -442,6 +442,89 @@
+@@ -459,6 +459,89 @@
      let split = name.len().min(2);
      dir.join(&name[..split]).join(&name[split..])
  }
@@ -1984,7 +891,7 @@
  
  /// An entry's header: [`TAG`], the blob's length (u64, little-endian) and
  /// the first 16 bytes of its blake3 hash; the blob follows.
-@@ -853,40 +936,47 @@
+@@ -1036,41 +1119,48 @@
  
  /// Sends `job` to the writer, started on first use; whether it went.
  fn send(job: Job) -> bool {
@@ -1992,45 +899,56 @@
 -    let writer = WRITER.get_or_init(|| {
 -        let (sender, jobs) = channel::<Job>();
 -        let spawned = std::thread::Builder::new().name("larp-pipeline-blobs".into()).spawn(move || {
--            // Below the title's threads and ours that it waits for.
--            // SAFETY: a plain call on our own thread.
--            unsafe {
--                use windows::Win32::System::Threading::*;
--                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
--            }
--            for job in jobs {
--                match job {
--                    Job::Entry { dir, pending, name, blob, replace } => {
--                        write(&dir, &name, &blob, replace);
--                        forget(&pending, &name, &blob);
--                    }
--                    Job::Created => {
--                        save_created();
--                        say("a save of the list");
+-            // At the compiling workers' priority while the title is held
+-            // for its pipelines, so the queue they fill is written as
+-            // fast; below the title's threads and ours that it waits for
+-            // in play (`super::make::sync_worker_priority`).
+-            let mut current_bulk = None;
+-            super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
+-            run_writer(
+-                jobs,
+-                &CREATED_WANTED,
+-                |dir, pending, name, blob, replace| {
+-                    super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
+-                    write(&dir, &name, &blob, replace);
+-                    forget(&pending, &name, &blob);
+-                },
+-                || {
+-                    save_created();
+-                    say("a save of the list");
+-                },
+-            );
+-        });
+-        match spawned {
+-            Ok(_) => Some(Mutex::new(sender)),
+-            Err(e) => {
+-                tracing::warn!(error = %e, "pipeline blobs: no thread to write them, pipelines are not kept");
+-                None
 +    static WRITERS: OnceLock<Option<Vec<Mutex<Sender<Job>>>>> = OnceLock::new();
 +    let writers = WRITERS.get_or_init(|| {
 +        let mut senders = Vec::with_capacity(writer_count());
 +        for i in 0..writer_count() {
 +            let (sender, jobs) = channel::<Job>();
 +            let spawned = std::thread::Builder::new().name(format!("larp-pipeline-blobs-{i}")).spawn(move || {
-+                // Below the title's threads and ours that it waits for.
-+                // SAFETY: a plain call on our own thread.
-+                unsafe {
-+                    use windows::Win32::System::Threading::*;
-+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-+                }
-+                for job in jobs {
-+                    match job {
-+                        Job::Entry { dir, pending, name, blob, replace } => {
-+                            write(&dir, &name, &blob, replace);
-+                            forget(&pending, &name, &blob);
-+                        }
-+                        Job::Created => {
-+                            save_created();
-+                            say("a save of the list");
-+                        }
-                     }
-                 }
++                // At the compiling workers' priority while the title is held
++                // for its pipelines, so the queue they fill is written as
++                // fast; below the title's threads and ours that it waits for
++                // in play (`super::make::sync_worker_priority`).
++                let mut current_bulk = None;
++                super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
++                run_writer(
++                    jobs,
++                    &CREATED_WANTED,
++                    |dir, pending, name, blob, replace| {
++                        super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
++                        write(&dir, &name, &blob, replace);
++                        forget(&pending, &name, &blob);
++                    },
++                    || {
++                        save_created();
++                        say("a save of the list");
++                    },
++                );
 +            });
 +            match spawned {
 +                Ok(_) => senders.push(Mutex::new(sender)),
@@ -2039,15 +957,7 @@
 +                    return None;
 +                }
              }
--        });
--        match spawned {
--            Ok(_) => Some(Mutex::new(sender)),
--            Err(e) => {
--                tracing::warn!(error = %e, "pipeline blobs: no thread to write them, pipelines are not kept");
--                None
--            }
--        }
-+        }
+         }
 +        Some(senders)
      });
 -    writer
@@ -2062,7 +972,7 @@
  }
  
  /// Writes the entry named `name` (the writer's thread): to a temporary
-@@ -895,23 +985,29 @@
+@@ -1079,23 +1169,29 @@
      let _zone = larp_tracy::zone!("pipeline blob: write");
      let path = path_of(dir, name);
      if !replace && path.is_file() {
@@ -2175,18 +1085,9 @@
          (Self(entries), whole)
      }
  
-@@ -908,7 +946,7 @@
- 
-     #[cfg(test)]
-     fn key(&self) -> String {
--        let described = self.graphics().map(|g| g.describe());
-+        let described = self.graphics().map(|g| g.describe().to_string());
-         self.key_with(described.as_deref().unwrap_or(""))
-     }
- 
 --- a/crates/larp-gpu/src/pipeline/host.rs
 +++ b/crates/larp-gpu/src/pipeline/host.rs
-@@ -2107,7 +2107,7 @@
+@@ -2172,7 +2172,7 @@
  }
  
  #[cfg(test)]
@@ -2195,31 +1096,9 @@
      use super::*;
  
      #[test]
---- a/crates/larp-gpu/src/pipeline/make.rs
-+++ b/crates/larp-gpu/src/pipeline/make.rs
-@@ -3280,7 +3280,9 @@
-         let shader = Arc::new(Shader {
-             stage,
-             hash: name.to_owned(),
-+            cull: false,
-             container: Default::default(),
-+            builder_spilled: OnceLock::new(),
-             translated: OnceLock::new(),
-             quad: OnceLock::new(),
-         });
-@@ -3310,7 +3312,9 @@
-         Arc::new(Shader {
-             stage,
-             hash: name.to_owned(),
-+            cull: false,
-             container: Default::default(),
-+            builder_spilled: OnceLock::new(),
-             translated: OnceLock::new(),
-             quad: OnceLock::new(),
-         })
 --- a/crates/larp-gpu/src/shadow.rs
 +++ b/crates/larp-gpu/src/shadow.rs
-@@ -6621,10 +6621,10 @@
+@@ -6623,10 +6623,10 @@
          wide(vec![
              Box::new(move || {
                  w1.fetch_add(1, Ordering::Relaxed);
@@ -2244,7 +1123,7 @@
              return;
 --- a/crates/larp-gpu/src/slfg.rs
 +++ b/crates/larp-gpu/src/slfg.rs
-@@ -827,6 +827,8 @@
+@@ -828,6 +828,8 @@
      kept: Vec<Box<dyn std::any::Any + Send>>,
      /// Render, motion-vector and output sizes of the last usable present.
      previous_sizes: Option<[[u32; 2]; 3]>,
@@ -2253,7 +1132,7 @@
  }
  
  static STATE: Mutex<Option<State>> = Mutex::new(None);
-@@ -844,6 +846,12 @@
+@@ -845,6 +847,12 @@
  /// shown: the generator did not start (about ten seconds of play; DLSS-G
  /// shows generated frames from its first presents on).
  const QUIET_PRESENTS: u32 = 600;
@@ -2266,20 +1145,7 @@
  
  /// The count of presents in a row without a generated frame after one more
  /// at which `shown` frames were shown for the title's one, and whether this
-@@ -947,20 +955,21 @@
-         unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
-     }
-     if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
--    if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
--    // Also drive the hybrid Streamline SDK module (`crate::streamline`) when
--    // it came up after the host device: keep its DLSS-G / tag / constants
--    // path live alongside this interposer path.
--    if crate::streamline::active() {
--        crate::streamline::feed_present(frame, wanted, inputs.as_ref());
--    }
-     if let Some(f) = inputs {
-         state.kept.push(f.keep);
-         if state.kept.len() > 4 {
+@@ -957,7 +965,15 @@
              state.kept.remove(0);
          }
      }
@@ -2296,7 +1162,7 @@
      if tagged && state.on {
          state.previous_sizes = sizes;
      }
-@@ -1082,6 +1091,11 @@
+@@ -1079,6 +1095,11 @@
      // SAFETY: a structure to fill, no options.
      let code = unsafe { get_state(&viewport, &mut state, std::ptr::null()) };
      if code != 0 {
@@ -2308,7 +1174,7 @@
          return;
      }
      FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
-@@ -1133,7 +1147,9 @@
+@@ -1130,7 +1151,9 @@
  
  /// For the layer's menu: what Streamline does, or why it does not.
  pub(crate) fn status() -> Option<String> {
@@ -2319,7 +1185,7 @@
          return None;
      }
      if let Some(why) = WHY_NOT.get() {
-@@ -1169,7 +1185,7 @@
+@@ -1166,7 +1189,7 @@
      if presents == 0 {
          return;
      }
@@ -2338,129 +1204,6 @@
  mod span_tests {
      use super::{geometry_whole_fits, round_up_to_chunk, span_chunks};
  
---- a/crates/larp-gpu/src/streamline.rs
-+++ b/crates/larp-gpu/src/streamline.rs
-@@ -16,7 +16,8 @@
- //! the driver's own ([`crate::reflex`]) and DLSS frame generation is not
- //! offered.
- //!
--//! The files are looked for in `LARP_STREAMLINE_DIR`, else in the folder
-+//! The files are looked for in `LARP_STREAMLINE_DIR`, else in
-+//! `LARP_DLSS_PATH` when that folder holds the interposer, else in
- //! `streamline` beside the program: `sl.interposer.dll` (its signature is
- //! checked before it is loaded; it checks its plugins' itself), `sl.common`,
- //! `sl.dlss_g`, `sl.reflex`, `sl.pcl` and the model `nvngx_dlssg.dll`.
-@@ -369,81 +370,6 @@
-         Some(Err(why)) => Some(why.clone()),
-         _ => None,
-     }
--}
--
--/// Before a present of Reflex frame `frame` when the interposer path is not
--/// live: feed constants, tags and DLSS-G options through this module so the
--/// hybrid SDK surface stays on the live path. Not where the module owns the
--/// swap chain ([`live`]): `crate::dlssfg::streamline_before_present` feeds it
--/// there, and feeding it twice would give each frame two sets of constants.
--pub(crate) fn before_present(frame: u64, _size: [u32; 2]) {
--    if !active() || live() {
--        return;
--    }
--    let wanted = crate::dlssfg::asked_count();
--    let inputs = crate::dlssfg::for_streamline(wanted != 0 && frame != 0);
--    feed_present(frame, wanted, inputs.as_ref());
--}
--
--/// Shared present feed used by [`before_present`] and the interposer mirror.
--pub(crate) fn feed_present(frame: u64, wanted: u32, inputs: Option<&crate::dlssfg::ForStreamline>) {
--    // (No back buffer size is known here: DLSS-G is given none, as before it took one.)
--    if wanted == 0 {
--        let _ = dlssg(false, 1, [0, 0]);
--        return;
--    }
--    let Some(f) = inputs else {
--        let _ = dlssg(false, wanted.max(1), [0, 0]);
--        return;
--    };
--    let sl = f.constants(false);
--    let mut constants = Constants::default();
--    constants.view_to_clip = sl.camera_view_to_clip;
--    constants.clip_to_view = sl.clip_to_camera_view;
--    constants.clip_to_lens_clip = sl.clip_to_lens_clip;
--    constants.clip_to_prev_clip = sl.clip_to_prev_clip;
--    constants.prev_clip_to_clip = sl.prev_clip_to_clip;
--    constants.jitter = sl.jitter_offset;
--    constants.mvec_scale = sl.mvec_scale;
--    constants.pinhole_offset = sl.camera_pinhole_offset;
--    constants.position = sl.camera_pos;
--    constants.up = sl.camera_up;
--    constants.right = sl.camera_right;
--    constants.forward = sl.camera_fwd;
--    constants.near = sl.camera_near;
--    constants.far = sl.camera_far;
--    constants.fov = sl.camera_fov;
--    constants.aspect = sl.camera_aspect_ratio;
--    constants.depth_inverted = sl.depth_inverted;
--    constants.camera_motion_included = sl.camera_motion_included;
--    constants.motion_vectors_3d = sl.motion_vectors_3d;
--    constants.reset = sl.reset;
--    constants.orthographic = sl.orthographic_projection;
--    constants.motion_vectors_dilated = sl.motion_vectors_dilated;
--    constants.motion_vectors_jittered = sl.motion_vectors_jittered;
--    constants.min_relative_linear_depth_object_separation = sl.min_relative_linear_depth_object_separation;
--    let _ = set_constants(frame, &constants);
--    let extent = |wh: [u32; 2]| Extent {
--        top: 0,
--        left: 0,
--        width: wh[0],
--        height: wh[1],
--    };
--    const INPUT_STATE: u32 = 0x40;
--    let depth = Tag {
--        texture: &f.depth,
--        state: INPUT_STATE,
--        extent: extent(f.render),
--    };
--    let vectors = Tag {
--        texture: &f.vectors,
--        state: INPUT_STATE,
--        extent: extent(f.vectors_size),
--    };
--    // Our lists that wrote the copies were submitted already: tags valid until the present.
--    let _ = tag_for_present(frame, depth, vectors, None, false);
--    let _ = dlssg(true, wanted.max(1), [0, 0]);
--    let _ = dlssg_state(None);
- }
- 
- /// Sets Streamline up for `device`: right after the host device is made,
-@@ -601,12 +527,24 @@
-     });
- }
- 
--/// The folder of Streamline's files.
-+/// The folder of Streamline's files: `LARP_STREAMLINE_DIR`, else
-+/// `LARP_DLSS_PATH` when it holds the interposer, else `streamline`
-+/// beside the program.
- fn folder() -> Option<std::path::PathBuf> {
-+    let mut candidates = Vec::new();
-     if let Some(dir) = std::env::var_os("LARP_STREAMLINE_DIR").filter(|d| !d.is_empty()) {
--        return Some(dir.into());
--    }
--    Some(std::env::current_exe().ok()?.parent()?.join("streamline"))
-+        candidates.push(std::path::PathBuf::from(dir));
-+    }
-+    if let Some(dir) = std::env::var_os("LARP_DLSS_PATH").filter(|d| !d.is_empty()) {
-+        candidates.push(std::path::PathBuf::from(dir));
-+    }
-+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("streamline"))) {
-+        candidates.push(dir);
-+    }
-+    if let Some(found) = candidates.iter().find(|d| d.join("sl.interposer.dll").is_file()) {
-+        return Some(found.clone());
-+    }
-+    candidates.into_iter().next()
- }
- 
- fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
 --- a/crates/larp-gpu/src/watch.rs
 +++ b/crates/larp-gpu/src/watch.rs
 @@ -17,8 +17,8 @@
@@ -2896,7 +1639,7 @@
  }
  
  /// Guarded blocks of view memory.
-@@ -860,6 +1143,12 @@
+@@ -861,6 +1144,12 @@
      let dirty_runs = missing_runs(&g.clean, first, last);
      if dirty_runs.is_empty() {
          // Nothing written, mapped or new since the range was last taken.
@@ -2909,7 +1652,7 @@
          return written;
      }
      let mut uncommitted_until = first;
-@@ -1146,6 +1435,7 @@
+@@ -1147,6 +1436,7 @@
      crate::titleviews::aliases_of_range(at, len, MANY_VIEWS, |a| {
          let block = a / BLOCK;
          if g.protected.contains(&block) && g.clean.remove(&block) {
@@ -2917,7 +1660,7 @@
              ALIASES[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
          }
      });
-@@ -1307,6 +1597,7 @@
+@@ -1308,6 +1598,7 @@
      if first + 1 == last && g.alias.is_empty() {
          if g.protected.remove(&first) {
              g.clean.remove(&first);
@@ -2925,7 +1668,7 @@
              set_block(first, windows_sys::Win32::System::Memory::PAGE_READWRITE);
              return true;
          }
-@@ -1365,6 +1656,7 @@
+@@ -1366,6 +1657,7 @@
      if first + 1 == last && (g.alias.is_empty() || !g.alias.contains_key(&first)) {
          if g.protected.remove(&first) {
              g.clean.remove(&first);
@@ -2933,7 +1676,7 @@
              to_open.push(first);
              let _ = release_aliases(g, first);
              return true;
-@@ -1384,6 +1676,7 @@
+@@ -1385,6 +1677,7 @@
      for block in blocks.into_iter().chain(shown) {
          if g.protected.remove(&block) {
              g.clean.remove(&block);
@@ -2941,7 +1684,7 @@
              // A block we made read-only.
              to_open.push(block);
              opened = true;
-@@ -1897,6 +2190,7 @@
+@@ -1898,6 +2191,7 @@
          }
          if g.protected.remove(&first) {
              g.clean.remove(&first);
@@ -2949,7 +1692,7 @@
              let _opened = release_aliases(&mut g, first);
              #[cfg(feature = "diagnostics")]
              crate::vmcalls::aliases_released(_opened);
-@@ -1942,6 +2236,7 @@
+@@ -1943,6 +2237,7 @@
          for block in blocks {
              g.protected.remove(&block);
              g.clean.remove(&block);
@@ -2957,7 +1700,7 @@
              // Its aliases elsewhere still show the old pages, read-only by us.
              let _opened = release_aliases(&mut g, block);
              #[cfg(feature = "diagnostics")]
-@@ -2239,6 +2534,30 @@
+@@ -2240,6 +2535,30 @@
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -2988,7 +1731,7 @@
  
      fn empty_guards() -> Guards {
          Guards {
-@@ -2756,7 +3075,8 @@
+@@ -2757,7 +3076,8 @@
      fn asked_any_and_writes_ahead_into_reuse_buffer_and_honor_ahead_bounds() {
          let mut j = Journal {
              asked: 42,
@@ -2998,7 +1741,7 @@
              found: Vec::new(),
              ahead: vec![(10, 20), (30, 40)],
              ahead_asked: 42,
-@@ -2795,7 +3115,8 @@
+@@ -2796,7 +3116,8 @@
  
          let mut j = Journal {
              asked: 100,
@@ -3056,7 +1799,7 @@
  }
  
  /// XeSS frame generation is asked for in this run (the upscaler dispatch then gathers its inputs).
-@@ -608,4 +632,26 @@
+@@ -634,4 +658,26 @@
          }
          SHOWN_EACH.store(status.frames_presented, Relaxed);
      }
