@@ -813,7 +813,7 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
 // Frame generation at the present.
 
 /// Depth and motion-vector copies of the last tagged present: held so a
-/// scene break can re-tag them for one wind-down present (see [`before_present`]).
+/// scene break can re-tag them while FG stays on (see [`before_present`]).
 struct LastInputs {
     depth: ID3D12Resource,
     vectors: ID3D12Resource,
@@ -836,13 +836,8 @@ struct State {
     kept: Vec<Box<dyn std::any::Any + Send>>,
     /// Render, motion-vector and output sizes of the last usable present.
     previous_sizes: Option<[[u32; 2]; 3]>,
-    /// Last tagged inputs: reused once when the title drops them mid-FG.
+    /// Last tagged inputs: reused when the title drops them mid-FG.
     last_inputs: Option<LastInputs>,
-    /// Turn FG off in [`after_present`]: `slDLSSGSetOptions(OFF)` before
-    /// `Present` races Streamline's sync present mutex and skips the present.
-    pending_off: bool,
-    /// Back-buffer size for the deferred [`pending_off`] `switch`.
-    pending_off_size: [u32; 2],
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -905,25 +900,15 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
     let previous_sizes = state.previous_sizes.take();
     if frame == 0 {
         // Reflex is not active: no frame number, no markers, no generation.
+        // Do not call `slDLSSGSetOptions(OFF)` here: OFF around Present races
+        // Streamline's present mutex and skips the present (see below).
         if wanted != 0 {
             once!(warn, "Streamline: a present without a Reflex frame number (Reflex refused?): frame generation needs Reflex");
-        }
-        if state.on {
-            state.pending_off = true;
-            state.pending_off_size = size;
-        } else {
-            switch(functions, state, false, wanted, size);
         }
         return;
     }
     let Some(token) = frame_token(sl, index(frame)) else {
         once!(warn, frame, "Streamline: no frame token");
-        if state.on {
-            state.pending_off = true;
-            state.pending_off_size = size;
-        } else {
-            switch(functions, state, false, wanted, size);
-        }
         return;
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
@@ -975,10 +960,11 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
             });
         }
     }
-    // Turning FG off *before* Present races Streamline's sync present mutex
-    // ("Couldn't lock the mutex on sync present") and wedges the submit
-    // thread. Keep FG on for this Present with the last tags, and ask for
-    // off in [`after_present`] so the next Present runs with FG off.
+    // Never call `slDLSSGSetOptions(OFF)` around Present: before or after,
+    // Streamline then skips the next Present ("Couldn't lock the mutex on
+    // sync/async present"), the submit thread wedges for 20s, and the title
+    // watchdog writes null. Keep FG on through untagged presents by
+    // re-tagging the last inputs; only [`resizing`] turns FG off.
     let want_on = tagged && wanted != 0;
     let mut present_tagged = tagged;
     if state.on && !want_on {
@@ -1004,22 +990,14 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
                 } else {
                     once!(
                         warn,
-                        "Streamline: re-tag of last inputs for wind-down: {} ({code})",
+                        "Streamline: re-tag of last inputs across scene break: {} ({code})",
                         abi::result_name(code)
                     );
                 }
             }
-            if !present_tagged {
-                let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS]
-                    .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
-                // SAFETY: null tags.
-                unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
-            }
+            // Do not null-tag while FG is on: that races the async present mutex.
         }
-        state.pending_off = true;
-        state.pending_off_size = size;
     } else {
-        state.pending_off = false;
         switch(functions, state, want_on, wanted, size);
     }
     if present_tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
@@ -1141,24 +1119,17 @@ unsafe extern "C" fn present_error(error: *const i32) {
     once!(warn, hresult = format_args!("{:#x}", code as u32), "Streamline: DLSS Frame Generation: a present failed");
 }
 
-/// After the present: what DLSS-G says it showed, and any deferred FG-off.
+/// After the present: what DLSS-G says it showed.
 pub(crate) fn after_present() {
     if !live() {
         return;
     }
     let Some(functions) = FUNCTIONS.get() else { return };
-    let mut held = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(state) = held.as_mut() else { return };
-    if state.pending_off {
-        state.pending_off = false;
-        let size = state.pending_off_size;
-        let wanted = crate::dlssfg::asked_count();
-        switch(functions, state, false, wanted, size);
-        state.last_inputs = None;
-    }
-    if !state.on {
+    let held = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if !held.as_ref().is_some_and(|s| s.on) {
         return;
     }
+    drop(held);
     let Some(get_state) = functions.dlssg_get_state else { return };
     let mut dlssg = abi::DlssgState::default();
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
@@ -1209,7 +1180,6 @@ pub(crate) fn resizing() {
         s.generated = 0;
         s.previous_sizes = None;
         s.last_inputs = None;
-        s.pending_off = false;
         FG_PER.store(1, Relaxed);
         QUIET.store(0, Relaxed);
     }

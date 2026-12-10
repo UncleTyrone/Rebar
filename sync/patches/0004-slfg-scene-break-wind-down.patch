@@ -1,43 +1,13 @@
 diff --git a/crates/larp-gpu/src/slfg.rs b/crates/larp-gpu/src/slfg.rs
-index 805dc3fe..52cc7639 100644
+index 805dc3fe..87ffe072 100644
 --- a/crates/larp-gpu/src/slfg.rs
 +++ b/crates/larp-gpu/src/slfg.rs
-@@ -1,6 +1,5 @@
- //! DLSS Frame Generation and Reflex through NVIDIA Streamline: the second
--//! frame generation backend, ported from Darner (`darner-gpu::streamline`,
--//! its Linux/NVIDIA fork "ultimate"), where it is the path that shows
-+//! frame generation backend, the path that shows
- //! generated frames under Proton.
- //!
- //! `LARP_FG_BACKEND` picks the backend of DLSS frame generation:
-@@ -86,10 +85,10 @@ pub fn backend_streamline() -> bool {
- }
- 
- /// `LARP_FG_BACKEND` names Streamline (`streamline` or `sl`), as
--/// [`larp_core::switch::word`] reads it.
-+/// [`rebar_core::switch::word`] reads it.
- fn asks_streamline(value: Option<&std::ffi::OsStr>) -> bool {
-     let backends = ["ngx", "streamline", "sl"];
--    let backend = larp_core::switch::word_in("LARP_FG_BACKEND", value, &backends);
-+    let backend = rebar_core::switch::word_in("LARP_FG_BACKEND", value, &backends);
-     matches!(backend, Some("streamline" | "sl"))
- }
- 
-@@ -456,7 +455,7 @@ fn wide(path: &Path) -> Vec<u16> {
- /// followed by the DLSS model folder (`LARP_DLSS_PATH` / `<exe>\dlss`) when
- /// distinct. Streamline's `sl.common` forwards all `paths_to_plugins` entries
- /// to `NVSDK_NGX_FeatureCommonInfo::PathListInfo` on `slSetD3DDevice`, so
--/// omitting the DLSS folder causes larp's subsequent NGX DLSS Super Resolution
-+/// omitting the DLSS folder causes rebar's subsequent NGX DLSS Super Resolution
- /// init to fail with `0xBAD00004` (`FeatureNotFound`) unless `nvngx_dlss.dll`
- /// is duplicated into `<exe>\streamline` (issue #1080).
- fn plugin_search_paths(streamline_dir: &Path, dlss_dir: Option<&Path>) -> Vec<PathBuf> {
-@@ -813,6 +812,15 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
+@@ -813,6 +813,15 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
  
  // Frame generation at the present.
  
 +/// Depth and motion-vector copies of the last tagged present: held so a
-+/// scene break can re-tag them for one wind-down present (see [`before_present`]).
++/// scene break can re-tag them while FG stays on (see [`before_present`]).
 +struct LastInputs {
 +    depth: ID3D12Resource,
 +    vectors: ID3D12Resource,
@@ -48,55 +18,34 @@ index 805dc3fe..52cc7639 100644
  #[derive(Default)]
  struct State {
      /// Frame generation on, and the frames generated to each it was asked.
-@@ -828,6 +836,13 @@ struct State {
+@@ -828,6 +837,8 @@ struct State {
      kept: Vec<Box<dyn std::any::Any + Send>>,
      /// Render, motion-vector and output sizes of the last usable present.
      previous_sizes: Option<[[u32; 2]; 3]>,
-+    /// Last tagged inputs: reused once when the title drops them mid-FG.
++    /// Last tagged inputs: reused when the title drops them mid-FG.
 +    last_inputs: Option<LastInputs>,
-+    /// Turn FG off in [`after_present`]: `slDLSSGSetOptions(OFF)` before
-+    /// `Present` races Streamline's sync present mutex and skips the present.
-+    pending_off: bool,
-+    /// Back-buffer size for the deferred [`pending_off`] `switch`.
-+    pending_off_size: [u32; 2],
  }
  
  static STATE: Mutex<Option<State>> = Mutex::new(None);
-@@ -864,7 +879,7 @@ fn quiet_step(quiet: u32, shown: u32) -> (u32, bool) {
- /// does on RTX 20/30 when its own start fails ("DLSS frame generation could
- /// not start on this GPU", #4478): Streamline says supported, the options
- /// are taken, and every present shows the title's frame alone. Never said
--/// with OptiScaler beside `larp.exe`: the frames are then its generator's,
-+/// with OptiScaler beside `rebar.exe`: the frames are then its generator's,
- /// and DLSS-G's count of them is not its account.
- fn refused(quiet: u32, optiscaler: bool) -> bool {
-     quiet >= QUIET_PRESENTS && !optiscaler
-@@ -893,12 +908,22 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+@@ -890,15 +901,15 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+     let previous_sizes = state.previous_sizes.take();
+     if frame == 0 {
+         // Reflex is not active: no frame number, no markers, no generation.
++        // Do not call `slDLSSGSetOptions(OFF)` here: OFF around Present races
++        // Streamline's present mutex and skips the present (see below).
          if wanted != 0 {
              once!(warn, "Streamline: a present without a Reflex frame number (Reflex refused?): frame generation needs Reflex");
          }
 -        switch(functions, state, false, wanted, size);
-+        if state.on {
-+            state.pending_off = true;
-+            state.pending_off_size = size;
-+        } else {
-+            switch(functions, state, false, wanted, size);
-+        }
          return;
      }
      let Some(token) = frame_token(sl, index(frame)) else {
          once!(warn, frame, "Streamline: no frame token");
 -        switch(functions, state, false, wanted, size);
-+        if state.on {
-+            state.pending_off = true;
-+            state.pending_off_size = size;
-+        } else {
-+            switch(functions, state, false, wanted, size);
-+        }
          return;
      };
      let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
-@@ -940,15 +965,64 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+@@ -940,15 +951,57 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
          );
          true
      });
@@ -119,10 +68,11 @@ index 805dc3fe..52cc7639 100644
 +            });
 +        }
 +    }
-+    // Turning FG off *before* Present races Streamline's sync present mutex
-+    // ("Couldn't lock the mutex on sync present") and wedges the submit
-+    // thread. Keep FG on for this Present with the last tags, and ask for
-+    // off in [`after_present`] so the next Present runs with FG off.
++    // Never call `slDLSSGSetOptions(OFF)` around Present: before or after,
++    // Streamline then skips the next Present ("Couldn't lock the mutex on
++    // sync/async present"), the submit thread wedges for 20s, and the title
++    // watchdog writes null. Keep FG on through untagged presents by
++    // re-tagging the last inputs; only [`resizing`] turns FG off.
 +    let want_on = tagged && wanted != 0;
 +    let mut present_tagged = tagged;
 +    if state.on && !want_on {
@@ -148,29 +98,21 @@ index 805dc3fe..52cc7639 100644
 +                } else {
 +                    once!(
 +                        warn,
-+                        "Streamline: re-tag of last inputs for wind-down: {} ({code})",
++                        "Streamline: re-tag of last inputs across scene break: {} ({code})",
 +                        abi::result_name(code)
 +                    );
 +                }
 +            }
-+            if !present_tagged {
-+                let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS]
-+                    .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
-+                // SAFETY: null tags.
-+                unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
-+            }
++            // Do not null-tag while FG is on: that races the async present mutex.
 +        }
-+        state.pending_off = true;
-+        state.pending_off_size = size;
 +    } else {
-+        state.pending_off = false;
 +        switch(functions, state, want_on, wanted, size);
 +    }
 +    if present_tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
      // Also drive the hybrid Streamline SDK module (`crate::streamline`) when
      // it came up after the host device: keep its DLSS-G / tag / constants
      // path live alongside this interposer path.
-@@ -961,7 +1035,6 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+@@ -961,7 +1014,6 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
              state.kept.remove(0);
          }
      }
@@ -178,13 +120,7 @@ index 805dc3fe..52cc7639 100644
      if tagged && state.on {
          state.previous_sizes = sizes;
      }
-@@ -1068,25 +1141,39 @@ unsafe extern "C" fn present_error(error: *const i32) {
-     once!(warn, hresult = format_args!("{:#x}", code as u32), "Streamline: DLSS Frame Generation: a present failed");
- }
- 
--/// After the present: what DLSS-G says it showed.
-+/// After the present: what DLSS-G says it showed, and any deferred FG-off.
- pub(crate) fn after_present() {
+@@ -1073,20 +1125,27 @@ pub(crate) fn after_present() {
      if !live() {
          return;
      }
@@ -192,19 +128,12 @@ index 805dc3fe..52cc7639 100644
 -    let on = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.on);
 -    if !on {
 +    let Some(functions) = FUNCTIONS.get() else { return };
-+    let mut held = STATE.lock().unwrap_or_else(|e| e.into_inner());
-+    let Some(state) = held.as_mut() else { return };
-+    if state.pending_off {
-+        state.pending_off = false;
-+        let size = state.pending_off_size;
-+        let wanted = crate::dlssfg::asked_count();
-+        switch(functions, state, false, wanted, size);
-+        state.last_inputs = None;
-+    }
-+    if !state.on {
++    let held = STATE.lock().unwrap_or_else(|e| e.into_inner());
++    if !held.as_ref().is_some_and(|s| s.on) {
          return;
      }
 -    let mut state = abi::DlssgState::default();
++    drop(held);
 +    let Some(get_state) = functions.dlssg_get_state else { return };
 +    let mut dlssg = abi::DlssgState::default();
      let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
@@ -226,7 +155,7 @@ index 805dc3fe..52cc7639 100644
      QUIET.store(quiet, Relaxed);
      if say && refused(quiet, crate::mfg::optiscaler().is_some()) {
          tracing::warn!(
-@@ -1095,11 +1182,11 @@ pub(crate) fn after_present() {
+@@ -1095,11 +1154,11 @@ pub(crate) fn after_present() {
              "Streamline: DLSS Frame Generation is on, but no generated frame was shown: the generator did not start; {REFUSED_ADVICE}"
          );
      }
@@ -242,43 +171,11 @@ index 805dc3fe..52cc7639 100644
              "Streamline: DLSS Frame Generation status changed (0 ok, 1 output too small, 2 Reflex not seen, 4 HDR format, 8 constants invalid, 16 back buffer index not asked)"
          );
      }
-@@ -1121,6 +1208,8 @@ pub(crate) fn resizing() {
+@@ -1121,6 +1180,7 @@ pub(crate) fn resizing() {
          s.on = false;
          s.generated = 0;
          s.previous_sizes = None;
 +        s.last_inputs = None;
-+        s.pending_off = false;
          FG_PER.store(1, Relaxed);
          QUIET.store(0, Relaxed);
-     }
-@@ -1170,7 +1259,7 @@ pub(crate) fn line(frames: f64) {
-     if presents == 0 {
-         return;
-     }
--    tracing::debug!(
-+    tracing::info!(
-         "  Streamline frame generation: {presents} presents ({:.2} per title frame), {} tagged, {} without inputs, {} frames shown by DLSS-G, status {:#x}",
-         presents as f64 / frames.max(1.0),
-         TAGGED.swap(0, Relaxed),
-@@ -1222,8 +1311,8 @@ mod tests {
- 
-     #[test]
-     fn plugin_search_paths_includes_distinct_dlss_folder_second() {
--        let sl = Path::new(r"C:\Larp\bin\streamline");
--        let dlss = Path::new(r"C:\Larp\bin\dlss");
-+        let sl = Path::new(r"C:\Rebar\bin\streamline");
-+        let dlss = Path::new(r"C:\Rebar\bin\dlss");
-         let paths = plugin_search_paths(sl, Some(dlss));
-         assert_eq!(paths.len(), 2);
-         assert!(same_path(&paths[0], sl));
-@@ -1232,8 +1321,8 @@ mod tests {
- 
-     #[test]
-     fn plugin_search_paths_deduplicates_same_folder_and_omits_none() {
--        let sl = Path::new(r"C:\Larp\bin\streamline");
--        let sl_variant = Path::new(r"c:/larp/bin/streamline/");
-+        let sl = Path::new(r"C:\Rebar\bin\streamline");
-+        let sl_variant = Path::new(r"c:/rebar/bin/streamline/");
-         assert_eq!(plugin_search_paths(sl, Some(sl_variant)).len(), 1);
-         assert_eq!(plugin_search_paths(sl, None).len(), 1);
      }
