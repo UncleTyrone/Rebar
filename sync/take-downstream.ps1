@@ -282,6 +282,13 @@ if ($Continue) {
         [void](G fetch upstream)
         Write-Host 'Fetching the downstream...'
         [void](G fetch --no-tags $cfg.url ('+refs/heads/' + $cfg.branch + ':refs/downstream/source'))
+        # Ask the remote again, on its own, what its branch is now: what was fetched must be exactly that.
+        $remote = (& git ls-remote $cfg.url ('refs/heads/' + $cfg.branch) 2>&1 | Out-String).Trim().Split("`t")[0]
+        $fetched = (G rev-parse --verify 'refs/downstream/source^{commit}')[0].Trim()
+        if ($remote -notmatch '^[0-9a-f]{40}$') { throw 'The downstream''s remote did not answer (ls-remote): not sure the fetch is fresh.' }
+        if ($remote -ne $fetched) { throw ('The downstream''s remote is at {0} but {1} was fetched: fetch again.' -f $remote.Substring(0, 8), $fetched.Substring(0, 8)) }
+        $when = (G log -1 --format=%ci $fetched)[0]
+        Write-Host ('The downstream is at {0} ({1}), the same as its remote: {2} commits.' -f $fetched.Substring(0, 8), $when, (G rev-list --count $fetched)[0])
     }
     if ((Invoke-Helper mirror $repo 'refs/downstream/source' 'refs/downstream/mirror') -ne 0) { throw 'Mirroring the downstream failed.' }
     $larp = (G rev-parse --verify ($LarpRef + '^{commit}'))[0].Trim()
