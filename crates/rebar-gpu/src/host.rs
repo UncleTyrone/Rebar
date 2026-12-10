@@ -3465,11 +3465,6 @@ fn create() -> windows::core::Result<Host> {
                 tracing::warn!("device-removed data asked (REBAR_D3D12_DRED) but this D3D12 gave no settings for it");
             }
         }
-        // Streamline interposer path (`crate::slfg`), only on explicit opt-in
-        // (`REBAR_FG_BACKEND=streamline`): loaded before the device.
-        if crate::slfg::backend_streamline() {
-            crate::slfg::init();
-        }
         tracing::info!(build = build_name(), "Rebar (github.com/UncleTyrone/Rebar): rebar build {}", build_name());
         let native = !on_wine();
         // PIX can also launch this process with the GPU capturer already loaded.
@@ -3479,11 +3474,14 @@ fn create() -> windows::core::Result<Host> {
             crate::pix::mark_attached();
         }
         let device = create_host_device()?;
-        // Hybrid Streamline SDK path (`crate::streamline`): always attempted
-        // after the host device exists (DLSS-G / Reflex / PCL through it when
-        // the runtime is present). Swap-chain upgrade still goes through
-        // `streamline::upgrade_factory` below.
+        // Streamline's module first. When it comes up it owns DLSS frame
+        // generation, Reflex and the factory proxy. The interposer
+        // (`crate::slfg`) is only for an explicit backend when the module
+        // did not come up, and it is started after that is known.
         crate::streamline::init(&device);
+        if !crate::streamline::active() && crate::slfg::backend_streamline() {
+            crate::slfg::init();
+        }
         // Before anything else has a static sampler.
         crate::pipeline::samplers::prime(&device);
         crate::tdr::log();
@@ -3508,15 +3506,21 @@ fn create() -> windows::core::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
-        // With Streamline's frame generation the direct queue is made through
+        // With the interposer's frame generation the direct queue is made through
         // its device proxy (the native queue behind it is ours to submit on).
-        let queue: ID3D12CommandQueue = match crate::slfg::device_made(&device) {
-            Some(queue) => queue,
-            None => device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+        // The module's path keeps the system's queue and proxies the factory.
+        let queue: ID3D12CommandQueue = if !crate::streamline::active() && crate::slfg::backend_streamline() {
+            crate::slfg::device_made(&device)
+        } else {
+            None
+        }
+        .map(Ok)
+        .unwrap_or_else(|| {
+            device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
                 Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
                 ..Default::default()
-            })?,
-        };
+            })
+        })?;
         let compute: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
             Type: crate::queues::compute_type(),
             ..Default::default()
@@ -18943,10 +18947,12 @@ impl Host {
         // generates before it, unless the frame is read back at once.
         let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
-        // Streamline's frame generation (`crate::slfg`): the swap chain is
-        // its own and generates at our present; rebar's own stays out.
-        let streamline = crate::slfg::live();
-        if !streamline
+        // The interposer's frame generation (`crate::slfg`): the swap chain is
+        // its own and generates at our present; rebar's own stays out. When
+        // the Streamline module is up, `dlssfg::present` tags the frame and
+        // the module's proxy presents it, so the interposer stays out.
+        let slfg_live = crate::slfg::live() && !crate::streamline::active();
+        if !slfg_live
             && crate::dlssfg::present(self, &p.swap_chain, shown, &laid, [own.0, own.1], [width, height], format, read_now)
         {
             p.meter.frame(p.hwnd);
@@ -19063,13 +19069,11 @@ impl Host {
                 let _zone = rebar_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
                 let frame = crate::reflex::presenting();
-                if streamline {
+                if slfg_live {
                     crate::slfg::before_present(frame, [width, height]);
-                } else if crate::streamline::active() {
-                    crate::streamline::before_present(frame, [width, height]);
                 }
                 presented(p.swap_chain.Present(0, present_flags()));
-                if streamline {
+                if slfg_live {
                     crate::slfg::after_present();
                 }
                 if flown != 0 {
@@ -19098,9 +19102,12 @@ impl Host {
         // SAFETY: plain object creation for our window.
         unsafe {
             let mut factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
-            // With Streamline, its proxy: the swap chain made through it is
-            // Streamline's, which presents and paces DLSS-G's frames.
-            if let Some(proxy) = crate::streamline::upgrade_factory(&factory) {
+            // The module's proxy, preferred: the swap chain made through it
+            // is Streamline's, which presents and paces DLSS-G's frames.
+            // The interposer's factory is used only when the module is not up.
+            if crate::streamline::active()
+                && let Some(proxy) = crate::streamline::upgrade_factory(&factory)
+            {
                 factory = proxy;
             }
             // Presents that the screen's refresh does not hold, where the
@@ -19158,11 +19165,18 @@ impl Host {
                 Flags: swap_chain_flags().0 as u32,
                 ..Default::default()
             };
-            // With Streamline's frame generation: through its factory proxy
-            // and on its queue proxy, so the swap chain is its proxy.
-            let proxied = crate::slfg::swap_chain_factory(&factory).map(|(proxy, queue)| {
-                proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
-            });
+            // With the interposer's frame generation: through its factory proxy
+            // and on its queue proxy, so the swap chain is its proxy. The
+            // module already upgraded `factory`; the system's queue is used.
+            let proxied = if crate::streamline::active() {
+                None
+            } else {
+                crate::slfg::swap_chain_factory(&factory).map(|(proxy, queue)| {
+                    proxy
+                        .CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None)
+                        .and_then(|s| s.cast::<IDXGISwapChain3>())
+                })
+            };
             let swap_chain = match proxied {
                 Some(Ok(swap_chain)) => {
                     crate::slfg::swap_chain_made(true, None);

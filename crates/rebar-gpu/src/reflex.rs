@@ -556,8 +556,16 @@ pub(crate) fn presenting() -> u64 {
     if ACTIVE.load(Relaxed) { PRESENTING.load(Relaxed) } else { 0 }
 }
 
+/// The frame the present being made carries (0: none), for its constants
+/// (`crate::dlssfg`, when the Streamline module is up). The markers of that
+/// present were stored with this number.
+pub(crate) fn presenting_frame() -> u64 {
+    PRESENTING.load(Relaxed)
+}
+
 /// The present [`present_begin`] opened has been made.
 pub(crate) fn present_end(frame: u64) {
+    PRESENTING.store(0, Relaxed);
     if frame != 0
         && let Some(api) = api()
     {

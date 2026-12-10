@@ -166,6 +166,13 @@ Four rule tables in `larp-sync.py` (and `sync/scrub.json`) are about single larp
   - `0003-fps-line-fg-after-its-rate.patch`: the painted FPS line (`REBAR_PERF_OVERLAY=mini`) reads
     "60 FPS 120 FG", the rate frame generation shows before its label as the title's rate is, all of it in
     white (larp: "60 FPS FG 120", labels and the shown rate in colour; owner's request, 2026-12-08).
+  - `0004-streamline-module-frame-generation.patch`: when the Streamline module comes up it owns DLSS
+    frame generation (init, the factory proxy, the frame's tags and Reflex markers). The interposer path
+    stays for an explicit backend when the module did not come up, and keeps frame generation on
+    through a short untagged stretch so a fade does not turn it off on the first present. The module
+    looks for its files in `REBAR_STREAMLINE_DIR`, then `REBAR_DLSS_PATH`, then `streamline` beside
+    the program. The combined tree had started both and let the interposer drive frame generation
+    (2026-12-10).
 
 ## Rebar's touch points in larp-owned files
 
