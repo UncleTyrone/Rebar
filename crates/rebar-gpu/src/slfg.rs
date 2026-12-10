@@ -838,6 +838,17 @@ struct State {
     previous_sizes: Option<[[u32; 2]; 3]>,
     /// Last tagged inputs: reused when the title drops them mid-FG.
     last_inputs: Option<LastInputs>,
+    /// DLSS-G may turn on: false through the intro cinematic and its fade.
+    /// Streamline still owns the swap chain and Reflex (frame pacing); only
+    /// `slDLSSGSetOptions(ON)` waits. Turning FG on for that first tagged
+    /// stretch wedges Present at multi-frame counts (load → fade crash).
+    fg_armed: bool,
+    /// Saw at least one tagged present while FG was wanted.
+    saw_tags: bool,
+    /// Saw an untagged present after [`saw_tags`] (the intro fade / load gap).
+    saw_untagged_after_tags: bool,
+    /// Consecutive tagged presents while wanted; arms without a gap if huge.
+    tagged_run: u32,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -882,6 +893,11 @@ fn refused(quiet: u32, optiscaler: bool) -> bool {
 
 /// What to do about [`refused`], for the log and the menu's status.
 const REFUSED_ADVICE: &str = "with MFG Unlocker on an RTX 20/30 card add OptiScaler (FGInput=dlssg, FGOutput=xefg), or set the frame generator to FSR and remove the unlocker: docs/frame-generation.md";
+
+/// Consecutive tagged presents with FG wanted that arm DLSS-G without an
+/// untagged gap (~30 s at 30 fps). The intro cinematic is far shorter; the
+/// usual arm is tagged → untagged (fade) → tagged (gameplay).
+const ARM_AFTER_TAGGED: u32 = 900;
 
 /// Before the present of frame `frame` (its Reflex number) of a picture of
 /// `size` (the back buffer's): the frame's constants and tags, and frame
@@ -960,12 +976,34 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
             });
         }
     }
+    // Arm DLSS-G only after the intro: Streamline stays the present path
+    // (RTX 50 pacing), but `slDLSSGSetOptions(ON)` during the first tagged
+    // stretch (cinematic) then a fade wedges Present even without OFF.
+    if tagged && wanted != 0 {
+        state.tagged_run = state.tagged_run.saturating_add(1);
+        state.saw_tags = true;
+        if !state.fg_armed
+            && (state.saw_untagged_after_tags || state.tagged_run >= ARM_AFTER_TAGGED)
+        {
+            state.fg_armed = true;
+            tracing::info!(
+                after_gap = state.saw_untagged_after_tags,
+                tagged_run = state.tagged_run,
+                "Streamline: DLSS Frame Generation armed (past intro fade, or long tagged run)"
+            );
+        }
+    } else {
+        if state.saw_tags {
+            state.saw_untagged_after_tags = true;
+        }
+        state.tagged_run = 0;
+    }
     // Never call `slDLSSGSetOptions(OFF)` around Present: before or after,
     // Streamline then skips the next Present ("Couldn't lock the mutex on
     // sync/async present"), the submit thread wedges for 20s, and the title
     // watchdog writes null. Keep FG on through untagged presents by
     // re-tagging the last inputs; only [`resizing`] turns FG off.
-    let want_on = tagged && wanted != 0;
+    let want_on = tagged && wanted != 0 && state.fg_armed;
     let mut present_tagged = tagged;
     if state.on && !want_on {
         if !tagged {
