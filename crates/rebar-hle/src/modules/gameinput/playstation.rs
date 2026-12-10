@@ -1856,7 +1856,9 @@ mod host {
                             touchpad_mode,
                             &packets,
                             click_held,
-                            crate::mapmouse::is_map_active(),
+                            // mouselook takes the map prologue when mouse and keyboard
+                            // is on, so mapmouse never sees the map.
+                            crate::mapmouse::is_map_active() || crate::mouselook::map_active(),
                             crate::settings::is_open(),
                             now,
                         );

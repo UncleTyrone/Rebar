@@ -841,7 +841,33 @@ struct Inputs {
     camera: Option<Camera>,
 }
 
-static COPIES: Mutex<Option<Arc<InputCopies>>> = Mutex::new(None);
+/// Idle depth and motion-vector copies. A slot still held by a list or by
+/// [`Inputs`] is in flight and must not be written. Six covers a 6x present
+/// while the title frame is still being read (`317194ce`).
+const COPY_SLOTS: usize = 6;
+static COPIES: Mutex<Vec<Arc<InputCopies>>> = Mutex::new(Vec::new());
+
+#[derive(Debug, PartialEq, Eq)]
+enum CopySlot {
+    Reuse(usize),
+    Replace(usize),
+    New,
+}
+
+/// An idle slot that `fits`, else an idle slot to replace, else a new slot
+/// while the pool is under [`COPY_SLOTS`]. None: every slot is in flight.
+fn copy_slot<T>(pool: &[Arc<T>], fits: impl Fn(&T) -> bool) -> Option<CopySlot> {
+    let mut idle = None;
+    for (index, copies) in pool.iter().enumerate() {
+        if Arc::strong_count(copies) == 1 {
+            if fits(copies) {
+                return Some(CopySlot::Reuse(index));
+            }
+            idle = Some(index);
+        }
+    }
+    idle.map(CopySlot::Replace).or_else(|| (pool.len() < COPY_SLOTS).then_some(CopySlot::New))
+}
 
 /// Inputs by the title list their dispatch was recorded into, until that
 /// list is submitted; and whether there are any.
@@ -908,10 +934,7 @@ pub(crate) fn texture(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) 
 fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<InputCopies>> {
     let (depth_desc, depth_key) = describe(depth);
     let (vectors_desc, vectors_key) = describe(vectors);
-    let mut slot = held(&COPIES);
-    if let Some(copies) = slot.as_ref().filter(|c| c.made_for == [depth_key, vectors_key]) {
-        return Some(copies.clone());
-    }
+    let key = [depth_key, vectors_key];
     // As the title's, less what only its own use needs: a copy is written
     // by copies and read by the feature.
     let like = |mut desc: D3D12_RESOURCE_DESC| {
@@ -919,10 +942,16 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
         desc.Flags &= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
         desc
     };
+    let mut pool = held(&COPIES);
+    let replace = match copy_slot(&pool, |copies| copies.made_for == key)? {
+        CopySlot::Reuse(index) => return Some(pool[index].clone()),
+        CopySlot::Replace(index) => Some(index),
+        CopySlot::New => None,
+    };
     let made = Arc::new(InputCopies {
         depth: texture(&like(depth_desc), INPUT_REST)?,
         vectors: texture(&like(vectors_desc), INPUT_REST)?,
-        made_for: [depth_key, vectors_key],
+        made_for: key,
     });
     COPIES_MADE.fetch_add(1, Relaxed);
     tracing::debug!(
@@ -930,7 +959,11 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
         motion_vectors = format_args!("{}x{} format {}", vectors_key.0, vectors_key.1, vectors_key.2),
         "frame generation: copies of the frame's depth and motion vectors made"
     );
-    *slot = Some(made.clone());
+    if let Some(index) = replace {
+        pool[index] = made.clone();
+    } else {
+        pool.push(made.clone());
+    }
     Some(made)
 }
 
@@ -2050,7 +2083,8 @@ fn forget_inputs() {
         PENDING_ANY.store(false, Relaxed);
     }
     *held(&SUBMITTED) = None;
-    *held(&COPIES) = None;
+    // In-flight copies stay until the list that holds them finishes.
+    held(&COPIES).retain(|copies| Arc::strong_count(copies) > 1);
 }
 
 /// Takes up `wanted`, the generator and count asked for, at this present
@@ -3390,5 +3424,22 @@ mod card_time_tests {
         assert_eq!(ran_in_order(sent.into_iter(), 6), [2, 4, 0]);
         assert_eq!(ran_in_order(sent.into_iter(), 7), [2, 4, 0, 3]);
         assert_eq!(ran_in_order(sent.into_iter(), 2), [0usize; 0]);
+    }
+}
+
+#[cfg(test)]
+mod copy_pool_tests {
+    use super::{Arc, COPY_SLOTS, CopySlot, copy_slot};
+
+    #[test]
+    fn input_copy_pool_uses_only_idle_slots() {
+        let pool: Vec<_> = (0..COPY_SLOTS).map(Arc::new).collect();
+        let mut in_flight = pool.clone();
+        assert_eq!(copy_slot(&pool[..COPY_SLOTS - 1], |_| true), Some(CopySlot::New));
+        assert_eq!(copy_slot(&pool, |_| true), None);
+        let last = COPY_SLOTS - 1;
+        in_flight.pop();
+        assert_eq!(copy_slot(&pool, |&key| key == last), Some(CopySlot::Reuse(last)));
+        assert_eq!(copy_slot(&pool, |&key| key == 0), Some(CopySlot::Replace(last)));
     }
 }

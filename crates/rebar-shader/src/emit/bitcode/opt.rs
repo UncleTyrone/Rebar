@@ -1406,6 +1406,14 @@ impl Module {
         self.int_const(ty, signed(bits, x & mask(bits)))
     }
 
+    /// Signaling NaN bits. A float constant quiets them (`#3883`, larp `c63f5980`).
+    fn signaling_f32(&self, v: V) -> bool {
+        let V::Const(c) = v else { return false };
+        let Const::Int(bits) = self.consts[c as usize].1 else { return false };
+        let b32 = bits as u32;
+        (b32 & 0x7fc0_0000) == 0x7f80_0000 && (b32 & 0x003f_ffff) != 0
+    }
+
     fn fold_bitcast(&mut self, v: V, to: Ty) -> Option<V> {
         let from = self.type_of(v);
         if from == to {
@@ -1422,7 +1430,11 @@ impl Module {
                 if self.types[to.0 as usize] == TypeDef::Float
                     && self.int_bits(from) == Some(32) =>
             {
-                Some(self.f32(bits as u32))
+                let b32 = bits as u32;
+                if self.signaling_f32(v) {
+                    return None;
+                }
+                Some(self.f32(b32))
             }
             Const::Float(bits) if self.int_bits(to) == Some(32) => {
                 Some(self.int_const(to, i64::from(bits as i32)))
@@ -1812,6 +1824,8 @@ impl Module {
                         neighbors[n].push(m);
                         neighbors[m].push(n);
                     }
+                } else if self.signaling_f32(v) {
+                    blocked[n] = true;
                 } else if !matches!(v, V::Const(_))
                     && !matches!(self.op_of(v), Some(&Op::Cast(Cast::Bitcast, f))
                         if self.type_of(f) == float)
@@ -8144,7 +8158,7 @@ mod tests {
             m.terminate(entry, Term::CondBr(selector, above, below));
             let f = m.load(above, floats);
             let cast = m.cast(above, Cast::Bitcast, f, i32t);
-            let nan = m.i32(0xff80_0001);
+            let nan = m.i32(0xffc0_0001);
             m.terminate(above, Term::Br(join));
             m.terminate(below, Term::Br(join));
             let p = m.phi(join, i32t);
@@ -8169,12 +8183,57 @@ mod tests {
                 assert_eq!(incoming[0], (f, above));
                 assert_eq!(
                     m.f32_value(incoming[1].0).map(f32::to_bits),
-                    Some(0xff80_0001)
+                    Some(0xffc0_0001)
                 );
                 assert!(!m.blocks[above].body.iter().any(|&i| V::Inst(i) == cast));
                 assert!(
                     matches!(m.insts[m.blocks[join].body[0] as usize].op, Op::Store(_, v) if v == p)
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_signaling_nan_phi_input_keeps_the_phi_integer() {
+        for integer_use in [false, true] {
+            // A float constant quiets a signaling NaN (#3883): the join stays integer.
+            let mut m = Module::default();
+            let (float, i32t) = (m.float(), m.int(32));
+            let entry = m.new_block();
+            let above = m.new_block();
+            let below = m.new_block();
+            let join = m.new_block();
+            let floats = m.global("floats", float, 3);
+            let ints = m.global("ints", i32t, 3);
+            let selector = m.load(entry, ints);
+            let zero = m.i32(0);
+            let selector = m.cmp(entry, pred::NE, selector, zero);
+            m.terminate(entry, Term::CondBr(selector, above, below));
+            let f = m.load(above, floats);
+            let cast = m.cast(above, Cast::Bitcast, f, i32t);
+            let nan = m.i32(0xff80_0001);
+            m.terminate(above, Term::Br(join));
+            m.terminate(below, Term::Br(join));
+            let p = m.phi(join, i32t);
+            m.set_phi(p, vec![(cast, above), (nan, below)]);
+            let widened = m.cast(join, Cast::Bitcast, p, float);
+            m.store(join, floats, widened);
+            if integer_use {
+                m.store(join, ints, p);
+            }
+            m.terminate(join, Term::Ret);
+            m.optimise(DEAD | IDIOMS);
+            let Op::Phi(incoming) = instruction(&m, p) else {
+                unreachable!()
+            };
+            if integer_use {
+                assert_eq!(m.type_of(p), i32t);
+                assert_eq!(incoming, &[(cast, above), (nan, below)]);
+                assert!(m.blocks[above].body.iter().any(|&i| V::Inst(i) == cast));
+                assert!(m.blocks[join].body.iter().any(|&i| V::Inst(i) == widened));
+            } else {
+                assert_eq!(m.type_of(p), i32t);
+                assert_eq!(incoming[1], (nan, below));
             }
         }
     }

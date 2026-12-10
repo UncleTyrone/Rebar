@@ -255,7 +255,10 @@ unsafe impl Send for Job {}
 pub(crate) fn asynchronous() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = !cfg!(test) && std::env::var("REBAR_AUDIO_ASYNC").map_or(true, |v| v.trim() != "0");
+        let on = !cfg!(test)
+            && std::env::var("REBAR_AUDIO_ASYNC").map_or(true, |v| {
+                !matches!(v.trim(), "0" | "off" | "false" | "no")
+            });
         tracing::info!(on, "audio: Opus decode and DSP convolution on dedicated threads (REBAR_AUDIO_ASYNC)");
         on
     })
@@ -425,7 +428,13 @@ pub extern "system" fn XApuConnect(
     }
     let event = if input.options & RESULT_EVENT != 0 {
         // SAFETY: plain auto-reset event, no name.
-        unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) }
+        let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        if event.is_null() {
+            // SAFETY: allocated above with `layout`.
+            unsafe { std::alloc::dealloc(memory, layout) };
+            return E_OUTOFMEMORY;
+        }
+        event
     } else {
         std::ptr::null_mut()
     };

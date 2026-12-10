@@ -942,8 +942,13 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
     if unsafe { ((cam + 0x450) as *const u32).read_unaligned() } != 0 {
         return;
     }
-    let drag = mm::take_drag();
-    let wheel = mm::take_zoom_wheel();
+    // Mouse drag is menumouse. Touchpad pan is queued in mapmouse, whose own
+    // camera hook did not install (this module took the prologue).
+    let drag = mm::take_drag().or_else(crate::mapmouse::take_touchpad_drag);
+    let wheel = {
+        let mouse = mm::take_zoom_wheel();
+        if mouse != 0 { mouse } else { crate::mapmouse::take_touchpad_zoom() }
+    };
     let follow = mm::map_cursor_active();
     if !follow && drag.is_none() && wheel == 0 {
         return;

@@ -146,12 +146,12 @@ The Windows NVIDIA v1.3.0 launcher ignores both files. To override a variable on
 | Variable | Values | Default | Description |
 |---|---|---|---|
 | `REBAR_DSP_REVERB` | `0`, `1` | `1` | Set `0` to bypass the CPU convolution reverb. Convolution streams pass their dry input through with the DSP command's gain ramp; useful for comparing audio stutter, but changes the sound. |
-| `REBAR_AUDIO_ASYNC` | `0`, `off` / other | `on` | Opus decode and DSP convolution on dedicated threads. `0` puts that work back on the title's threads. |
+| `REBAR_AUDIO_ASYNC` | `0`, `off` / other | `on` | Opus decode and DSP convolution on dedicated threads. `0` or `off` puts that work back on the title's threads. |
 | `REBAR_AUDIO_PRIORITY` | `0`, `off` / other | `on` | Raises the priority of the audio mixer / XMA decoder thread (`REBAR_AUDIO_PRIORITY`). |
-| `REBAR_AUDIO_BUFFER_MS` | `60`..`500`, `on` (=60), `0`/`off` | off | Audio lead buffer in milliseconds ahead of publication. Unset leaves lead off so a short input refill is not drained in one pump. |
-| `REBAR_XMA_HOLD_MS` | milliseconds | `50` | How long XMA voices hold buffered audio (launcher catalog; wire-up may vary by build). |
-| `REBAR_XMA_REFILL` | `0`, `1` | `off` | Refills XMA audio rings earlier to avoid dropouts (launcher catalog; wire-up may vary by build). |
-| `REBAR_XMA_PRIORITY` | `-2` to `2` (Windows thread priority offset; clamped) | `1` (above normal) | Priority of the XMA audio decoder thread. Unset, it runs above normal. `0` keeps it at normal priority, for a CPU with enough cores that the decoder should stay out of the way of everything else. If the thread does not start, `play.log` says so and there is nothing to wake. |
+| `REBAR_AUDIO_BUFFER_MS` | `60`..`500`, `on` (=60), `0`/`off` | `60` | Audio lead buffer in milliseconds ahead of publication. Unset is 60. `0` or `off` leaves lead off. |
+| `REBAR_XMA_HOLD_MS` | milliseconds, `0`/`off` | `50` | How long an XMA voice waits after its input goes dry before the tail is flushed. `0` flushes at once. |
+| `REBAR_XMA_REFILL` | `0`, `off` / other | `on` | After an XMA voice has ended, a newly valid input buffer starts it again. `0` leaves it ended. |
+| `REBAR_XMA_PRIORITY` | `-2` to `2` (Windows thread priority offset; clamped) | `1` (above normal) | Priority of the XMA audio decoder threads when `REBAR_AUDIO_PRIORITY` is off. Unset, they run above normal. `0` keeps them at normal priority. If a thread does not start, `play.log` says so. |
 
 ### Mods, AMD Workarounds, Performance & Diagnostics
 | Variable | Values | Default | Description |

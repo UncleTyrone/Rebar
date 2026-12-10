@@ -1155,11 +1155,13 @@ function Get-SwitchChoiceSpec {
         REBAR_AUDIO_ASYNC = & $s "Opus decode and DSP convolution on dedicated threads (default on). Off puts that work back on the title's threads." "on" @(
             (& $c "0" "Off" "off,false,no"), (& $c "1" "On" "on,true,yes"))
         REBAR_AUDIO_PRIORITY = & $s "Raises the priority of the audio mixer thread." "on" @($off, $on)
-        REBAR_AUDIO_BUFFER_MS = & $s "Audio lead buffer in milliseconds (60 to 500)." "60" @(
-            (& $c "60" "60 ms"), (& $c "80" "80 ms"), (& $c "100" "100 ms"), (& $c "150" "150 ms"), (& $c "200" "200 ms"), (& $c "300" "300 ms"), (& $c "500" "500 ms"))
-        REBAR_XMA_HOLD_MS = & $s "How long XMA voices hold buffered audio, in milliseconds." "50" @(
-            (& $c "50" "50 ms"), (& $c "100" "100 ms"), (& $c "200" "200 ms"), (& $c "500" "500 ms"))
-        REBAR_XMA_REFILL = & $s "Refills XMA audio rings earlier to avoid dropouts." "off" @($off, $on)
+        REBAR_AUDIO_BUFFER_MS = & $s "Audio lead buffer in milliseconds (60 to 500). Unset is 60. Off decodes only what the ring needs." "60" @(
+            (& $c "0" "Off" "off"), (& $c "60" "60 ms"), (& $c "80" "80 ms"), (& $c "100" "100 ms"), (& $c "150" "150 ms"), (& $c "200" "200 ms"), (& $c "300" "300 ms"), (& $c "500" "500 ms"))
+        REBAR_XMA_HOLD_MS = & $s "How long an XMA voice waits after its input goes dry before the tail is flushed." "50" @(
+            (& $c "0" "Off" "off"), (& $c "50" "50 ms"), (& $c "100" "100 ms"), (& $c "200" "200 ms"), (& $c "500" "500 ms"))
+        REBAR_XMA_REFILL = & $s "After an XMA voice has ended, a new input buffer starts it again." "on" @($off, $on)
+        REBAR_XMA_PRIORITY = & $s "Priority of the XMA decoder threads when audio priority is off. Above normal is the default." "above normal" @(
+            (& $c "2" "Highest"), (& $c "1" "Above normal"), (& $c "0" "Normal"), (& $c "-1" "Below normal"), (& $c "-2" "Lowest"))
         # Shaders
         REBAR_PRELOAD_THREADS = & $s "How many processors compile shaders in the background. More is faster but each uses about 0.5 GB of memory while compiling." "set by your processors and memory" @(
             (& $c "low" "Low (a quarter)"), (& $c "medium" "Medium (half)" "med"), (& $c "high" "High (three quarters)"), (& $c "full" "Full (all)" "max"))
@@ -1319,7 +1321,7 @@ function Get-SwitchRowNames {
         REBAR_WALK_KEY = "Walk key"; REBAR_FLIGHT_MOUSE = "Fly with the mouse"; REBAR_HAPTICS_GAIN_DB = "DualSense haptics strength"
         REBAR_DS_TRIGGER_RUMBLE = "DualSense trigger rumble"; REBAR_DSP_REVERB = "Reverb"; REBAR_AUDIO_ASYNC = "Async audio threads"
         REBAR_AUDIO_PRIORITY = "Audio thread priority"; REBAR_AUDIO_BUFFER_MS = "Audio buffer"; REBAR_XMA_HOLD_MS = "XMA hold"
-        REBAR_XMA_REFILL = "XMA refill"; REBAR_PIPELINE_WAIT_MS = "Wait for new shaders"
+        REBAR_XMA_REFILL = "XMA refill"; REBAR_XMA_PRIORITY = "XMA decoder priority"; REBAR_PIPELINE_WAIT_MS = "Wait for new shaders"
         REBAR_QUAD_VARIANT_WAIT = "Wait for fade-in shaders"; REBAR_PIPELINE_BLOBS_MEMORY_MB = "Shaders kept in memory"; REBAR_MESH_EDGE_FLAGS = "Mesh edge flags"
         REBAR_LAZY_PIPELINES = "Lazy pipeline compile"; REBAR_WAIT_PIPELINES = "Wait for pipelines"
         REBAR_OPT_FENCE_WAIT = "Sleeping wait for the card"; REBAR_RESIDENCY_ALIAS_POOL = "Render target priority"
@@ -1347,7 +1349,7 @@ function Get-PortedSwitchKeys {
         "REBAR_DLSS_INT8", "REBAR_DLSS_INT8_FG", "REBAR_MIP_BIAS",
         "REBAR_DEPTH_OF_FIELD", "REBAR_VIGNETTE", "REBAR_AIM_VIGNETTE", "REBAR_DARK_EDGES", "REBAR_HEAT_HAZE",
         "REBAR_OVERLAY_THEME", "REBAR_TITLE_DENOISERS", "REBAR_MNK",
-        "REBAR_AUDIO_ASYNC", "REBAR_AUDIO_PRIORITY", "REBAR_AUDIO_BUFFER_MS", "REBAR_XMA_HOLD_MS", "REBAR_XMA_REFILL",
+        "REBAR_AUDIO_ASYNC", "REBAR_AUDIO_PRIORITY", "REBAR_AUDIO_BUFFER_MS", "REBAR_XMA_HOLD_MS", "REBAR_XMA_REFILL", "REBAR_XMA_PRIORITY",
         "REBAR_LAZY_PIPELINES", "REBAR_WAIT_PIPELINES", "REBAR_RT", "REBAR_RT_FAST_TRACE",
         "REBAR_SUBRENDER_WORKERS", "REBAR_OWNED_PACK_ULTIMATE", "REBAR_OWNED_PACK_VICE_CITY"
     )
@@ -1488,7 +1490,7 @@ function Get-GameGroups {
                 "REBAR_TEXTURE_AT_CACHE", "REBAR_COPY_MEMO", "REBAR_FAST_HEAP_TABLES", "REBAR_OPT_COPY_BATCH", "REBAR_OPT_VIEW_MIRROR",
                 "REBAR_OPT_LIST_REUSE", "REBAR_OPT_RELEASE_HELD", "REBAR_DESCRIPTOR_STRIPES", "REBAR_WAIT_SPIN_US", "REBAR_GUARD_HOT") },
         [pscustomobject]@{ id = "workarounds"; title = "Fixes"; blurb = "Fixes for the game (its stuck weather, its reverb and audio, its watchdog, ray tracing) and for particular cards and systems: NVIDIA, AMD, Wine."; keys = @(
-                "REBAR_WEATHER_FIX", "REBAR_DSP_REVERB", "REBAR_AUDIO_ASYNC", "REBAR_AUDIO_PRIORITY", "REBAR_AUDIO_BUFFER_MS", "REBAR_XMA_HOLD_MS", "REBAR_XMA_REFILL",
+                "REBAR_WEATHER_FIX", "REBAR_DSP_REVERB", "REBAR_AUDIO_ASYNC", "REBAR_AUDIO_PRIORITY", "REBAR_AUDIO_BUFFER_MS", "REBAR_XMA_HOLD_MS", "REBAR_XMA_REFILL", "REBAR_XMA_PRIORITY",
                 "REBAR_TITLE_WATCHDOG", "REBAR_CVV", "REBAR_HOST_FLOAT", "REBAR_AMD_GLASS_PREPASS", "REBAR_ALLOW_NO_RT", "REBAR_RT", "REBAR_RT_FAST_TRACE",
                 "REBAR_F16_NATIVE", "REBAR_INTERP_HIGH_HALF", "REBAR_MESH_EXACT",
                 "REBAR_WINE_NO_SPARSE", "REBAR_WORKER_STACK_MB") },

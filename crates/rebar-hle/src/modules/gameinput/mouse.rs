@@ -1030,7 +1030,12 @@ fn sync_atomics(s: &LiveStore) {
     INVERT_Y.store(s.invert_y, Ordering::Relaxed);
     WHEEL_INVERT.store(s.wheel_invert, Ordering::Relaxed);
     VEHICLE_AUTO_CENTER_MODE.store(s.vehicle_auto_center as u8, Ordering::Relaxed);
-    crate::vehicle::set_auto_center_mode(s.vehicle_auto_center);
+    // bindings.ini is the live default (`auto`) while mouse and keyboard is on.
+    // Pushing controls.ini's default `on` here overwrites it after vehicle::install.
+    // F10 still updates the live mode through mnk::set_vehicle_auto_center_mode.
+    if !super::mnk::enabled() {
+        crate::vehicle::set_auto_center_mode(s.vehicle_auto_center);
+    }
     KEYBOARD_DRIVING.store(s.keyboard_driving, Ordering::Relaxed);
     MNK_LIVE_ENABLED.store(s.enabled, Ordering::Relaxed);
     CONFIG_REV.fetch_add(1, Ordering::Release);

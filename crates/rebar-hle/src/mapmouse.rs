@@ -851,10 +851,29 @@ fn accumulate_touchpad_drag(slot: &mut Option<DragStep>, dnx: f32, dny: f32) {
     }
 }
 
+fn map_open_for_touchpad() -> bool {
+    is_map_active() || crate::mouselook::map_active()
+}
+
+/// Touchpad pan queued while `mouselook` owns the map camera hook.
+pub(crate) fn take_touchpad_drag() -> Option<crate::modules::gameinput::menumouse::DragStep> {
+    let step = lock(&DRAG_STEP).take()?;
+    Some(crate::modules::gameinput::menumouse::DragStep {
+        prev_norm: step.prev_norm,
+        cur_norm: step.cur_norm,
+        dx_px: step.dx_px,
+        dy_px: step.dy_px,
+    })
+}
+
+pub(crate) fn take_touchpad_zoom() -> i32 {
+    WHEEL_DELTA.swap(0, Ordering::AcqRel)
+}
+
 /// Queues a PlayStation capacitive touchpad pan delta (in normalized viewport
 /// units) for the active world map camera.
 pub(crate) fn on_touchpad_drag(dnx: f32, dny: f32) {
-    if BASE.load(Ordering::Acquire) == 0 || !is_map_active() {
+    if !map_open_for_touchpad() {
         return;
     }
     if !dnx.is_finite() || !dny.is_finite() || (dnx == 0.0 && dny == 0.0) {
@@ -870,7 +889,7 @@ pub(crate) fn on_touchpad_drag(dnx: f32, dny: f32) {
 /// Queues a PlayStation capacitive touchpad pinch-zoom delta (in `WM_MOUSEWHEEL`
 /// units, 120 = 1 notch) pivoted around screen center on the active world map.
 pub(crate) fn on_touchpad_zoom(delta: i32) {
-    if BASE.load(Ordering::Acquire) == 0 || delta == 0 || !is_map_active() {
+    if delta == 0 || !map_open_for_touchpad() {
         return;
     }
     CURSOR_ACTIVE.store(false, Ordering::Relaxed);

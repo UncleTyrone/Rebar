@@ -9171,13 +9171,14 @@ impl Host {
                 }
                 retired_shadows.push(send.copy);
             }
-            if let Some((queued, _buffer)) = heap {
-                for q in queued {
+            if let Some((mut queued, _buffer)) = heap {
+                for q in queued.drain(..) {
                     if q.arena.is_none() {
                         retired_bytes = retired_bytes.saturating_add(q.len as usize);
                         retired_up.push(q.buffer);
                     }
                 }
+                crate::heapfeed::recycle_queued(queued);
             }
             if !pieces.is_empty() || !retired_up.is_empty() || !retired_shadows.is_empty() {
                 retire_release(retired_bytes, (pieces, retired_up, retired_shadows));
@@ -9355,7 +9356,7 @@ impl Host {
             crate::heapfeed::send(self, number);
             return;
         }
-        let Some((queued, buffer)) = crate::heapfeed::take_for_send(number) else {
+        let Some((mut queued, buffer)) = crate::heapfeed::take_for_send(number) else {
             return;
         };
         let copies: Vec<CopyUp<&ID3D12Resource>> = queued
@@ -9370,11 +9371,12 @@ impl Host {
             })
             .collect();
         if self.heap_scatter_send(number, &copies, prelude.as_deref_mut()) {
-            for q in queued {
+            for q in queued.drain(..) {
                 if q.arena.is_none() {
                     retire(q.buffer);
                 }
             }
+            crate::heapfeed::recycle_queued(queued);
             return;
         }
         if let Some(batch) = prelude.as_mut()
@@ -9397,11 +9399,12 @@ impl Host {
             })
             .collect();
         self.copy_send_refs(number, &refs);
-        for q in queued {
+        for q in queued.drain(..) {
             if q.arena.is_none() {
                 retire(q.buffer);
             }
         }
+        crate::heapfeed::recycle_queued(queued);
     }
 
     /// Keeps the surviving, disjoint bytes from the normal copy plan and

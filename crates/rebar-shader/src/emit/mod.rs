@@ -844,6 +844,9 @@ fn emit_forms(
     // trace programs), or a scalar descriptor joined there (`lower::Lower::split_join`): right
     // once the wave takes that skip together ([`widen`]; the lowering has named the skipped
     // blocks).
+    // A widen failure that is not `LANE_MASK`, while constant edges remain, is threaded
+    // first. `split_joins` of the original runs only if that threading fails.
+    let mut deferred_split_joins = false;
     let original = match original {
         Err(ShaderError::Unsupported { what, .. })
             if native.stage == HwStage::Cs && what == lower::LANE_MASK =>
@@ -857,6 +860,12 @@ fn emit_forms(
             let again = widen_with(c, native, p, false, initial_wide, Some((st, io, res)));
             match again {
                 Ok(_) => again,
+                Err(ShaderError::Unsupported { what: w, .. })
+                    if w != lower::LANE_MASK && !threading::constant_edges(p, st).is_empty() =>
+                {
+                    deferred_split_joins = true;
+                    again
+                }
                 // (a descriptor joined after a per-lane skip: each lane's own, non-uniform,
                 // rather than no translation)
                 Err(_) => lower::with_split_joins(|| emit_program(c, native, p, st, io, res)),
@@ -874,19 +883,24 @@ fn emit_forms(
     if edges.is_empty() {
         return original;
     }
-    let p = ir::thread_edges(p, &edges)?;
-    let st = structure::structure(&p)?;
-    let io = io::raise(&p, native)?;
-    let res = resource::track(&p, &native.layout, native.stage, Some(&st))?;
-    match emit_program(c, native, &p, &st, &io, &res) {
+    let threaded_p = ir::thread_edges(p, &edges)?;
+    let tst = structure::structure(&threaded_p)?;
+    let tio = io::raise(&threaded_p, native)?;
+    let tres = resource::track(&threaded_p, &native.layout, native.stage, Some(&tst))?;
+    let threaded = match emit_program(c, native, &threaded_p, &tst, &tio, &tres) {
         // (a descriptor joined after a per-lane skip, as above: each lane's own rather than
         // no translation)
         Err(ShaderError::Unsupported { what, .. }) if what == lower::LANE_MASK => {
-            lower::with_split_joins(|| emit_program(c, native, &p, &st, &io, &res))
+            lower::with_split_joins(|| emit_program(c, native, &threaded_p, &tst, &tio, &tres))
         }
         r => r,
     }
-    .map(|(shader, _)| shader)
+    .map(|(shader, _)| shader);
+    if threaded.is_err() && deferred_split_joins {
+        return lower::with_split_joins(|| emit_program(c, native, p, st, io, res))
+            .map(|(shader, _)| shader);
+    }
+    threaded
 }
 
 #[cfg(test)]

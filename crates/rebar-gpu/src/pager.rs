@@ -818,8 +818,10 @@ impl State {
             }
         }
         let asked = u64::from(n) * SLOT as u64;
-        if t.used() == t.budget() {
-            refuse(REFUSED_BUDGET, asked);
+        // A new small page commits 64 KiB. `allows` starves when that page
+        // does not fit; the bytes the title asked for are still summed.
+        if !t.allows(PAGE as u64) {
+            add(REFUSED_BUDGET_BYTES, asked);
             return None;
         }
         self.settle();

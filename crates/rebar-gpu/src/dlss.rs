@@ -683,7 +683,9 @@ unsafe extern "C" fn ngx_log(message: *const u8, _level: u32, _feature: i32) {
     }
     // SAFETY: NGX passes a terminated string, valid for the call.
     let text = unsafe { std::ffi::CStr::from_ptr(message.cast()) };
-    tracing::debug!("NGX: the library says: {}", text.to_string_lossy().trim_end());
+    // Registered only when REBAR_DLSS_LOG=1. INFO so a release build, whose
+    // cap drops DEBUG, still shows the opt-in capture (`484f846d`).
+    tracing::info!("NGX: the library says: {}", text.to_string_lossy().trim_end());
 }
 
 /// Which layout the core's parameter maps have: an integer and a float set
@@ -709,20 +711,33 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
     None
 }
 
-/// The preset asked (`REBAR_DLSS_PRESET`: a letter or the number), else K.
+/// The preset asked (`REBAR_DLSS_PRESET`: a letter A to O or a number 0 to 15),
+/// else K. A value NGX has no preset for is said once and K is asked
+/// (`823a7adc`, with K kept as the combined default).
 fn preset() -> u32 {
-    match std::env::var("REBAR_DLSS_PRESET") {
-        Ok(v) => {
-            let v = v.trim();
-            match v.parse::<u32>() {
-                Ok(n) => n,
-                Err(_) => match v.to_ascii_uppercase().as_bytes() {
-                    [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
-                    _ => PRESET_K,
-                },
-            }
-        }
-        Err(_) => PRESET_K,
+    let value = std::env::var("REBAR_DLSS_PRESET").ok();
+    parse_preset(value.as_deref()).unwrap_or_else(|v| {
+        tracing::warn!(
+            "REBAR_DLSS_PRESET=\"{v}\" is no preset NGX has (A to O, or 0 to 15): preset K is asked"
+        );
+        PRESET_K
+    })
+}
+
+/// `REBAR_DLSS_PRESET` as NGX's preset number. Unset or blank is K. A number
+/// is kept only for 0 to 15; anything else is the trimmed value, refused.
+fn parse_preset(value: Option<&str>) -> Result<u32, &str> {
+    let v = value.unwrap_or("").trim();
+    if v.is_empty() {
+        return Ok(PRESET_K);
+    }
+    match v.parse::<u32>() {
+        Ok(n @ 0..=15) => Ok(n),
+        Ok(_) => Err(v),
+        Err(_) => match v.to_ascii_uppercase().as_bytes() {
+            [c @ b'A'..=b'O'] => Ok(u32::from(c - b'A') + 1),
+            _ => Err(v),
+        },
     }
 }
 
@@ -905,8 +920,10 @@ pub fn prepare() -> Result<String, String> {
             std::mem::transmute::<usize, ReleaseFeature>(release),
         )
     };
-    // The model's folder, searched after the program's own.
-    let model = std::env::var("REBAR_DLSS_PATH").ok().filter(|p| !p.trim().is_empty());
+    // The model's folder, searched after the program's own: the variable, else
+    // `dlss` beside the program (`fbd0f96b`). Frame generation already uses
+    // [`model_folder`]; init has to pass the same folder or NGX never sees it.
+    let model = model_folder();
     // Kept for the run: NGX may look in the folder after init returns.
     let paths: &'static [*const u16] = Box::leak(
         model.as_deref().map(|p| Box::leak(wide(p).into_boxed_slice()).as_ptr()).into_iter().collect(),
@@ -938,14 +955,14 @@ pub fn prepare() -> Result<String, String> {
         )
     };
     if !succeeded(result) {
-        return Err(format!("NGX init refused ({result:#x}; core {core})"));
+        return Err(format!("NGX init refused ({}; core {core})", result_text(result)));
     }
     let layout = probe(allocate, destroy).ok_or("NGX's parameter maps have neither known layout")?;
     let mut caps = std::ptr::null_mut();
     // SAFETY: the export; it writes the map's pointer.
     let result = unsafe { get_capability(&mut caps) };
     if !succeeded(result) || caps.is_null() {
-        return Err(format!("NGX gave no capability parameters ({result:#x})"));
+        return Err(format!("NGX gave no capability parameters ({})", result_text(result)));
     }
     let map = Map { params: caps, layout };
     let available = map.get_i32(c"SuperSampling.Available");
@@ -960,13 +977,14 @@ pub fn prepare() -> Result<String, String> {
     }
     if available != Some(1) {
         return Err(format!(
-            "DLSS is not available (SuperSampling.Available {available:?}, FeatureInitResult {init_result:?}; \
+            "DLSS is not available (SuperSampling.Available {available:?}, FeatureInitResult {}; \
              model folder {})",
-            model.as_deref().unwrap_or("none: REBAR_DLSS_PATH unset")
+            init_result_text(init_result),
+            model.as_deref().unwrap_or("none: REBAR_DLSS_PATH unset, and no dlss folder beside the program")
         ));
     }
     let preset = preset();
-    let negate_jitter = std::env::var("REBAR_DLSS_JITTER").as_deref() == Ok("negate");
+    let negate_jitter = parse_negate_jitter(std::env::var("REBAR_DLSS_JITTER").ok().as_deref());
     let _ = NGX.set(Ngx {
         capability: get_capability,
         allocate,
@@ -987,6 +1005,12 @@ pub fn prepare() -> Result<String, String> {
         layout.name,
         if negate_jitter { ", jitter negated (REBAR_DLSS_JITTER=negate)" } else { "" }
     ))
+}
+
+/// `REBAR_DLSS_JITTER=negate`, trimmed and in any case (`7f1a213b`, `174ff250`).
+fn parse_negate_jitter(value: Option<&str>) -> bool {
+    let value = value.map(std::ffi::OsStr::new);
+    rebar_core::switch::word_in("REBAR_DLSS_JITTER", value, &["negate"]).is_some()
 }
 
 /// The title's mode pick went through the detour: `picked` is what the
@@ -1025,7 +1049,7 @@ impl Drop for Feature {
         unsafe {
             let result = (ngx.release)(self.handle as *mut c_void);
             if !succeeded(result) {
-                tracing::warn!(result = format_args!("{result:#x}"), "DLSS: a feature could not be released");
+                tracing::warn!(result = %result_text(result), "DLSS: a feature could not be released");
             }
             (ngx.destroy)(self.params as *mut Params);
         }
@@ -1308,7 +1332,7 @@ fn once_failed(what: &str, result: u32) {
     if !SAID.swap(true, Relaxed) {
         tracing::error!(
             what,
-            result = format_args!("{result:#x}"),
+            result = %result_text(result),
             "DLSS: a call failed; the title's upscaled picture is not written (said once; counted)"
         );
     }
@@ -1515,8 +1539,33 @@ fn release_idle(slot: &Mutex<FeatureSlot>) -> bool {
 }
 
 impl Feature {
+    /// Zero in [`Self::last_evaluated`] means this feature has no history: it
+    /// was just made, or the last evaluation failed (`61ad5b89`). The first
+    /// dispatch of a context is 1, so `last + 1 == dispatch` would skip that
+    /// reset.
     fn needs_reset(&self, dispatch: u64, reset: bool) -> bool {
-        reset || self.last_evaluated.load(Relaxed).checked_add(1) != Some(dispatch)
+        let last = self.last_evaluated.load(Relaxed);
+        reset || last == 0 || last.wrapping_add(1) != dispatch
+    }
+
+    fn skipped(&self, dispatch: u64) -> bool {
+        let last = self.last_evaluated.load(Relaxed);
+        last != 0 && last.wrapping_add(1) != dispatch
+    }
+
+    /// [`needs_reset`], and, when a dispatch was missed, one line a release
+    /// build can see (`7c2e53d1`, three times at most).
+    fn reset_for(&self, dispatch: u64, title_reset: bool) -> bool {
+        if self.skipped(dispatch) && !title_reset {
+            static SAID: AtomicU64 = AtomicU64::new(0);
+            if SAID.fetch_add(1, Relaxed) < 3 {
+                tracing::info!(
+                    dispatch,
+                    "DLSS: history restarted, the upscaler did not get the dispatch before this one (said 3 times at most)"
+                );
+            }
+        }
+        self.needs_reset(dispatch, title_reset)
     }
 
     fn evaluated(&self, dispatch: u64, result: u32) {
@@ -1745,9 +1794,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
 
         if let Some(guides) = crate::rr::gather(list, render, ctx.flags, color_res.as_ref()) {
             let request = FeatureRequest { packed: Some(guides.packed), ..request };
+            // Before the feature is made: its creation is part of this row
+            // (`2b83a972`).
+            crate::cardzones::own(list, "layer: DLSS Ray Reconstruction");
             let (feature, made) = ensure_feature(ngx, ctx, &ctx.rr_feature, raw, render, request);
             if let Some(feature) = feature {
-                crate::cardzones::own(list, "layer: DLSS Ray Reconstruction");
                 let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
                 let wtv = guides.view.map(|v| v.world_to_view);
                 let vtc = view_to_clip(planes, fov, render[0] as f32 / render[1].max(1) as f32, depth_inverted);
@@ -1755,7 +1806,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
                 let rr_reactive = reactive.or_else(|| guides.reactive.as_ref().map(Interface::as_raw));
                 let (result, rr_reset) = {
                     let _held = lock();
-                    let rr_reset = feature.needs_reset(dispatch, rr_reset);
+                    let rr_reset = feature.reset_for(dispatch, rr_reset);
                     set_eval_common(&map, color, dlss_out, depth, vectors, exposure, jitter, scale, render, frame_ms, pre_exposure, rr_reset);
                     map.set_resource(c"DLSS.Input.DiffuseAlbedo", guides.albedo.as_raw());
                     map.set_resource(c"DLSS.Input.SpecularAlbedo", guides.specular.as_raw());
@@ -1795,19 +1846,20 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             if !crate::rr::ready() && release_idle(&ctx.rr_feature) {
                 crate::rr::release_guides();
             }
+            crate::cardzones::own(list, CARD_UPSCALING);
             let (feature, made) = ensure_feature(ngx, ctx, &ctx.feature, raw, render, request);
             let Some(feature) = feature else {
                 if made {
                     state.after_foreign(list);
                 }
+                crate::cardzones::own(list, crate::cardzones::AFTER_UPSCALER);
                 return;
             };
             let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
-            crate::cardzones::own(list, CARD_UPSCALING);
             let sr_reset = reset || crate::rr::switching(false);
             let (result, sr_reset) = {
                 let _held = lock();
-                let sr_reset = feature.needs_reset(dispatch, sr_reset);
+                let sr_reset = feature.reset_for(dispatch, sr_reset);
                 set_eval_common(&map, color, dlss_out, depth, vectors, exposure, jitter, scale, render, frame_ms, pre_exposure, sr_reset);
                 map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", reactive.unwrap_or(std::ptr::null_mut()));
                 // SAFETY: an open host list, a live feature and its map.
@@ -1927,5 +1979,31 @@ mod tests {
                 assert_eq!(perf_quality(width as f32 / output as f32), expected, "{output} at {scale}");
             }
         }
+    }
+
+    #[test]
+    fn negate_jitter_trims_and_ignores_case() {
+        assert!(super::parse_negate_jitter(Some("negate")));
+        assert!(super::parse_negate_jitter(Some(" NEGATE\r\n")));
+        assert!(!super::parse_negate_jitter(None));
+        assert!(!super::parse_negate_jitter(Some("")));
+        assert!(!super::parse_negate_jitter(Some("on")));
+        assert!(!super::parse_negate_jitter(Some("negated")));
+    }
+
+    #[test]
+    fn the_dlss_preset_is_a_letter_or_a_number_ngx_knows_else_refused() {
+        for value in [None, Some(""), Some("  "), Some("\t")] {
+            assert_eq!(super::parse_preset(value), Ok(11), "{value:?}");
+        }
+        assert_eq!(super::parse_preset(Some("L")), Ok(12));
+        assert_eq!(super::parse_preset(Some(" k ")), Ok(11));
+        assert_eq!(super::parse_preset(Some("13")), Ok(13));
+        assert_eq!(super::parse_preset(Some("0")), Ok(0));
+        assert_eq!(super::parse_preset(Some("15")), Ok(15));
+        assert_eq!(super::parse_preset(Some("Z")), Err("Z"));
+        assert_eq!(super::parse_preset(Some("16")), Err("16"));
+        assert_eq!(super::parse_preset(Some("99")), Err("99"));
+        assert_eq!(super::parse_preset(Some("-1")), Err("-1"));
     }
 }

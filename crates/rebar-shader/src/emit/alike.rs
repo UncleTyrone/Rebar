@@ -589,25 +589,30 @@ fn rule(
 }
 
 /// Whether [`rule`] takes what `inst` writes as alike nowhere, whatever else is alike and
-/// wherever the wave stands: the DPP and SDWA forms, `v_mbcnt`, `v_cmpx`, the lane operations
-/// but the first-lane and lane reads, a VALU that names EXEC as a source (a lane mask read lane
-/// by lane), and the memory instructions but buffer and image loads (LDS loads, stores and
-/// atomics). [`Alike::makers`] neither marks nor follows such a value.
+/// wherever the wave stands: the DPP and SDWA forms, `v_mbcnt`, `v_cmpx`, interpolation,
+/// `v_movrel*` and `v_swap*`, the lane operations but the first-lane and lane reads, a VALU
+/// that names EXEC, VCC or M0 (including those encoded as `Const` 251, 252 and 254), and the
+/// memory instructions but buffer and image loads (LDS loads, stores and atomics).
+/// [`Alike::makers`] neither marks nor follows such a value.
 fn alike_nowhere(inst: &Inst) -> bool {
     let name = inst.name();
     match &inst.fields {
         Fields::Sop { .. } | Fields::Smem { .. } => false,
         Fields::Valu(v) => {
-            let reads_exec = v.src.iter().any(
-                |o| matches!(*o, Operand::Scalar { code, .. } if code == EXEC || code == EXEC + 1),
-            );
+            let reads_lane_state = v.src.iter().any(|o| {
+                matches!(*o, Operand::Scalar { code, .. } if code == EXEC || code == EXEC + 1)
+                    || matches!(*o, Operand::Const(251 | 252 | 254))
+            });
             !matches!(name, "v_readfirstlane_b32" | "v_readlane_b32")
                 && (v.dpp.is_some()
                     || v.sdwa.is_some()
                     || name.starts_with("v_mbcnt")
                     || name.starts_with("v_cmpx")
+                    || name.starts_with("v_interp")
+                    || name.starts_with("v_movrel")
+                    || matches!(name, "v_swap_b32" | "v_swaprel_b32")
                     || name.contains("lane")
-                    || reads_exec)
+                    || reads_lane_state)
         }
         Fields::Buffer { .. } => !name.starts_with("buffer_load_"),
         Fields::Image { .. } => !["image_load", "image_sample", "image_gather"]

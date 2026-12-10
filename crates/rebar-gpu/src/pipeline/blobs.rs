@@ -40,11 +40,11 @@
 //! - The list of the title's creations (`created`) is appended to by the
 //!   writer (at most every 20 s, from the sweep), and at the end.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -182,7 +182,7 @@ impl Store {
             return true;
         }
         self.entries.as_ref().is_some_and(|dir| {
-            std::fs::metadata(path_of(dir, name)).is_ok_and(|m| m.is_file() && m.len() > HEADER as u64)
+            disk_names(dir).read().unwrap_or_else(|e| e.into_inner()).contains(name)
         })
     }
 }
@@ -442,6 +442,89 @@ fn path_of(dir: &Path, name: &str) -> PathBuf {
     let split = name.len().min(2);
     dir.join(&name[..split]).join(&name[split..])
 }
+
+
+/// Names already on disk, filled by one walk of `dir` and then by each
+/// successful write. Warmup asks `Store::on_disk` once per pipeline.
+fn disk_names(dir: &Path) -> &'static RwLock<HashSet<String>> {
+    // One index per directory: a process has one scoped directory, a test has many.
+    static INDEX: OnceLock<Mutex<HashMap<PathBuf, &'static RwLock<HashSet<String>>>>> = OnceLock::new();
+    let mut by_dir = INDEX.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(names) = by_dir.get(dir) {
+        return names;
+    }
+    let names: &'static RwLock<HashSet<String>> = Box::leak(Box::new(RwLock::new(scan_blob_names(dir))));
+    by_dir.insert(dir.to_path_buf(), names);
+    names
+}
+
+fn remember_blob(dir: &Path, name: &str) {
+    disk_names(dir).write().unwrap_or_else(|e| e.into_inner()).insert(name.to_owned());
+}
+
+fn scan_blob_names(dir: &Path) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let Ok(prefixes) = std::fs::read_dir(dir) else {
+        return names;
+    };
+    for prefix in prefixes.flatten() {
+        if !prefix.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let prefix_name = prefix.file_name();
+        let Some(prefix_str) = prefix_name.to_str() else { continue };
+        if prefix_str.len() != 2 || !prefix_str.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        let Ok(files) = std::fs::read_dir(prefix.path()) else { continue };
+        for file in files.flatten() {
+            let file_name = file.file_name();
+            let Some(rest) = file_name.to_str() else { continue };
+            if rest.len() != 30 || !rest.chars().all(|c| c.is_ascii_hexdigit()) {
+                continue;
+            }
+            let Ok(meta) = file.metadata() else { continue };
+            if meta.is_file() && meta.len() > HEADER as u64 {
+                names.insert(format!("{prefix_str}{rest}"));
+            }
+        }
+    }
+    names
+}
+
+fn writer_count() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        let logical = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8);
+        (logical / 4).clamp(2, 4)
+    })
+}
+
+fn writer_slot(name: &str) -> usize {
+    let byte = u8::from_str_radix(name.get(..2).unwrap_or("00"), 16).unwrap_or(0);
+    byte as usize % writer_count()
+}
+
+thread_local! {
+    static BLOB_PARENT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static BLOB_WRITE_BUF: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn ensure_parent(path: &Path) -> std::io::Result<()> {
+    let Some(parent) = path.parent() else { return Ok(()) };
+    BLOB_PARENT.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.as_deref() == Some(parent) {
+            return Ok(());
+        }
+        std::fs::create_dir_all(parent)?;
+        *slot = Some(parent.to_path_buf());
+        Ok(())
+    })
+}
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 
 /// An entry's header: [`TAG`], the blob's length (u64, little-endian) and
 /// the first 16 bytes of its blake3 hash; the blob follows.
@@ -853,40 +936,47 @@ fn forget(pending: &Pending, name: &str, blob: &Arc<[u8]>) {
 
 /// Sends `job` to the writer, started on first use; whether it went.
 fn send(job: Job) -> bool {
-    static WRITER: OnceLock<Option<Mutex<Sender<Job>>>> = OnceLock::new();
-    let writer = WRITER.get_or_init(|| {
-        let (sender, jobs) = channel::<Job>();
-        let spawned = std::thread::Builder::new().name("rebar-pipeline-blobs".into()).spawn(move || {
-            // Below the title's threads and ours that it waits for.
-            // SAFETY: a plain call on our own thread.
-            unsafe {
-                use windows::Win32::System::Threading::*;
-                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-            }
-            for job in jobs {
-                match job {
-                    Job::Entry { dir, pending, name, blob, replace } => {
-                        write(&dir, &name, &blob, replace);
-                        forget(&pending, &name, &blob);
-                    }
-                    Job::Created => {
-                        save_created();
-                        say("a save of the list");
+    static WRITERS: OnceLock<Option<Vec<Mutex<Sender<Job>>>>> = OnceLock::new();
+    let writers = WRITERS.get_or_init(|| {
+        let mut senders = Vec::with_capacity(writer_count());
+        for i in 0..writer_count() {
+            let (sender, jobs) = channel::<Job>();
+            let spawned = std::thread::Builder::new().name(format!("rebar-pipeline-blobs-{i}")).spawn(move || {
+                // Below the title's threads and ours that it waits for.
+                // SAFETY: a plain call on our own thread.
+                unsafe {
+                    use windows::Win32::System::Threading::*;
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                }
+                for job in jobs {
+                    match job {
+                        Job::Entry { dir, pending, name, blob, replace } => {
+                            write(&dir, &name, &blob, replace);
+                            forget(&pending, &name, &blob);
+                        }
+                        Job::Created => {
+                            save_created();
+                            say("a save of the list");
+                        }
                     }
                 }
-            }
-        });
-        match spawned {
-            Ok(_) => Some(Mutex::new(sender)),
-            Err(e) => {
-                tracing::warn!(error = %e, "pipeline blobs: no thread to write them, pipelines are not kept");
-                None
+            });
+            match spawned {
+                Ok(_) => senders.push(Mutex::new(sender)),
+                Err(e) => {
+                    tracing::warn!(error = %e, "pipeline blobs: no thread to write them, pipelines are not kept");
+                    return None;
+                }
             }
         }
+        Some(senders)
     });
-    writer
-        .as_ref()
-        .is_some_and(|sender| sender.lock().unwrap_or_else(|e| e.into_inner()).send(job).is_ok())
+    let Some(senders) = writers else { return false };
+    let slot = match &job {
+        Job::Entry { name, .. } => writer_slot(name),
+        Job::Created => 0,
+    };
+    senders[slot].lock().unwrap_or_else(|e| e.into_inner()).send(job).is_ok()
 }
 
 /// Writes the entry named `name` (the writer's thread): to a temporary
@@ -895,23 +985,29 @@ fn write(dir: &Path, name: &str, blob: &[u8], replace: bool) {
     let _zone = rebar_tracy::zone!("pipeline blob: write");
     let path = path_of(dir, name);
     if !replace && path.is_file() {
+        remember_blob(dir, name);
         return;
     }
     let began = Instant::now();
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let written = path
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
+    let seq = TMP_SEQ.fetch_add(1, Relaxed);
+    let tmp = path.with_extension(format!("{}.{seq}.tmp", std::process::id()));
+    let written = ensure_parent(&path)
         .and_then(|()| {
             use std::io::Write;
-            let mut file = std::fs::File::create(&tmp)?;
-            file.write_all(&header(blob))?;
-            file.write_all(blob)
+            BLOB_WRITE_BUF.with(|buf| {
+                let mut buf = buf.borrow_mut();
+                buf.clear();
+                buf.extend_from_slice(&header(blob));
+                buf.extend_from_slice(blob);
+                let mut file = std::fs::File::create(&tmp)?;
+                file.write_all(&buf)
+            })
         })
         .and_then(|()| std::fs::rename(&tmp, &path));
     COUNTS.write.add(began.elapsed());
     match written {
         Ok(()) => {
+            remember_blob(dir, name);
             COUNTS.written.fetch_add(1, Relaxed);
             COUNTS.written_bytes.fetch_add((HEADER + blob.len()) as u64, Relaxed);
         }
