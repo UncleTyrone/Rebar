@@ -812,6 +812,15 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
 
 // Frame generation at the present.
 
+/// Depth and motion-vector copies of the last tagged present: held so a
+/// load/fade can re-tag them while FG stays on (see [`before_present`]).
+struct LastInputs {
+    depth: ID3D12Resource,
+    vectors: ID3D12Resource,
+    render: [u32; 2],
+    vectors_size: [u32; 2],
+}
+
 #[derive(Default)]
 struct State {
     /// Frame generation on, and the frames generated to each it was asked.
@@ -827,6 +836,8 @@ struct State {
     kept: Vec<Box<dyn std::any::Any + Send>>,
     /// Render, motion-vector and output sizes of the last usable present.
     previous_sizes: Option<[[u32; 2]; 3]>,
+    /// Last tagged inputs: reused when the title drops them mid-FG.
+    last_inputs: Option<LastInputs>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -889,15 +900,15 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
     let previous_sizes = state.previous_sizes.take();
     if frame == 0 {
         // Reflex is not active: no frame number, no markers, no generation.
+        // Do not call `slDLSSGSetOptions(OFF)` here: OFF around Present races
+        // Streamline's present mutex and skips the present.
         if wanted != 0 {
             once!(warn, "Streamline: a present without a Reflex frame number (Reflex refused?): frame generation needs Reflex");
         }
-        switch(functions, state, false, wanted, size);
         return;
     }
     let Some(token) = frame_token(sl, index(frame)) else {
         once!(warn, frame, "Streamline: no frame token");
-        switch(functions, state, false, wanted, size);
         return;
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
@@ -939,26 +950,67 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
         );
         true
     });
-    if !tagged && state.on {
-        // A menu, load or rejected input invalidates the previous tags.
-        let tags = [abi::BUFFER_DEPTH, abi::BUFFER_MOTION_VECTORS]
-            .map(|kind| abi::ResourceTag::new(std::ptr::null_mut(), kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size)));
-        // SAFETY: null tags.
-        unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) };
+    if tagged {
+        if let Some(f) = inputs.as_ref() {
+            state.last_inputs = Some(LastInputs {
+                depth: f.depth.clone(),
+                vectors: f.vectors.clone(),
+                render: f.render,
+                vectors_size: f.vectors_size,
+            });
+        }
     }
-    if tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
+    // Upstream turns FG off and null-tags on the first untagged present. On this
+    // title that is every load/fade at multi-frame: OFF wedges Present, and
+    // null tags while FG stays on make Streamline skip the async present mutex
+    // ("Couldn't lock the mutex on async present") then the same 20 s stall.
+    // Re-tag the last inputs and leave FG on; only [`resizing`] turns it off.
+    let want_on = tagged && wanted != 0;
+    let mut present_tagged = tagged;
+    if state.on && !want_on {
+        if !tagged {
+            if let Some(last) = state.last_inputs.as_ref() {
+                let mut depth = abi::Resource::texture(last.depth.as_raw(), INPUT_STATE);
+                let mut vectors = abi::Resource::texture(last.vectors.as_raw(), INPUT_STATE);
+                let tags = [
+                    abi::ResourceTag::new(
+                        &mut depth,
+                        abi::BUFFER_DEPTH,
+                        abi::VALID_UNTIL_PRESENT,
+                        abi::Extent::sized(last.render),
+                    ),
+                    abi::ResourceTag::new(
+                        &mut vectors,
+                        abi::BUFFER_MOTION_VECTORS,
+                        abi::VALID_UNTIL_PRESENT,
+                        abi::Extent::sized(last.vectors_size),
+                    ),
+                ];
+                // SAFETY: last present's input copies, still held in `kept` / `last_inputs`.
+                let code = unsafe {
+                    (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut())
+                };
+                if code == 0 {
+                    present_tagged = true;
+                } else {
+                    once!(
+                        warn,
+                        "Streamline: re-tag of last inputs across scene break: {} ({code})",
+                        abi::result_name(code)
+                    );
+                }
+            }
+        }
+    } else {
+        switch(functions, state, want_on, wanted, size);
+    }
+    if present_tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
     if let Some(f) = inputs {
         state.kept.push(f.keep);
         if state.kept.len() > 4 {
             state.kept.remove(0);
         }
     }
-    // Upstream turns FG off on the first untagged present. On this title that
-    // hits every load/fade: `slDLSSGSetOptions(OFF)` then wedges the Streamline
-    // Present path at multi-frame counts (submit thread stuck ~20 s, watchdog).
-    // Null-tag as upstream does; leave FG on while still wanted.
-    let on = tagged || (state.on && wanted != 0);
-    switch(functions, state, on, wanted, size);
     if tagged && state.on {
         state.previous_sizes = sizes;
     }
@@ -1024,6 +1076,7 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
             }
         }
         if !on {
+            state.last_inputs = None;
             FG_PER.store(1, Relaxed);
             QUIET.store(0, Relaxed);
         }
@@ -1125,6 +1178,7 @@ pub(crate) fn resizing() {
         s.on = false;
         s.generated = 0;
         s.previous_sizes = None;
+        s.last_inputs = None;
         FG_PER.store(1, Relaxed);
         QUIET.store(0, Relaxed);
     }
