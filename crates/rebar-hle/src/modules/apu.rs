@@ -457,7 +457,7 @@ impl Stream {
             return;
         }
         // An empty input only drains what is already converted: nothing is
-        // decoded, so the decoder never conceals a lost packet (larp #2036).
+        // decoded, so the decoder never conceals a lost packet (rebar #2036).
         if input_length > 0 {
             // SAFETY: non-null `input` in the title's connection memory with `input_length > 0`.
             let bytes = unsafe { std::slice::from_raw_parts(input, input_length as usize) };
@@ -1185,7 +1185,7 @@ mod tests {
         assert_eq!(XApuDisconnect(handle), S_OK);
     }
 
-    /// larp #2036: an empty input drains the converted frames and never
+    /// rebar #2036: an empty input drains the converted frames and never
     /// reaches the decoder, so no lost-packet concealment is made.
     #[test]
     fn decode_convert_opus_drains_and_flushes_empty_input_without_plc() {

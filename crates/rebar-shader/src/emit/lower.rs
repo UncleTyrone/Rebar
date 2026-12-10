@@ -7700,7 +7700,7 @@ impl<'a> Lower<'a> {
 
     /// Thread (0, 0) of a compute group always writes constant LDS setup, even when that
     /// lane left early. Water transmission volumetrics otherwise leaves the group's shared
-    /// memory uninitialised and the surface breaks into dark 8x8 slabs (larp `9a428715`).
+    /// memory uninitialised and the surface breaks into dark 8x8 slabs (rebar `9a428715`).
     fn first_thread_init(
         &mut self,
         b: usize,
@@ -13349,7 +13349,7 @@ impl<'a> Lower<'a> {
                     // A wave32 program's lane number is 0..=31. On a 64-lane host the
                     // upper half is the second console wave, so an all-ones mask must
                     // fold with `m31` or the count below sticks at 32 there. A 32-lane
-                    // host is unchanged (larp `00779b82`).
+                    // host is unchanged (rebar `00779b82`).
                     lane = m31(self, lane);
                 }
                 let below = if name == "v_mbcnt_lo_u32_b32" {

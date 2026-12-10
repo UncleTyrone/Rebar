@@ -1413,7 +1413,7 @@ impl Module {
         self.int_const(ty, signed(bits, x & mask(bits)))
     }
 
-    /// Signaling NaN bits. A float constant quiets them (`#3883`, larp `c63f5980`).
+    /// Signaling NaN bits. A float constant quiets them (`#3883`, rebar `c63f5980`).
     fn signaling_f32(&self, v: V) -> bool {
         let V::Const(c) = v else { return false };
         let Const::Int(bits) = self.consts[c as usize].1 else { return false };
@@ -13755,7 +13755,7 @@ mod pr3145_tests {
 
     #[test]
     fn optimise_settles_with_cfg_simplification() {
-        // Larp's test asks for byte-identical output from a second run. The
+        // Rebar's test asks for byte-identical output from a second run. The
         // downstream passes that run once (`merge_linear_blocks`, the raw
         // load and range passes) can still find work on the output of the
         // first, so here a second run must not grow the module, must write
