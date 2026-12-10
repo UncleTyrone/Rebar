@@ -143,7 +143,7 @@ index 3b714c0a..09c33515 100644
          } else {
              // SAFETY: the host device.
 diff --git a/crates/larp-gpu/src/slfg.rs b/crates/larp-gpu/src/slfg.rs
-index f9f0835c..d605b221 100644
+index f9f0835c..26f62673 100644
 --- a/crates/larp-gpu/src/slfg.rs
 +++ b/crates/larp-gpu/src/slfg.rs
 @@ -15,7 +15,7 @@
@@ -232,32 +232,49 @@ index f9f0835c..d605b221 100644
          let _ = WHY_NOT.set(why);
          return None;
      }
-@@ -812,6 +812,15 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
+@@ -812,6 +812,20 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
  
  // Frame generation at the present.
  
-+/// Depth and motion-vector copies of the last tagged present: held so a
++/// Depth, motion-vector and constants of the last tagged present: held so a
 +/// load/fade can re-tag them while FG stays on (see [`before_present`]).
 +struct LastInputs {
 +    depth: ID3D12Resource,
 +    vectors: ID3D12Resource,
 +    render: [u32; 2],
 +    vectors_size: [u32; 2],
++    constants: abi::Constants,
 +}
++
++// `abi::Constants` embeds a null `*mut BaseStructure` in its header; the rest is
++// plain data. Only the presenting thread reads or writes `LastInputs`.
++unsafe impl Send for LastInputs {}
 +
  #[derive(Default)]
  struct State {
      /// Frame generation on, and the frames generated to each it was asked.
-@@ -827,6 +836,8 @@ struct State {
+@@ -827,8 +841,20 @@ struct State {
      kept: Vec<Box<dyn std::any::Any + Send>>,
      /// Render, motion-vector and output sizes of the last usable present.
      previous_sizes: Option<[[u32; 2]; 3]>,
 +    /// Last tagged inputs: reused when the title drops them mid-FG.
 +    last_inputs: Option<LastInputs>,
++    /// Consecutive tagged presents; FG may turn on after [`ARM_AFTER`].
++    tagged_run: u32,
++    /// True once [`tagged_run`] has reached [`ARM_AFTER`]: FG may turn on.
++    /// Stays set so a later fade does not wait to arm again.
++    armed: bool,
  }
  
++/// Tagged presents in a row before the first `slDLSSGSetOptions(ON)`. Turning
++/// FG on at the first tag of the load→world hand-off wedges Streamline Present
++/// at multi-frame within seconds; wait until inputs have been steady.
++const ARM_AFTER: u32 = 300;
++
  static STATE: Mutex<Option<State>> = Mutex::new(None);
-@@ -889,15 +900,15 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+ static FG_PER: AtomicU32 = AtomicU32::new(1);
+ static FG_STATUS: AtomicU32 = AtomicU32::new(0);
+@@ -889,19 +915,20 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
      let previous_sizes = state.previous_sizes.take();
      if frame == 0 {
          // Reflex is not active: no frame number, no markers, no generation.
@@ -275,8 +292,16 @@ index f9f0835c..d605b221 100644
          return;
      };
      let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
-@@ -939,28 +950,67 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+     let sizes = inputs.as_ref().map(|f| [f.render, f.vectors_size, size]);
++    let mut saved_constants = None;
+     let tagged = inputs.as_ref().is_some_and(|f| {
+         let constants = f.constants(previous_sizes != sizes);
+         // SAFETY: constants for this frame and viewport.
+@@ -937,30 +964,87 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
+             mvec_scale = ?constants.mvec_scale,
+             "Streamline: the first frame with depth and motion vectors tagged"
          );
++        saved_constants = Some(constants);
          true
      });
 -    if !tagged && state.on {
@@ -294,25 +319,42 @@ index f9f0835c..d605b221 100644
 -    if crate::streamline::active() {
 -        crate::streamline::feed_present(frame, wanted, inputs.as_ref());
 +    if tagged {
-+        if let Some(f) = inputs.as_ref() {
++        state.tagged_run = state.tagged_run.saturating_add(1);
++        if state.tagged_run >= ARM_AFTER && !state.armed {
++            state.armed = true;
++            tracing::info!(tagged_run = state.tagged_run, "Streamline: FG armed after steady tagged presents");
++        }
++        if let (Some(f), Some(constants)) = (inputs.as_ref(), saved_constants) {
 +            state.last_inputs = Some(LastInputs {
 +                depth: f.depth.clone(),
 +                vectors: f.vectors.clone(),
 +                render: f.render,
 +                vectors_size: f.vectors_size,
++                constants,
 +            });
 +        }
-     }
++    } else {
++        state.tagged_run = 0;
++    }
 +    // Upstream turns FG off and null-tags on the first untagged present. On this
 +    // title that is every load/fade at multi-frame: OFF wedges Present, and
-+    // null tags while FG stays on make Streamline skip the async present mutex
-+    // ("Couldn't lock the mutex on async present") then the same 20 s stall.
-+    // Re-tag the last inputs and leave FG on; only [`resizing`] turns it off.
-+    let want_on = tagged && wanted != 0;
++    // null tags / missing constants while FG stays on make Streamline skip or
++    // hang Present. Re-apply last constants+tags and leave FG on; only
++    // [`resizing`] turns it off. Do not turn FG on until [`armed`].
++    let want_on = tagged && wanted != 0 && state.armed;
 +    let mut present_tagged = tagged;
 +    if state.on && !want_on {
 +        if !tagged {
 +            if let Some(last) = state.last_inputs.as_ref() {
++                // SAFETY: constants from a prior tagged present, for this frame token.
++                let code = unsafe { (sl.set_constants)(&last.constants, token, &viewport) };
++                if code != 0 {
++                    once!(
++                        warn,
++                        "Streamline: re-set constants across scene break: {} ({code})",
++                        abi::result_name(code)
++                    );
++                }
 +                let mut depth = abi::Resource::texture(last.depth.as_raw(), INPUT_STATE);
 +                let mut vectors = abi::Resource::texture(last.vectors.as_raw(), INPUT_STATE);
 +                let tags = [
@@ -346,7 +388,7 @@ index f9f0835c..d605b221 100644
 +        }
 +    } else {
 +        switch(functions, state, want_on, wanted, size);
-+    }
+     }
 +    if present_tagged { &TAGGED } else { &UNTAGGED }.fetch_add(1, Relaxed);
      if let Some(f) = inputs {
          state.kept.push(f.keep);
@@ -358,15 +400,16 @@ index f9f0835c..d605b221 100644
      if tagged && state.on {
          state.previous_sizes = sizes;
      }
-@@ -1026,6 +1076,7 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
+@@ -1026,6 +1110,8 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
              }
          }
          if !on {
 +            state.last_inputs = None;
++            state.tagged_run = 0;
              FG_PER.store(1, Relaxed);
              QUIET.store(0, Relaxed);
          }
-@@ -1072,20 +1123,27 @@ pub(crate) fn after_present() {
+@@ -1072,20 +1158,27 @@ pub(crate) fn after_present() {
      if !live() {
          return;
      }
@@ -401,7 +444,7 @@ index f9f0835c..d605b221 100644
      QUIET.store(quiet, Relaxed);
      if say && refused(quiet, crate::mfg::optiscaler().is_some()) {
          tracing::warn!(
-@@ -1094,11 +1152,11 @@ pub(crate) fn after_present() {
+@@ -1094,11 +1187,11 @@ pub(crate) fn after_present() {
              "Streamline: DLSS Frame Generation is on, but no generated frame was shown: the generator did not start; {REFUSED_ADVICE}"
          );
      }
@@ -417,15 +460,17 @@ index f9f0835c..d605b221 100644
              "Streamline: DLSS Frame Generation status changed (0 ok, 1 output too small, 2 Reflex not seen, 4 HDR format, 8 constants invalid, 16 back buffer index not asked)"
          );
      }
-@@ -1120,6 +1178,7 @@ pub(crate) fn resizing() {
+@@ -1120,6 +1213,9 @@ pub(crate) fn resizing() {
          s.on = false;
          s.generated = 0;
          s.previous_sizes = None;
 +        s.last_inputs = None;
++        s.tagged_run = 0;
++        s.armed = false;
          FG_PER.store(1, Relaxed);
          QUIET.store(0, Relaxed);
      }
-@@ -1169,7 +1228,7 @@ pub(crate) fn line(frames: f64) {
+@@ -1169,7 +1265,7 @@ pub(crate) fn line(frames: f64) {
      if presents == 0 {
          return;
      }
@@ -434,7 +479,7 @@ index f9f0835c..d605b221 100644
          "  Streamline frame generation: {presents} presents ({:.2} per title frame), {} tagged, {} without inputs, {} frames shown by DLSS-G, status {:#x}",
          presents as f64 / frames.max(1.0),
          TAGGED.swap(0, Relaxed),
-@@ -1232,7 +1291,7 @@ mod tests {
+@@ -1232,7 +1328,7 @@ mod tests {
      #[test]
      fn plugin_search_paths_deduplicates_same_folder_and_omits_none() {
          let sl = Path::new(r"C:\Larp\bin\streamline");

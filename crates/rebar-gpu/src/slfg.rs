@@ -812,14 +812,19 @@ pub(crate) fn pcl_marker(frame: u64, kind: u32) -> i32 {
 
 // Frame generation at the present.
 
-/// Depth and motion-vector copies of the last tagged present: held so a
+/// Depth, motion-vector and constants of the last tagged present: held so a
 /// load/fade can re-tag them while FG stays on (see [`before_present`]).
 struct LastInputs {
     depth: ID3D12Resource,
     vectors: ID3D12Resource,
     render: [u32; 2],
     vectors_size: [u32; 2],
+    constants: abi::Constants,
 }
+
+// `abi::Constants` embeds a null `*mut BaseStructure` in its header; the rest is
+// plain data. Only the presenting thread reads or writes `LastInputs`.
+unsafe impl Send for LastInputs {}
 
 #[derive(Default)]
 struct State {
@@ -838,7 +843,17 @@ struct State {
     previous_sizes: Option<[[u32; 2]; 3]>,
     /// Last tagged inputs: reused when the title drops them mid-FG.
     last_inputs: Option<LastInputs>,
+    /// Consecutive tagged presents; FG may turn on after [`ARM_AFTER`].
+    tagged_run: u32,
+    /// True once [`tagged_run`] has reached [`ARM_AFTER`]: FG may turn on.
+    /// Stays set so a later fade does not wait to arm again.
+    armed: bool,
 }
+
+/// Tagged presents in a row before the first `slDLSSGSetOptions(ON)`. Turning
+/// FG on at the first tag of the load→world hand-off wedges Streamline Present
+/// at multi-frame within seconds; wait until inputs have been steady.
+const ARM_AFTER: u32 = 300;
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static FG_PER: AtomicU32 = AtomicU32::new(1);
@@ -913,6 +928,7 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
     let sizes = inputs.as_ref().map(|f| [f.render, f.vectors_size, size]);
+    let mut saved_constants = None;
     let tagged = inputs.as_ref().is_some_and(|f| {
         let constants = f.constants(previous_sizes != sizes);
         // SAFETY: constants for this frame and viewport.
@@ -948,28 +964,46 @@ pub(crate) fn before_present(frame: u64, size: [u32; 2]) {
             mvec_scale = ?constants.mvec_scale,
             "Streamline: the first frame with depth and motion vectors tagged"
         );
+        saved_constants = Some(constants);
         true
     });
     if tagged {
-        if let Some(f) = inputs.as_ref() {
+        state.tagged_run = state.tagged_run.saturating_add(1);
+        if state.tagged_run >= ARM_AFTER && !state.armed {
+            state.armed = true;
+            tracing::info!(tagged_run = state.tagged_run, "Streamline: FG armed after steady tagged presents");
+        }
+        if let (Some(f), Some(constants)) = (inputs.as_ref(), saved_constants) {
             state.last_inputs = Some(LastInputs {
                 depth: f.depth.clone(),
                 vectors: f.vectors.clone(),
                 render: f.render,
                 vectors_size: f.vectors_size,
+                constants,
             });
         }
+    } else {
+        state.tagged_run = 0;
     }
     // Upstream turns FG off and null-tags on the first untagged present. On this
     // title that is every load/fade at multi-frame: OFF wedges Present, and
-    // null tags while FG stays on make Streamline skip the async present mutex
-    // ("Couldn't lock the mutex on async present") then the same 20 s stall.
-    // Re-tag the last inputs and leave FG on; only [`resizing`] turns it off.
-    let want_on = tagged && wanted != 0;
+    // null tags / missing constants while FG stays on make Streamline skip or
+    // hang Present. Re-apply last constants+tags and leave FG on; only
+    // [`resizing`] turns it off. Do not turn FG on until [`armed`].
+    let want_on = tagged && wanted != 0 && state.armed;
     let mut present_tagged = tagged;
     if state.on && !want_on {
         if !tagged {
             if let Some(last) = state.last_inputs.as_ref() {
+                // SAFETY: constants from a prior tagged present, for this frame token.
+                let code = unsafe { (sl.set_constants)(&last.constants, token, &viewport) };
+                if code != 0 {
+                    once!(
+                        warn,
+                        "Streamline: re-set constants across scene break: {} ({code})",
+                        abi::result_name(code)
+                    );
+                }
                 let mut depth = abi::Resource::texture(last.depth.as_raw(), INPUT_STATE);
                 let mut vectors = abi::Resource::texture(last.vectors.as_raw(), INPUT_STATE);
                 let tags = [
@@ -1077,6 +1111,7 @@ fn switch(functions: &Functions, state: &mut State, on: bool, wanted: u32, size:
         }
         if !on {
             state.last_inputs = None;
+            state.tagged_run = 0;
             FG_PER.store(1, Relaxed);
             QUIET.store(0, Relaxed);
         }
@@ -1179,6 +1214,8 @@ pub(crate) fn resizing() {
         s.generated = 0;
         s.previous_sizes = None;
         s.last_inputs = None;
+        s.tagged_run = 0;
+        s.armed = false;
         FG_PER.store(1, Relaxed);
         QUIET.store(0, Relaxed);
     }
