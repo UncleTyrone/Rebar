@@ -676,8 +676,8 @@ fn shader_index(path: &Path) -> io::Result<(HashSet<String>, u64)> {
     Ok((shaders, whole))
 }
 
-/// Visit only complete records, hashing each container once from its actual bytes.
-fn visit_shaders<'a>(bytes: &'a [u8], mut visit: impl FnMut(blake3::Hash, &'a [u8])) -> u64 {
+/// Split out only the complete records, without hashing them.
+fn split_shaders<'a>(bytes: &'a [u8], mut visit: impl FnMut(&'a [u8])) -> u64 {
     if !bytes.starts_with(SHADERS_TAG) {
         return 0;
     }
@@ -685,9 +685,44 @@ fn visit_shaders<'a>(bytes: &'a [u8], mut visit: impl FnMut(blake3::Hash, &'a [u
     let mut whole = SHADERS_TAG.len();
     while let Some(container) = at.u32().and_then(|len| at.bytes(len as usize)) {
         whole += 4 + container.len();
-        visit(blake3::hash(container), container);
+        visit(container);
     }
     whole as u64
+}
+
+/// Visit only complete records, hashing each container once from its actual bytes.
+/// (The tests' view of a store; [ListedShaders::new] hashes in parallel.)
+#[cfg(test)]
+fn visit_shaders<'a>(bytes: &'a [u8], mut visit: impl FnMut(blake3::Hash, &'a [u8])) -> u64 {
+    split_shaders(bytes, |container| visit(blake3::hash(container), container))
+}
+
+/// The hash of each container, in order. A large shader store is hashed by
+/// up to 8 threads (chunks of 16 to 256 containers taken in turn); a small
+/// one, or a machine with few cores, by the calling thread alone.
+fn hash_containers(containers: &[&[u8]], total_bytes: usize) -> Vec<blake3::Hash> {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+    let threads = cores.min(containers.len() / 64).max(1);
+    if threads <= 1 || total_bytes < 256 * 1024 {
+        return containers.iter().map(|&container| blake3::hash(container)).collect();
+    }
+    let chunk_size = (containers.len() / (threads * 4)).clamp(16, 256);
+    let chunks: Vec<&[&[u8]]> = containers.chunks(chunk_size).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<Mutex<Vec<blake3::Hash>>> = (0..chunks.len()).map(|_| Mutex::new(Vec::new())).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(chunk) = chunks.get(i) else { break };
+                    let hashes = chunk.iter().map(|&container| blake3::hash(container)).collect();
+                    *results[i].lock().unwrap_or_else(|e| e.into_inner()) = hashes;
+                }
+            });
+        }
+    });
+    results.into_iter().flat_map(|slot| slot.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
 }
 
 /// The file's bytes; none for a missing file, any other error returned.
@@ -738,10 +773,13 @@ impl<'a> ListedShaders<'a> {
     /// The index, and the file's length up to its last whole record: the
     /// same keys and boundary as `shader_index` reads.
     pub(crate) fn new(bytes: &'a [u8]) -> (Self, u64) {
-        let mut entries = HashMap::new();
-        let whole = visit_shaders(bytes, |full, container| {
+        let mut containers: Vec<&'a [u8]> = Vec::new();
+        let whole = split_shaders(bytes, |container| containers.push(container));
+        let hashes = hash_containers(&containers, bytes.len());
+        let mut entries = HashMap::with_capacity(containers.len());
+        for (container, full) in containers.into_iter().zip(hashes) {
             entries.insert(short_hash(full), (full, container, None));
-        });
+        }
         (Self(entries), whole)
     }
 

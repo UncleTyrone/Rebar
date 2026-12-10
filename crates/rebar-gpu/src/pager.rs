@@ -837,7 +837,10 @@ impl State {
         let asked = u64::from(n) * SLOT as u64;
         // A new small page commits 64 KiB. `allows` starves when that page
         // does not fit; the bytes the title asked for are still summed.
+        // The hand-out is also one more of the refusals the streaming
+        // pressure reads (`pressure_sample`), as `refuse` counts it.
         if !t.allows(PAGE as u64) {
+            REFUSED_TOTAL.fetch_add(1, Relaxed);
             add(REFUSED_BUDGET_BYTES, asked);
             return None;
         }
