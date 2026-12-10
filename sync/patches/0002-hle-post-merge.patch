@@ -560,7 +560,7 @@
              trace: Trace {
 --- a/crates/larp-hle/src/modules/dstorage.rs
 +++ b/crates/larp-hle/src/modules/dstorage.rs
-@@ -561,8 +561,8 @@
+@@ -564,8 +564,8 @@
  /// `GlobalMemoryStatusEx` rounds `ullTotalPhys >> 30` down, so 16/24/32/64 GiB
  /// hosts typically report 15/23/31/63 GiB) prevents thread/allocator pressure
  /// on high-core-count, 16–32 GiB PCs while workers run at
@@ -624,7 +624,7 @@
          let capture = mapped && mouse::mouse_captured();
          let fallback = (!any_pad).then(PadState::default);
          for (slot, pad) in pads.into_iter().chain([fallback]).enumerate() {
-@@ -1231,6 +1243,8 @@
+@@ -1259,6 +1271,8 @@
  /// The DLL's only export (ordinal 1): the input object, static and shared.
  pub extern "system" fn GameInputCreate(out: *mut This) -> HRESULT {
      tracing::debug!("GameInputCreate: called");
