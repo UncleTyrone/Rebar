@@ -215,11 +215,16 @@ a merge conflict can only come from larp editing the same spot:
 
 **Version.** larp's `Cargo.toml` says `version = "0.1.0"` and its releases exist only as git tags, so Rebar sets
 `[workspace.package] version` in `Cargo.toml` (and the matching `rebar*` entries in `Cargo.lock`) to the larp
-release it has taken (now `1.3.1-rc.3`, larp tag `v1.3.1-rc.3`). The launcher (status bar), `rebar.exe --version`,
+release it has taken (now `1.3.1-rc.4`, larp tag `v1.3.1-rc.4`). The launcher (status bar), `rebar.exe --version`,
 the `builds\rebar-<version>-release` folder and `launcher\tests\Core.Tests.ps1` all read that one number. After taking
-a new larp release tag (`git fetch upstream --tags`), set the number, run `cargo build --release -p rebar` once so
-`Cargo.lock` follows (`build.ps1` uses `--locked`), then `build.ps1`. A merge can conflict there only if larp edits
-that line.
+a new larp release tag the number is set **automatically**: `take-larp.ps1` runs `sync\bump-version.ps1` after every sync
+(merged or already contained). It reads larp's tags from `upstream` (ls-remote, so release tags that are not on larp's
+main count), takes the newest mainline one (`vX.Y.Z` or `vX.Y.Z-rc.N`; channel and test tags such as `v1.3.1-amd-rc.4`
+or `v1.3.1-rc.3-test1` are ignored; a release outranks its candidates), and if it is newer than the workspace version
+edits `Cargo.toml` and the `rebar*` entries of `Cargo.lock` and commits them by path as
+`version: <semver> (larp tag v<semver>)`. It only ever raises the version. Run it alone with `sync\bump-version.ps1`
+(`-Check` only reports). Then run `build.ps1` (`--locked` finds `Cargo.lock` already in step). A merge can conflict
+there only if larp edits that line.
 
 **Two tag kinds.** (1) Plain **`v*`** tags: what `take-larp.ps1` pushes when origin lacks them (larp history mirrors;
 never a product download). (2) **`Rebar-v*`** tags: what you create when publishing a Rebar release

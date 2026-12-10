@@ -179,12 +179,20 @@ function Push-LarpTags {
     $note
 }
 
+function Invoke-VersionBump {
+    # Rebar's version follows the newest larp mainline tag (sync\bump-version.ps1 raises it and commits
+    # Cargo.toml and Cargo.lock by path). Runs after every sync, merged or already contained.
+    $script = Join-Path $PSScriptRoot 'bump-version.ps1'
+    if (-not (Test-Path -LiteralPath $script)) { return }
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $script
+    if ($LASTEXITCODE -ne 0) { Write-Warning 'bump-version.ps1 failed; set the version by hand (sync\README.md, Version).' }
+}
 $sha = (G rev-parse --verify ($Ref + '^{commit}'))[0].Trim()
 $short = $sha.Substring(0, 8)
 $subject = (G log -1 --format=%s $sha)[0]
 
 & git -C $repo merge-base --is-ancestor $sha HEAD
-if ($LASTEXITCODE -eq 0) { $tagNote = Push-LarpTags; Write-Host ("Already contained: larp {0} ({1}).{2}" -f $short, $subject, $tagNote); exit 0 }
+if ($LASTEXITCODE -eq 0) { $tagNote = Push-LarpTags; Write-Host ("Already contained: larp {0} ({1}).{2}" -f $short, $subject, $tagNote); Invoke-VersionBump; exit 0 }
 
 # The last synced larp commit as renamed on main: the second parent of the latest "Merge larp-upstream" merge,
 # or (first sync ever) the initial rename commit.
@@ -242,4 +250,5 @@ Write-Host ''
 $c = (G rev-list --left-right --count ($sha + '...HEAD'))[0]
 Write-Host ("Merged. larp-only / Rebar-only commits: {0}" -f ($c -replace '\s+', ' / '))
 $tagNote = Push-LarpTags
+Invoke-VersionBump
 Write-Host ('Next: scripts\build\verify.ps1 and scripts\build\build.ps1. No branch was pushed.' + $tagNote)
