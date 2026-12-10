@@ -175,7 +175,7 @@ a merge conflict can only come from larp editing the same spot:
 
 | File | Rebar lines |
 |---|---|
-| `apps/rebar/build.rs` | `mod rebar_build;` (path `build_rebar.rs`) and one call, `rebar_build::run()`, as the **last** line of `main` (after `replacements()`, so the pack holds the shaders just compiled) |
+| `apps/rebar/build.rs` | `mod rebar_build;` (path `build_rebar.rs`) and one call, `rebar_build::run()`, as the **last** line of `main` (after `replacements()` and `build_id()`, so the pack holds the shaders just compiled) |
 | `apps/rebar/src/main.rs` | `#![cfg_attr(windows, windows_subsystem = "windows")]` (no console flash on double-click; CLI calls `launcher_ui::attach_console_for_cli()`); `mod launcher_ui;` and, first in `main`, `if launcher_ui::wanted() { return launcher_ui::run(); }` followed by `launcher_ui::attach_console_for_cli();` then `launcher_ui::use_embedded_shaders();` |
 | `AGENTS.md` | One section inserted before larp's first section ("0. Rebar: renamed larp, and how larp changes are taken (sync)"): these sync steps for agents. Not at the end, because larp appends there |
 
