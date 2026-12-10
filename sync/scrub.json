@@ -1128,6 +1128,13 @@
     "with": [
      "// full = disable all game and another build upscaling (FSR, DLSS, etc.; leaves external mods alone),"
     ]
+   },
+   {
+    "n": 1,
+    "hash": "bbb6f42c34ea74c483b6",
+    "with": [
+     "/// Asked per-monitor DPI aware. The program is not DPI aware at startup, so Windows answered with the size"
+    ]
    }
   ],
   "crates/larp-ultrawide/src/patches.rs": [
@@ -1306,6 +1313,38 @@
     "with": [
      "    // Logs the whole marker so link-time optimisation cannot drop its text.",
      "    tracing::info!(build = std::hint::black_box(BUILD_ID), \"rebar build\");"
+    ]
+   }
+  ],
+  "crates/larp-gpu/src/list/thin.rs": [
+   {
+    "n": 1,
+    "hash": "c0236c77cd7968b2b4f8",
+    "with": [
+     "//! The design is that of thin lists, made"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "d8400e0b839107c0dd40",
+    "with": [
+     "        // Default ON (benchmarked +6.8% city FPS, 100% GPU util); opt out via `LARP_DEFER_LISTS=0`/`off`."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "4cc3bbf52542e2852397",
+    "with": [
+     "/// Batch-aware submission drain: closes and marks every front"
+    ]
+   }
+  ],
+  "crates/larp-gpu/src/queues.rs": [
+   {
+    "n": 1,
+    "hash": "aaf2aa2c39c9ff582e2e",
+    "with": [
+     "        // Default ON (benchmarked +14.2% city 1% lows, faster load); opt out via `LARP_ASYNC_COMPUTE=0`/`off`."
     ]
    }
   ]
