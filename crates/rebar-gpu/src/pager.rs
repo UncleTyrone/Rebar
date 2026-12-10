@@ -1204,16 +1204,6 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
     }
 }
 
-/// Allocates a resource map while the title's lock and allocator state are held.
-///
-/// # Safety
-/// As [`alloc_map`].
-#[cfg(test)]
-unsafe fn alloc_map_locked(t: &Locked, st: &mut State, map: *mut u8) -> bool {
-    // SAFETY: as [`alloc_map`].
-    unsafe { alloc_map_locked_inner(t, st, map) }.is_ok()
-}
-
 /// Allocates a resource map while the title's lock and allocator state are held,
 /// returning the refusal kind on failure so [`alloc_map`] can back off after
 /// releasing all locks.

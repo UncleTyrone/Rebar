@@ -401,6 +401,10 @@ struct Vlc {
     /// or subtable `VLC_SUBTABLE_FLAG | (sub_bits << 24) | (base & 0x00ff_ffff)`.
     primary: [u32; 1 << VLC_PRIMARY_BITS],
     sub: Vec<u32>,
+    /// Raw `(code, len, symbol)` triples in table order; tests use these to
+    /// build bitstreams that exercise the leaf and subtable paths.
+    #[cfg(test)]
+    codes: Vec<(u32, u8, i32)>,
 }
 
 impl Vlc {
@@ -465,7 +469,12 @@ impl Vlc {
             }
             *slot = VLC_SUBTABLE_FLAG | ((sub_bits as u32) << 24) | (base as u32);
         }
-        Vlc { primary, sub }
+        Vlc {
+            primary,
+            sub,
+            #[cfg(test)]
+            codes,
+        }
     }
 
     #[inline(always)]
