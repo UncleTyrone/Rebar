@@ -70,9 +70,9 @@ static OPUS_INLINE int verify_assumptions(const silk_encoder_state *psEncC)
            psEncC->nStatesDelayedDecision == 4;
 }
 
-/* Intrinsics not defined on MSVC */
-#ifdef _MSC_VER
-#include <Intsafe.h>
+/* Intrinsics not defined on MSVC (clang-cl already has the builtins). */
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intsafe.h>
 static inline int __builtin_sadd_overflow(opus_int32 a, opus_int32 b, opus_int32* res)
 {
     *res = a+b;
