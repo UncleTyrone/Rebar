@@ -49,13 +49,14 @@ const RECORD: usize = 32;
 const STALE: &str = "another build's, replaced at the next save";
 
 /// Variables of these names change nothing a blob's name follows from:
-/// runtime knobs, logging, stall and crash diagnostics, and this switch
-/// itself.
-const RUNTIME_ONLY: [&str; 19] = [
+/// runtime knobs, scripted input (a path that a test harness gives each
+/// run), logging, stall and crash diagnostics, and this switch itself.
+const RUNTIME_ONLY: [&str; 34] = [
     "REBAR_PRELOAD",
     "REBAR_KEEP_GRAPHICS_PIPELINES",
     "REBAR_KEEP_DRAWN_PIPELINES",
     "REBAR_KEEP_WORLD_LOAD",
+    "REBAR_KEPT_MIPS_MB",
     "REBAR_QUAD_PREWARM",
     "REBAR_QUAD_VARIANT_WAIT",
     "REBAR_PIPELINE_WAIT_MS",
@@ -66,11 +67,44 @@ const RUNTIME_ONLY: [&str; 19] = [
     "REBAR_CARD_TIMES",
     "REBAR_TRACY_FINE",
     "REBAR_TRACY_WAIT",
+    "REBAR_INPUT_SCRIPT",
     "REBAR_WARM_MANIFEST",
     "REBAR_STALL_S",
     "REBAR_STACKS",
     "REBAR_STACKS_AT_KILL",
     "REBAR_TITLE_WATCHDOG",
+    // The CPU convolution reverb's bypass (`rebar_hle` `dsp`) and the title's
+    // recording-thread count (`apps/rebar` `subrender`): neither reaches a
+    // pipeline's description, so live A/B of either keeps the manifest.
+    "REBAR_DSP_REVERB",
+    "REBAR_SUBRENDER_WORKERS",
+    // The input mapping and button prompts, and the mouse and driving knobs
+    // with them: the play launchers set different values of the first four
+    // (mnk/pad, keys/xbox/playstation) and of the last two between them, and
+    // all of them are read in `rebar_hle`'s input module (`gameinput`) or in
+    // the host's window - none reaches a pipeline's description or a
+    // translation's settings. Leaving them in the identity threw the warm
+    // manifest away every time a run switched between launchers (say
+    // keyboard/mouse to a pad), and the whole description of the drawn
+    // pipelines was then made again: a minute or more of worker time, on
+    // every change of controller.
+    "REBAR_CONTROLS",
+    "REBAR_PROMPTS",
+    "REBAR_MOUSE_CAMERA",
+    "REBAR_KEYBOARD_DRIVING",
+    "REBAR_VEHICLE_AUTO_CENTER",
+    // Presentation, language, UI and input-thread toggles: read by the host's
+    // swap chain (`REBAR_VSYNC`, `REBAR_TEARING`), the kernel's locale
+    // (`REBAR_GAME_LANGUAGE`), the title's weather hook (`REBAR_WEATHER_FIX`),
+    // the pipeline banner (`REBAR_HIDE_PIPELINE_BANNER`) and the mouse's raw
+    // input thread (`REBAR_MOUSE_RAW_THREAD`); none reaches a pipeline's
+    // description, so switching one keeps the manifest.
+    "REBAR_HIDE_PIPELINE_BANNER",
+    "REBAR_GAME_LANGUAGE",
+    "REBAR_WEATHER_FIX",
+    "REBAR_VSYNC",
+    "REBAR_TEARING",
+    "REBAR_MOUSE_RAW_THREAD",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["REBAR_PRELOAD_", "REBAR_LOG_"];
@@ -354,6 +388,9 @@ fn encode(identity: &[u8; IDENTITY], mut entries: Vec<([u8; 16], [u8; 16])>) -> 
 /// Writes `bytes` to a temporary name beside `path`, renamed over it when
 /// whole: the file under `path` is always a whole one.
 fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let tmp = path.with_file_name(format!("warm-manifest-v1.{}.tmp", std::process::id()));
     let written = File::create(&tmp)
         .and_then(|mut file| {
@@ -412,8 +449,9 @@ struct Parts {
     driver: Option<u32>,
     blackwell: bool,
     /// What the static samplers' places in a name are this run
-    /// (`super::samplers::identity`): the list's, none, or this run's own.
-    samplers: &'static [u8],
+    /// (`super::samplers::identity`): the list's, as many of them as were
+    /// placed, or unordered.
+    samplers: Vec<u8>,
     /// The loaded D3D12 runtime's modules: path, size and time.
     modules: [Vec<u8>; 2],
     /// The `REBAR_` and `VKD3D_` variables that may change a description.
@@ -437,7 +475,7 @@ impl Parts {
         driver.extend_from_slice(&self.driver.unwrap_or(0).to_le_bytes());
         driver.push(u8::from(self.blackwell));
         part(&driver);
-        part(self.samplers);
+        part(&self.samplers);
         for module in &self.modules {
             part(module);
         }
@@ -482,7 +520,7 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
 /// the loop limit (`rebar_shader::emit::loop_limit`), the view heap's null
 /// slot (`view_heap_limit`) and the end of the title's slots there
 /// (`view_title_limit`), whether the host runs waves of 32
-/// (`host_uses_wave32`), the host's float lowering mode
+/// (`host_uses_wave32`), the host's widest wave (`host_max_wave`), the host's float lowering mode
 /// (`host_float_bits`), whether the host is NVIDIA's (`host_nvidia`),
 /// every switch a translation reads
 /// (`rebar_shader::SWITCHES`) and the clean-up passes (`shader_opt`). This
@@ -506,6 +544,9 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     hash.update(&rebar_shader::emit::view_heap_limit().to_le_bytes());
     hash.update(&rebar_shader::emit::view_title_limit().to_le_bytes());
     hash.update(&[u8::from(rebar_shader::emit::host_uses_wave32())]);
+    // The host's widest wave: wave-bound folds follow from it (the shader
+    // cache hashes it too).
+    hash.update(&rebar_shader::emit::host_max_wave().to_le_bytes());
     // `REBAR_HOST_FLOAT`: the shader cache hashes it, so a warm entry made
     // under another mode must not be reused.
     hash.update(&float_bits.to_le_bytes());
@@ -616,7 +657,7 @@ mod tests {
             replacements: [3; 32],
             driver: Some(61664),
             blackwell: false,
-            samplers: b"title places",
+            samplers: b"title places".to_vec(),
             modules: [b"d3d12.dll: C:/w/d3d12.dll".to_vec(), b"D3D12Core.dll: not loaded".to_vec()],
             env: vec![(b"REBAR_X".to_vec(), b"1".to_vec())],
         }
@@ -671,9 +712,11 @@ mod tests {
             ("driver version", |p| p.driver = Some(61665)),
             ("driver unknown", |p| p.driver = None),
             ("blackwell", |p| p.blackwell = true),
-            // The static samplers' places: a refused list, or no order kept.
-            ("samplers refused", |p| p.samplers = b"this run's places"),
-            ("samplers unordered", |p| p.samplers = b"unordered"),
+            // The static samplers' places: part of the list, or no order kept.
+            ("samplers in part", |p| {
+                p.samplers.extend(25u32.to_le_bytes())
+            }),
+            ("samplers unordered", |p| p.samplers = b"unordered".to_vec()),
             ("d3d12", |p| p.modules[0].push(b'!')),
             ("d3d12core", |p| p.modules[1] = b"D3D12Core.dll: C:/w/D3D12Core.dll".to_vec()),
             ("env value", |p| p.env[0].1 = b"2".to_vec()),
@@ -697,7 +740,9 @@ mod tests {
             "REBAR_PRELOAD", "REBAR_PRELOAD_FLUSH_S", "REBAR_KEEP_GRAPHICS_PIPELINES", "REBAR_KEEP_DRAWN_PIPELINES",
             "REBAR_KEEP_WORLD_LOAD", "REBAR_QUAD_PREWARM", "REBAR_QUAD_VARIANT_WAIT", "REBAR_PIPELINE_BLOBS_MEMORY_MB",
             "REBAR_PIPELINE_WAIT_MS", "REBAR_PIPELINE_HOLD_PRIORITY", "REBAR_WORKER_STACK_MB", "REBAR_LOG",
-            "REBAR_LOG_FILE", "REBAR_CARD_TIMES", "REBAR_WARM_MANIFEST", "rebar_log", "PATH", "REBARX",
+            "REBAR_LOG_FILE", "REBAR_CARD_TIMES", "REBAR_INPUT_SCRIPT", "REBAR_WARM_MANIFEST", "REBAR_DSP_REVERB",
+            "REBAR_SUBRENDER_WORKERS", "REBAR_HIDE_PIPELINE_BANNER", "REBAR_GAME_LANGUAGE", "REBAR_WEATHER_FIX",
+            "REBAR_VSYNC", "REBAR_TEARING", "REBAR_MOUSE_RAW_THREAD", "REBAR_KEPT_MIPS_MB", "rebar_log", "PATH", "REBARX",
             "REBAR_SHADER_REPLACE", "VKD3D_CONFIG", "REBAR_PRELOADX", "Rebar_Pipeline_Blobs",
         ];
         let env = blob_env(vars.iter().rev().map(|k| (OsString::from(k), OsString::from("v"))));
@@ -706,16 +751,54 @@ mod tests {
     }
 
     #[test]
-    fn changing_tracy_settings_reuses_the_warm_manifest() {
+    fn changing_runtime_knobs_reuses_the_warm_manifest() {
         let base = parts();
         let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
-        for (key, value) in [("REBAR_TRACY_FINE", "1"), ("REBAR_TRACY_WAIT", "10")] {
+        for (key, value) in [
+            ("REBAR_TRACY_FINE", "1"),
+            ("REBAR_TRACY_WAIT", "10"),
+            ("REBAR_DSP_REVERB", "0"),
+            ("REBAR_SUBRENDER_WORKERS", "6"),
+        ] {
             let mut recording = base.clone();
             recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
             let entries = decode(&bytes, &recording.identity())
                 .unwrap_or_else(|| panic!("{key} invalidated the manifest"));
             assert_eq!(entries.get(&name(1)), Some(&name(2)));
         }
+    }
+
+    /// The launchers' input mapping and button prompts (and the mouse and
+    /// driving knobs they also set) are read only by `rebar_hle`'s input
+    /// module and the host's window, so switching launcher - keyboard/mouse
+    /// to a pad, keys to xbox prompts - keeps the warm manifest, where it
+    /// used to throw it away and describe every drawn pipeline again.
+    #[test]
+    fn input_mapping_and_prompts_keep_the_warm_manifest() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for (key, value) in [
+            ("REBAR_CONTROLS", "mnk"),
+            ("REBAR_CONTROLS", "pad"),
+            ("REBAR_PROMPTS", "keys"),
+            ("REBAR_PROMPTS", "xbox"),
+            ("REBAR_PROMPTS", "playstation"),
+            ("REBAR_MOUSE_CAMERA", "direct"),
+            ("REBAR_KEYBOARD_DRIVING", "1"),
+            ("REBAR_VEHICLE_AUTO_CENTER", "0"),
+        ] {
+            let mut recording = base.clone();
+            recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
+            let entries = decode(&bytes, &recording.identity())
+                .unwrap_or_else(|| panic!("{key}={value} invalidated the manifest"));
+            assert_eq!(entries.get(&name(1)), Some(&name(2)));
+        }
+        // A description input still changes the identity.
+        let mut changed = base.clone();
+        changed.env.extend(blob_env(
+            [("REBAR_SHADER_REPLACE", "1")].into_iter().map(|(k, v)| (OsString::from(k), OsString::from(v))),
+        ));
+        assert!(decode(&bytes, &changed.identity()).is_none());
     }
 
     /// The stall, stack-dump and watchdog switches only change what a run
@@ -741,6 +824,29 @@ mod tests {
             assert_eq!(with(Some((key, value))), base, "{key}={value} changed the identity");
         }
         assert_ne!(with(Some(("REBAR_RESOLUTION", "3840x2160"))), base);
+    }
+
+    /// A test harness gives each run its own script file; the path is no input
+    /// of a blob's name, so a run with another path still reads the manifest.
+    /// Only that name is left out: a longer one still changes the identity.
+    #[test]
+    fn changing_the_input_script_reuses_the_warm_manifest() {
+        let base = parts();
+        let bytes = encode(&base.identity(), vec![(name(1), name(2))]);
+        for key in ["REBAR_INPUT_SCRIPT", "Rebar_Input_Script"] {
+            for path in ["C:/runs/a/input.route", "C:/runs/b/input.route", ""] {
+                let mut scripted = base.clone();
+                scripted.env.extend(blob_env([(OsString::from(key), OsString::from(path))].into_iter()));
+                let entries = decode(&bytes, &scripted.identity())
+                    .unwrap_or_else(|| panic!("{key}={path:?} invalidated the manifest"));
+                assert_eq!(entries.get(&name(1)), Some(&name(2)));
+            }
+        }
+        let mut longer = base.clone();
+        longer
+            .env
+            .extend(blob_env([(OsString::from("REBAR_INPUT_SCRIPT_2"), OsString::from("x"))].into_iter()));
+        assert!(decode(&bytes, &longer.identity()).is_none(), "a longer name changes the identity");
     }
 
     /// No runtime knob, by name or prefix, leaves out of the identity a

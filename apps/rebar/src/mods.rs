@@ -5,8 +5,9 @@
 //!   an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`) before the D3D12 device or
 //!   Streamline initializes when present (picking Streamline automatically if external proxy +
 //!   Streamline files exist on RTX 30/20-series GPUs via `fg_choice`).
-//! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `<rebar-root>\mods`, `<exe-dir>\mods`,
-//!   and `%LOCALAPPDATA%\rebar\mods` (deduplicated by filename). Set `REBAR_NO_MODS=1` to disable.
+//! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `REBAR_MODS_DIR` (when set),
+//!   `<rebar-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\rebar\mods` (deduplicated by
+//!   filename). Set `REBAR_NO_MODS=1` to disable.
 //!   The `.asi` files beside `ViceHook.dll` are left to ViceHook, which loads them itself,
 //!   once it has loaded; if it fails to load, rebar loads them as without it.
 //! - A `winmm.dll` proxy beside `rebar.exe`: `winmm.dll` is delay-loaded (`build.rs`), so it is
@@ -16,6 +17,9 @@
 //!   the above load, for mods that only start in a host program they know.
 //! - `REBAR_ULTRAWIDE=1` (the launcher's Ultrawide toggle): starts the built-in
 //!   ultrawide mod (`rebar-ultrawide`), options in `ultrawide\uw-options.ini`.
+//!   A 16:10 Resolution (`REBAR_RESOLUTION=2560x1600`, ...), which the title's own
+//!   mode list lacks, starts its resolution, aspect and UI patches alone, at that
+//!   size.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -45,38 +49,55 @@ fn load_library(_path: &Path) -> Result<(), u32> {
     Err(0)
 }
 
-/// Whether an external MFG Unlocker DLL was loaded.
-#[allow(dead_code)]
-
 /// Starts the built-in ultrawide mod ([`rebar_ultrawide`]) when
 /// `REBAR_ULTRAWIDE=1`, its options in `ultrawide\uw-options.ini` beside the
-/// executable. `game_dir` is the title's folder (its version check).
+/// executable; or, for a Resolution the title does not list
+/// ([`unlisted_resolution`], 16:10), only its resolution, aspect and UI
+/// patches at that size, whatever the toggle says: the ini is not used
+/// then, and the back-buffer block, heaps and page pool stay this layer's
+/// (`hooks` capacities and `backbuffer_budget`, sized from that output).
+/// `game_dir` is the title's folder (its version check).
 pub fn start_ultrawide(game_dir: Option<&Path>) {
-    if !std::env::var("REBAR_ULTRAWIDE").is_ok_and(|v| v.trim() == "1") {
+    let toggled = std::env::var("REBAR_ULTRAWIDE").is_ok_and(|v| v.trim() == "1");
+    let custom = unlisted_resolution();
+    if !toggled && custom.is_none() {
         return;
     }
-    let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|d| d.join("ultrawide")))
-    else {
+    let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("ultrawide"))) else {
         return;
     };
-    let started = rebar_ultrawide::start(dir, game_dir.map(Path::to_path_buf));
-    let res = started
-        .res
-        .map_or("the title's own".to_string(), |(w, h)| format!("{w}x{h}"));
-    tracing::info!(
-        res = %res,
-        patching = started.patching,
-        ini = %started.ini.display(),
-        "ultrawide on"
-    );
-    eprintln!(
-        "Ultrawide on: {res} resolution; options in {}.",
-        started.ini.display()
-    );
+    let started = rebar_ultrawide::start_at(dir, game_dir.map(Path::to_path_buf), custom);
+    if started.patching && started.res.is_some() {
+        // Asked at the title's first settings apply: whether the patches went
+        // in, which the output size and the back-buffer budget follow.
+        rebar_hle::settings::any_size_patches(rebar_ultrawide::settle);
+    }
+    let res = started.res.map_or("the title's own".to_string(), |(w, h)| format!("{w}x{h}"));
+    tracing::info!(res = %res, patching = started.patching, toggled, hosted = custom.is_some(), "ultrawide on");
+    match custom {
+        Some(_) if toggled => eprintln!(
+            "Resolution {res} is not one the title lists: its any-resolution patches are on at that size; uw-options.ini is not used with a 16:10 Resolution."
+        ),
+        Some(_) => eprintln!(
+            "Resolution {res} is not one the title lists: its any-resolution patches are on at that size."
+        ),
+        None => eprintln!("Ultrawide on: {res} resolution; options in {}.", started.ini.display()),
+    }
 }
 
+/// The Resolution option's size (`REBAR_RESOLUTION`) when neither the title's
+/// own mode list nor rebar's native ultrawide sizes (3440x1440, 3840x1200,
+/// 5120x1440) have it (the 16:10 sizes): those need
+/// [`rebar_ultrawide`]'s any-resolution patches, which this then starts
+/// with that size whatever the Ultrawide toggle says.
+fn unlisted_resolution() -> Option<(u32, u32)> {
+    let text = std::env::var("REBAR_RESOLUTION").ok()?;
+    let (w, h) = rebar_game::settings::output_choice(&text)?;
+    rebar_game::settings::needs_any_size(w, h).then_some((w, h))
+}
+
+/// Whether an external MFG Unlocker DLL was loaded.
+#[allow(dead_code)]
 pub fn mfg_loaded() -> bool {
     rebar_hle::mfg::external_loaded()
 }
@@ -334,7 +355,7 @@ pub fn load_mfg() {
 /// external unlocker nothing is done.
 fn note_fg_tools() {
     let found = crate::fgtools::found();
-    let unlocker = mfg_loaded();
+    let unlocker = rebar_hle::mfg::external_loaded();
     if found.optiscaler.is_none() && !unlocker {
         return;
     }
@@ -466,8 +487,9 @@ fn load_folders(
     }
 }
 
-/// Loads `.dll` and `.asi` mods from `<rebar-root>\mods`, `<exe-dir>\mods`, and
-/// `%LOCALAPPDATA%\rebar\mods` ([`load_folders`]).
+/// Loads `.dll` and `.asi` mods from `REBAR_MODS_DIR` when set, then
+/// `<rebar-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\rebar\mods`
+/// ([`load_folders`]).
 pub fn load_mods() {
     if std::env::var("REBAR_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         return;
@@ -537,6 +559,13 @@ pub fn load_all(host: crate::host_name::Guard) {
     drop(host);
 }
 
+/// Whether `path` lives under the system directory `system`. An empty
+/// `system` (e.g. `GetSystemDirectoryW` failed) is unknown, so nothing
+/// is classified as a system path.
+fn is_system_path(path: &str, system: &str) -> bool {
+    !system.is_empty() && path.to_ascii_lowercase().starts_with(&system.to_ascii_lowercase())
+}
+
 /// Loads (or finds) `winmm.dll` and says which one it is: the proxy beside
 /// `rebar.exe`, loaded by its full path, or Windows' own. Skips loading if
 /// an external MFG Unlocker already loaded.
@@ -592,8 +621,8 @@ fn load_winmm(host_name: Option<&str>) {
     let mut system = [0u16; 260];
     // SAFETY: our own buffer and its length.
     let n = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) };
-    let system = String::from_utf16_lossy(&system[..n as usize]).to_ascii_lowercase();
-    let is_system = path.to_ascii_lowercase().starts_with(&system);
+    let system = String::from_utf16_lossy(&system[..n as usize]);
+    let is_system = is_system_path(&path, &system);
     if !is_system {
         let _ = WINMM_PROXY.set(PathBuf::from(&path));
     }
@@ -888,6 +917,23 @@ mod fg_choice_tests {
         assert!(!should_use_builtin_unlocker(false, true, Arch::Ada));
         assert!(!should_use_builtin_unlocker(false, true, Arch::Blackwell));
         assert!(!should_use_builtin_unlocker(true, false, Arch::Ada));
+    }
+
+    #[test]
+    fn is_system_path_classifies_the_system_dir_and_rejects_other_paths() {
+        assert!(is_system_path(
+            r"c:\windows\system32\winmm.dll",
+            r"c:\windows\system32"
+        ));
+        assert!(!is_system_path(
+            r"c:\games\rebar\bin\winmm.dll",
+            r"c:\windows\system32"
+        ));
+    }
+
+    #[test]
+    fn an_empty_system_directory_classifies_nothing_as_a_system_path() {
+        assert!(!is_system_path(r"c:\games\rebar\bin\winmm.dll", ""));
     }
 
     #[test]

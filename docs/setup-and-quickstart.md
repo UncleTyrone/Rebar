@@ -76,6 +76,9 @@ Since **v1.1.8 (#852)**, `rebar.exe` automatically prefers high-performance hard
 | **8–10 GB** (RTX 3070, 3070 Ti, 3080 10GB, 4060 Ti 8GB) | **`series-s.cmd`** | `stream_budget = 2500` (8 GB cards: auto ≈2500 if unset) | DLSS Quality or Balanced, Frame Gen 2x, Texture Detail Default/-1 |
 | **6 GB** (RTX 2060, 3060 Laptop, 4050 Laptop — *tight!*) | **`series-s.cmd`** | leave `stream_budget` unset (auto: 2400; below about 2200 the game misses roads and faces and may crash, #3080) | DLSS Performance, Texture Detail -2, close browsers/overlays |
 
+> [!WARNING]
+> **Don't slash `stream_budget` on small cards.** Left at `default`, the title keeps its own streaming budget (just under 4000 MB with `series-s.cmd`, just under 6000 MB with `series-x.cmd`). On cards with less than 10 GiB of dedicated VRAM, rebar lowers it automatically to a third of the card's memory (or of the process's current card budget, whichever is smaller), never below 2400 MB, and `play.log` says so: `streamed memory: the title's pool budget lowered from N MB to M MB`. A manual value far below that starves streaming. Textures and models stay low-detail, missing, or pop in late, and during a scripted streaming wait (prologue, prison → heist, bank heist) the title's own deadlock check can end the run with `0x80000003` at `+0x2279daa` (see [Troubleshooting](troubleshooting-and-crashes.md#3-diagnosing-exit--2147483645-0x80000003-by-exact-crash-offset)). To save VRAM on a 6 GB card, use `series-s.cmd`, lower **Texture Detail** in `F10`, and close other GPU-heavy apps instead.
+
 > [!NOTE]
 > **Do I always launch via `series-s.cmd` or `series-x.cmd`?**
 > Yes! Do **not** double-click `rebar.exe` directly — `series-s.cmd` and `series-x.cmd` set `REBAR_CACHE_DIR`, `REBAR_DATA_DIR`, `REBAR_DLSS_PATH`, and `REBAR_FSR_PATH`. You can right-click `series-s.cmd` or `series-x.cmd` and click **Send to > Desktop (create shortcut)** for one-click launching.

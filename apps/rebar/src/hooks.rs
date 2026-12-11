@@ -882,18 +882,28 @@ mod range_allocator_tests {
 /// other output (at 4K: two back buffers only); each is this layer's own
 /// footprint of an RGBA8 target (`rebar_gpu` `resource.rs` `footprint`:
 /// 64 KiB tiles of 128x128). 3840x2160 0x4000000, 1920x1080 0x5200000,
-/// 2560x1440 0x5E00000, 1664x936 0x4E00000, 1280x720 0x4800000. Patched now where the run's size is known (the environment),
-/// else at the title's first settings apply, which names it and comes
-/// before the device is made.
+/// 2560x1440 0x5E00000, 1664x936 0x4E00000, 1280x720 0x4800000. Patched now where the run's size is known (the environment)
+/// and one the title lists ([`budget_now`]), else at the title's first
+/// settings apply, which settles it and comes before the device is made.
 // shortcut: two buffers a set (the title makes three with triple buffering
 // on) of four bytes a pixel, at the size asked for (the title takes the
 // nearest of its listed modes).
 fn backbuffer_budget(c: &rebar_game::hooks::Capacities, base: usize) {
     let sites = c.backbuffer_budget;
-    if let Some((w, h)) = rebar_hle::settings::output_size() {
+    if let Some((w, h)) = budget_now(rebar_hle::settings::output_size()) {
         patch_backbuffer_budget(&sites, base, w, h);
     }
     rebar_hle::settings::on_output(move |w, h| patch_backbuffer_budget(&sites, base, w, h));
+}
+
+/// The output size to budget for before the title runs: the environment's,
+/// when the title lists it or rebar runs it natively (the ultrawide sizes of
+/// [`rebar_game::settings::NATIVE_ULTRAWIDE_SIZES`]). A size neither has (16:10) is the run's
+/// only if `rebar-ultrawide`'s any-resolution patches went in, which the
+/// first settings apply settles (`rebar_hle::settings` `settle_output`: the
+/// listed size inside it otherwise), so its budget waits for that.
+fn budget_now(output: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    output.filter(|&(w, h)| !rebar_game::settings::needs_any_size(w, h))
 }
 
 /// The budget for a `w` x `h` output (`None` before the size is known).
@@ -902,8 +912,17 @@ fn backbuffer_budget_for(w: u32, h: u32) -> Option<u32> {
         return None;
     }
     let surface = |w: u32, h: u32| u64::from(w.div_ceil(128)) * u64::from(h.div_ceil(128)) * 0x10000;
-    // At 4K `ui_layout` turns the UI plane off: the output's set only.
-    let ui_plane = if (w, h) == (3840, 2160) { 0 } else { 2 * surface(3840, 2160) };
+    // At 4K `ui_layout` turns the UI plane off: the output's set only. Else
+    // it is 3840x2160, or, for a size the title does not list (16:10), up
+    // to rebar-ultrawide's UI size (its Series S target); a block larger than
+    // the use is fine there, as its patches skip the leftover check
+    // (title+0x247AF2B).
+    let ui_plane = if (w, h) == (3840, 2160) {
+        0
+    } else {
+        let (ui_w, ui_h) = rebar_game::settings::ui_plane(w, h);
+        2 * surface(ui_w, ui_h)
+    };
     u32::try_from((ui_plane + 2 * surface(w, h)).next_multiple_of(0x20_0000)).ok()
 }
 
@@ -1423,12 +1442,13 @@ extern "system" fn phase_invoke(phase: usize) -> u64 {
     result
 }
 
-/// In a build that is a profiler's client: detours the title's call of a
-/// render phase in the image at `base`, if it is a build we have it for,
-/// so the zones of the card's time are grouped by the phase whose work
-/// they are. Call before the title runs.
+/// In a build that is a profiler's client or when `REBAR_CARD_TIMES=1` sums
+/// GPU time by render phase: detours the title's call of a render phase in
+/// the image at `base`, if it is a build we have it for, so the zones of
+/// the card's time are grouped by the phase whose work they are. Call
+/// before the title runs.
 pub fn render_phases(blake3_hex: &str, base: usize) {
-    if !rebar_tracy::ON {
+    if !rebar_hle::cardzones::on() {
         return;
     }
     const WITHOUT: &str = "the zones of the card's time are not grouped by the title's phases";
@@ -3386,7 +3406,22 @@ mod tests {
 
 #[cfg(test)]
 mod backbuffer_budget_tests {
-    use super::backbuffer_budget_for;
+    use super::{backbuffer_budget_for, budget_now};
+
+    #[test]
+    fn only_listed_sizes_are_budgeted_before_the_title_runs() {
+        // Listed: the environment's size is the run's.
+        assert_eq!(budget_now(Some((1920, 1080))), Some((1920, 1080)));
+        assert_eq!(budget_now(Some((3840, 2160))), Some((3840, 2160)));
+        // Native ultrawide: run by rebar itself, no patches to wait for.
+        assert_eq!(budget_now(Some((3440, 1440))), Some((3440, 1440)));
+        assert_eq!(budget_now(Some((5120, 1440))), Some((5120, 1440)));
+        // 16:10: waits for the first settings apply, which takes 2560x1440
+        // when the any-resolution patches did not go in.
+        assert_eq!(budget_now(Some((2560, 1600))), None);
+        assert_eq!(budget_now(Some((3840, 2400))), None);
+        assert_eq!(budget_now(None), None);
+    }
 
     #[test]
     fn budgets_match_the_title_at_every_listed_output() {
@@ -3397,5 +3432,32 @@ mod backbuffer_budget_tests {
         assert_eq!(backbuffer_budget_for(1664, 936), Some(0x04E0_0000));
         assert_eq!(backbuffer_budget_for(1280, 720), Some(0x0480_0000));
         assert_eq!(backbuffer_budget_for(0, 0), None);
+    }
+
+    #[test]
+    fn budgets_at_16_10_hold_the_larger_ui_plane() {
+        // The output's two buffers and the UI plane's two at 3840x2400 (30x19 tiles of 64 KiB).
+        assert_eq!(backbuffer_budget_for(2560, 1600), Some(0x0680_0000));
+        assert_eq!(backbuffer_budget_for(1920, 1200), Some(0x05A0_0000));
+        assert_eq!(backbuffer_budget_for(3840, 2400), Some(0x0900_0000));
+    }
+
+    #[test]
+    fn the_ui_plane_is_the_size_rebar_ultrawide_lays_the_ui_out_at() {
+        let def = rebar_game::settings::SETTINGS
+            .iter()
+            .find(|s| s.key == "resolution")
+            .unwrap();
+        for c in def.choices {
+            let (w, h) = rebar_game::settings::size_of(c.value);
+            if rebar_game::settings::needs_any_size(w, h) {
+                assert_eq!(
+                    rebar_game::settings::ui_plane(w, h),
+                    rebar_ultrawide::ui_size((w, h)),
+                    "{}",
+                    c.text
+                );
+            }
+        }
     }
 }

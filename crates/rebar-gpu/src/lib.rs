@@ -155,8 +155,9 @@ mod writers;
 
 pub use host::{
     WindowMessageHandler, alt_enter, ask_display_mode, dispatch_presenter_message, display_mode_status,
-    on_alt_enter, on_every_report, on_failure, on_frame_thread, on_presenter_message, on_report,
-    on_window_input, set_borderless, window_input,
+    erase_background, is_title_window, on_alt_enter, on_every_report, on_failure, on_frame_thread,
+    on_presenter_message, on_report, on_window_input, presentation_hwnd, set_borderless, window_destroyed,
+    window_input,
 };
 pub use output_mode::{set_default_present_cap, set_present_size};
 pub use hostmem::title_wc_heap;
