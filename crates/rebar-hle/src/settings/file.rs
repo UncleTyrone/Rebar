@@ -233,6 +233,7 @@ fn start_reason_key(why: &str) -> Option<&'static str> {
         "the title's shaders are translated with it once, at start" => "setting.start_reason.shader_translation",
         "host GPU upload buffers are chosen once at device startup" => "setting.start_reason.upload_buffers",
         "the experimental HUD frame reset is unavailable" => "setting.start_reason.hud_reset",
+        "the title's code is patched for it once, before it runs" => "setting.start_reason.code_patch",
         _ => return None,
     };
     Some(key)
