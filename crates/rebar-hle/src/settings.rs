@@ -247,6 +247,16 @@ fn output_size_alias(text: &str) -> &str {
     }
 }
 
+/// One of the title's sizes as a number, from its text (`2560x1440`) or
+/// shorthand (`1440p`); `None` if it is neither.
+fn output_size_value(s: &Setting, text: &str) -> Option<f64> {
+    let key = output_size_alias(text);
+    s.choices
+        .iter()
+        .find(|c| c.text.eq_ignore_ascii_case(key))
+        .map(|c| c.value)
+}
+
 /// The choice of `s` whose text is `value` (any case) or whose number it
 /// is; `Some(None)` for `default`, `None` if it is neither.
 fn parse(s: &Setting, value: &str) -> Option<Pick> {
@@ -285,12 +295,40 @@ fn parse_scale_env(text: &str, min: f64, max: f64) -> Option<f64> {
 /// The environment's value for `s`, if a variable fixes it.
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
+    env_with(s, var, &|name| std::env::var(name).ok())
+}
+
+/// [`env`] with the variable's text taken by `lookup` (a closure, so a test
+/// can inject it and no process-global variable is set).
+fn env_with(
+    s: &Setting,
+    var: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<(String, f64)> {
     let text = if matches!(s.target, Target::OutputSize { .. }) {
-        ["REBAR_NATIVE_OUTPUT", "REBAR_NATIVE_SIZE", var]
-            .into_iter()
-            .find_map(|name| std::env::var(name).ok())?
+        // The first variable that is set and whose trimmed text is a value
+        // this option takes; empty/blank values are treated as unset, and
+        // an invalid value logs a warning under its own variable name before
+        // falling through so a valid `REBAR_RESOLUTION` still counts.
+        for name in ["REBAR_NATIVE_OUTPUT", "REBAR_NATIVE_SIZE", var] {
+            let Some(raw) = lookup(name) else {
+                continue;
+            };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(value) = output_size_value(s, trimmed) {
+                return Some((trimmed.to_owned(), value));
+            }
+            tracing::warn!(
+                "settings: {name}={trimmed} is not a value this option takes ({}), not used",
+                env_values(s)
+            );
+        }
+        return None;
     } else {
-        std::env::var(var).ok()?
+        lookup(var)?
     };
     let value = match s.target {
         // One of the option's own values, by its text (as `settings.ini`
@@ -350,10 +388,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // One of the title's sizes, by its text (`2560x1440`) or shorthand (`1440p`).
-        Target::OutputSize { .. } => {
-            let key = output_size_alias(&text);
-            s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(key)).map(|c| c.value)
-        }
+        Target::OutputSize { .. } => output_size_value(s, text.trim()),
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
         Target::TextureDetail | Target::FirstPerson => match text.trim() {
@@ -441,7 +476,7 @@ fn env_values(s: &Setting) -> String {
         Target::FrameGenerator => format!("{}, or 1 to 5", names()),
         Target::Sharpening => "off, or a number from 0 to 1".to_owned(),
         Target::Exposure => "off, or a number from -2 to 2".to_owned(),
-        Target::HudPlacement | Target::HudScale | Target::Reflex => names(),
+        Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) => names(),
         Target::FrameGeneration => format!("{}, or 0 to 6", names()),
         Target::OutputSize { .. } => {
             format!("{}, 4k, 2160p, 1440p, 1080p, 936p, 720p", names())
@@ -457,10 +492,9 @@ fn env_values(s: &Setting) -> String {
         | Target::RayReconstruction
         | Target::ScreenEffect(_) => "on, off, 1, 0, true, false, yes, no".to_owned(),
         Target::Sharpener => "rcas, cas, or 0 or 1".to_owned(),
-        Target::Fov(_) => names(),
         Target::DisplayMode => "windowed, borderless, or 0 or 1".to_owned(),
-        Target::HdrPaperWhite => "a number of nits from 80 to 500".to_owned(),
-        Target::HdrPeakNits => "a number of nits from 200 to 10000".to_owned(),
+        Target::HdrPaperWhite => format!("{}, or a number of nits from 80 to 500", names()),
+        Target::HdrPeakNits => format!("{}, or a number of nits from 200 to 10000", names()),
         Target::Language => format!("auto, system, {}", names()),
         Target::DrawScale => "a part from 0.2 to 1.5, or a percentage from 20% to 150%".to_owned(),
         Target::CrowdDensity | Target::TrafficDensity => {
@@ -560,6 +594,8 @@ fn display_choice(target: Target, text: &str) -> String {
         "1 level down" => Some("menu.choice.1_level_down"),
         "2 levels down" => Some("menu.choice.2_levels_down"),
         "auto" => Some("menu.choice.auto"),
+        "centered" => Some("menu.choice.centered"),
+        "screen edges" => Some("menu.choice.screen_edges"),
         _ => None,
     };
     key.map_or_else(|| text.to_owned(), |k| rebar_core::i18n::text(k).to_owned())
@@ -639,7 +675,7 @@ pub fn menu_value(settings: &Path, key: &str) -> Option<String> {
 
 /// The settings file's keys that are the layer's own and no option of the
 /// menu: `rebar run` reads them before the title starts ([`layer_value`]).
-pub const LAYER_KEYS: &[&str] = &["pipeline_cache_dir", "keep_graphics_pipelines"];
+pub const LAYER_KEYS: &[&str] = &["pipeline_cache_dir", "keep_graphics_pipelines", "preload_threads"];
 
 /// The value of one of the layer's own keys ([`LAYER_KEYS`]) in the
 /// settings file at `settings`, as written (its last line); none without
@@ -969,6 +1005,140 @@ pub fn on_output(f: impl Fn(u32, u32) + Send + Sync + 'static) {
     let _ = ON_OUTPUT.set(Box::new(f));
 }
 
+/// The output this run's first settings apply made current.
+struct RunOutput {
+    /// The size the title makes its targets at, once (`(0, 0)` before it).
+    size: (u32, u32),
+    /// Whether that is the listed size put in place of one the title does
+    /// not list ([`settle_output`]): kept so at every apply.
+    fell_back: bool,
+}
+
+static RUN_OUTPUT: std::sync::Mutex<RunOutput> = std::sync::Mutex::new(RunOutput {
+    size: (0, 0),
+    fell_back: false,
+});
+
+/// The run's output size in `block` (its width and height at `at`): read at
+/// the first apply into `run`. A size the title does not list and rebar does
+/// not run natively (16:10: asked for, or saved from a run that had
+/// `rebar-ultrawide`'s any-resolution patches) without such patches in (`patched`, asked then: none asked
+/// for, or they declined) would leave the title on one of its own modes
+/// while the budget was sized for this one, so the listed size inside it
+/// takes its place; the budget follows (`ON_OUTPUT`). That stays so at every
+/// later apply, which would otherwise put the environment's size back
+/// (`applying`) for the next frame reset to build its targets at.
+///
+/// # Safety
+/// `block` must be a writable settings block of [`BLOCK_SIZE`] bytes.
+unsafe fn settle_output(
+    block: *mut u8,
+    (width_at, height_at): (usize, usize),
+    first: bool,
+    run: &mut RunOutput,
+    patched: impl FnOnce() -> bool,
+) {
+    // SAFETY: inside the block (the table), by the caller.
+    unsafe {
+        if first {
+            run.size = (
+                read(block, width_at, Kind::U32) as u32,
+                read(block, height_at, Kind::U32) as u32,
+            );
+            let (w, h) = run.size;
+            if w != 0 && h != 0 && rebar_game::settings::needs_any_size(w, h) && !patched() {
+                let (lw, lh) = listed_within(w, h);
+                println!(
+                    "ui layout      output {w}x{h} is not one of the title's sizes and no any-resolution patches are in (see the uw: lines): {lw}x{lh}"
+                );
+                run.size = (lw, lh);
+                run.fell_back = true;
+            }
+        }
+        if run.fell_back {
+            write(block, width_at, Kind::U32, f64::from(run.size.0));
+            write(block, height_at, Kind::U32, f64::from(run.size.1));
+        }
+    }
+}
+
+/// Whether `rebar-ultrawide`'s any-resolution patches are in the title this
+/// run (`apps/rebar` mods, before the title starts, give the question;
+/// [`settle_run_output`] asks it once, at the first settings apply): only then does
+/// the title take an output size it does not list.
+static ANY_SIZE: std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+/// Gives [`ANY_SIZE`]'s question: `patched` answers whether the
+/// any-resolution patches are in, and from then on that they stay as they
+/// are (`rebar_ultrawide::settle`).
+pub fn any_size_patches(patched: impl Fn() -> bool + Send + Sync + 'static) {
+    let _ = ANY_SIZE.set(Box::new(patched));
+}
+
+fn any_size() -> bool {
+    ANY_SIZE.get().is_some_and(|patched| patched())
+}
+
+/// The largest of the title's own sizes inside `w` x `h` (the smallest of
+/// them when none fits).
+fn listed_within(w: u32, h: u32) -> (u32, u32) {
+    rebar_game::settings::TITLE_SIZES
+        .iter()
+        .copied()
+        .filter(|&(lw, lh)| lw <= w && lh <= h)
+        .max_by_key(|&(lw, lh)| u64::from(lw) * u64::from(lh))
+        .unwrap_or((1280, 720))
+}
+
+/// [`settle_output`] for this run's block, at every apply: the size it holds
+/// when that is the listed one put in place of an unlisted one, else `None`.
+/// The title's UI plane follows the size the title makes its targets at:
+/// off at 4K, else on at the legacy size as for any output below 4K.
+///
+/// # Safety
+/// `block` must be the title's settings block, writable.
+unsafe fn settle_run_output(block: *mut u8, first: bool) -> Option<(u32, u32)> {
+    let (width_at, height_at) = SETTINGS.iter().find_map(|d| match d.target {
+        Target::OutputSize { width_at, height_at } => Some((width_at, height_at)),
+        _ => None,
+    })?;
+    let mut run = RUN_OUTPUT.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: inside the block (the table), by the caller.
+    unsafe {
+        settle_output(block, (width_at, height_at), first, &mut run, any_size);
+        if !run.fell_back {
+            return None;
+        }
+        if run.size == (3840, 2160) {
+            write(block, 0x638, Kind::Bool, 0.0);
+        } else {
+            legacy_ui_layout(block);
+        }
+    }
+    Some(run.size)
+}
+
+/// The title's legacy 4K UI layout for an output below 4K: its flag
+/// (+0x638) on and its size (+0x63C/+0x640), which is the pool's.
+///
+/// # Safety
+/// `block` must be a writable settings block of [`BLOCK_SIZE`] bytes.
+unsafe fn legacy_ui_layout(block: *mut u8) {
+    // SAFETY: inside the block (the table), by the caller.
+    unsafe {
+        write(block, 0x638, Kind::Bool, 1.0);
+        let active = if rebar_gpu::hud_layout::virtual_hud() {
+            rebar_gpu::hud_layout::active_virtual_size()
+        } else {
+            None
+        };
+        let legacy = legacy_ui_size(active);
+        write(block, 0x63C, Kind::U32, f64::from(legacy.0));
+        write(block, 0x640, Kind::U32, f64::from(legacy.1));
+    }
+}
+
 /// The title's settings manager is hooked: its apply always, its update's
 /// condition if `live` (else every change waits for the next start).
 pub fn hooked(manager: &'static SettingsManager, live: bool) {
@@ -1237,15 +1407,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
                 // the title's legacy 4K UI layout flag (+0x638) and size (+0x63C/+0x640) so
                 // HUD/menus scale properly and match the patched UI memory pool (Issues #7, #14).
                 if (w, h) != (3840, 2160) {
-                    write(block, 0x638, Kind::Bool, 1.0);
-                    let active = if rebar_gpu::hud_layout::virtual_hud() {
-                        rebar_gpu::hud_layout::active_virtual_size()
-                    } else {
-                        None
-                    };
-                    let legacy = legacy_ui_size(active);
-                    write(block, 0x63C, Kind::U32, f64::from(legacy.0));
-                    write(block, 0x640, Kind::U32, f64::from(legacy.1));
+                    legacy_ui_layout(block);
                 }
             }
             Target::UpscalerScale
@@ -1442,6 +1604,10 @@ pub unsafe fn applying(block: *mut u8) {
             rebar_gpu::frame::set_cap(cap as u32);
         }
     }
+    // The run's output size: held at the listed one at every apply where the
+    // title cannot make the one asked for.
+    // SAFETY: the caller's block.
+    let settled = unsafe { settle_run_output(block, first) };
     if first {
         println!(
             "settings       the title's first settings apply: {}",
@@ -1472,6 +1638,9 @@ pub unsafe fn applying(block: *mut u8) {
                     _ => None,
                 })
             });
+        // A size the title does not list, without the any-resolution patches,
+        // is the listed one inside it ([`settle_output`]): the budget follows.
+        let size = settled.or(size);
         if let Some((w, h)) = size {
             if let Some(f) = ON_OUTPUT.get() {
                 f(w, h);
@@ -1673,10 +1842,110 @@ mod tests {
     use rebar_game::settings::{BLOCK_SIZE, SETTINGS, Setting, Target, size_of};
 
     use super::{
-        LOD_KEY, LOD_SCALE_AT, LOD_WANT, Opt, Pick, QUEUED, State, applying, asking, env,
-        env_values, file, get, legacy_ui_size, lod_hold, lod_say, menu, parse, put, state,
-        test_globals,
+        Kind, LOD_KEY, LOD_SCALE_AT, LOD_WANT, Opt, Pick, QUEUED, RunOutput, State, applying, asking,
+        env, env_values, env_with, file, get, legacy_ui_size, listed_within, lod_hold, lod_say, menu,
+        parse, put, read, settle_output, state, test_globals, write,
     };
+
+    #[test]
+    fn the_output_settles_once_and_a_fallback_holds_at_later_applies() {
+        let (width_at, height_at) = SETTINGS
+            .iter()
+            .find_map(|d| match d.target {
+                Target::OutputSize {
+                    width_at,
+                    height_at,
+                } => Some((width_at, height_at)),
+                _ => None,
+            })
+            .unwrap();
+        let mut block = vec![0u8; BLOCK_SIZE];
+        let b = block.as_mut_ptr();
+        let size = |b: *mut u8| unsafe {
+            (
+                read(b, width_at, Kind::U32) as u32,
+                read(b, height_at, Kind::U32) as u32,
+            )
+        };
+        let put = |b: *mut u8, (w, h): (u32, u32)| unsafe {
+            write(b, width_at, Kind::U32, f64::from(w));
+            write(b, height_at, Kind::U32, f64::from(h));
+        };
+
+        // 16:10 asked for, the patches declined: 2560x1440, and still at a
+        // later apply that puts the environment's 2560x1600 back.
+        let mut run = RunOutput {
+            size: (0, 0),
+            fell_back: false,
+        };
+        put(b, (2560, 1600));
+        unsafe { settle_output(b, (width_at, height_at), true, &mut run, || false) };
+        assert_eq!(
+            (run.size, run.fell_back, size(b)),
+            ((2560, 1440), true, (2560, 1440))
+        );
+        put(b, (2560, 1600));
+        unsafe {
+            settle_output(b, (width_at, height_at), false, &mut run, || {
+                panic!("asked once")
+            })
+        };
+        assert_eq!((run.size, size(b)), ((2560, 1440), (2560, 1440)));
+
+        // rebar's native ultrawide sizes need no patches: not asked, not changed.
+        let mut run = RunOutput {
+            size: (0, 0),
+            fell_back: false,
+        };
+        put(b, (3440, 1440));
+        unsafe {
+            settle_output(b, (width_at, height_at), true, &mut run, || {
+                panic!("not asked")
+            })
+        };
+        assert_eq!(
+            (run.size, run.fell_back, size(b)),
+            ((3440, 1440), false, (3440, 1440))
+        );
+
+        // The patches in: 16:10 stays.
+        let mut run = RunOutput {
+            size: (0, 0),
+            fell_back: false,
+        };
+        put(b, (2560, 1600));
+        unsafe { settle_output(b, (width_at, height_at), true, &mut run, || true) };
+        assert_eq!(
+            (run.size, run.fell_back, size(b)),
+            ((2560, 1600), false, (2560, 1600))
+        );
+
+        // A listed size: the patches are not asked about.
+        let mut run = RunOutput {
+            size: (0, 0),
+            fell_back: false,
+        };
+        put(b, (1920, 1080));
+        unsafe {
+            settle_output(b, (width_at, height_at), true, &mut run, || {
+                panic!("not asked")
+            })
+        };
+        assert_eq!(
+            (run.size, run.fell_back, size(b)),
+            ((1920, 1080), false, (1920, 1080))
+        );
+    }
+
+    #[test]
+    fn an_unlisted_size_without_the_patches_falls_back_to_the_listed_one_inside() {
+        assert_eq!(listed_within(2560, 1600), (2560, 1440));
+        assert_eq!(listed_within(3840, 2400), (3840, 2160));
+        assert_eq!(listed_within(1920, 1200), (1920, 1080));
+        assert_eq!(listed_within(1680, 1050), (1664, 936));
+        assert_eq!(listed_within(1280, 800), (1280, 720));
+        assert_eq!(listed_within(800, 600), (1280, 720));
+    }
 
     #[test]
     fn output_size_parses_exact_and_shorthand_presets() {
@@ -2231,6 +2500,7 @@ mod tests {
         let shadow_med = opt_with_title("directional_shadow_quality", 1.0);
         let blur_on = opt_with_title("motion_blur", 1.0);
         let ssro_four = opt_with_title("ssro_sample_count", 4.0);
+        let hud = opt_with_title("hud_placement", 0.0);
 
         rebar_core::i18n::set_language(Some("en"));
         assert_eq!(vol_custom.display_text(None), "title (custom)");
@@ -2238,6 +2508,10 @@ mod tests {
         assert_eq!(shadow_med.display_text(None), "title (medium)");
         assert_eq!(blur_on.display_text(None), "title (on)");
         assert_eq!(ssro_four.display_text(None), "title (4)");
+        // hud_placement: the layer default ("centered") and both offered choices.
+        assert_eq!(hud.display_text(None), "default (centered)");
+        assert_eq!(hud.display_text(Some(0)), "centered");
+        assert_eq!(hud.display_text(Some(1)), "screen edges");
 
         rebar_core::i18n::set_language(Some("zh-CN"));
         assert_eq!(vol_custom.display_text(None), "游戏原值 (自定义)");
@@ -2245,6 +2519,97 @@ mod tests {
         assert_eq!(shadow_med.display_text(None), "游戏原值 (中)");
         assert_eq!(blur_on.display_text(None), "游戏原值 (开)");
         assert_eq!(ssro_four.display_text(None), "游戏原值 (4)");
+        assert_eq!(hud.display_text(None), "默认 (居中)");
+        assert_eq!(hud.display_text(Some(0)), "居中");
+        assert_eq!(hud.display_text(Some(1)), "屏幕边缘");
+    }
+
+    /// The output size read from the three variables in their precedence
+    /// order, with the environment injected (no process-global variable is
+    /// set, so no other test can race it).
+    fn resolution_from_env(lookup: &[(&str, Option<&str>)]) -> Option<(String, f64)> {
+        let def = SETTINGS
+            .iter()
+            .find(|s| matches!(s.target, Target::OutputSize { .. }))
+            .expect("resolution setting exists");
+        let s = Setting {
+            env: Some("REBAR_RESOLUTION"),
+            ..*def
+        };
+        env_with(&s, "REBAR_RESOLUTION", &|name| {
+            lookup
+                .iter()
+                .find(|(n, _)| *n == name)
+                .and_then(|(_, v)| v.map(str::to_owned))
+        })
+    }
+
+    /// A variable that is set and valid still wins in the documented order:
+    /// `REBAR_NATIVE_OUTPUT`, then `REBAR_NATIVE_SIZE`, then `REBAR_RESOLUTION`.
+    #[test]
+    fn output_size_env_keeps_its_precedence_for_valid_values() {
+        let at = |text: &str| {
+            resolution_from_env(&[("REBAR_NATIVE_OUTPUT", Some(text))])
+                .expect("REBAR_NATIVE_OUTPUT is used")
+                .1
+        };
+        assert_eq!(
+            resolution_from_env(&[
+                ("REBAR_NATIVE_OUTPUT", Some("1280x720")),
+                ("REBAR_NATIVE_SIZE", Some("2560x1440")),
+                ("REBAR_RESOLUTION", Some("1080p")),
+            ]),
+            Some(("1280x720".to_owned(), at("1280x720")))
+        );
+        assert_eq!(
+            resolution_from_env(&[
+                ("REBAR_NATIVE_SIZE", Some("2560x1440")),
+                ("REBAR_RESOLUTION", Some("1080p")),
+            ]),
+            Some(("2560x1440".to_owned(), at("2560x1440")))
+        );
+        assert_eq!(
+            resolution_from_env(&[("REBAR_RESOLUTION", Some("1080p"))]),
+            Some(("1080p".to_owned(), at("1080p")))
+        );
+    }
+
+    /// Empty, whitespace-only, or invalid values in a higher-priority variable
+    /// no longer hide a valid lower-priority variable, and surrounding
+    /// whitespace around a valid value is trimmed before lookup.
+    #[test]
+    fn output_size_env_falls_past_an_invalid_value() {
+        // Empty or blank higher-priority variable is treated as unset.
+        for blank in ["", "   "] {
+            let got = resolution_from_env(&[
+                ("REBAR_NATIVE_OUTPUT", Some(blank)),
+                ("REBAR_RESOLUTION", Some("1080p")),
+            ]);
+            assert_eq!(got.as_ref().map(|(t, _)| t.as_str()), Some("1080p"));
+            assert_eq!(got.map(|(_, v)| size_of(v)), Some((1920, 1080)));
+        }
+
+        // Non-empty invalid higher-priority variable falls through to a valid one.
+        let got = resolution_from_env(&[
+            ("REBAR_NATIVE_OUTPUT", Some("216p")),
+            ("REBAR_RESOLUTION", Some("1080p")),
+        ]);
+        assert_eq!(got.as_ref().map(|(t, _)| t.as_str()), Some("1080p"));
+        assert_eq!(got.map(|(_, v)| size_of(v)), Some((1920, 1080)));
+
+        // Valid value with leading/trailing whitespace is trimmed and wins.
+        let got = resolution_from_env(&[
+            ("REBAR_NATIVE_OUTPUT", Some(" 2560x1440 ")),
+            ("REBAR_RESOLUTION", Some("1080p")),
+        ]);
+        assert_eq!(got.as_ref().map(|(t, _)| t.as_str()), Some("2560x1440"));
+        assert_eq!(got.map(|(_, v)| size_of(v)), Some((2560, 1440)));
+
+        // An invalid value in every set variable still gives nothing.
+        assert_eq!(
+            resolution_from_env(&[("REBAR_NATIVE_OUTPUT", Some("junk"))]),
+            None
+        );
     }
 
     #[test]

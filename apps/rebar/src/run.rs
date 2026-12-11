@@ -43,6 +43,8 @@ pub fn run(
         keep_env.as_deref(),
         keep.as_deref(),
     ));
+    let threads = rebar_hle::settings::layer_value(&settings, "preload_threads");
+    rebar_hle::modules::d3d12x::configure_preload_threads(preload_threads_setting(threads.as_deref()));
     let images = cfg.cache_subdir("images")?;
     rebar_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?, pipelines_dir(&cfg, &settings)?);
     // Our replacement shaders, before the title starts.
@@ -379,6 +381,7 @@ pub fn run(
     // SAFETY: imports are bound; from here on we run title code.
     let main =
         unsafe { image.clone().spawn_main(dlls, rebar_hle::modules::placement::title_thread)? };
+    rebar_hle::playtime::track(&main, settings.with_file_name("playtime.txt"));
     let code = main
         .join()
         .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
@@ -388,7 +391,7 @@ pub fn run(
 }
 
 fn uses_native_ultrawide(size: (u32, u32)) -> bool {
-    matches!(size, (3440, 1440) | (3840, 1200) | (5120, 1440))
+    rebar_game::settings::native_ultrawide(size.0, size.1)
 }
 
 #[cfg(test)]
@@ -467,6 +470,16 @@ fn keep_graphics_pipelines(env: Option<&std::ffi::OsStr>, setting: Option<&str>)
     }
 }
 
+/// The pipeline worker count `preload_threads` in settings.ini asks for:
+/// its trimmed value, or none where it is empty or `default` (the count by
+/// processors and memory). Read here, before the title starts, as
+/// `keep_graphics_pipelines` is; `REBAR_PRELOAD_THREADS` (else
+/// `REBAR_PRELOAD_CPU`) still wins over it in `rebar_gpu`.
+fn preload_threads_setting(setting: Option<&str>) -> Option<String> {
+    let value = setting?.trim();
+    (!value.is_empty() && !value.eq_ignore_ascii_case("default")).then(|| value.to_owned())
+}
+
 #[cfg(test)]
 mod pipeline_residency_tests {
     use super::keep_graphics_pipelines;
@@ -491,6 +504,21 @@ mod pipeline_residency_tests {
         assert!(!keep_graphics_pipelines(Some(OsStr::new("0 ")), Some("on")));
         assert!(!keep_graphics_pipelines(Some(OsStr::new("")), Some("on")));
         assert!(!keep_graphics_pipelines(Some(OsStr::new("11")), None));
+    }
+}
+
+#[cfg(test)]
+mod preload_threads_tests {
+    use super::preload_threads_setting;
+
+    #[test]
+    fn the_settings_value_is_asked_for_unless_it_is_default() {
+        assert_eq!(preload_threads_setting(None), None);
+        assert_eq!(preload_threads_setting(Some("default")), None);
+        assert_eq!(preload_threads_setting(Some(" DEFAULT ")), None);
+        assert_eq!(preload_threads_setting(Some("")), None);
+        assert_eq!(preload_threads_setting(Some("low")), Some("low".to_owned()));
+        assert_eq!(preload_threads_setting(Some(" 3 ")), Some("3".to_owned()));
     }
 }
 

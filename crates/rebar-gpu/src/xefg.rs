@@ -148,6 +148,11 @@ fn asked() -> u32 {
     *ASKED.get_or_init(|| {
         let direct = std::env::var("REBAR_XESS_FG").ok().and_then(|v| v.trim().trim_end_matches(['x', 'X']).parse().ok()).filter(|n| (2..=4).contains(n));
         direct.unwrap_or_else(|| {
+            // What the menu asked of the generator choice (it is fed live), then the variables that name it.
+            let asked = crate::dlssfg::asked_xess_multiplier();
+            if asked != 0 {
+                return asked;
+            }
             let generator = std::env::var("REBAR_FRAME_GENERATOR").unwrap_or_default();
             let each = std::env::var("REBAR_FRAME_GENERATION").unwrap_or_default();
             from_choice(&generator, &each)

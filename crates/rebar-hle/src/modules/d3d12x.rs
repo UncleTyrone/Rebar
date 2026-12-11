@@ -45,8 +45,8 @@ pub fn use_shader_cache(dir: std::path::PathBuf, pipelines: std::path::PathBuf) 
 }
 
 pub use rebar_gpu::pipeline::{
-    configure_graphics_pipeline_residency, render_phases_hooked, save_pipeline_cache, stacks_at_stall,
-    wait_until_all_made,
+    configure_graphics_pipeline_residency, configure_preload_threads, render_phases_hooked, save_pipeline_cache,
+    stacks_at_stall, wait_until_all_made,
 };
 /// Offline shader cache warming helpers (`rebar prepare-shaders`).
 pub use rebar_gpu::shader_cache::{

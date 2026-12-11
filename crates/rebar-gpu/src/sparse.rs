@@ -229,6 +229,10 @@ fn tier(device: &ID3D12Device) -> i32 {
         Ok(v) => v != "0",
         Err(_) => crate::host::on_wine(),
     };
+    // Read `REBAR_RT_WHOLE` before either early return below: behind them
+    // it was never read (and never warned on an unknown word) when the
+    // tier was below 1.0 or `no_sparse` already made the buffers whole.
+    let rt_whole = rebar_core::switch::on("REBAR_RT_WHOLE");
     if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && no_sparse {
         tracing::warn!(
             tier,
@@ -239,7 +243,7 @@ fn tier(device: &ID3D12Device) -> i32 {
         TIER.store(tier, Ordering::Relaxed);
         return tier;
     }
-    if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && rebar_core::switch::on("REBAR_RT_WHOLE") {
+    if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && rt_whole {
         tracing::info!(
             tier,
             "REBAR_RT_WHOLE: ray tracing's structure memory and positions' pool are made whole although the host \
