@@ -844,6 +844,528 @@
 +        assert!(!interleaved(nine.len(), &|i| nine[i]));
 +    }
 +}
+--- a/crates/larp-gpu/src/overlay.rs
++++ b/crates/larp-gpu/src/overlay.rs
+@@ -19,7 +19,7 @@
+ mod painted;
+ pub mod panels;
+ 
+-use std::sync::Mutex;
++use std::sync::{Mutex, OnceLock};
+ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ 
+ /// The colour of a span of text.
+@@ -244,12 +244,33 @@
+     take_away(Place::Top);
+ }
+ 
++/// Accent colour for meter bands.
++pub(crate) fn accent_rgb() -> [u8; 3] {
++    colours().accent
++}
++
++/// The colour of a figure that is going well (the rate frame generation
++/// presents at).
++pub(crate) fn ok_rgb() -> [u8; 3] {
++    colours().ok
++}
++
++/// The colour of the free space of the layer's heaps in the memory bar.
++pub(crate) fn free_rgb() -> [u8; 3] {
++    colours().free
++}
++
++/// The colour of the smaller pools together in the memory bar.
++pub(crate) fn other_rgb() -> [u8; 3] {
++    colours().other
++}
++
++/// The colour of the card's memory no pool names in the memory bar.
++pub(crate) fn unnamed_rgb() -> [u8; 3] {
++    colours().unnamed
++}
++
+ /// Whether a panel is to be drawn.
+-/// Accent colour for meter bands (downstream call shape).
+-pub(crate) fn accent_rgb() -> [u8; 3] {
+-    [120, 170, 255]
+-}
+-
+ pub(crate) fn shown() -> bool {
+     SHOWN.load(Ordering::Acquire)
+ }
+@@ -295,22 +316,302 @@
+     }
+ }
+ 
+-const BACKGROUND: [u8; 3] = [16, 18, 24];
+-const BORDER: [u8; 3] = [58, 74, 102];
+-const TITLE_BAND: [u8; 3] = [26, 32, 46];
+-const SELECTED_BAND: [u8; 3] = [36, 54, 86];
+-const RULE: [u8; 3] = [46, 54, 70];
+-const MARK: [u8; 3] = [238, 241, 246];
++/// Theme palette of the in-game overlays (the F9 performance HUD, the F10
++/// settings menu and the pipeline compilation banner). Set by
++/// `LARP_OVERLAY_THEME`: one of the presets `ember`, `obsidian`, `paper`,
++/// `zinc`, `chalk` or `ink`, and/or `;`-separated tokens, a preset as
++/// `preset=<name>` and a colour as `<token>=#rrggbb` (`bg`, `bg-elevated`,
++/// `surface`, `surface-hover`, `border`, `border-strong`, `fg`, `fg-muted`,
++/// `fg-subtle`, `accent`, `ok`, `warn`, `danger`), e.g.
++/// `obsidian;accent=#ff5500`. With the variable unset or blank the overlays
++/// keep their built-in colours ([`Colours::BUILT_IN`]).
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++struct OverlayPalette {
++    bg: [u8; 3],
++    bg_elevated: [u8; 3],
++    surface: [u8; 3],
++    surface_hover: [u8; 3],
++    border: [u8; 3],
++    border_strong: [u8; 3],
++    fg: [u8; 3],
++    fg_muted: [u8; 3],
++    fg_subtle: [u8; 3],
++    accent: [u8; 3],
++    ok: [u8; 3],
++    warn: [u8; 3],
++    danger: [u8; 3],
++}
++
++fn blend(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
++    std::array::from_fn(|i| (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * t).round().clamp(0.0, 255.0) as u8)
++}
++
++fn parse_hex_rgb(value: &str) -> Option<[u8; 3]> {
++    let hex = value.trim().strip_prefix('#').unwrap_or(value.trim());
++    if hex.len() != 6 || !hex.is_ascii() {
++        return None;
++    }
++    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
++    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
++    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
++    Some([r, g, b])
++}
++
++impl OverlayPalette {
++    const EMBER: Self = Self {
++        bg: [0x0c, 0x0b, 0x0a],
++        bg_elevated: [0x14, 0x12, 0x10],
++        surface: [0x1c, 0x19, 0x17],
++        surface_hover: [0x26, 0x22, 0x1f],
++        border: [0x2a, 0x25, 0x22],
++        border_strong: [0x43, 0x3b, 0x35],
++        fg: [0xf5, 0xf2, 0xee],
++        fg_muted: [0xa8, 0x9f, 0x96],
++        fg_subtle: [0x73, 0x6a, 0x62],
++        accent: [0xf9, 0x73, 0x16],
++        ok: [0x4a, 0xde, 0x80],
++        warn: [0xfb, 0xbf, 0x24],
++        danger: [0xf8, 0x71, 0x71],
++    };
++
++    const OBSIDIAN: Self = Self {
++        bg: [0x0c, 0x0c, 0x0c],
++        bg_elevated: [0x12, 0x12, 0x12],
++        surface: [0x18, 0x18, 0x18],
++        surface_hover: [0x22, 0x22, 0x22],
++        border: [0x26, 0x26, 0x26],
++        border_strong: [0x3e, 0x3e, 0x3e],
++        fg: [0xf2, 0xf2, 0xf2],
++        fg_muted: [0xa3, 0xa3, 0xa3],
++        fg_subtle: [0x6e, 0x6e, 0x6e],
++        accent: [0xf5, 0xf5, 0xf5],
++        ok: [0x7f, 0xa6, 0x8a],
++        warn: [0xbf, 0xa0, 0x6c],
++        danger: [0xbf, 0x75, 0x75],
++    };
++
++    const PAPER: Self = Self {
++        bg: [0xf7, 0xf6, 0xf3],
++        bg_elevated: [0xfd, 0xfd, 0xfc],
++        surface: [0xef, 0xed, 0xe8],
++        surface_hover: [0xe5, 0xe2, 0xdb],
++        border: [0xde, 0xdb, 0xd4],
++        border_strong: [0xb5, 0xb0, 0xa6],
++        fg: [0x14, 0x14, 0x13],
++        fg_muted: [0x52, 0x50, 0x4c],
++        fg_subtle: [0x82, 0x7f, 0x78],
++        accent: [0x14, 0x14, 0x13],
++        ok: [0x3f, 0x6b, 0x4b],
++        warn: [0x8f, 0x6c, 0x2e],
++        danger: [0x94, 0x3d, 0x3d],
++    };
++
++    const ZINC: Self = Self {
++        bg: [0x18, 0x18, 0x1b],
++        bg_elevated: [0x1f, 0x1f, 0x23],
++        surface: [0x27, 0x27, 0x2c],
++        surface_hover: [0x31, 0x31, 0x38],
++        border: [0x32, 0x32, 0x3a],
++        border_strong: [0x4d, 0x4d, 0x59],
++        fg: [0xf4, 0xf4, 0xf6],
++        fg_muted: [0xa1, 0xa1, 0xaa],
++        fg_subtle: [0x71, 0x71, 0x7a],
++        accent: [0xf4, 0xf4, 0xf6],
++        ok: [0x7e, 0xa6, 0x8d],
++        warn: [0xc2, 0xa4, 0x6e],
++        danger: [0xc2, 0x78, 0x7c],
++    };
++
++    const CHALK: Self = Self {
++        bg: [0xe6, 0xe6, 0xe4],
++        bg_elevated: [0xf0, 0xf0, 0xee],
++        surface: [0xdc, 0xdc, 0xd9],
++        surface_hover: [0xd0, 0xd0, 0xcc],
++        border: [0xc4, 0xc4, 0xc0],
++        border_strong: [0x92, 0x92, 0x8d],
++        fg: [0x17, 0x17, 0x17],
++        fg_muted: [0x4a, 0x4a, 0x48],
++        fg_subtle: [0x72, 0x72, 0x6f],
++        accent: [0x1a, 0x1a, 0x1a],
++        ok: [0x38, 0x61, 0x44],
++        warn: [0x87, 0x64, 0x28],
++        danger: [0x8c, 0x38, 0x38],
++    };
++
++    const INK: Self = Self {
++        bg: [0x00, 0x00, 0x00],
++        bg_elevated: [0x08, 0x08, 0x08],
++        surface: [0x11, 0x11, 0x11],
++        surface_hover: [0x1d, 0x1d, 0x1d],
++        border: [0x2c, 0x2c, 0x2c],
++        border_strong: [0x68, 0x68, 0x68],
++        fg: [0xff, 0xff, 0xff],
++        fg_muted: [0xc2, 0xc2, 0xc2],
++        fg_subtle: [0x80, 0x80, 0x80],
++        accent: [0xff, 0xff, 0xff],
++        ok: [0xff, 0xff, 0xff],
++        warn: [0xb8, 0xb8, 0xb8],
++        danger: [0xff, 0xff, 0xff],
++    };
++
++    fn from_preset(name: &str) -> Option<Self> {
++        match name.trim().to_ascii_lowercase().as_str() {
++            "ember" => Some(Self::EMBER),
++            "obsidian" => Some(Self::OBSIDIAN),
++            "paper" => Some(Self::PAPER),
++            "zinc" => Some(Self::ZINC),
++            "chalk" => Some(Self::CHALK),
++            "ink" => Some(Self::INK),
++            _ => None,
++        }
++    }
++
++    /// The palette a non-blank `LARP_OVERLAY_THEME` names: Ember with the
++    /// presets and colours of `spec` applied in order, so an unknown name
++    /// leaves Ember.
++    fn parse(spec: &str) -> Self {
++        let mut p = Self::EMBER;
++        for part in spec.split(';').map(str::trim).filter(|s| !s.is_empty()) {
++            if let Some((key, val)) = part.split_once('=') {
++                if key.trim().eq_ignore_ascii_case("preset") {
++                    if let Some(preset) = Self::from_preset(val) {
++                        p = preset;
++                    }
++                    continue;
++                }
++                let Some(rgb) = parse_hex_rgb(val) else { continue };
++                match key.trim().to_ascii_lowercase().as_str() {
++                    "bg" => p.bg = rgb,
++                    "bg-elevated" => p.bg_elevated = rgb,
++                    "surface" => p.surface = rgb,
++                    "surface-hover" => p.surface_hover = rgb,
++                    "border" => p.border = rgb,
++                    "border-strong" => p.border_strong = rgb,
++                    "fg" => p.fg = rgb,
++                    "fg-muted" => p.fg_muted = rgb,
++                    "fg-subtle" => p.fg_subtle = rgb,
++                    "accent" => p.accent = rgb,
++                    "ok" => p.ok = rgb,
++                    "warn" => p.warn = rgb,
++                    "danger" => p.danger = rgb,
++                    _ => {}
++                }
++            } else if let Some(preset) = Self::from_preset(part) {
++                p = preset;
++            }
++        }
++        p
++    }
++
++    fn selected_band(&self) -> [u8; 3] {
++        blend(self.surface, self.accent, 0.20)
++    }
++
++    fn text(&self) -> [u8; 3] {
++        blend(self.fg, self.fg_muted, 0.12)
++    }
++}
++
++/// Every colour the overlays draw with that a theme can set.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++struct Colours {
++    background: [u8; 3],
++    border: [u8; 3],
++    title_band: [u8; 3],
++    selected_band: [u8; 3],
++    rule: [u8; 3],
++    /// The empty part of a meter.
++    track: [u8; 3],
++    mark: [u8; 3],
++    heading: [u8; 3],
++    text: [u8; 3],
++    dim: [u8; 3],
++    value: [u8; 3],
++    fixed: [u8; 3],
++    now: [u8; 3],
++    later: [u8; 3],
++    accent: [u8; 3],
++    ok: [u8; 3],
++    free: [u8; 3],
++    other: [u8; 3],
++    unnamed: [u8; 3],
++}
++
++impl Colours {
++    /// What the overlays use when no theme is set.
++    const BUILT_IN: Self = Self {
++        background: [16, 18, 24],
++        border: [58, 74, 102],
++        title_band: [26, 32, 46],
++        selected_band: [36, 54, 86],
++        rule: [46, 54, 70],
++        track: [46, 54, 70],
++        mark: [238, 241, 246],
++        heading: [238, 241, 246],
++        text: [214, 220, 230],
++        dim: [128, 138, 152],
++        value: [146, 210, 255],
++        fixed: [228, 182, 100],
++        now: [132, 204, 148],
++        later: [212, 170, 112],
++        accent: [120, 170, 255],
++        ok: [132, 204, 148],
++        free: [112, 132, 162],
++        other: [136, 140, 150],
++        unnamed: [84, 92, 110],
++    };
++
++    /// A palette's colours by the roles of the built-in ones.
++    fn of(p: &OverlayPalette) -> Self {
++        Self {
++            background: p.bg,
++            border: p.border_strong,
++            title_band: p.bg_elevated,
++            selected_band: p.selected_band(),
++            rule: p.border,
++            track: p.surface,
++            mark: p.fg,
++            heading: p.fg,
++            text: p.text(),
++            dim: p.fg_muted,
++            value: p.accent,
++            fixed: p.warn,
++            now: p.ok,
++            later: p.warn,
++            accent: p.accent,
++            ok: p.ok,
++            free: p.border_strong,
++            other: p.fg_subtle,
++            unnamed: p.surface_hover,
++        }
++    }
++
++    /// The colours for a `LARP_OVERLAY_THEME` value: the built-in ones if it
++    /// is unset or blank.
++    fn for_theme(value: Option<&str>) -> Self {
++        match value.map(str::trim).filter(|s| !s.is_empty()) {
++            Some(spec) => Self::of(&OverlayPalette::parse(spec)),
++            None => Self::BUILT_IN,
++        }
++    }
++}
++
++/// The overlays' colours, read once from `LARP_OVERLAY_THEME`.
++fn colours() -> &'static Colours {
++    static COLOURS: OnceLock<Colours> = OnceLock::new();
++    COLOURS.get_or_init(|| Colours::for_theme(std::env::var("LARP_OVERLAY_THEME").ok().as_deref()))
++}
+ 
+ fn tone(tone: Tone) -> [u8; 3] {
++    let c = colours();
+     match tone {
+-        Tone::Heading => [238, 241, 246],
+-        Tone::Text => [214, 220, 230],
+-        Tone::Dim => [128, 138, 152],
+-        Tone::Value => [146, 210, 255],
+-        Tone::Fixed => [228, 182, 100],
+-        Tone::Now => [132, 204, 148],
+-        Tone::Later => [212, 170, 112],
++        Tone::Heading => c.heading,
++        Tone::Text => c.text,
++        Tone::Dim => c.dim,
++        Tone::Value => c.value,
++        Tone::Fixed => c.fixed,
++        Tone::Now => c.now,
++        Tone::Later => c.later,
+         Tone::Rgb(colour) => colour,
+     }
+ }
+@@ -365,11 +666,12 @@
+ /// text keeps its shape at a scale that is not whole; at a whole scale
+ /// every pixel is covered wholly or not at all.
+ fn raster(panel: &Panel, look: Look) -> Picture {
++    let c = colours();
+     let (w, h) = size(panel, &look);
+     let px = |v: u32| look.px(v);
+     let (width, height) = (px(w).max(1), px(h).max(1));
+     let one = px(1).max(1);
+-    let mut pixels = vec![BACKGROUND; (width * height) as usize];
++    let mut pixels = vec![c.background; (width * height) as usize];
+     let mut fill = |x0: u32, y0: u32, x1: u32, y1: u32, colour: [u8; 3]| {
+         let (x0, x1) = (x0.min(width), x1.min(width));
+         for y in y0..y1.min(height) {
+@@ -380,10 +682,10 @@
+         }
+     };
+     if look.border {
+-        fill(0, 0, width, one, BORDER);
+-        fill(0, height - one, width, height, BORDER);
+-        fill(0, 0, one, height, BORDER);
+-        fill(width - one, 0, width, height, BORDER);
++        fill(0, 0, width, one, c.border);
++        fill(0, height - one, width, height, c.border);
++        fill(0, 0, one, height, c.border);
++        fill(width - one, 0, width, height, c.border);
+     }
+     let mut y = top(panel, &look);
+     // Text, drawn once the bands are down: column, top before scaling, the
+@@ -393,18 +695,18 @@
+         let rh = row_height(&row.band, &look);
+         let (y0, y1) = (px(y), px(y + rh));
+         match &row.band {
+-            Band::Title => fill(one, y0, width - one, y1, TITLE_BAND),
+-            Band::Selected => fill(px(look.margin / 2), y0, width - px(look.margin / 2), y1, SELECTED_BAND),
++            Band::Title => fill(one, y0, width - one, y1, c.title_band),
++            Band::Selected => fill(px(look.margin / 2), y0, width - px(look.margin / 2), y1, c.selected_band),
+             Band::Rule => {
+                 let line = px(y + rh / 2);
+-                fill(px(look.margin), line, width - px(look.margin), line + one, RULE);
++                fill(px(look.margin), line, width - px(look.margin), line + one, c.rule);
+             }
+             Band::Bars(bars) => {
+                 // A baseline, and the bars standing on it in slots of three
+                 // (two of bar, one of gap) before scaling.
+                 let (left, right) = (look.margin, w - look.margin);
+                 let base = y + rh - 1;
+-                fill(px(left), px(base), px(right), y1, RULE);
++                fill(px(left), px(base), px(right), y1, c.rule);
+                 let shown = bars.len().min(((right - left) / 3) as usize);
+                 let mut x = right - shown as u32 * 3;
+                 for &(tall, tone_of) in &bars[bars.len() - shown..] {
+@@ -419,7 +721,7 @@
+                 let (left, right) = (px(look.margin), px(w - look.margin));
+                 let (top, bottom) = (px(y + 1), px(y + 1 + u32::from(*thick)));
+                 let bottom = bottom.max(top + 1);
+-                fill(left, top, right, bottom, RULE);
++                fill(left, top, right, bottom, c.track);
+                 let along = |at: u64| left + (at * u64::from(right - left) / u64::from(u16::MAX)) as u32;
+                 let mut at = 0u64;
+                 for &(len, colour) in parts {
+@@ -429,7 +731,7 @@
+                 }
+                 if let Some(mark) = mark {
+                     let x = along(u64::from(*mark)).min(right - one);
+-                    fill(x, y0, x + one, y1, MARK);
++                    fill(x, y0, x + one, y1, c.mark);
+                 }
+                 y += rh;
+                 continue;
+@@ -1584,3 +1886,85 @@
+         }
+     }
+ }
++
++#[cfg(test)]
++mod theme_tests {
++    use super::{Colours, OverlayPalette};
++
++    #[test]
++    fn overlay_palette_parses_presets_and_token_overrides() {
++        assert_eq!(OverlayPalette::parse("ember"), OverlayPalette::EMBER);
++        assert_eq!(OverlayPalette::parse("paper"), OverlayPalette::PAPER);
++        assert_eq!(OverlayPalette::parse("ink"), OverlayPalette::INK);
++        assert_eq!(OverlayPalette::parse("unknown"), OverlayPalette::EMBER);
++
++        let custom = OverlayPalette::parse("obsidian;accent=#ff5500;bg=#101010;ok=#00ff88");
++        assert_eq!(custom.bg, [0x10, 0x10, 0x10]);
++        assert_eq!(custom.accent, [0xff, 0x55, 0x00]);
++        assert_eq!(custom.ok, [0x00, 0xff, 0x88]);
++        assert_eq!(custom.fg, OverlayPalette::OBSIDIAN.fg);
++    }
++
++    #[test]
++    fn a_preset_key_and_bad_colours_are_read_as_written() {
++        let p = OverlayPalette::parse("preset=Chalk; accent = #0a0b0c ;bg=#12345;warn=nothex;ok=#ééé");
++        assert_eq!(p.bg, OverlayPalette::CHALK.bg);
++        assert_eq!(p.accent, [0x0a, 0x0b, 0x0c]);
++        assert_eq!(p.warn, OverlayPalette::CHALK.warn);
++        assert_eq!(p.ok, OverlayPalette::CHALK.ok);
++    }
++
++    #[test]
++    fn every_documented_preset_is_known() {
++        for name in ["ember", "obsidian", "paper", "zinc", "chalk"] {
++            assert!(OverlayPalette::from_preset(name).is_some(), "{name}");
++        }
++    }
++
++    #[test]
++    fn an_unset_or_blank_theme_keeps_the_built_in_colours() {
++        assert_eq!(Colours::for_theme(None), Colours::BUILT_IN);
++        assert_eq!(Colours::for_theme(Some("")), Colours::BUILT_IN);
++        assert_eq!(Colours::for_theme(Some("  \t ")), Colours::BUILT_IN);
++        // The values the overlays drew with before themes existed.
++        let b = Colours::BUILT_IN;
++        assert_eq!(b.background, [16, 18, 24]);
++        assert_eq!(b.border, [58, 74, 102]);
++        assert_eq!(b.title_band, [26, 32, 46]);
++        assert_eq!(b.selected_band, [36, 54, 86]);
++        assert_eq!(b.rule, [46, 54, 70]);
++        assert_eq!(b.track, [46, 54, 70]);
++        assert_eq!(b.mark, [238, 241, 246]);
++        assert_eq!(b.heading, [238, 241, 246]);
++        assert_eq!(b.text, [214, 220, 230]);
++        assert_eq!(b.dim, [128, 138, 152]);
++        assert_eq!(b.value, [146, 210, 255]);
++        assert_eq!(b.fixed, [228, 182, 100]);
++        assert_eq!(b.now, [132, 204, 148]);
++        assert_eq!(b.later, [212, 170, 112]);
++        assert_eq!(b.accent, [120, 170, 255]);
++        assert_eq!(b.ok, [132, 204, 148]);
++        assert_eq!(b.free, [112, 132, 162]);
++        assert_eq!(b.other, [136, 140, 150]);
++        assert_eq!(b.unnamed, [84, 92, 110]);
++    }
++
++    #[test]
++    fn a_theme_sets_the_colours_by_their_roles() {
++        let p = OverlayPalette::PAPER;
++        let c = Colours::for_theme(Some("paper"));
++        assert_eq!(c, Colours::of(&p));
++        assert_ne!(c, Colours::BUILT_IN);
++        assert_eq!(c.background, p.bg);
++        assert_eq!(c.accent, p.accent);
++        assert_eq!(c.ok, p.ok);
++        assert_eq!(c.heading, p.fg);
++        assert_eq!(c.dim, p.fg_muted);
++        assert_eq!(c.border, p.border_strong);
++        assert_eq!(c.selected_band, p.selected_band());
++        let custom = Colours::for_theme(Some("zinc;accent=#ff5500"));
++        assert_eq!(custom.accent, [0xff, 0x55, 0x00]);
++        assert_eq!(custom.value, [0xff, 0x55, 0x00]);
++        assert_eq!(custom.background, OverlayPalette::ZINC.bg);
++    }
++}
 --- a/crates/larp-gpu/src/overlay/painted/paint.rs
 +++ b/crates/larp-gpu/src/overlay/painted/paint.rs
 @@ -19,5 +19,3 @@
@@ -895,6 +1417,76 @@
                  && parts[i - 1].0 != "1%"
              {
                  14.0
+--- a/crates/larp-gpu/src/overlay/perf.rs
++++ b/crates/larp-gpu/src/overlay/perf.rs
+@@ -553,15 +553,6 @@
+         }
+     }
+ 
+-    /// The rate frame generation presents at, in the head.
+-    const GENERATED: [u8; 3] = [132, 204, 148];
+-
+-    /// The free space of the layer's heaps, what is under [`ROW_LEAST`]
+-    /// together, and the card's memory no pool names.
+-    const FREE: [u8; 3] = [112, 132, 162];
+-    const OTHER: [u8; 3] = [136, 140, 150];
+-    const UNNAMED: [u8; 3] = [84, 92, 110];
+-
+     /// A pool with less than this on the card has no row of its own.
+     const ROW_LEAST: u64 = 64 << 20;
+ 
+@@ -574,11 +565,15 @@
+     /// colour and its size, with a bar of its share of the same scale
+     /// under it; the smaller ones, whatever they are, in one row.
+     fn memory(rows: &mut Vec<Row>, budget: u64, used: u64) {
++        // The colours of the free space of the layer's heaps, of what is under
++        // [`ROW_LEAST`] together, and of the card's memory no pool names.
++        let other = super::super::other_rgb();
++        let unnamed_c = super::super::unnamed_rgb();
+         let a = crate::hostmem::now();
+         let mut parts: Vec<(&str, u64, [u8; 3])> =
+             a.largest(Place::Card).into_iter().map(|(p, bytes)| (p.name(), bytes, colour(p))).collect();
+         if a.free[Place::Card as usize] > 0 {
+-            parts.push((larp_core::i18n::text("perf.heaps_free"), a.free[Place::Card as usize], FREE));
++            parts.push((larp_core::i18n::text("perf.heaps_free"), a.free[Place::Card as usize], super::super::free_rgb()));
+         }
+         parts.sort_by_key(|&(_, bytes, _)| std::cmp::Reverse(bytes));
+         let named = a.total(Place::Card);
+@@ -589,21 +584,21 @@
+             band: Band::Meter { parts, mark, thick },
+             spans: Vec::new(),
+         };
+-        let stacked = parts.iter().map(|&(_, bytes, c)| (share(bytes), c)).chain([(share(unnamed), UNNAMED)]).collect();
++        let stacked = parts.iter().map(|&(_, bytes, c)| (share(bytes), c)).chain([(share(unnamed), unnamed_c)]).collect();
+         rows.push(meter(stacked, Some(share(budget)), 4));
+         if unnamed > 0 {
+             let at = parts.iter().position(|p| p.1 < unnamed).unwrap_or(parts.len());
+-            parts.insert(at, (larp_core::i18n::text("perf.unnamed_vram"), unnamed, UNNAMED));
++            parts.insert(at, (larp_core::i18n::text("perf.unnamed_vram"), unnamed, unnamed_c));
+         }
+         let small: u64 = parts.iter().filter(|p| p.1 < ROW_LEAST).map(|p| p.1).sum();
+         parts.retain(|p| p.1 >= ROW_LEAST);
+         if small > 0 {
+-            parts.push((larp_core::i18n::text("perf.smaller_pools"), small, OTHER));
++            parts.push((larp_core::i18n::text("perf.smaller_pools"), small, other));
+         }
+         for (name, bytes, c) in parts {
+             // The remainder's name in the panel's dim tone: its colour is
+             // dimmer, as its bar's place is.
+-            let tone = if c == UNNAMED { Tone::Dim } else { Tone::Rgb(c) };
++            let tone = if c == unnamed_c { Tone::Dim } else { Tone::Rgb(c) };
+             let spans = vec![span(0, name, tone), right(size(bytes), Tone::Text)];
+             rows.push(Row { band: Band::Plain, spans });
+             rows.push(meter(vec![(share(bytes), c)], None, 2));
+@@ -649,7 +644,7 @@
+                 if let Some(shown) = shown {
+                     let shown = format!("({shown:.0})");
+                     let width = shown.chars().count() as u16;
+-                    head.push(span(after, shown, Tone::Rgb(GENERATED)));
++                    head.push(span(after, shown, Tone::Rgb(super::super::ok_rgb())));
+                     after += width + 1;
+                 }
+                 head.push(span(after, "fps", Tone::Dim));
 --- a/crates/larp-gpu/src/pager.rs
 +++ b/crates/larp-gpu/src/pager.rs
 @@ -835,8 +835,13 @@

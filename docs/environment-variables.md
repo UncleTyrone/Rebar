@@ -137,7 +137,7 @@ Folder and file variables (`REBAR_DATA_DIR`, `REBAR_CACHE_DIR`, `REBAR_GAME_DIR`
 | `REBAR_AIM_VIGNETTE` | `0`, `1` (switch words) | `on` | Extra dark vignette when aiming or driving fast (build 1.0.2.1). `0` removes it via title hooks. |
 | `REBAR_DARK_EDGES` | `0`, `1` (switch words) | `on` | Dark top/bottom/side gradients in PostFX. `0` removes them; re-enable if blocky artifacts appear. Next start for translated shaders. |
 | `REBAR_HEAT_HAZE` | `0`, `1` (switch words) | `on` | Heat shimmer in early composite and scattering. `0` skips it while keeping sky/atmosphere. Next start. Also the `F10` **Heat haze** row. |
-| `REBAR_OVERLAY_THEME` | `ember`, `obsidian`, `paper`, `zinc`, `chalk` | built-in theme | Colour theme of the in-game `F9` / `F10` overlay. |
+| `REBAR_OVERLAY_THEME` | `ember`, `obsidian`, `paper`, `zinc`, `chalk` | built-in theme | Colour theme of the in-game `F9` / `F10` overlay; also accepts `ink` and `;`-separated overrides such as `obsidian;accent=#ff5500` (tokens `bg`, `bg-elevated`, `surface`, `surface-hover`, `border`, `border-strong`, `fg`, `fg-muted`, `fg-subtle`, `accent`, `ok`, `warn`, `danger`). |
 | `REBAR_RT` | `hardware`, `off` | `hardware` | Host ray tracing. `off` keeps DXR bindings valid against an empty TLAS (broken lighting on GPUs without DXR). |
 | `REBAR_RT_FAST_TRACE` | `0`, `off` / other | `on` | Faster host ray-trace path. Turn off only to compare. |
 

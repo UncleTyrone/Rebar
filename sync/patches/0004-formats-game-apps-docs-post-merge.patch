@@ -431,6 +431,15 @@
  | `LARP_FG_HUDLESS` | `0`, `off`, `false`, `no` to disable | on | Frame generation excludes the title's interface (DLSS-G `HUDLess` / FSR `HUDLessColor`) by capturing the frame before the UI composite. Set to `0` only if that capture misbehaves; frame generation then works as before it existed. |
  | `LARP_FG_PACE_MADE` | `0` to disable | on | Frame generation paces the shown frames from when the GPU has made the first generated one, not from the title's present. Before, the generated frame reached the screen a generation's GPU time late while the title's own frame kept its slot, so the gaps alternated short and long (judder at an even frame count). `0` restores the old timing. |
  | `LARP_FG_MIDFRAME` | `0`, `1` | on under Wine, off on Windows | Closed-loop GPU-work-midpoint pacing for 2x frame generation on the single graphics queue: when GPU-bound, inserts the waiting title picture halfway through the next frame's graphics command-list submissions and self-calibrates the split point from GPU fence completion intervals so generated and real presents land evenly instead of pairing on single-queue drivers (e.g. RADV `queueCount=1`). `0` disables; `1` opts in on native Windows. |
+@@ -130,7 +137,7 @@
+ | `LARP_AIM_VIGNETTE` | `0`, `1` (switch words) | `on` | Extra dark vignette when aiming or driving fast (build 1.0.2.1). `0` removes it via title hooks. |
+ | `LARP_DARK_EDGES` | `0`, `1` (switch words) | `on` | Dark top/bottom/side gradients in PostFX. `0` removes them; re-enable if blocky artifacts appear. Next start for translated shaders. |
+ | `LARP_HEAT_HAZE` | `0`, `1` (switch words) | `on` | Heat shimmer in early composite and scattering. `0` skips it while keeping sky/atmosphere. Next start. Also the `F10` **Heat haze** row. |
+-| `LARP_OVERLAY_THEME` | `ember`, `obsidian`, `paper`, `zinc`, `chalk` | built-in theme | Colour theme of the in-game `F9` / `F10` overlay. |
++| `LARP_OVERLAY_THEME` | `ember`, `obsidian`, `paper`, `zinc`, `chalk` | built-in theme | Colour theme of the in-game `F9` / `F10` overlay; also accepts `ink` and `;`-separated overrides such as `obsidian;accent=#ff5500` (tokens `bg`, `bg-elevated`, `surface`, `surface-hover`, `border`, `border-strong`, `fg`, `fg-muted`, `fg-subtle`, `accent`, `ok`, `warn`, `danger`). |
+ | `LARP_RT` | `hardware`, `off` | `hardware` | Host ray tracing. `off` keeps DXR bindings valid against an empty TLAS (broken lighting on GPUs without DXR). |
+ | `LARP_RT_FAST_TRACE` | `0`, `off` / other | `on` | Faster host ray-trace path. Turn off only to compare. |
+ 
 @@ -150,18 +157,17 @@
  | Variable | Values | Default | Description |
  |---|---|---|---|
