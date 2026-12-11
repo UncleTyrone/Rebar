@@ -156,7 +156,7 @@ Four rule tables in `larp-sync.py` (and `sync/scrub.json`) are about single larp
   carries them; one that no longer applies stops the sync with git's message (larp changed those lines: redo the
   patch against the new larp, never edit the renamed files). Kept LF (`sync/patches/.gitattributes`).
   - Four patches, regenerated as one diff of the combined line against Rebar's tree (2026-12-10, re-based
-    onto the combined line with larp cc87ef84 and the downstream v0.5.3: a three-way merge per file of the old
+    onto the combined line with larp cc87ef84 and the downstream v0.5.3 (the later larp b5120d81 and downstream v0.5.4 merged without a re-base): a three-way merge per file of the old
     patched content onto the new combined tree, then `python sync/make-patches.py <combined> <renamed> <dir of
     resolved files>`), one per crate group:
     `0001-gpu-post-merge.patch` (`rebar-gpu`), `0002-hle-post-merge.patch` (`rebar-hle`),
