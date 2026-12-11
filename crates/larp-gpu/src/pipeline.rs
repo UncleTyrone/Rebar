@@ -706,8 +706,10 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     make::ready(&pipeline(this).host)
 }
 
-/// Non-blocking peek of a title pipeline's host pipeline for read-only draw
-/// probes so they never queue or trigger a pipeline wait before `prepare`.
+/// Non-blocking peek of a title pipeline's host pipeline: returns `Some` only
+/// if it is already made, without queuing, waiting, or advancing drop tracking.
+/// Used by read-only draw probes so a single draw call never invokes
+/// [`make::ready`] twice before `prepare`.
 pub(crate) fn peek_host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     if this.is_null() {
         return None;

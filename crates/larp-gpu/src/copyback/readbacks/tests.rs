@@ -245,7 +245,8 @@ fn compare_full_object(
     let list = host.new_list().unwrap();
     list.close();
     let mut tail = None;
-    copyback::behind(host, &[&list], number, &mut Vec::new(), &mut tail);
+    let _ = copyback::behind(host, &[&list], number, &mut Vec::new(), &mut tail)
+        .expect("full-object diagnostic compare");
     let mut commands = vec![Some(list.list.cast().unwrap())];
     tail.expect("full-object diagnostic compare").close(number, &mut commands);
     gpu_finished(host, queue, &commands);

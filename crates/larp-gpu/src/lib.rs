@@ -159,7 +159,7 @@ pub use host::{
     on_presenter_message, on_report, on_window_input, presentation_hwnd, set_borderless, window_destroyed,
     window_input,
 };
-pub use output_mode::{set_default_present_cap, set_present_size};
+pub use output_mode::{set_default_present_cap, set_output_sizes, set_present_size};
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;
 /// For the runtime's changes of mapping (`larp-hle` xmem): `f`, a call
