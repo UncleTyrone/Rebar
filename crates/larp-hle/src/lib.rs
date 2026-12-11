@@ -39,7 +39,9 @@ pub mod modules;
 pub mod inputnames;
 pub mod population;
 mod registry;
+pub mod playtime;
 pub mod rainrange;
+pub mod namehash;
 pub mod runtime;
 pub mod mapmouse;
 pub mod memcheck;
@@ -47,6 +49,7 @@ pub mod settings;
 pub mod weather;
 pub mod spatial_fallback;
 pub mod vehicle;
+pub mod actionnames;
 
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
