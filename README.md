@@ -1,6 +1,4 @@
-﻿<p align="center"><img src="docs/images/readme/hero.jpg" alt="Rebar" width="100%"></p>
-<p align="center"><img src="docs/images/readme/accent-flow.gif" alt="" width="100%"></p>
-
+﻿<p align="center"><img src="docs/images/readme/hero.png" alt="Rebar" width="100%"></p>
 <div align="center">
 
 [![CI](https://github.com/UncleTyrone/Rebar/actions/workflows/ci.yml/badge.svg)](https://github.com/UncleTyrone/Rebar/actions/workflows/ci.yml)
@@ -22,8 +20,6 @@ developer or publisher.
 
 <a name="releases"></a><a name="one-file-rebarexe"></a>
 <p align="center"><img src="docs/images/readme/banner-release.png" alt="Releases: One File" width="100%"></p>
-<p align="center"><img src="docs/images/readme/accent-flow.gif" alt="" width="100%"></p>
-
 A Rebar release is **one file: `rebar.exe`**. There is no zip, no `.cmd` launcher, and no `bin\`, `dlss\`, `fsr\`, `D3D12\` or `shader-replace\` folder to unpack. Put `rebar.exe` in any folder you like and double-click it: the launcher opens, and it gets everything else the game needs.
 
 **GitHub tag scheme.** Product releases are tagged **`Rebar-v` + the workspace version** (for example `Rebar-v1.3.1`). The launcher's **Check for updates** only considers `Rebar-v*` releases and prefers a `rebar.exe` asset. Plain `v*` tags on this repo are upstream history mirrors, not product downloads.
@@ -42,8 +38,6 @@ A Rebar release is **one file: `rebar.exe`**. There is no zip, no `.cmd` launche
 
 <a name="the-launcher"></a>
 <p align="center"><img src="docs/images/readme/banner-launcher.png" alt="The Launcher" width="100%"></p>
-<p align="center"><img src="docs/images/readme/accent-flow.gif" alt="" width="100%"></p>
-
 The launcher has an option for **everything**: launching, configuration, runtimes, the NVIDIA shader heap, game-file checks, logs and save backups. There is no command line to type and no file to edit. It opens with a short dusk intro (click or press any key to skip it, or untick **Startup intro** to stop it).
 
 <p align="center">
@@ -66,8 +60,6 @@ The launcher also tells you, before a launch, what is missing and what it costs 
 
 <a name="documentation-hub"></a>
 <p align="center"><img src="docs/images/readme/banner-docs.png" alt="Documentation Hub" width="100%"></p>
-<p align="center"><img src="docs/images/readme/accent-flow.gif" alt="" width="100%"></p>
-
 | Guide | What It Covers |
 |---|---|
 | **[Releases: One File](#releases)** | What a release contains (`rebar.exe` alone), what the launcher downloads and where, where your data lives, updating |
@@ -84,8 +76,6 @@ The guides under `docs\` are shared with the upstream project and describe its z
 
 <a name="5-step-quick-start"></a>
 <p align="center"><img src="docs/images/readme/banner-quick-start.png" alt="Quick Start" width="100%"></p>
-<p align="center"><img src="docs/images/readme/accent-flow.gif" alt="" width="100%"></p>
-
 1. **Download `rebar.exe`** from the newest [**`Rebar-v*` release**](https://github.com/UncleTyrone/Rebar/releases) and put it in any folder you like.
 2. **Double-click `rebar.exe`.** The launcher opens.
 3. **On Play, set your game folder** (**Browse...**: the unpacked folder with `game_scarlett_master.exe` and the `.rpf` files), and pick **Series X** (16 GB+ VRAM) or **Series S** (8-12 GB VRAM) and a profile.
@@ -97,8 +87,6 @@ The guides under `docs\` are shared with the upstream project and describe its z
 
 <a name="fast-self-diagnosis-most-common-issues"></a>
 <p align="center"><img src="docs/images/readme/banner-diagnosis.png" alt="Fast Self-Diagnosis (Most Common Issues)" width="100%"></p>
-<p align="center"><img src="docs/images/readme/accent-flow.gif" alt="" width="100%"></p>
-
 *(Full details and register/offset tables in **[docs/troubleshooting-and-crashes.md](docs/troubleshooting-and-crashes.md)**.)*
 
 | Symptom / Error | Cause & Fix |
@@ -115,16 +103,12 @@ The guides under `docs\` are shared with the upstream project and describe its z
 
 <a name="reporting-bugs-rebar-zip-logs"></a>
 <p align="center"><img src="docs/images/readme/banner-bugs.png" alt="Reporting Bugs (rebar zip-logs)" width="100%"></p>
-<p align="center"><img src="docs/images/readme/accent-flow.gif" alt="" width="100%"></p>
-
 If you hit an issue not covered above, make a log archive: **Logs > Bug zip** in the launcher (it is saved to your Desktop). From a terminal, `rebar.exe zip-logs` does the same. Before sharing, check file names and contents for personal information. The archive masks common Windows and Linux profile paths in text; screenshots are left out unless you tick them in.
 
 Attach the zip along with your GPU, driver version, CPU, RAM, and the console you picked on Play (Series X or Series S) in **[GitHub Issues](https://github.com/UncleTyrone/Rebar/issues)** or our **[Fluxer Community Channel](https://fluxer.gg/ujtj7ikc)**.
 
 <a name="whats-added-in-rebar"></a><a name="whats-added-in-rebar-up-to-v1111--v1111-amd"></a>
 <p align="center"><img src="docs/images/readme/banner-added.png" alt="What's Added in Rebar" width="100%"></p>
-<p align="center"><img src="docs/images/readme/accent-flow.gif" alt="" width="100%"></p>
-
 Everything below is what Rebar ships on top of a plain upstream engine release: the performance path (on by default), the WPF launcher, packaging, and the engine patches carried on every sync.
 
 ### Performance engine (on by default)
@@ -187,7 +171,7 @@ Workspace version is **1.3.1**. Rebar tracks upstream `main` continuously (not o
 - **`scripts/build/`:**
   - `build.ps1` builds the release into `builds\rebar-<version>-release\rebar.exe`;
   - `verify.ps1` runs upstream CI steps, the launcher tests, the diagnostics build and the release build;
-  - `readme-art.py` makes this README's full-RGB banners, the looping accent strip, and redacted screenshots.
+  - `readme-art.py` makes this README's section banners and hero (APNG: still art with the accent on the bottom edge), and redacted screenshots.
 - **`scripts/get/`** has the runtime fetchers (`get-runtimes.ps1 -Status` / `-Fetch`, and one fetcher each for D3D12 Agility, DLSS and Streamline, FSR and MFG). They are offline-tested and run only when a runtime is not already supplied.
 - **`bat/`** (in the repository, not shipped) has a unified `Rebar.bat` and `Runtimes.bat`:
   - guided steps 1-4;
@@ -199,7 +183,7 @@ Workspace version is **1.3.1**. Rebar tracks upstream `main` continuously (not o
 - **Rebar's names everywhere.** `rebar.exe`, `REBAR_*`, the `Rebar` data folder, a window title of `Rebar vX.Y.Z`, and the log line `Rebar ... rebar build vX.Y.Z`.
 - **Workflows.** Rebar's own `rebar-mirror.yml` pushes branches, tags and published releases only to its own mirror.
 - **No other project is named.** A scrub (`sync/scrub.json`) and guard stop the sync — and fail `verify.ps1` — if another port, fork or launcher is named in the tree.
-- **This README** is Rebar's own: the logo, section banners themed on it (PNG art + looping accent strip), and launcher screenshots.
+- **This README** is Rebar's own: the logo, section banners themed on it (still art with the accent on the bottom edge), and launcher screenshots.
 
 <details>
 <summary><b>Core features</b></summary>
@@ -216,8 +200,6 @@ Workspace version is **1.3.1**. Rebar tracks upstream `main` continuously (not o
 
 <a name="the-sync-program"></a>
 <p align="center"><img src="docs/images/readme/banner-sync.png" alt="The Sync Program" width="100%"></p>
-<p align="center"><img src="docs/images/readme/accent-flow.gif" alt="" width="100%"></p>
-
 Upstream engine updates enter Rebar through `sync\take-downstream.ps1` / `take-larp.ps1` (menu entry 3). Rebar-owned paths are never overwritten by the sync; engine deltas Rebar must keep live in `sync/patches` or as merge resolutions on the combined tip.
 
 - **One command.** With `sync/downstream.json` present, `take-larp.ps1` hands off to `take-downstream.ps1`. `-NoPushTags` skips tag push.
@@ -236,8 +218,6 @@ Details for contributors: [`sync/README.md`](sync/README.md).
 
 <a name="release-history"></a>
 <p align="center"><img src="docs/images/readme/banner-history.png" alt="Release History" width="100%"></p>
-<p align="center"><img src="docs/images/readme/accent-flow.gif" alt="" width="100%"></p>
-
 ### Rebar versions
 `#` numbers are upstream issues and pull requests. Upstream notes write switches as `LARP_*`; in Rebar they are `REBAR_*`. "Cache" is the shader cache impact compared with the release before.
 
@@ -850,8 +830,6 @@ When you publish, tag the GitHub release **`Rebar-v` + this version** (attach `r
 
 <a name="building-from-source"></a>
 <p align="center"><img src="docs/images/readme/banner-building.png" alt="Building from Source" width="100%"></p>
-<p align="center"><img src="docs/images/readme/accent-flow.gif" alt="" width="100%"></p>
-
 Requirements: Windows 10/11 x64, Rust (`stable`), Visual Studio 2022 C++ Build Tools, and Windows 10/11 SDK (`dxc.exe`).
 
 ```powershell
@@ -890,8 +868,6 @@ See **[CONTRIBUTING.md](CONTRIBUTING.md)** for PR rules, CI checks, and how to j
 
 <a name="credits-contributors--license"></a>
 <p align="center"><img src="docs/images/readme/banner-credits.png" alt="Credits, Contributors & License" width="100%"></p>
-<p align="center"><img src="docs/images/readme/accent-flow.gif" alt="" width="100%"></p>
-
 ### Foundations
 People whose work Rebar builds on (no other project names — contributor names only):
 

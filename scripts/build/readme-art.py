@@ -3,13 +3,13 @@
     python -I scripts/build/readme-art.py <repo> [<screenshots dir>]
 
 Writes into <repo>/docs/images/readme/:
-  banner-<slug>.png  full-RGB section banner (dusk sun, palms, wordmark fill) — no GIF crush
-  accent-flow.gif    SunsetLoop strip matching New-UiAccentFlowBrush (README stacks this under each banner)
-  hero.jpg           dusk intro crop from screenshots (unchanged without <screenshots dir>)
+  banner-<slug>.png  section banner as APNG: full-RGB dusk art + SunsetLoop accent on the bottom edge
+  hero.png           dusk intro crop as APNG with the same bottom accent (hero.jpg kept as the still)
   launcher-*.png     launcher pages with paths/hardware blurred
 
 Needs Pillow and Windows' Segoe UI Black.
-Banners stay PNG so text/sun gradients stay smooth; only the thin accent strip is a GIF.
+One image per header so GitHub cannot put a gap between the art and the accent line.
+The still is full RGB (APNG); only the bottom strip changes each frame.
 """
 from __future__ import annotations
 
@@ -59,6 +59,7 @@ FLOW_STOPS = [
 # SunsetLoop BaseMs = 3600 in Start-UiThemeGradientFlowsOnRoot.
 FLOW_MS = 3600
 FLOW_FRAMES = 24  # 150 ms/frame -> 3600 ms loop
+ACCENT_H = 6  # painted on the bottom edge of each header (no separate strip image)
 
 FONT = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "seguibl.ttf")
 
@@ -100,6 +101,32 @@ def accent_band(width, height, phase):
     return strip.crop((ox, 0, ox + width, height))
 
 
+def with_accent(base, phase, height=ACCENT_H):
+    """Copy of base (RGB) with the SunsetLoop strip painted on the bottom edge."""
+    im = base.convert("RGB").copy()
+    band = accent_band(im.width, height, phase)
+    im.paste(band, (0, im.height - height))
+    return im
+
+
+def flow_frames(base, frames=FLOW_FRAMES):
+    return [with_accent(base, i / float(frames)) for i in range(frames)]
+
+
+def save_apng(out_path, frames, frames_n=FLOW_FRAMES):
+    """Full-RGB animated PNG (APNG). GitHub renders it; no 256-colour crush."""
+    duration = max(1, int(round(FLOW_MS / float(frames_n))))
+    frames[0].save(
+        out_path,
+        save_all=True,
+        append_images=frames[1:],
+        duration=duration,
+        loop=0,
+        optimize=False,
+        default_image=False,
+    )
+
+
 def palm(draw, x, base, height, scale, color):
     # A leaning trunk and seven fronds, as in the wordmark's palms.
     top = (x + 26 * scale, base - height)
@@ -130,7 +157,7 @@ def palm(draw, x, base, height, scale, color):
 
 
 def banner(title):
-    """Full dusk artwork at output size. No bottom accent (README stacks accent-flow.gif)."""
+    """Full dusk artwork at output size. Accent is added later as APNG frames."""
     ss = 2  # drawn at twice the size, then reduced, for smooth edges
     w, h = W * ss, H * ss
     im = gradient((w, h), [(0.0, NIGHT), (0.55, SURFACE2), (1.0, NIGHT)], vertical=False).convert("RGBA")
@@ -149,7 +176,6 @@ def banner(title):
     for i, y in enumerate(range(int(r * 0.55), r, int(9 * ss))):  # the retro cut lines
         md.rectangle([0, y, 2 * r, y + int((1.5 + i) * ss)], fill=0)
     im.paste(sun, (cx - r, horizon - r), mask)
-    # No full-width horizon hairline: README stacks accent-flow.gif under each banner.
     for i, (half, dy) in enumerate(((48, 9), (36, 17), (26, 25), (16, 32))):
         col = lerp(ORANGE, NIGHT, 0.25 + 0.17 * i)
         d.line([(cx - half * ss, horizon + dy * ss), (cx + half * ss, horizon + dy * ss)], fill=col + (255,), width=2 * ss)
@@ -185,72 +211,6 @@ def banner(title):
     return im.resize((W, H), Image.LANCZOS).convert("RGB")
 
 
-def nearest_index(colors, rgb):
-    r, g, b = rgb
-    best, best_d = 0, 1 << 30
-    for i, (cr, cg, cb) in enumerate(colors):
-        d = (cr - r) * (cr - r) + (cg - g) * (cg - g) + (cb - b) * (cb - b)
-        if d < best_d:
-            best, best_d = i, d
-            if d == 0:
-                break
-    return best
-
-
-def palette_colors(im):
-    raw = im.getpalette() or []
-    n = max(1, len(raw) // 3)
-    return [tuple(raw[i * 3 : i * 3 + 3]) for i in range(n)]
-
-
-def make_accent_flow(out_path, width=1600, height=6, frames=FLOW_FRAMES):
-    """Thin SunsetLoop strip; period tiles so frame 0 == frame N. High-colour ramp only."""
-    duration = max(1, int(round(FLOW_MS / float(frames))))
-    probe = gradient((width, height), FLOW_STOPS, vertical=False)
-    master = probe.quantize(colors=64, method=Image.Quantize.MEDIANCUT)
-    colors = palette_colors(master)
-    flat = []
-    cols = colors[:]
-    while len(cols) < 64:
-        cols.append((0, 0, 0))
-    for i, (_, c) in enumerate(FLOW_STOPS):
-        cols[i] = c
-    # Dense ramp samples so the scroll stays smooth under 64 colours.
-    for i in range(48):
-        cols[len(FLOW_STOPS) + i] = ramp(FLOW_STOPS, i / 47.0)
-    for c in cols[:64]:
-        flat.extend(c)
-    colors = [tuple(flat[i * 3 : i * 3 + 3]) for i in range(64)]
-
-    seq = []
-    for i in range(frames):
-        band = accent_band(width, height, i / float(frames))
-        fr = Image.new("P", (width, height))
-        fr.putpalette(flat)
-        px = fr.load()
-        bp = band.load()
-        cache = {}
-        for y in range(height):
-            for x in range(width):
-                rgb = bp[x, y]
-                idx = cache.get(rgb)
-                if idx is None:
-                    idx = nearest_index(colors, rgb)
-                    cache[rgb] = idx
-                px[x, y] = idx
-        seq.append(fr)
-
-    seq[0].save(
-        out_path,
-        save_all=True,
-        append_images=seq[1:],
-        duration=duration,
-        loop=0,
-        optimize=False,
-        disposal=1,
-    )
-
-
 def blurred(im, boxes, radius=9):
     im = im.copy()
     for box in boxes:
@@ -269,17 +229,22 @@ def main():
     out = os.path.join(repo, "docs", "images", "readme")
     os.makedirs(out, exist_ok=True)
 
-    print("accent-flow...")
-    make_accent_flow(os.path.join(out, "accent-flow.gif"))
-
-    print("banners (full-RGB PNG only)...")
+    print("banners (APNG: still art + bottom accent)...")
     for slug, title in BANNERS.items():
-        banner(title).save(os.path.join(out, "banner-%s.png" % slug), optimize=True)
+        still = banner(title)
+        path = os.path.join(out, "banner-%s.png" % slug)
+        save_apng(path, flow_frames(still))
+        print("  %s" % path)
 
-    # Drop GIF banners and other crushed attempts — art stays PNG.
+    hero_still = os.path.join(out, "hero.jpg")
+    if os.path.isfile(hero_still):
+        print("hero.png (APNG over hero.jpg)...")
+        save_apng(os.path.join(out, "hero.png"), flow_frames(Image.open(hero_still).convert("RGB")))
+
+    # Drop the separate strip and any crushed GIF banners / old hero.gif.
     for name in list(os.listdir(out)):
         path = os.path.join(out, name)
-        if name.startswith("banner-") and name.endswith(".gif"):
+        if name == "accent-flow.gif" or (name.startswith("banner-") and name.endswith(".gif")):
             os.remove(path)
             print("removed %s" % name)
         elif name in ("hero.gif", "launcher-live.gif", "launcher.gif") or name.startswith("_inspect_"):
@@ -294,9 +259,9 @@ def main():
     elif len(sys.argv) == 3:
         src = sys.argv[2]
         intro = Image.open(os.path.join(src, "Launcher_Intro.png")).convert("RGB")
-        intro.crop((0, 70, intro.width, 760)).save(
-            os.path.join(out, "hero.jpg"), quality=88, optimize=True, progressive=True
-        )
+        crop = intro.crop((0, 70, intro.width, 760))
+        crop.save(os.path.join(out, "hero.jpg"), quality=88, optimize=True, progressive=True)
+        save_apng(os.path.join(out, "hero.png"), flow_frames(crop))
         play = Image.open(os.path.join(src, "Launcher_Play.png")).convert("RGB")
         play = blurred(play, [(500, 577, 792, 598), (424, 670, 619, 702), (424, 718, 619, 750), (326, 804, 800, 840)])
         play.save(os.path.join(out, "launcher-play.png"), optimize=True)
