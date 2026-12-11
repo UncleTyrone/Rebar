@@ -155,8 +155,10 @@ Four rule tables in `larp-sync.py` (and `sync/scrub.json`) are about single larp
   one with `git diff` in a larp worktree). Applied in name order, before `CUT` and the renaming, so every sync
   carries them; one that no longer applies stops the sync with git's message (larp changed those lines: redo the
   patch against the new larp, never edit the renamed files). Kept LF (`sync/patches/.gitattributes`).
-  - Four patches, regenerated as one diff of the combined line against Rebar's tree (2026-12-10, after the
-    combined line took larp 712074ef and the downstream v0.5.1), one per crate group:
+  - Four patches, regenerated as one diff of the combined line against Rebar's tree (2026-12-10, re-based
+    onto the combined line with larp 1c319030 and the downstream v0.5.2: a three-way merge per file of the old
+    patched content onto the new combined tree, then `python sync/make-patches.py <combined> <renamed> <dir of
+    resolved files>`), one per crate group:
     `0001-gpu-post-merge.patch` (`rebar-gpu`), `0002-hle-post-merge.patch` (`rebar-hle`),
     `0003-shader-post-merge.patch` (`rebar-shader`), `0004-formats-game-apps-docs-post-merge.patch` (the rest and
     `docs/environment-variables.md`). Together they carry: a frame-rate cap above 60 and a frame-generation output
