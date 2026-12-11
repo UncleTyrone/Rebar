@@ -2595,7 +2595,9 @@ fn memory_cap(ram_gib: Option<u64>) -> usize {
     match ram_gib {
         Some(gb) if gb <= 16 => 4,
         Some(gb) if gb <= 24 => 6,
-        Some(gb) if gb <= 32 => 12,
+        // 32 GiB is capped at 8 so PCs with background apps open do not
+        // exhaust physical RAM and thrash the pagefile (#239).
+        Some(gb) if gb <= 32 => 8,
         Some(gb) if gb <= 64 => 16,
         Some(_) => 24,
         None => 8,
@@ -2633,8 +2635,11 @@ fn worker_stack() -> Option<usize> {
     }
 }
 
-/// Remaining Windows system commit headroom (`MEMORYSTATUSEX::ullAvailPageFile`).
-fn avail_commit_bytes() -> Option<u64> {
+/// Tightest of Windows virtual commit headroom (`ullAvailPageFile`) and
+/// physical free RAM (`ullAvailPhys`): monitoring both prevents high-core
+/// compile bursts from exhausting physical RAM and disk-thrashing a System
+/// Managed pagefile while virtual commit still looks healthy (#239).
+fn avail_memory_headroom() -> Option<(u64, u64)> {
     #[repr(C)]
     struct MemoryStatusEx {
         dw_length: u32,
@@ -2663,14 +2668,14 @@ fn avail_commit_bytes() -> Option<u64> {
     };
     // SAFETY: valid initialized MEMORYSTATUSEX with dw_length == 64.
     let ok = unsafe { GlobalMemoryStatusEx(&mut mem) };
-    (ok != 0).then_some(mem.ull_avail_page_file)
+    (ok != 0).then_some((mem.ull_avail_page_file, mem.ull_avail_phys))
 }
 
-/// The commit headroom under which bulk compilation is throttled to
+/// The commit/physical RAM headroom under which bulk compilation is throttled to
 /// [`THROTTLED_WORKERS`] ([`wait_for_commit_headroom`], and offline
 /// [`effective_compile_slots`]).
 const COMMIT_LOW_BYTES: u64 = 2 << 30;
-/// The workers that keep compiling while the commit headroom is low.
+/// The workers that keep compiling while memory headroom is low.
 const THROTTLED_WORKERS: usize = 2;
 
 /// How many of `max_threads` offline compile threads (`larp` `translate` /
@@ -2686,13 +2691,14 @@ pub(crate) fn effective_compile_slots(max_threads: usize, commit_headroom: Optio
     }
 }
 
-/// Issue #129 / PR #209: during bulk first-time pipeline compilation, cap extra
-/// workers (`worker >= 2`) if Windows commit headroom drops below 2 GiB until it
-/// recovers above 3 GiB (or bulk compilation ends), preventing unbounded
-/// commit-charge exhaustion on high-core PCs without deadlocking popped jobs.
+/// Issue #129 / #239 / PR #209: during bulk first-time pipeline compilation,
+/// cap extra workers (`worker >= 2`) if Windows commit headroom OR available
+/// physical RAM drops below 2 GiB until both recover above 3 GiB (or bulk
+/// compilation ends), preventing OOM / pagefile thrashing without deadlocking
+/// popped jobs.
 fn wait_for_commit_headroom(worker: usize) {
     const RESUME_BYTES: u64 = 3 << 30;
-    const SAMPLE_STRIDE: u64 = 16;
+    const SAMPLE_STRIDE: u64 = 8;
 
     static CHECKS: AtomicU64 = AtomicU64::new(0);
     static THROTTLED: AtomicBool = AtomicBool::new(false);
@@ -2705,23 +2711,27 @@ fn wait_for_commit_headroom(worker: usize) {
     if !already && !CHECKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(SAMPLE_STRIDE) {
         return;
     }
-    let Some(mut avail) = avail_commit_bytes() else {
+    let Some((mut commit, mut phys)) = avail_memory_headroom() else {
         return;
     };
-    if !already && avail >= COMMIT_LOW_BYTES {
+    if !already && commit >= COMMIT_LOW_BYTES && phys >= COMMIT_LOW_BYTES {
         return;
     }
     THROTTLED.store(true, Ordering::Relaxed);
     if !WARNED.swap(true, Ordering::Relaxed) {
         tracing::warn!(
-            avail_mb = avail >> 20,
-            "host pipeline workers: low Windows commit headroom; throttling bulk compile to 2 workers until memory drains"
+            avail_commit_mb = commit >> 20,
+            avail_phys_mb = phys >> 20,
+            "host pipeline workers: low Windows memory headroom; throttling bulk compile to 2 workers until memory drains"
         );
     }
-    while avail < RESUME_BYTES && bulk_building() {
+    while (commit < RESUME_BYTES || phys < RESUME_BYTES) && bulk_building() {
         std::thread::sleep(Duration::from_millis(100));
-        match avail_commit_bytes() {
-            Some(next) => avail = next,
+        match avail_memory_headroom() {
+            Some((c, p)) => {
+                commit = c;
+                phys = p;
+            }
             None => break,
         }
     }
@@ -3789,9 +3799,9 @@ mod tests {
     #[test]
     fn default_workers_are_capped_by_memory_and_never_exceed_the_processors_share() {
         // 12 threads: 9 by the processors, 8 with 32 GiB (reported as 31).
-        assert_eq!(default_workers_for(12, Some(31)), 9);
-        assert_eq!(default_workers_for(12, Some(32)), 9);
-        assert_eq!(default_workers_for(24, Some(31)), 12);
+        assert_eq!(default_workers_for(12, Some(31)), 8);
+        assert_eq!(default_workers_for(12, Some(32)), 8);
+        assert_eq!(default_workers_for(24, Some(31)), 8);
         assert_eq!(default_workers_for(12, Some(15)), 4);
         assert_eq!(default_workers_for(12, Some(23)), 6);
         assert_eq!(default_workers_for(12, Some(63)), 9);
@@ -3917,10 +3927,10 @@ mod tests {
 
     #[test]
     fn the_hold_has_a_worker_for_each_processor_within_the_memory_and_the_extra_leave_after() {
-        assert_eq!(hold_workers_for(12, Some(31)), 12);
+        assert_eq!(hold_workers_for(12, Some(31)), 8);
         assert_eq!(hold_workers_for(12, Some(15)), 4);
         assert_eq!(hold_workers_for(12, Some(23)), 6);
-        assert_eq!(hold_workers_for(16, Some(31)), 12);
+        assert_eq!(hold_workers_for(16, Some(31)), 8);
         assert_eq!(hold_workers_for(32, Some(63)), 16);
         assert_eq!(hold_workers_for(64, Some(255)), 24);
         assert_eq!(hold_workers_for(1, None), 2);
