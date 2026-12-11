@@ -306,6 +306,110 @@
          info[0..4].copy_from_slice(&3u32.to_le_bytes());
          info[4..8].copy_from_slice(&5u32.to_le_bytes());
          info[8..12].copy_from_slice(&1u32.to_le_bytes());
+--- a/crates/larp-shader/src/emit/lower.rs
++++ b/crates/larp-shader/src/emit/lower.rs
+@@ -49,7 +49,7 @@
+         return product;
+     }
+     let zero = m.f32(0);
+-    // NVIDIA host float fast-path (ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4):
++    // NVIDIA host float fast-path:
+     // check only the non-constant factor when one factor is a finite non-zero normal constant;
+     // for two dynamic operands fall through to the 2-compare baseline instead of emitting
+     // FAbs + FAbs + FMin + OEQ (which bloats DXIL without helping).
+@@ -5275,8 +5275,8 @@
+ }
+ 
+ /// Bitmask of enabled host float fast-paths (bit 0: FMax/FMin, bit 1: legacy_mul,
+-/// bit 2: med3 clamp). Defaults to `7` (`0b111`) on NVIDIA (and `0` on non-NVIDIA
+-/// via [`resolve_host_float_bits`]); override with `LARP_HOST_FLOAT=0` (off) or `1..7`.
++/// bit 2: med3 clamp). Opt-in on NVIDIA via `LARP_HOST_FLOAT=1` (or bitmask `1..7`);
++/// defaults to `0` (off) so existing shader caches and default lowering stay unchanged.
+ pub fn host_float_bits() -> u32 {
+     #[cfg(test)]
+     if let Some(bits) = TEST_HOST_FLOAT_BITS.get() {
+@@ -5293,7 +5293,7 @@
+             } else {
+                 s.parse::<u32>().ok().map(|b| b & 0b111)
+             }
+-        }).unwrap_or(0b111)
++        }).unwrap_or(0)
+     });
+     resolve_host_float_bits(bits, host_nvidia())
+ }
+@@ -8298,7 +8298,7 @@
+     /// the compare and select DXIL specifies gives either zero.
+     fn max_min(&mut self, max: bool, a: V, b: V) -> V {
+         let r = self.binary(if max { 35 } else { 36 }, a, b);
+-        // NVIDIA native FMax/FMin (ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4).
++        // NVIDIA native FMax/FMin.
+         // Also unconditionally skip the 9-op -0/+0 ordering fixup whenever (-0, +0) is
+         // impossible: identical operands, either operand a non-zero non-subnormal constant,
+         // or both operands provably non-negative (sign bit 0).
+@@ -8761,7 +8761,7 @@
+             // case must keep AMD's NaN-as-minimum behaviour (MODE.IEEE off), so
+             // fall through to the select below instead of a blind FMin/FMax chain.
+         }
+-        // Native clamp for med3(x, lo_const, hi_const) (ported from longroad 630bdb4 / Darner).
++        // Native clamp for med3(x, lo_const, hi_const).
+         if host_float_bits() & 4 != 0 {
+             let k = [a, b, third].map(|x| self.s.m.float_k(x));
+             let ordered = match k {
+@@ -8780,7 +8780,7 @@
+             }
+         }
+         let c = self.cur;
+-        // Native clamp for med3(x, lo_const, hi_const) (ported from longroad 630bdb4 / Darner).
++        // Native clamp for med3(x, lo_const, hi_const).
+         if host_float_bits() & 4 != 0 {
+             let k = [a, b, third].map(|x| self.s.m.float_k(x));
+             let ordered = match k {
+@@ -10992,7 +10992,7 @@
+             .collect()
+     }
+ 
+-    /// Port of Darner `first_thread_init` (`water_shading:CS_TransmissionVolumetrics_Tiled`,
++    /// `first_thread_init` (`water_shading:CS_TransmissionVolumetrics_Tiled`,
+     /// Issue #24): ensures thread (0,0) of a compute group always initializes constant LDS
+     /// setup writes even when its own pixel left early (e.g. next to boat hulls / horizon),
+     /// preventing uninitialized PC shared memory from creating dark mosaic slabs on water.
+@@ -13108,7 +13108,7 @@
+             // console's buffer unit converts it: the host's division is not
+             // exact (AMD gave some codes one ulp off), and titles truncate
+             // `x * (2^n - 1)` back to the code (a material index in a vertex
+-            // colour's alpha). (VIctory da82e444, by cool_fox 9a6c829d6.)
++            // colour's alpha).
+             let x = match numeric {
+                 Numeric::Unorm => {
+                     let top = (1u64 << w) - 1;
+@@ -13199,7 +13199,7 @@
+     /// returns 8-bit codes one ulp high and some 16-bit codes one ulp low),
+     /// and titles truncate `x * d` back to the code (a material index in a
+     /// vertex colour's alpha), which a quotient one ulp low turns into the
+-    /// code below. (VIctory da82e444, by cool_fox 9a6c829d6.)
++    /// code below.
+     ///
+     /// `Q = floor(a * 2^32 / d) = a * K + floor(a * r / d)` with `K =
+     /// floor(2^32 / d)` and `r = 2^32 mod d` (no division when `r` is 1:
+@@ -13477,7 +13477,7 @@
+         self.s.annotate(block, h, props0, props.1)
+     }
+ 
+-    /// AMD `amdxc64` (RX 9060 XT / 9070 / 9070 XT) crash fix (port of DexNom/VIctory PR 62 / Darner amd.rs):
++    /// AMD `amdxc64` (RX 9060 XT / 9070 / 9070 XT) crash fix:
+     /// `amdxc64` dereferences a null pointer (`0xC0000005` / `exit -1073741819`) during shader
+     /// compilation when a buffer's `getDimensions` size query shares a uniform heap handle with
+     /// the buffer's loads. Giving the size query its own non-uniform handle prevents merging.
+@@ -18876,8 +18876,7 @@
+                 // float store; through a view of an integer format the
+                 // program picks from the heap, as the host's table of
+                 // strides marks it ([`Self::integer_view`]), it is a 16-bit
+-                // integer, zero- or sign-extended (VIctory 4243a96a, by
+-                // cool_fox 9a6c829d6: the face network keeps its tensors in
++                // integer, zero- or sign-extended (the face network keeps its tensors in
+                 // UINT views). The handle stays a float one, whose bits the
+                 // drivers pass.
+                 // shortcut: a view a table holds at a place not every access
 --- a/crates/larp-shader/src/emit/mod.rs
 +++ b/crates/larp-shader/src/emit/mod.rs
 @@ -896,6 +896,9 @@
