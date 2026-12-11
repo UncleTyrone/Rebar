@@ -71,6 +71,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("dxil.rs"),
         include_str!("emit/bitcode.rs"),
         include_str!("emit/bitcode/opt.rs"),
+        include_str!("emit/bitcode/opt/guarded_facts.rs"),
         include_str!("emit/by_hash.rs"),
         include_str!("emit/container.rs"),
         include_str!("emit/f16native.rs"),
@@ -145,6 +146,7 @@ pub const SWITCHES: &[&str] = &[
     "REBAR_LOOP_REPORT",
     "REBAR_MESH_EDGE_FLAGS",
     "REBAR_MESH_EXACT",
+    "REBAR_PS_KEEP_WATERFALL",
     "REBAR_SHADER_LOOP_LIMIT",
     "REBAR_SHADER_OPT",
 ];
