@@ -558,19 +558,6 @@
              skip: 0,
              ended: true,
              trace: Trace {
---- a/crates/larp-hle/src/modules/dstorage.rs
-+++ b/crates/larp-hle/src/modules/dstorage.rs
-@@ -564,8 +564,8 @@
- /// `GlobalMemoryStatusEx` rounds `ullTotalPhys >> 30` down, so 16/24/32/64 GiB
- /// hosts typically report 15/23/31/63 GiB) prevents thread/allocator pressure
- /// on high-core-count, 16–32 GiB PCs while workers run at
--/// `THREAD_PRIORITY_BELOW_NORMAL`. Explicit `LARP_DSTORAGE_WORKERS` /
--// stays uncapped by RAM (`clamp(1, 64)`).
-+/// `THREAD_PRIORITY_BELOW_NORMAL`. An explicit `LARP_DSTORAGE_WORKERS`
-+/// stays uncapped by RAM (`clamp(1, 64)`).
- fn memory_cap(ram_gib: Option<u64>) -> usize {
-     match ram_gib {
-         Some(gb) if gb <= 16 => 4,
 --- a/crates/larp-hle/src/modules/gameinput.rs
 +++ b/crates/larp-hle/src/modules/gameinput.rs
 @@ -26,11 +26,11 @@
@@ -811,7 +798,7 @@
 +}
 --- a/crates/larp-hle/src/mouselook.rs
 +++ b/crates/larp-hle/src/mouselook.rs
-@@ -942,8 +942,13 @@
+@@ -1152,8 +1152,13 @@
      if unsafe { ((cam + 0x450) as *const u32).read_unaligned() } != 0 {
          return;
      }
@@ -860,7 +847,7 @@
          }
      }
      if let Some(scale) = draw_scale {
-@@ -1999,7 +2014,7 @@
+@@ -2008,7 +2023,7 @@
  
      #[test]
      fn the_effect_rows_and_motion_blur_have_no_variable() {
@@ -869,7 +856,7 @@
              let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
              assert_eq!(def.env, None, "{key}");
              assert!(env(def).is_none(), "{key}");
-@@ -2110,7 +2125,14 @@
+@@ -2119,7 +2134,14 @@
                  );
                  let named = !matches!(
                      def.target,
@@ -885,7 +872,7 @@
                  );
                  // A number (`80`, `20%`) is covered by the range the text names.
                  let numeric = c.text.trim_end_matches('%').parse::<f64>().is_ok();
-@@ -2215,4 +2237,50 @@
+@@ -2224,4 +2246,50 @@
          assert_eq!(blur_on.display_text(None), "游戏原值 (开)");
          assert_eq!(ssro_four.display_text(None), "游戏原值 (4)");
      }

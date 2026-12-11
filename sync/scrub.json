@@ -23,6 +23,13 @@
     "with": [
      "/// Ported 2026-12-06 (GPL-3.0-or-later):"
     ]
+   },
+   {
+    "n": 1,
+    "hash": "f3b940cb8c4cfc53ebf8",
+    "with": [
+     "/// Ported (GPL-3.0-or-later; via larpcity/larp #3362):"
+    ]
    }
   ],
   "apps/larp/src/mods.rs": [
@@ -1063,6 +1070,13 @@
     "hash": "98551c7c1834fcb97afa",
     "with": [
      "/// Map drag: another build's default 2.5, at which the map follows the cursor 1:1."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "ecbb642f732427a0d140",
+    "with": [
+     "            .name(\"larp-raw-mouse\".into())"
     ]
    }
   ],

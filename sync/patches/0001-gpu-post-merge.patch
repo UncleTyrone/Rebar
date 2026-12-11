@@ -151,7 +151,7 @@
                  let _held = lock();
 --- a/crates/larp-gpu/src/dlssfg.rs
 +++ b/crates/larp-gpu/src/dlssfg.rs
-@@ -3447,9 +3447,8 @@
+@@ -3485,9 +3485,8 @@
      }
  }
  
@@ -162,7 +162,7 @@
  pub(crate) fn report(frames: f64) {
      static LAST: Mutex<Option<Instant>> = Mutex::new(None);
      let seconds = held(&LAST).replace(Instant::now()).map_or(0.0, |last| last.elapsed().as_secs_f64());
-@@ -3460,7 +3459,7 @@
+@@ -3498,7 +3497,7 @@
      let per_second = |v: f64| if seconds > 0.0 { v / seconds } else { 0.0 };
      let [dlss, fsr, mvfg, ditto] = Generator::ALL.map(|g| g.index());
      for (name, index) in [("MVFG", mvfg), ("DittoSR", ditto)] {
@@ -418,7 +418,7 @@
      /// The tick number at `start` (ticks go on across interval changes).
      first: u64,
  }
-@@ -97,6 +101,18 @@
+@@ -158,6 +162,18 @@
      paced(asked, CAP.load(Ordering::Relaxed))
  }
  
@@ -437,7 +437,7 @@
  /// The title's settings are about to be applied with this cap.
  pub fn set_cap(fps: u32) {
      let mut clock = clock();
-@@ -115,6 +131,7 @@
+@@ -176,6 +192,7 @@
      c.first = LAST.iter().map(|t| t.load(Ordering::Relaxed)).max().unwrap_or(0);
      c.start = Instant::now();
      c.interval = interval;
@@ -445,7 +445,7 @@
  }
  
  /// Device method: a frame every `length` microseconds. The period is how
-@@ -138,6 +155,7 @@
+@@ -205,6 +222,7 @@
      let c = clock.get_or_insert_with(|| Clock {
          start: Instant::now(),
          interval,
@@ -453,7 +453,7 @@
          first: 0,
      });
      restart(c, interval);
-@@ -176,8 +194,24 @@
+@@ -243,8 +261,24 @@
      let c = clock.get_or_insert_with(|| Clock {
          start: Instant::now(),
          interval: current_interval(),
@@ -478,8 +478,8 @@
      let elapsed = c.start.elapsed().as_nanos();
      let interval = c.interval;
      let interval_ns = interval.as_nanos().max(1);
-@@ -286,6 +320,16 @@
-     use super::*;
+@@ -357,6 +391,16 @@
+     static STATE: Mutex<()> = Mutex::new(());
  
      #[test]
 +    fn output_is_kept_within_the_ceiling_with_frame_generation() {
@@ -495,7 +495,7 @@
      fn sleep_spin_split_keeps_zero_overhead_and_caps_spin_tail_at_1500us() {
          assert_eq!(sleep_spin_split(Duration::ZERO), (Duration::ZERO, Duration::ZERO));
          assert_eq!(
-@@ -317,6 +361,9 @@
+@@ -388,6 +432,9 @@
          let sixtieth = SIXTIETH;
          assert_eq!(paced(sixtieth, 30), Duration::from_nanos(33_333_333));
          assert_eq!(paced(sixtieth, 40), Duration::from_millis(25));
@@ -613,7 +613,7 @@
      let release_done: Vec<ReleaseEntry> = {
          let mut retired = RETIRED_RELEASE.lock().unwrap_or_else(|e| e.into_inner());
          if retired.is_empty() {
-@@ -9443,13 +9455,14 @@
+@@ -9456,13 +9468,14 @@
                  }
                  retired_shadows.push(send.copy);
              }
@@ -630,7 +630,7 @@
              }
              if !pieces.is_empty() || !retired_up.is_empty() || !retired_shadows.is_empty() {
                  retire_release(retired_bytes, (pieces, retired_up, retired_shadows));
-@@ -9628,7 +9641,7 @@
+@@ -9641,7 +9654,7 @@
              crate::heapfeed::send(self, number);
              return;
          }
@@ -639,7 +639,7 @@
              return;
          };
          let copies: Vec<CopyUp<&ID3D12Resource>> = queued
-@@ -9643,11 +9656,12 @@
+@@ -9656,11 +9669,12 @@
              })
              .collect();
          if self.heap_scatter_send(number, &copies, prelude.as_deref_mut()) {
@@ -653,7 +653,7 @@
              return;
          }
          if let Some(batch) = prelude.as_mut()
-@@ -9670,11 +9684,12 @@
+@@ -9683,11 +9697,12 @@
              })
              .collect();
          self.copy_send_refs(number, &refs);
@@ -667,7 +667,7 @@
      }
  
      /// Keeps the surviving, disjoint bytes from the normal copy plan and
-@@ -12968,11 +12983,15 @@
+@@ -12981,11 +12996,15 @@
                          self.flush_prelude_sends(prelude);
                      }
                      sendprep::blocked();
@@ -684,7 +684,7 @@
                  }
              }
              let had_deferred = list.run_deferred(&mut batch);
-@@ -14826,7 +14845,10 @@
+@@ -14858,7 +14877,10 @@
      /// [`HostList::run_deferred`] to avoid re-locking `self.deferred` after
      /// `at_close.run(false)`.
      fn skippable_after_steps(&self) -> bool {
@@ -696,7 +696,7 @@
              && !self.queries.has_work()
              && (!self.has_dirty(DIRTY_NAMED) || self.named.lock().unwrap_or_else(|e| e.into_inner()).is_empty())
      }
-@@ -17631,6 +17653,14 @@
+@@ -17680,6 +17702,14 @@
                  tracing::info!("{line}");
              }
              crate::reflex::line();
@@ -711,7 +711,7 @@
              crate::cardzones::report();
              crate::shadow::memory_line();
              crate::descriptor::fill_line();
-@@ -23137,6 +23167,11 @@
+@@ -23187,6 +23217,11 @@
          assert!(!host_list.is_title());
          assert!(host_list.untouched());
          assert!(host_list.skippable_after_steps());
