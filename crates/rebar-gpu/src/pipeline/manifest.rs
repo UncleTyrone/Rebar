@@ -551,6 +551,9 @@ fn translation_settings_for(float_bits: u32) -> [u8; 32] {
     // under another mode must not be reused.
     hash.update(&float_bits.to_le_bytes());
     hash.update(&[u8::from(rebar_shader::emit::host_nvidia())]);
+    if rebar_shader::emit::ps_keep_waterfall_enabled() {
+        hash.update(b"ps_keep_waterfall");
+    }
     hash.update(&rebar_shader::emit::shader_opt().to_le_bytes());
     hash.update(&(rebar_shader::SWITCHES.len() as u64).to_le_bytes());
     for name in rebar_shader::SWITCHES {
