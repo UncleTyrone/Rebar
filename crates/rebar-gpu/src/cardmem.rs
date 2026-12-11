@@ -119,10 +119,10 @@ pub(crate) struct Figures {
 }
 
 impl Figures {
-    /// What the layer aims to stay under: the budget less a thirty-second
+    /// What the layer aims to stay under: the budget less a sixteenth
     /// of it, at least [`MARGIN_LEAST`].
     pub(crate) fn target(&self) -> u64 {
-        self.budget.saturating_sub((self.budget / 32).max(MARGIN_LEAST))
+        self.budget.saturating_sub((self.budget / 16).max(MARGIN_LEAST))
     }
 
     /// The free space the streamed textures' heaps are held at while the
@@ -138,7 +138,7 @@ impl Figures {
 /// budget, at least 256 MB, held a 6 GB card at 4.7-4.8 GB of a budget of
 /// 5226 MB that never moved, with streamed textures thinned for want of
 /// room.)
-const MARGIN_LEAST: u64 = 160 << 20;
+const MARGIN_LEAST: u64 = 256 << 20;
 /// The bounds of [`Figures::reserve`].
 const RESERVE_LEAST: u64 = 256 << 20;
 const RESERVE_MOST: u64 = 1 << 30;
@@ -752,14 +752,14 @@ mod tests {
     }
 
     #[test]
-    fn a_small_cards_target_leaves_a_thirty_second_of_its_budget() {
+    fn a_small_cards_target_leaves_a_sixteenth_of_its_budget() {
         let f = |budget: u64| Figures { budget, system: budget, used: 0 };
-        // A 6 GB laptop's budget: 5226 MB, the target 163 MB under it.
-        assert_eq!(f(5226 << 20).target() >> 20, 5226 - 5226 / 32 - 1);
+        // A 6 GB laptop's budget: 5226 MB; margin is budget/16 (floor in MiB after the shift).
+        assert_eq!(f(5226 << 20).target() >> 20, 4899);
         // A small budget keeps the least margin.
-        assert_eq!(f(4096 << 20).target(), (4096 - 160) << 20);
-        // A large one a thirty-second.
-        assert_eq!(f(16 << 30).target(), (16 << 30) - (512 << 20));
+        assert_eq!(f(4096 << 20).target(), (4096 - 256) << 20);
+        // A large one a sixteenth.
+        assert_eq!(f(16 << 30).target(), (16 << 30) - (1024 << 20));
     }
 
     #[test]
@@ -826,6 +826,6 @@ mod tests {
     #[test]
     fn the_target_is_unchanged_by_the_upscaler_room() {
         let f = Figures { budget: EIGHT_GB_BUDGET, system: EIGHT_GB_BUDGET, used: 0 };
-        assert_eq!(f.target(), EIGHT_GB_BUDGET - EIGHT_GB_BUDGET / 32);
+        assert_eq!(f.target(), EIGHT_GB_BUDGET - EIGHT_GB_BUDGET / 16);
     }
 }
