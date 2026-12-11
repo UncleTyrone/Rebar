@@ -798,6 +798,15 @@
 +}
 --- a/crates/larp-hle/src/mouselook.rs
 +++ b/crates/larp-hle/src/mouselook.rs
+@@ -495,7 +495,7 @@
+                 unsafe {
+                     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+                 }
+-                let class_name: Vec<u16> = "VodkaRawMouseInput\0".encode_utf16().collect();
++                let class_name: Vec<u16> = "RebarRawMouseInput\0".encode_utf16().collect();
+                 // SAFETY: null requests the current executable's HMODULE.
+                 let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
+                 let wc = WNDCLASSEXW {
 @@ -1187,8 +1187,13 @@
      if unsafe { ((cam + 0x450) as *const u32).read_unaligned() } != 0 {
          return;
