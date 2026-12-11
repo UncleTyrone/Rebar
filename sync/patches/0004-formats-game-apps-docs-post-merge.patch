@@ -1,18 +1,6 @@
---- a/apps/larp/src/mods.rs
-+++ b/apps/larp/src/mods.rs
-@@ -473,6 +473,9 @@
-         return;
-     }
-     let mut dirs = Vec::new();
-+    if let Some(dir) = std::env::var_os("LARP_MODS_DIR").filter(|v| !v.is_empty()) {
-+        dirs.push(PathBuf::from(dir));
-+    }
-     if let Ok(exe) = std::env::current_exe() {
-         if let Some(bin_dir) = exe.parent() {
-             if let Some(root) = bin_dir.parent() {
 --- a/apps/larp/src/run.rs
 +++ b/apps/larp/src/run.rs
-@@ -311,7 +311,6 @@
+@@ -313,7 +313,6 @@
      crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
      crate::hooks::streamed_final(&hash, image.base());
      larp_hle::mouselook::install_for(&hash, image.base());
@@ -20,7 +8,7 @@
      larp_hle::native_actions::install_for(&hash, image.base());
      crate::hooks::render_phases(&hash, image.base());
      crate::hooks::render_phases_create(&hash, image.base());
-@@ -319,7 +318,8 @@
+@@ -321,7 +320,8 @@
      crate::hooks::global_tables(&hash, image.base());
      crate::hooks::descriptor_tables(&hash, image.base());
      crate::hooks::wcheap_final(&hash, image.base());
@@ -30,24 +18,7 @@
      if larp_hle::modules::d3d12x::virtual_hud()
          && let Some(mode) = larp_game::hooks::hooks(&hash).and_then(|hooks| hooks.upscaler_mode)
          && let Some(&output) = larp_core::NATIVE_OUTPUT.get()
-@@ -335,7 +335,16 @@
-     crate::hooks::turn_limit(&hash, image.base());
-     crate::hooks::population(&hash, image.base());
-     crate::hooks::aim_vignette(&hash, image.base());
-+    // The vignette switch (F10), before the title runs.
-+    // SAFETY: the mapped title image; no title thread runs yet.
-+    unsafe { larp_hle::screenfx::install(&hash, image.base()) };
-+    // The gameplay camera's field of view (F10), before the title runs.
-+    // SAFETY: the mapped title image; no title thread runs yet.
-+    unsafe { larp_hle::fov::install(&hash, image.base()) };
-     crate::hooks::rain_height_range(&hash, image.base());
-+    // The stuck weather (the `weather_fix` option, build 1.0.2.1 only), before the title runs.
-+    // SAFETY: the mapped title image; no title thread runs yet.
-+    unsafe { larp_hle::weather::install(&hash, image.base(), image.info().size_of_image as usize) };
-     // The mouse on the world map (build 1.0.2.1 only), before the title runs.
-     // SAFETY: the mapped title image; no title thread runs yet.
-     unsafe { larp_hle::mapmouse::install(image.base()) };
-@@ -531,27 +540,26 @@
+@@ -568,27 +568,26 @@
  /// detoured to the FidelityFX path. Everything is checked first (the build's
  /// hooks, the imports, NGX, AMD's runtime and DittoSR's on the host device);
  /// each one missing is said, and with none the title is left as it is.
@@ -82,7 +53,7 @@
      };
      let imports = [
          ("ffxCreateContext", dlss::create_context as *const () as usize),
-@@ -561,7 +569,7 @@
+@@ -598,7 +597,7 @@
      ];
      if let Some((missing, _)) = imports.iter().find(|(symbol, _)| image.bound_import(DLL, symbol).is_none()) {
          not_used(&format!("no import {missing}"));
@@ -91,7 +62,7 @@
      }
      // Each upscaler readied by itself: one missing leaves the other.
      let mut ready = false;
-@@ -591,7 +599,7 @@
+@@ -628,7 +627,7 @@
          if let Some(hint) = std::env::current_exe().ok().as_deref().and_then(Path::parent).and_then(runtimes_hint) {
              println!("dlss           {hint}");
          }
@@ -100,7 +71,7 @@
      }
      // The imports first: only the FidelityFX path calls them, and it is not
      // taken until the pick is detoured. The console's FidelityFX code is
-@@ -600,16 +608,50 @@
+@@ -637,16 +636,50 @@
          image.hook_import(DLL, symbol, entry)?;
          tracing::debug!("hook: {symbol} (LARP_UPSCALER)");
      }
@@ -155,7 +126,7 @@
  }
  
  /// What to say where neither the `fsr` nor the `dlss` folder is in
-@@ -843,6 +885,9 @@
+@@ -880,6 +913,9 @@
  fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
      use larp_game::prompts::Style;
      let words = [
@@ -165,7 +136,7 @@
          "auto",
          "playstation",
          "ps",
-@@ -854,7 +899,7 @@
+@@ -891,7 +927,7 @@
          "xbox",
      ];
      match larp_core::switch::word_in("LARP_PROMPTS", value, &words) {
@@ -298,7 +269,7 @@
  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
  pub enum ScreenEffect {
      /// Depth of field: the circle of confusion made 0 (`larp_gpu::shader_cache`).
-@@ -504,7 +504,7 @@
+@@ -583,7 +583,7 @@
          key: "upscaler",
          page: Page::Picture,
          label: "Upscaler",
@@ -307,7 +278,7 @@
          target: Target::Upscaler,
          choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("dittosr", 3.0), c("xess", 4.0)],
          when: When::Reset,
-@@ -743,7 +743,27 @@
+@@ -822,7 +822,27 @@
          target: Target::Vignette,
          choices: SWITCH,
          when: When::Now,
@@ -336,7 +307,7 @@
      },
      Setting {
          key: "film_grain",
-@@ -1010,9 +1030,7 @@
+@@ -1089,9 +1109,7 @@
  
      #[test]
      fn the_screen_effects_are_switches_of_the_menu_and_the_file_with_no_variable() {
@@ -347,7 +318,7 @@
              let s = option(key);
              assert_eq!(s.target, target);
              // F10 and settings.ini only: no variable for a look of the title's.
-@@ -1022,6 +1040,26 @@
+@@ -1101,6 +1119,26 @@
              // Left at default, the effect is as the title draws it.
              assert_eq!(target.layer_default(), Some("on"));
              assert!(!target.in_block());
@@ -376,7 +347,7 @@
  
 --- a/crates/larp-ultrawide/src/patches.rs
 +++ b/crates/larp-ultrawide/src/patches.rs
-@@ -1221,7 +1221,8 @@
+@@ -1334,7 +1334,8 @@
      fn output_dump() {
          let (at, old, new) = super::output(7680, 4320);
          assert_eq!((at, old.len(), new.len()), (0x224352b, 61, 61));
@@ -396,9 +367,9 @@
  | `larp.exe recommend [<game_exe>] [--apply]` | Prints the settings that work best on this PC (card, memory, processor, display) beside the current ones, each with its reason and source. Changes nothing without `--apply`. See [recommended-settings.md](recommended-settings.md). |
  | `larp.exe config` | Displays active `LARP_GAME_DIR`, `LARP_CACHE_DIR`, and `LARP_DATA_DIR` paths. |
  
-@@ -65,7 +66,10 @@
+@@ -76,7 +77,10 @@
  |---|---|---|---|
- | `LARP_RESOLUTION` | `<WxH>`, `4k`/`2160p`, `1440p`, `1080p`, `936p`, `720p` | title default | Selects the output size at startup (`3840x2160`, `2560x1440`, `1920x1080`, `1664x936`, `1280x720`; lowers Series X VRAM usage below 4K while auto-patching the UI pool). On retail build 1.0.2.1, `3440x1440`, `3840x1200`, and `5120x1440` enable native ultrawide output. These sizes are also available under F10 → Picture → Resolution and as `resolution` in `settings.ini`. `LARP_NATIVE_OUTPUT` and `LARP_NATIVE_SIZE` take precedence, in that order. |
+ | `LARP_RESOLUTION` | `<WxH>`, `4k`/`2160p`, `1440p`, `1080p`, `936p`, `720p` | title default | Selects the output size at startup (`3840x2160`, `2560x1440`, `1920x1080`, `1664x936`, `1280x720`; lowers Series X VRAM usage below 4K while auto-patching the UI pool). On retail build 1.0.2.1, `3440x1440`, `3840x1200`, and `5120x1440` enable native ultrawide output. The 16:10 sizes (`3840x2400`, `2560x1600`, `1920x1200`, `1680x1050`, `1280x800`), which the title's own mode list lacks, start the bundled ultrawide mod's resolution, aspect and UI patches alone at that size (whatever `LARP_ULTRAWIDE` says; `ultrawide\uw-options.ini` is not used then); if those patches cannot go in, the title runs at the listed size inside it. These sizes are also available under F10 → Picture → Resolution and as `resolution` in `settings.ini`. `LARP_NATIVE_OUTPUT` and `LARP_NATIVE_SIZE` take precedence, in that order. |
  | `LARP_DISPLAY_MODE` | `windowed`, `borderless` (`fullscreen`/`exclusive`/`borderless-fullscreen` also accepted, all as borderless) | `windowed` | Enters borderless — a frameless window covering its monitor — at startup. `fullscreen` is not a separate exclusive mode: it posts the same borderless switch as `borderless`. |
 -| `LARP_FRAME_RATE` | `30`, `40`, `60`, or `<1..1000>` | unset (title's own) | Frame-rate cap the title aims for (the frame interval it asks for and the least step of its game clock). Wins over `settings.ini`. |
 +| `LARP_FRAME_RATE` | `30`, `40`, `60`, or `<1..1000>` | unset (title's own) | Frame-rate cap the title aims for (the frame interval it asks for and the least step of its game clock). Above 60 (the one display rate the title is told) the frame clock ticks every `1 / cap` seconds in place of the title's 16.7 ms; `1000` is no cap. Wins over `settings.ini`. |
@@ -408,7 +379,7 @@
  | `LARP_NO_TEARING` | `1`, `on`, `true` | unset (off) | Disables `DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING` and `DXGI_PRESENT_ALLOW_TEARING` even when the OS/driver supports them. Use when focused borderless/direct-flip presentation shows a tear band; leave unset when relying on VRR. Does not change the frame-rate cap. |
  | `LARP_DARK_TITLE` | `auto`, `1`, `0` | `auto` | Applies Windows 10/11 dark title bar (`auto` follows system theme). |
  | `LARP_SKIP_INTRO` | `0`, `1` | `0` | Skips the intro movie at start (the 3840x2160, 450-frame first movie), straight to the menu. No later movie is skipped. |
-@@ -78,16 +82,19 @@
+@@ -89,16 +93,19 @@
  | `LARP_DLSS_LOG` | `0`, `1` | `0` | For `1`, include NVIDIA NGX library log messages in `play.log` at info level (also works in ordinary release builds). |
  | `LARP_MFG_UNLOCKER_DLL` | `<path>` | unset | Explicit path to an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`). Setting this alone enables loading even without `LARP_MFG_UNLOCKER=1` and warns if the path is missing. |
  | `LARP_CVV` | `0`, `1`, `off`, `on` | `0` (`off`) | Opt-in NVIDIA NVAPI CPU-Visible VRAM (CVV) for NVIDIA GPUs with Resizable BAR / expanded BAR1 (> 256 MiB) when D3D12 `GPU_UPLOAD` is unavailable (e.g. RTX 20 Turing or Windows 10 / pre-24H2 RTX 30/40/50; also toggleable in `F10` -> `nvapi_cvv`, applies on next start). |
@@ -431,7 +402,7 @@
  | `LARP_FG_HUDLESS` | `0`, `off`, `false`, `no` to disable | on | Frame generation excludes the title's interface (DLSS-G `HUDLess` / FSR `HUDLessColor`) by capturing the frame before the UI composite. Set to `0` only if that capture misbehaves; frame generation then works as before it existed. |
  | `LARP_FG_PACE_MADE` | `0` to disable | on | Frame generation paces the shown frames from when the GPU has made the first generated one, not from the title's present. Before, the generated frame reached the screen a generation's GPU time late while the title's own frame kept its slot, so the gaps alternated short and long (judder at an even frame count). `0` restores the old timing. |
  | `LARP_FG_MIDFRAME` | `0`, `1` | on under Wine, off on Windows | Closed-loop GPU-work-midpoint pacing for 2x frame generation on the single graphics queue: when GPU-bound, inserts the waiting title picture halfway through the next frame's graphics command-list submissions and self-calibrates the split point from GPU fence completion intervals so generated and real presents land evenly instead of pairing on single-queue drivers (e.g. RADV `queueCount=1`). `0` disables; `1` opts in on native Windows. |
-@@ -134,7 +141,7 @@
+@@ -145,7 +152,7 @@
  | `LARP_AIM_VIGNETTE` | `0`, `1` (switch words) | `on` | Extra dark vignette when aiming or driving fast (build 1.0.2.1). `0` removes it via title hooks. |
  | `LARP_DARK_EDGES` | `0`, `1` (switch words) | `on` | Dark top/bottom/side gradients in PostFX. `0` removes them; re-enable if blocky artifacts appear. Next start for translated shaders. |
  | `LARP_HEAT_HAZE` | `0`, `1` (switch words) | `on` | Heat shimmer in early composite and scattering. `0` skips it while keeping sky/atmosphere. Next start. Also the `F10` **Heat haze** row. |
@@ -440,7 +411,7 @@
  | `LARP_RT` | `hardware`, `off` | `hardware` | Host ray tracing. `off` keeps DXR bindings valid against an empty TLAS (broken lighting on GPUs without DXR). |
  | `LARP_RT_FAST_TRACE` | `0`, `off` / other | `on` | Faster host ray-trace path. Turn off only to compare. |
  
-@@ -154,18 +161,17 @@
+@@ -165,18 +172,17 @@
  | Variable | Values | Default | Description |
  |---|---|---|---|
  | `LARP_DSP_REVERB` | `0`, `1` | `1` | Set `0` to bypass the CPU convolution reverb. Convolution streams pass their dry input through with the DSP command's gain ramp; useful for comparing audio stutter, but changes the sound. |
@@ -464,7 +435,7 @@
  | `LARP_CACHE_DIR` | `<folder>` | unset (`%LOCALAPPDATA%\larp\cache`) | Root for all derived data (translated shaders, pipeline cache, images). An empty value is as unset; the launchers set it next to `larp.exe`. |
  | `LARP_DATA_DIR` | `<folder>` | unset (`%LOCALAPPDATA%\larp\data`) | Root for persistent local storage — what titles write and must keep (saves, settings), kept separate from the cache, which may be deleted at any time. An empty value is as unset; the launchers set it next to `larp.exe`. |
  | `LARP_NO_MODS` | `0`, `1` | `0` | Skips loading `.dll`/`.asi` files from `mods\` when `1`. |
-@@ -239,7 +245,7 @@
+@@ -252,7 +258,7 @@
  | `LARP_OPT_VIEW_MIRROR` | `0`/`off` to disable (takes effect on restart) | on | Skips redundant `null_for` D3D12 calls via per-slot `null_kind`, shadows `strides` to avoid no-op WC GPU memory flushes, and uses a lock-free `is_buffer` bitset in `HostHeap::note_buffer` (on top of the striped `HostHeap::made`). |
  | `LARP_OPT_LIST_REUSE` | `0`/`off` to disable (takes effect on restart) | on | Skips redundant `HostList::clear()` in `HostList::reset()` on already-released lists, guards empty `own_back()`, and batches `SPARE_STATES`/`IDLE` locks in `list::recycle()`. |
  | `LARP_OPT_RELEASE_HELD` | `0`/`off` to disable (takes effect on restart) | on | Skips contending on `RELEASING` during speculative `queue::release_held` calls (`try_lock` + `RECHECK` handoff), and drops completed release-only COM uploads/shadows on a bounded low-priority `larp-reaper` thread. |
@@ -473,7 +444,7 @@
  | `LARP_RESIDENCY_PRIORITY` | `0`, `off`, `false`, `no` to disable (takes effect on restart) | on | Sets tiered WDDM residency priorities (`ID3D12Device1::SetResidencyPriority`): `HIGH` for committed render targets, depth-stencil buffers, frame-generation/sharpening surfaces, and card buffer heaps; elevated (`NORMAL`–`HIGH` midpoint) for committed UAV textures, shader-writable card buffers, and CPU-visible VRAM (`GPU_UPLOAD` / NVAPI CVV); untouched `NORMAL` for read-only streamed textures; `LOW` for system-memory upload/read-back/shared heaps so WDDM evicts cold textures and staging memory before hot frame targets on 6–12 GiB GPUs. |
  | `LARP_RESIDENCY_ALIAS_POOL` | `0`, `off`, `false`, `no` to disable (takes effect on restart) | on | On cards with a budget under 10 GiB, also gives the shared alias pool's heap (the title's render targets and depth buffers placed in one heap) the `HIGH` residency priority that committed render targets get. Without it that heap is at the default priority and is what Windows moves off the card under pressure, after which the game can drop to a few fps until restart (#3789). On an 8 GB card (#4650) a drive fell from 25.9 to 7.7 fps with the wait for the GPU at 98 ms without it, and only to 18-20 fps with the wait at 3-15 ms with it. Has no effect on cards of 10 GiB or more (no shared alias pool there). Needs `LARP_RESIDENCY_PRIORITY` on. `0` restores the earlier behavior for A/B runs. |
  | `LARP_ALIAS_OVERLAP_LIMIT` | `0` to disable | on | Bounds the host overlaps of the shared alias pool's members to each pair's common console bytes, scaled to the host size, so a render target that shares memory with another no longer writes over bytes the console never overlapped (blue, red or purple haloing around water and edges, #215). `0` restores the unbounded overlap. |
-@@ -248,11 +254,11 @@
+@@ -261,11 +267,11 @@
  | `LARP_DXC_JOBS` | `<1..16>` | `min(cores, 4)` | Build-time worker cap for parallel `dxc` replacement shader compilation in `apps/larp/build.rs`. Every source goes through the pool, largest first; each `dxc` peaks near 260 MB, so the default stays near 1 GB. |
  | `LARP_FSR_AUTO_EXPOSURE` | `0`, `off`, `false`, `no` to disable | title / FSR default | Experimental AMD FSR-only override: clears `FFX_UPSCALE_ENABLE_AUTO_EXPOSURE` when creating the FSR context. Unset preserves the title's flags. Ignored by DLSS and DittoSR. |
  | `LARP_FSR_PRE_EXPOSURE` | positive finite float (e.g. `0.25`) | title default | Experimental AMD FSR-only override for `DispatchUpscale::pre_exposure`. Invalid, zero, negative, NaN and infinite values are ignored. Ignored by DLSS and DittoSR. |

@@ -132,7 +132,7 @@
      fn heap_index_kinds(&self) -> Vec<u8> {
          const UNIFORM_INDEX: u8 = 1;
          const NON_UNIFORM_INDEX: u8 = 2;
-@@ -7735,18 +7751,23 @@
+@@ -7749,18 +7765,23 @@
                  _ => false,
              }
          };
@@ -168,7 +168,7 @@
              }
          }
          loop {
-@@ -7802,7 +7823,17 @@
+@@ -7816,7 +7837,17 @@
              V::Const(_) | V::Global(_) | V::Func(_) => true,
              V::Inst(u) => uni[u as usize],
          };
@@ -186,7 +186,7 @@
              if let Op::Call(f, args) = &inst.op {
                  let name = self.funcs[*f as usize].name.as_str();
                  if name.starts_with("dx.op.waveReadLaneFirst.")
-@@ -9920,7 +9951,7 @@
+@@ -9934,7 +9965,7 @@
              m.terminate(entry, Term::CondBr(selector, above, below));
              let f = m.load(above, floats);
              let cast = m.cast(above, Cast::Bitcast, f, i32t);
@@ -195,7 +195,7 @@
              m.terminate(above, Term::Br(join));
              m.terminate(below, Term::Br(join));
              let p = m.phi(join, i32t);
-@@ -9945,12 +9976,57 @@
+@@ -9959,12 +9990,57 @@
                  assert_eq!(incoming[0], (f, above));
                  assert_eq!(
                      m.f32_value(incoming[1].0).map(f32::to_bits),
@@ -254,7 +254,7 @@
              }
          }
      }
-@@ -15262,7 +15338,7 @@
+@@ -15330,7 +15406,7 @@
              })
              .collect();
  
@@ -263,7 +263,7 @@
          //  1) h_tbl @ c0 mask=15 (r_wide; r_n1 & r_n3 narrowed into it!)
          //  2) h_tbl @ c0 mask=1  (r_status; kept because lane 4 status is extracted!)
          //  3) h_tbl @ base16 mask=15 align=16 (4 scalar loads coalesced into 1!)
-@@ -15836,7 +15912,7 @@
+@@ -15904,7 +15980,7 @@
      }
  
      impl Module {
@@ -272,7 +272,7 @@
          /// returns nothing, so report whether any instruction became `f32`.
          fn retype_float_phis(&mut self) -> bool {
              let f32t = self.float();
-@@ -15996,6 +16072,23 @@
+@@ -16064,6 +16140,23 @@
              let mut m = build_random_module(7);
              m.optimise(flag);
              m.write();

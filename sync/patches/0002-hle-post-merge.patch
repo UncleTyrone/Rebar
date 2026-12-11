@@ -1,6 +1,6 @@
 --- a/crates/larp-hle/src/mapmouse.rs
 +++ b/crates/larp-hle/src/mapmouse.rs
-@@ -855,10 +855,29 @@
+@@ -1049,10 +1049,29 @@
      }
  }
  
@@ -31,7 +31,7 @@
          return;
      }
      if !dnx.is_finite() || !dny.is_finite() || (dnx == 0.0 && dny == 0.0) {
-@@ -874,7 +893,7 @@
+@@ -1068,7 +1087,7 @@
  /// Queues a PlayStation capacitive touchpad pinch-zoom delta (in `WM_MOUSEWHEEL`
  /// units, 120 = 1 notch) pivoted around screen center on the active world map.
  pub(crate) fn on_touchpad_zoom(delta: i32) {
@@ -574,7 +574,7 @@
  pub(crate) use mnk::aim_settings;
  
  /// The F10 settings menu has the input.
-@@ -454,6 +454,11 @@
+@@ -480,6 +480,11 @@
  type Rumbler = Box<dyn FnMut(usize, u16, u16) + Send>;
  
  fn fallback(keys: &[KeyState]) -> PadState {
@@ -586,7 +586,7 @@
      if mouse::mnk_enabled() {
          return mouse::mnk_pad(keys);
      }
-@@ -806,7 +811,7 @@
+@@ -832,7 +837,7 @@
  impl Device {
      fn new(index: usize) -> Device {
          let mut id = [0; 32];
@@ -595,7 +595,7 @@
          id[31] = index as u8 + 1;
          let info = DeviceInfo {
              size: size_of::<DeviceInfo>() as u32,
-@@ -1145,7 +1150,14 @@
+@@ -1171,7 +1176,14 @@
              // must not all become one turn of the camera on hand-off.
              mouse::discard_motion();
          }
@@ -611,7 +611,7 @@
          let capture = mapped && mouse::mouse_captured();
          let fallback = (!any_pad).then(PadState::default);
          for (slot, pad) in pads.into_iter().chain([fallback]).enumerate() {
-@@ -1259,6 +1271,8 @@
+@@ -1285,6 +1297,8 @@
  /// The DLL's only export (ordinal 1): the input object, static and shared.
  pub extern "system" fn GameInputCreate(out: *mut This) -> HRESULT {
      tracing::debug!("GameInputCreate: called");
@@ -622,7 +622,7 @@
      }
 --- a/crates/larp-hle/src/modules/gameinput/mouse.rs
 +++ b/crates/larp-hle/src/modules/gameinput/mouse.rs
-@@ -158,8 +158,8 @@
+@@ -164,8 +164,8 @@
      pub fn parse(v: &str) -> Option<Self> {
          match v.trim().to_ascii_lowercase().as_str() {
              "auto" | "delay" | "pc" => Some(Self::Auto),
@@ -633,7 +633,7 @@
              _ => None,
          }
      }
-@@ -1081,7 +1081,12 @@
+@@ -1138,7 +1138,12 @@
      INVERT_Y.store(s.invert_y, Ordering::Relaxed);
      WHEEL_INVERT.store(s.wheel_invert, Ordering::Relaxed);
      VEHICLE_AUTO_CENTER_MODE.store(s.vehicle_auto_center as u8, Ordering::Relaxed);
@@ -649,7 +649,7 @@
      MNK_LIVE_ENABLED.store(s.enabled, Ordering::Relaxed);
 --- a/crates/larp-hle/src/modules/gameinput/playstation.rs
 +++ b/crates/larp-hle/src/modules/gameinput/playstation.rs
-@@ -1880,7 +1880,9 @@
+@@ -1913,7 +1913,9 @@
                              touchpad_mode,
                              &packets,
                              click_held,
@@ -798,7 +798,7 @@
 +}
 --- a/crates/larp-hle/src/mouselook.rs
 +++ b/crates/larp-hle/src/mouselook.rs
-@@ -1152,8 +1152,13 @@
+@@ -1187,8 +1187,13 @@
      if unsafe { ((cam + 0x450) as *const u32).read_unaligned() } != 0 {
          return;
      }
@@ -816,7 +816,7 @@
          return;
 --- a/crates/larp-hle/src/settings.rs
 +++ b/crates/larp-hle/src/settings.rs
-@@ -497,7 +497,12 @@
+@@ -531,7 +531,12 @@
          Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
          Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
          Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
@@ -830,7 +830,7 @@
          Target::FilmGrain => crate::screenfx::set(crate::screenfx::Effect::FilmGrain, value == Some(0.0)),
          Target::LensFlares => crate::screenfx::set(crate::screenfx::Effect::LensFlares, value == Some(0.0)),
          // Read once, at the first translation; the aim vignette by `apps/larp` through
-@@ -1402,6 +1407,16 @@
+@@ -1564,6 +1569,16 @@
                      );
                  }
              }
@@ -847,7 +847,7 @@
          }
      }
      if let Some(scale) = draw_scale {
-@@ -2008,7 +2023,7 @@
+@@ -2277,7 +2292,7 @@
  
      #[test]
      fn the_effect_rows_and_motion_blur_have_no_variable() {
@@ -856,7 +856,7 @@
              let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
              assert_eq!(def.env, None, "{key}");
              assert!(env(def).is_none(), "{key}");
-@@ -2119,7 +2134,14 @@
+@@ -2388,7 +2403,14 @@
                  );
                  let named = !matches!(
                      def.target,
@@ -872,9 +872,9 @@
                  );
                  // A number (`80`, `20%`) is covered by the range the text names.
                  let numeric = c.text.trim_end_matches('%').parse::<f64>().is_ok();
-@@ -2224,4 +2246,50 @@
-         assert_eq!(blur_on.display_text(None), "游戏原值 (开)");
-         assert_eq!(ssro_four.display_text(None), "游戏原值 (4)");
+@@ -2589,4 +2611,50 @@
+             None
+         );
      }
 -}
 +
@@ -926,7 +926,7 @@
 +}
 --- a/crates/larp-hle/src/settings/menu.rs
 +++ b/crates/larp-hle/src/settings/menu.rs
-@@ -1928,3 +1928,21 @@
+@@ -1941,3 +1941,21 @@
          }
      }
  }
@@ -1019,21 +1019,21 @@
          return false;
      }
      // SAFETY: `.data` globals of the 1.0.2.1 image.
-@@ -418,10 +447,10 @@
-                 match vehicle_ped_is_in(base, player, handle) {
-                     None => Seat::None,
-                     Some(veh) if is_driver_of(base, veh, player) => {
--                        if is_aircraft(veh) {
--                            Seat::AircraftPilot
-+                        if is_wheelchair_veh(base, veh) {
-+                            Seat::Passenger
+@@ -432,10 +461,10 @@
+                         vehicle_handle = ((veh + 0x9c) as *const u32).read_unaligned();
+                         if is_driver_of(base, veh, player) {
+                             reason = "driver";
+-                            if is_aircraft(veh) {
+-                                Seat::AircraftPilot
++                            if is_wheelchair_veh(base, veh) {
++                                Seat::Passenger
+                             } else {
+-                                Seat::Driver
++                                classify_driver_seat(vehicle_model_type(veh))
+                             }
                          } else {
--                            Seat::Driver
-+                            classify_driver_seat(vehicle_model_type(veh))
-                         }
-                     }
-                     Some(_) => Seat::Passenger,
-@@ -679,6 +708,7 @@
+                             reason = "not_driver_or_seat_component_unavailable";
+@@ -702,6 +731,7 @@
  
  /// # Safety
  /// `veh` may be any value.
@@ -1041,7 +1041,7 @@
  unsafe fn is_aircraft(veh: u64) -> bool {
      let veh = veh & !0x0f;
      if !ptr_ok(veh) {
-@@ -694,6 +724,93 @@
+@@ -717,6 +747,93 @@
          }
          let veh_type = ((model_info + VEH_MODEL_TYPE_OFF) as *const u32).read_unaligned();
          veh_type <= 6 && (VEH_TYPE_AIRCRAFT_MASK >> veh_type) & 1 != 0
@@ -1135,7 +1135,7 @@
      }
  }
  
-@@ -772,6 +889,21 @@
+@@ -795,6 +912,21 @@
          assert!(!keyboard_driving());
          BUILD_OK.store(was.0, Ordering::Release);
          KEYBOARD_DRIVING.store(was.1, Ordering::Relaxed);
@@ -1157,7 +1157,7 @@
      }
  
      #[test]
-@@ -928,4 +1060,73 @@
+@@ -951,4 +1083,73 @@
              assert_eq!(equipped_weapon_hash_in(base), Some(0xd5dc_4865));
          }
      }

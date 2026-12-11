@@ -1187,6 +1187,48 @@
     "with": [
      "        set_env(\"LARP_RENDER_SCALE\", \"1\");"
     ]
+   },
+   {
+    "n": 1,
+    "hash": "5ed07d124e5b34a0bcb8",
+    "with": [
+     "//! given to [`start`]) and the patcher skipping `larp.exe`'s own image, and [`start_at`] taking LARP's Resolution option. Its `dxgi.dll` proxy, Wine check and test pad are left"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "c5079ab8f57f2dedc157",
+    "with": [
+     "/// [`start`], or with `hosted` (LARP's change to the vendored code): only"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "5e7469e98427d12e58e8",
+    "with": [
+     "/// the resolution, aspect and UI patches at that size, for LARP's own"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "5a19a11545c4d89f5c29",
+    "with": [
+     "/// block, the render-target heaps and the page pool are left to LARP"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "dd4269674e012e90ae6d",
+    "with": [
+     "/// LARP: whether the patches [`start_at`] asked for are in the game, for"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "e2c6930b30d3e4522d9b",
+    "with": [
+     "/// LARP's back-buffer budget for a [`start_at`] `hosted` run makes room for it."
+    ]
    }
   ],
   "crates/larp-ultrawide/src/options.rs": [
@@ -1209,6 +1251,13 @@
     "hash": "bbb6f42c34ea74c483b6",
     "with": [
      "/// Asked per-monitor DPI aware. The program is not DPI aware at startup, so Windows answered with the size"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "d29b093ca869f8eb6613",
+    "with": [
+     "    /// LARP: started for its own Resolution option (a size the title does not list). LARP sizes the back-buffer"
     ]
    }
   ],
@@ -1351,6 +1400,55 @@
     "hash": "cee51a8cf61af46ce37e",
     "with": [
      "                // native: disable_upscaling, or the game's render scale is 1.0 already (a fork's LEGACY_RENDER_SCALE=1)"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "16a182de36a76ac507fc",
+    "with": [
+     "    // LARP (`hosted`): its own capacities patch these heap rows, the page pool's count and the back buffers' block from"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "45fad472350ee5bbdb78",
+    "with": [
+     "            // Even 4 GB is not enough for native 8K (LEGACY_RENDER_SCALE=1). The target allocator (+0x193e1df) can take"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "2bf0df5bebac505ae9e3",
+    "with": [
+     "    // LARP (`hosted`) sizes this block itself (apps/larp hooks' backbuffer_budget)."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "8d3238105210a262c1ea",
+    "with": [
+     "/// LARP: whether the patcher's writes may still land, for a host that has to size memory from the outcome"
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "5b945ce1a0cd6920a2c1",
+    "with": [
+     "                // LARP (`hosted`) grows the page pool itself."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "1ac546bf6be6484771fe",
+    "with": [
+     "                    // LARP: nothing between begin and finish but the writes (a host settling waits for finish)."
+    ]
+   },
+   {
+    "n": 1,
+    "hash": "b4460be20b307fa9c2d8",
+    "with": [
+     "    fn hosted_leaves_the_capacities_to_larp() {"
     ]
    }
   ],

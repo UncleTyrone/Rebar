@@ -151,7 +151,7 @@
                  let _held = lock();
 --- a/crates/larp-gpu/src/dlssfg.rs
 +++ b/crates/larp-gpu/src/dlssfg.rs
-@@ -3485,9 +3485,8 @@
+@@ -3497,9 +3497,8 @@
      }
  }
  
@@ -162,7 +162,7 @@
  pub(crate) fn report(frames: f64) {
      static LAST: Mutex<Option<Instant>> = Mutex::new(None);
      let seconds = held(&LAST).replace(Instant::now()).map_or(0.0, |last| last.elapsed().as_secs_f64());
-@@ -3498,7 +3497,7 @@
+@@ -3510,7 +3509,7 @@
      let per_second = |v: f64| if seconds > 0.0 { v / seconds } else { 0.0 };
      let [dlss, fsr, mvfg, ditto] = Generator::ALL.map(|g| g.index());
      for (name, index) in [("MVFG", mvfg), ("DittoSR", ditto)] {
@@ -182,7 +182,7 @@
  const _: () = assert!(crate::tablefill::INDEX <= TableSlot::MAX as u32);
  
  /// A view table's list of host view slots ([`State::table_lists`]): a word
-@@ -6553,7 +6553,7 @@
+@@ -6552,7 +6552,7 @@
                              let bit = 1u64 << (k % 64);
                              table_plan.slot_bits.get(idx).is_some_and(|w| w & bit != 0)
                                  && (table_plan.named_bits.get(idx).is_some_and(|w| w & bit != 0)
@@ -191,7 +191,7 @@
                          }));
                  let cached_own = if cfg!(not(feature = "diagnostics"))
                      && needs_byte_views
-@@ -6643,11 +6643,11 @@
+@@ -6642,11 +6642,11 @@
              if takes_slots {
                  viewed.extend(built.bytes.iter().filter_map(|&k| {
                      let slot = table_plan.slot_bits.get(k as usize / 64).is_some_and(|w| w & 1 << (k % 64) != 0);
@@ -205,7 +205,7 @@
                  }));
              }
              // A replaced program's table words carry no packed view shifts: a table that has some goes
-@@ -6949,7 +6949,7 @@
+@@ -6947,7 +6947,7 @@
                  // this very record; and whether its word names bytes by
                  // their place (the slots of those are in the entries' order).
                  let before = (from_before && record != [0; 4] && built.records[i] == record).then(|| built.before[i]);
@@ -214,7 +214,7 @@
                  next_bytes += usize::from(was_bytes);
                  // Carried: a staged view's slot or the null slot, bytes'
                  // place, the place of constants the card reads in place.
-@@ -6969,7 +6969,7 @@
+@@ -6967,7 +6967,7 @@
                              _ => old,
                          };
                          if was_bytes {
@@ -222,8 +222,8 @@
 +                            built.bytes.push(k as TableSlot);
                          }
                          carried += 1;
-                         continue;
-@@ -6992,7 +6992,7 @@
+                         return Some(carried_entry);
+@@ -6990,7 +6990,7 @@
                  };
                  let entry = match bytes_word_from_record(list, host, &mut self.fed_held, staged) {
                      Some(word) => {
@@ -566,7 +566,7 @@
  #[cfg(test)]
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
-@@ -1862,6 +1862,18 @@
+@@ -1893,6 +1893,18 @@
      }
  }
  
@@ -585,7 +585,7 @@
  pub(crate) fn retire<T: 'static>(object: T) {
      #[cfg(test)]
      run_retire_entry_hook();
-@@ -1872,7 +1884,7 @@
+@@ -1903,7 +1915,7 @@
      };
      if let Some(_gate) = try_enter_idle_retire_gate() {
          RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
@@ -594,7 +594,7 @@
          return;
      }
      let started = {
-@@ -1887,7 +1899,7 @@
+@@ -1918,7 +1930,7 @@
      };
      if started <= FINISHED.load(Ordering::SeqCst) {
          RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
@@ -603,7 +603,7 @@
          return;
      }
      let drop_now = {
-@@ -1903,7 +1915,7 @@
+@@ -1934,7 +1946,7 @@
      };
      if let Some(object) = drop_now {
          RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
@@ -612,7 +612,7 @@
      }
  }
  
-@@ -2007,7 +2019,7 @@
+@@ -2038,7 +2050,7 @@
              done
          }
      };
@@ -621,7 +621,7 @@
      let release_done: Vec<ReleaseEntry> = {
          let mut retired = RETIRED_RELEASE.lock().unwrap_or_else(|e| e.into_inner());
          if retired.is_empty() {
-@@ -9456,13 +9468,14 @@
+@@ -9534,13 +9546,14 @@
                  }
                  retired_shadows.push(send.copy);
              }
@@ -638,7 +638,7 @@
              }
              if !pieces.is_empty() || !retired_up.is_empty() || !retired_shadows.is_empty() {
                  retire_release(retired_bytes, (pieces, retired_up, retired_shadows));
-@@ -9641,7 +9654,7 @@
+@@ -9727,7 +9740,7 @@
              crate::heapfeed::send(self, number);
              return;
          }
@@ -647,7 +647,7 @@
              return;
          };
          let copies: Vec<CopyUp<&ID3D12Resource>> = queued
-@@ -9656,11 +9669,12 @@
+@@ -9742,11 +9755,12 @@
              })
              .collect();
          if self.heap_scatter_send(number, &copies, prelude.as_deref_mut()) {
@@ -661,7 +661,7 @@
              return;
          }
          if let Some(batch) = prelude.as_mut()
-@@ -9683,11 +9697,12 @@
+@@ -9769,11 +9783,12 @@
              })
              .collect();
          self.copy_send_refs(number, &refs);
@@ -675,7 +675,7 @@
      }
  
      /// Keeps the surviving, disjoint bytes from the normal copy plan and
-@@ -12981,11 +12996,15 @@
+@@ -13067,11 +13082,15 @@
                          self.flush_prelude_sends(prelude);
                      }
                      sendprep::blocked();
@@ -692,7 +692,7 @@
                  }
              }
              let had_deferred = list.run_deferred(&mut batch);
-@@ -14858,7 +14877,10 @@
+@@ -14944,7 +14963,10 @@
      /// [`HostList::run_deferred`] to avoid re-locking `self.deferred` after
      /// `at_close.run(false)`.
      fn skippable_after_steps(&self) -> bool {
@@ -704,7 +704,7 @@
              && !self.queries.has_work()
              && (!self.has_dirty(DIRTY_NAMED) || self.named.lock().unwrap_or_else(|e| e.into_inner()).is_empty())
      }
-@@ -17680,6 +17702,14 @@
+@@ -17780,6 +17802,14 @@
                  tracing::info!("{line}");
              }
              crate::reflex::line();
@@ -719,7 +719,7 @@
              crate::cardzones::report();
              crate::shadow::memory_line();
              crate::descriptor::fill_line();
-@@ -23187,6 +23217,11 @@
+@@ -23859,6 +23889,11 @@
          assert!(!host_list.is_title());
          assert!(host_list.untouched());
          assert!(host_list.skippable_after_steps());
@@ -1427,7 +1427,7 @@
                  14.0
 --- a/crates/larp-gpu/src/overlay/perf.rs
 +++ b/crates/larp-gpu/src/overlay/perf.rs
-@@ -553,15 +553,6 @@
+@@ -559,15 +559,6 @@
          }
      }
  
@@ -1443,7 +1443,7 @@
      /// A pool with less than this on the card has no row of its own.
      const ROW_LEAST: u64 = 64 << 20;
  
-@@ -574,11 +565,15 @@
+@@ -624,11 +615,15 @@
      /// colour and its size, with a bar of its share of the same scale
      /// under it; the smaller ones, whatever they are, in one row.
      fn memory(rows: &mut Vec<Row>, budget: u64, used: u64) {
@@ -1460,7 +1460,7 @@
          }
          parts.sort_by_key(|&(_, bytes, _)| std::cmp::Reverse(bytes));
          let named = a.total(Place::Card);
-@@ -589,21 +584,21 @@
+@@ -639,21 +634,21 @@
              band: Band::Meter { parts, mark, thick },
              spans: Vec::new(),
          };
@@ -1486,7 +1486,7 @@
              let spans = vec![span(0, name, tone), right(size(bytes), Tone::Text)];
              rows.push(Row { band: Band::Plain, spans });
              rows.push(meter(vec![(share(bytes), c)], None, 2));
-@@ -649,7 +644,7 @@
+@@ -715,7 +710,7 @@
                  if let Some(shown) = shown {
                      let shown = format!("({shown:.0})");
                      let width = shown.chars().count() as u16;
@@ -1562,7 +1562,7 @@
          return Err(RefusalKind::Budget);
      }
      t.set_used(t.used() + blocks);
-@@ -1736,6 +1722,230 @@
+@@ -1874,6 +1860,230 @@
      use super::*;
      use std::time::{Duration, Instant};
  
@@ -2078,7 +2078,7 @@
          }
 --- a/crates/larp-gpu/src/pipeline/created.rs
 +++ b/crates/larp-gpu/src/pipeline/created.rs
-@@ -676,8 +676,8 @@
+@@ -656,8 +656,8 @@
      Ok((shaders, whole))
  }
  
@@ -2089,7 +2089,7 @@
      if !bytes.starts_with(SHADERS_TAG) {
          return 0;
      }
-@@ -685,9 +685,44 @@
+@@ -665,9 +665,44 @@
      let mut whole = SHADERS_TAG.len();
      while let Some(container) = at.u32().and_then(|len| at.bytes(len as usize)) {
          whole += 4 + container.len();
@@ -2135,7 +2135,7 @@
  }
  
  /// The file's bytes; none for a missing file, any other error returned.
-@@ -738,10 +773,13 @@
+@@ -720,10 +755,13 @@
      /// The index, and the file's length up to its last whole record: the
      /// same keys and boundary as `shader_index` reads.
      pub(crate) fn new(bytes: &'a [u8]) -> (Self, u64) {
@@ -2272,7 +2272,7 @@
 +
 --- a/crates/larp-gpu/src/shadow.rs
 +++ b/crates/larp-gpu/src/shadow.rs
-@@ -6623,10 +6623,10 @@
+@@ -6836,10 +6836,10 @@
          wide(vec![
              Box::new(move || {
                  w1.fetch_add(1, Ordering::Relaxed);
@@ -2297,7 +2297,7 @@
              return;
 --- a/crates/larp-gpu/src/slfg.rs
 +++ b/crates/larp-gpu/src/slfg.rs
-@@ -828,6 +828,8 @@
+@@ -844,6 +844,8 @@
      kept: Vec<Box<dyn std::any::Any + Send>>,
      /// Render, motion-vector and output sizes of the last usable present.
      previous_sizes: Option<[[u32; 2]; 3]>,
@@ -2306,7 +2306,7 @@
  }
  
  static STATE: Mutex<Option<State>> = Mutex::new(None);
-@@ -845,6 +847,12 @@
+@@ -861,6 +863,12 @@
  /// shown: the generator did not start (about ten seconds of play; DLSS-G
  /// shows generated frames from its first presents on).
  const QUIET_PRESENTS: u32 = 600;
@@ -2319,8 +2319,8 @@
  
  /// The count of presents in a row without a generated frame after one more
  /// at which `shown` frames were shown for the title's one, and whether this
-@@ -985,7 +993,15 @@
-             state.kept.remove(0);
+@@ -1003,7 +1011,15 @@
+             crate::host::retire(old);
          }
      }
 -    switch(functions, state, tagged, wanted, size);
@@ -2336,7 +2336,7 @@
      if tagged && state.on {
          state.previous_sizes = sizes;
      }
-@@ -1107,6 +1123,11 @@
+@@ -1131,6 +1147,11 @@
      // SAFETY: a structure to fill, no options.
      let code = unsafe { get_state(&viewport, &mut state, std::ptr::null()) };
      if code != 0 {
@@ -2348,7 +2348,7 @@
          return;
      }
      FG_PER.store(state.num_frames_actually_presented.max(1), Relaxed);
-@@ -1158,7 +1179,9 @@
+@@ -1182,7 +1203,9 @@
  
  /// For the layer's menu: what Streamline does, or why it does not.
  pub(crate) fn status() -> Option<String> {
@@ -2359,7 +2359,7 @@
          return None;
      }
      if let Some(why) = WHY_NOT.get() {
-@@ -1194,7 +1217,7 @@
+@@ -1218,7 +1241,7 @@
      if presents == 0 {
          return;
      }
@@ -2370,7 +2370,7 @@
          TAGGED.swap(0, Relaxed),
 --- a/crates/larp-gpu/src/sparse.rs
 +++ b/crates/larp-gpu/src/sparse.rs
-@@ -719,7 +719,6 @@
+@@ -723,7 +723,6 @@
  }
  
  #[cfg(test)]
@@ -2936,24 +2936,38 @@
  //! FSR/DLSS frame generation ([`crate::dlssfg`]) and AMD's swap chain ([`crate::fsrfg`]) stay off: one generator.
  
  use std::ffi::{CStr, c_char, c_void};
-@@ -141,10 +141,34 @@
+@@ -141,20 +141,39 @@
  static API: OnceLock<Result<Api, String>> = OnceLock::new();
  static VERSION: OnceLock<String> = OnceLock::new();
  
--/// The multiplier asked for (`LARP_XESS_FG`: 2 to 4; anything else: off).
+-/// The multiplier asked for (`LARP_XESS_FG` or `settings.ini` `frame_generator = xess`:
+-/// 2 to 4; anything else: off).
 +/// The multiplier asked for: `LARP_XESS_FG` (2 to 4; anything else: off), or, without it, the frame generator
 +/// choice as the menu's variables give it (`LARP_FRAME_GENERATOR=xess`, see [`from_choice`]).
  fn asked() -> u32 {
      static ASKED: OnceLock<u32> = OnceLock::new();
--    *ASKED.get_or_init(|| std::env::var("LARP_XESS_FG").ok().and_then(|v| v.trim().trim_end_matches(['x', 'X']).parse().ok()).filter(|n| (2..=4).contains(n)).unwrap_or(0))
+-    *ASKED.get_or_init(|| match std::env::var("LARP_XESS_FG") {
+-        Ok(v) if !v.trim().is_empty() => v
+-            .trim()
+-            .trim_end_matches(['x', 'X'])
+-            .parse()
+-            .ok()
+-            .filter(|n| (2..=4).contains(n))
+-            .unwrap_or(0),
+-        _ => crate::dlssfg::asked_xess_multiplier(),
 +    *ASKED.get_or_init(|| {
 +        let direct = std::env::var("LARP_XESS_FG").ok().and_then(|v| v.trim().trim_end_matches(['x', 'X']).parse().ok()).filter(|n| (2..=4).contains(n));
 +        direct.unwrap_or_else(|| {
++            // What the menu asked of the generator choice (it is fed live), then the variables that name it.
++            let asked = crate::dlssfg::asked_xess_multiplier();
++            if asked != 0 {
++                return asked;
++            }
 +            let generator = std::env::var("LARP_FRAME_GENERATOR").unwrap_or_default();
 +            let each = std::env::var("LARP_FRAME_GENERATION").unwrap_or_default();
 +            from_choice(&generator, &each)
 +        })
-+    })
+     })
 +}
 +
 +/// The multiplier the settings' choice of `xess` as the frame generator (`LARP_FRAME_GENERATOR` = `xess` or `5`)
@@ -2973,7 +2987,7 @@
  }
  
  /// XeSS frame generation is asked for in this run (the upscaler dispatch then gathers its inputs).
-@@ -634,4 +658,26 @@
+@@ -644,4 +663,26 @@
          }
          SHOWN_EACH.store(status.frames_presented, Relaxed);
      }
