@@ -11994,6 +11994,7 @@ mod pr3145_tests {
             pure,
             reads,
             writes,
+            ..
         } = kit();
         let (one, two) = (m.i32(1), m.i32(2));
         let used = m.call(b, reads, vec![one, two]);
@@ -13398,6 +13399,7 @@ mod pr3145_tests {
             pure: _,
             reads: _,
             writes,
+            ..
         } = kit();
         let i32t = m.int(32);
         let fty = m.func_ty(i32t, vec![i32t, i32t]);
@@ -13526,6 +13528,7 @@ mod pr3145_tests {
             pure: _,
             reads,
             writes,
+            ..
         } = kit();
         let f32t = m.float();
         let i32t = m.int(32);
@@ -13581,6 +13584,7 @@ mod pr3145_tests {
             pure: _,
             reads,
             writes,
+            ..
         } = kit();
         let f32t = m.float();
         let i32t = m.int(32);
@@ -17906,6 +17910,7 @@ mod pr3145_tests {
             b,
             reads,
             writes,
+            ..
         } = kit();
         let (i32t, f32t) = (m.int(32), m.float());
         let (z, k1, k2, k3, k4, k5, k6, k7) = (
@@ -17968,6 +17973,7 @@ mod pr3145_tests {
             b,
             reads,
             writes,
+            ..
         } = kit();
         let (z, k1, k2, k3, k4, k5, k6, k7) = (
             m.i32(0),
@@ -18012,6 +18018,7 @@ mod pr3145_tests {
             b,
             reads,
             writes,
+            ..
         } = kit();
         let (i32t, f32t) = (m.int(32), m.float());
         let fty = m.func_ty(i32t, vec![i32t, i32t]);
@@ -18123,6 +18130,7 @@ mod pr3145_tests {
                 b,
                 reads,
                 writes,
+                ..
             } = kit();
             let z = m.i32(0);
             let preds: Vec<V> = (1..=10)
@@ -18169,7 +18177,9 @@ mod pr3145_tests {
             m.call(b, writes, vec![cur, z]);
             m.terminate(b, Term::Ret);
 
-            m.optimise(GUARDED | FOLD | REUSE | DEAD);
+            // GUARDED only: FOLD's select-tree narrowing can unwrap both inners
+            // before demand saturation is tested.
+            m.optimise(GUARDED | DEAD);
             let selects: Vec<V> = m.blocks[b]
                 .body
                 .iter()
@@ -18309,6 +18319,7 @@ mod pr3145_tests {
                 b: entry,
                 reads,
                 writes,
+                ..
             } = kit();
             let i32t = m.int(32);
             let z = m.i32(0);
@@ -18661,7 +18672,7 @@ mod pr3145_tests {
     #[test]
     fn guarded_demand_same_block_header_cond_not_used_on_backedge() {
         for use_header_phi in [false, true] {
-            let Kit { mut m, b, reads, writes } = kit();
+            let Kit { mut m, b, reads, writes, .. } = kit();
             let i32t = m.int(32);
             let i1t = m.int(1);
             let (z, k1, k2, k3) = (m.i32(0), m.i32(1), m.i32(2), m.i32(3));
@@ -18721,7 +18732,7 @@ mod pr3145_tests {
     #[test]
     fn guarded_demand_and_does_not_unwrap_into_poison_cone() {
         for use_shift in [false, true] {
-            let Kit { mut m, b, reads, writes } = kit();
+            let Kit { mut m, b, reads, writes, .. } = kit();
             let (i32t, f32t) = (m.int(32), m.float());
             let (z, k1, k2) = (m.i32(0), m.i32(1), m.i32(2));
             let r0 = m.call(b, reads, vec![z, k1]);
@@ -18762,7 +18773,7 @@ mod pr3145_tests {
         // Direct `and(g, select(g, icmp(fptosi(x), 0), fallback))`: must keep select
         // (uses a dynamic fallback arm so upstream `select(c, t, false) -> and(c, t)`
         // does not rewrite it before `guarded_demand` runs).
-        let Kit { mut m, b, reads, writes } = kit();
+        let Kit { mut m, b, reads, writes, .. } = kit();
         let (i32t, f32t) = (m.int(32), m.float());
         let (z, k1, k2, k3) = (m.i32(0), m.i32(1), m.i32(2), m.i32(3));
         let r0 = m.call(b, reads, vec![z, k1]);
@@ -18792,7 +18803,7 @@ mod pr3145_tests {
 
     #[test]
     fn guarded_demand_xor_true_and_or_false_arms() {
-        let Kit { mut m, b, reads, writes } = kit();
+        let Kit { mut m, b, reads, writes, .. } = kit();
         let z = m.i32(0);
         let (k1, k2, k3, k4, k5) = (m.i32(1), m.i32(2), m.i32(3), m.i32(4), m.i32(5));
         let ra = m.call(b, reads, vec![z, k1]);
@@ -18879,7 +18890,7 @@ mod pr3145_tests {
         // (a) Non-whitelisted and non-constant `dx.op.binary.*` opcodes must NOT
         //     propagate left-hand `and` facts across them.
         for dynamic_opcode in [false, true] {
-            let Kit { mut m, b, reads, writes } = kit();
+            let Kit { mut m, b, reads, writes, .. } = kit();
             let i32t = m.int(32);
             let bin_fty = m.func_ty(i32t, vec![i32t, i32t, i32t]);
             m.ptr(bin_fty);
@@ -18915,7 +18926,7 @@ mod pr3145_tests {
         // (b1) Whitelisted `dx.op.binary.*` (`IMin` = 38 and `FMax` = 35) remain
         //      speculatable and unwrap inner guarded selects under `and(g, rhs)`.
         {
-            let Kit { mut m, b, reads, writes } = kit();
+            let Kit { mut m, b, reads, writes, .. } = kit();
             let i32t = m.int(32);
             let bin_fty = m.func_ty(i32t, vec![i32t, i32t, i32t]);
             m.ptr(bin_fty);
@@ -18953,7 +18964,7 @@ mod pr3145_tests {
             m.write();
         }
         {
-            let Kit { mut m, b, reads, writes } = kit();
+            let Kit { mut m, b, reads, writes, .. } = kit();
             let (i32t, f32t) = (m.int(32), m.float());
             let bin_fty = m.func_ty(f32t, vec![i32t, f32t, f32t]);
             m.ptr(bin_fty);
@@ -18999,7 +19010,7 @@ mod pr3145_tests {
         //      under `and(denom != 0, icmp(op(num, select(denom != 0, denom, 1)), 0))`
         //      must NOT speculate/unwrap the divisor guard.
         for op in [Bin::SDiv, Bin::URem] {
-            let Kit { mut m, b, reads, writes } = kit();
+            let Kit { mut m, b, reads, writes, .. } = kit();
             let (z, k1, k2) = (m.i32(0), m.i32(1), m.i32(2));
             let denom = m.call(b, reads, vec![z, k1]);
             let num = m.call(b, reads, vec![z, k2]);
@@ -19026,7 +19037,7 @@ mod pr3145_tests {
 
     #[test]
     fn guarded_demand_sdiv_urem_divisor_kept_and_fdiv_unwrapped() {
-        let Kit { mut m, b, reads, writes } = kit();
+        let Kit { mut m, b, reads, writes, .. } = kit();
         let (i32t, f32t) = (m.int(32), m.float());
         let (z, k1, k2, k3, k4) = (m.i32(0), m.i32(1), m.i32(2), m.i32(3), m.i32(4));
         let cond_v = m.call(b, reads, vec![z, k1]);
@@ -19086,7 +19097,7 @@ mod pr3145_tests {
         // Regression from mihalij's review: outer `select(cond, mid, fallback)` makes
         // inner `mid = select(cond, op(v), v)` dead on the false arm while `v` is also
         // shared by the live fallback arm; backward demand must preserve the live arm.
-        let Kit { mut m, b, reads, writes } = kit();
+        let Kit { mut m, b, reads, writes, .. } = kit();
         let (z, k1, k2, k7) = (m.i32(0), m.i32(1), m.i32(2), m.i32(7));
         let r0 = m.call(b, reads, vec![z, k1]);
         let r1 = m.call(b, reads, vec![z, k2]);
