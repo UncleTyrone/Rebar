@@ -8,7 +8,7 @@
 
 </div>
 
-**Rebar** is a compatibility layer that runs an Xbox Series title natively on Windows from files the user supplies. Its engine is [larp](https://github.com/larpcity/larp) under Rebar's names, plus a merged performance line (submission path, descriptors, shaders, audio, input) that stays on through every sync. The WPF launcher is Rebar's own.
+**Rebar** is a compatibility layer that runs an Xbox Series title natively on Windows from files the user supplies. It maps the title into a host process, binds its console imports, and translates its shaders to PC DXIL — with a performance-tuned GPU, shader, audio and input path that stays on by default. The WPF launcher is Rebar's own.
 
 **This repository contains no game files, code or assets.** You need your own
 copy of the game. It is not affiliated with or endorsed by the game's
@@ -24,7 +24,7 @@ developer or publisher.
 
 A Rebar release is **one file: `rebar.exe`**. There is no zip, no `.cmd` launcher, and no `bin\`, `dlss\`, `fsr\`, `D3D12\` or `shader-replace\` folder to unpack. Put `rebar.exe` in any folder you like and double-click it: the launcher opens, and it gets everything else the game needs.
 
-**GitHub tag scheme.** Published Rebar builds use the same version string as the larp line they track, with a `Rebar-` prefix so they are never confused with larp's own tags (or with the plain `v*` tags the sync mirrors for history). Example: when the workspace version is `1.3.1-rc.3` (larp's `v1.3.1-rc.3`), the GitHub release tag is **`Rebar-v1.3.1-rc.3`**. The launcher's **Check for updates** only considers `Rebar-v*` releases and prefers a `rebar.exe` asset. Plain `v1.3.1-rc.3` tags on this repo are larp sync mirrors, not product downloads.
+**GitHub tag scheme.** Product releases are tagged **`Rebar-v` + the workspace version** (for example `Rebar-v1.3.1`). The launcher's **Check for updates** only considers `Rebar-v*` releases and prefers a `rebar.exe` asset. Plain `v*` tags on this repo are upstream history mirrors, not product downloads.
 
 | What | Where |
 |---|---|
@@ -52,7 +52,7 @@ The launcher has an option for **everything**: launching, configuration, runtime
 |---|---|
 | **Play** | Pick the build and your game folder, the console (**Series X**, or **Series S** for 8-12 GB of VRAM) and the profile. **Block (admin)** contains the build (network blocked in and out). Logging, which saves to keep, the FPS overlay, **Preload pipelines**, and **Launch**, **Stop** and **Restart**. While the game runs, the run card shows its run time, memory, free RAM and FPS. **Export .cmd / .ps1** writes a launch script of your settings, if you want one. |
 | **PC Setup** | Checks for the usual crash and low-FPS causes: pagefile, GPU and VRAM, NVIDIA driver age, Series S/X preset for your VRAM, NVIDIA shader heap, which GPU Windows assigns to `rebar.exe` on dual-GPU PCs, hardware-accelerated GPU scheduling (HAGS), game files, remappers, overlays, RAM and disk. Each row that can be fixed has a button; **Apply all** runs every auto-fixable check. |
-| **Saves** | Import story saves (and storage) from larp or any other install that uses this title's data layout; **Find saves** scans `%LOCALAPPDATA%`, and **Browse** accepts a data folder, title-id folder, or saves folder. Launch backups and restore live here too. |
+| **Saves** | Import story saves (and storage) from any other install that uses this title's data layout; **Find saves** scans `%LOCALAPPDATA%`, and **Browse** accepts a data folder, title-id folder, or saves folder. Launch backups and restore live here too. |
 | **Game Settings** | Every `REBAR_*` switch as a named setting with plain choices and a line saying what it does, in categories on one row: Display, Upscaling, Frame gen, Picture, Controls (with DualSense and MnK / bindings path), Startup, Shaders, Performance, Fixes and Debug. Two more, **In-game** and **Quality**, hold the in-game menu's own options and save them to `settings.ini`. **Frame gen** installs, sets up and removes OptiScaler, MFG Unlocker and Streamline. **Recommend for this PC** shows and applies what `rebar.exe recommend` proposes. **Shader heap** sets the NVIDIA driver's shader heap (Windows asks for administrator rights). Rows include ultrawide, Ray Reconstruction, DLSS INT8, post-process strips (depth of field, vignette, aim vignette, dark edges, heat haze), async audio, heap scatter / cold skip / sweep / view stripes / bury lag, and more. |
 | **Hash Check** | Compares the files in your game folder against the known-good list. Read only. |
 | **Build & Tools** | The selected build and its **Runtimes** (what is found, **Fetch missing**), compiling `rebar.exe` from a source folder, preloading pipelines, **Prepare shaders** (`rebar.exe prepare-shaders`, with optional `--pipelines`), and other `rebar.exe` commands. |
@@ -68,8 +68,8 @@ The launcher also tells you, before a launch, what is missing and what it costs 
 |---|---|
 | **[Releases: One File](#releases)** | What a release contains (`rebar.exe` alone), what the launcher downloads and where, where your data lives, updating |
 | **[What's Added in Rebar](#whats-added-in-rebar)** | Launcher (including PC Setup), the combined performance engine line, engine patches, packaging |
-| **[The Sync Program](#the-sync-program)** | How `sync\take-downstream.ps1` / `take-larp.ps1` take larp and the performance fork: combined merges, rename, patches, scrub, checks |
-| **[Release History](#release-history)** | Every Rebar version and every larp release from v1.1.12 to v1.3.1-rc.3 (NVIDIA, AMD, Linux and Intel Arc), with older ones below |
+| **[The Sync Program](#the-sync-program)** | How upstream engine updates are taken into Rebar (`take-downstream` / `take-larp`): merges, patches, scrub, checks |
+| **[Release History](#release-history)** | Every Rebar version from v1.1.12 to **v1.3.1** (NVIDIA, AMD, Linux and Intel Arc), with older ones below |
 | **[Setup, Quick Start & Save Migration](docs/setup-and-quickstart.md)** | Required `Rebar\` folder structure, `nv-profile`, VRAM presets (`series-s` vs `series-x`), laptop iGPU fix, save transfers, [MFG Unlocker + Streamline](docs/setup-and-quickstart.md#6-mfg-unlocker-and-streamline-dlss-frame-generation) |
 | **[Troubleshooting, Exit Codes & Crash Offsets](docs/troubleshooting-and-crashes.md)** | Instant fixes for `-2005270523`, `-1073741819` (AMD), `-1073740791` (`WaterTarget`), `-2147483645` (`+0x3e42541`, `+0x247af2d`, etc.) |
 | **[Controls, Mouse & Keyboard, DualSense & Mods](docs/controls-and-input.md)** | Raw Input mouse capture, default PC action-game keys, custom [`controls.example.ini`](docs/controls.example.ini), native DualSense USB/BT, `mods\` loader |
@@ -117,26 +117,30 @@ Attach the zip along with your GPU, driver version, CPU, RAM, and the console yo
 <a name="whats-added-in-rebar"></a><a name="whats-added-in-rebar-up-to-v1111--v1111-amd"></a>
 <p align="center"><img src="docs/images/readme/banner-added.png" alt="What's Added in Rebar" width="100%"></p>
 
-Rebar's engine is [larp](https://github.com/larpcity/larp) under Rebar's names, merged with a performance fork of that same tree (see [The Sync Program](#the-sync-program)). Everything below is what a stock larp release does **not** ship as Rebar does today.
+Everything below is what Rebar ships on top of a plain upstream engine release: the performance path (on by default), the WPF launcher, packaging, and the engine patches carried on every sync.
 
-### The combined engine (on by default)
-The performance line is not behind new off switches. After each sync, Rebar keeps its behaviour on larp's current structure (duplicate work prefers larp; a true behaviour conflict prefers the performance line). Highlights that land in Game Settings / F10 / `REBAR_*` and in the binary:
+### Performance engine (on by default)
+These behaviours stay on through every sync. They land in Game Settings / F10 / `REBAR_*` and in the binary. They are Rebar's differences from a plain upstream engine release — not changelog entries.
 
-- **GPU path:** fewer D3D12 submissions, lock-friendlier descriptors (view stripes, heap scatter, cold skip, sweep, bury lag), staged-descriptor retirement that clears slots before they return to the heap, host float fast paths, Ray Reconstruction (`REBAR_RR`), faster RT (`REBAR_RT_FAST_TRACE`), Series S upscaler fallback when DLSS/FSR is off, title denoiser patches when asked (`REBAR_TITLE_DENOISERS`).
-- **Shaders:** replacement HLSL pack, depth of field / vignette / aim vignette / dark edges / heat haze strips, mip bias, DLSS INT8 on RTX 20/30, offline **`rebar.exe prepare-shaders`** (also in Build & Tools).
-- **Display:** built-in ultrawide (`REBAR_ULTRAWIDE`, `ultrawide\uw-options.ini`), borderless stretch/exact/composed options.
-- **Audio:** async refill, priority, buffer and XMA hold/refill switches (`REBAR_AUDIO_*`, `REBAR_XMA_*`).
-- **Input:** full MnK stack (`REBAR_MNK`, bindings.ini path in Controls), direct mouse camera, map mouse, weather fix hooks, screen FX / FOV F10 rows, PlayStation pad path beside Xbox.
+- **Submission & CPU path:** fewer D3D12 submissions (`SubmissionTail`, group planning that skips empty fence signals), city/CPU pack paths that cut open-world CPU cost, lock-friendlier descriptors (view stripes, heap scatter, cold skip, sweep, bury lag), staged-descriptor retirement that clears slots before they return to the heap, write-watch journal fast paths, blob disk index / writers, parallel shader-store hashing, pager refusal counting.
+- **Card memory & residency:** tighter reclaim margins (target leaves a sixteenth of the budget, at least 256 MiB); alias-pool residency priority for cards under 10 GiB (`REBAR_RESIDENCY_ALIAS_POOL`); kept-mips / texture retention budget where exposed; RR descriptor ring with tight-budget VRAM headroom.
+- **Pipeline compile & warm start:** warm pipeline manifest (`warm-manifest-v1.bin`) for near-instant warm launches; startup compile workers scaled by RAM/cores (`REBAR_PRELOAD_THREADS` / `REBAR_PIPELINE_WORKERS`); commit-headroom / physical-RAM guards so bulk compile does not thrash pagefile; bounded blob-writer queue; optional hide compiling-pipelines banner.
+- **Upscaling & frame generation:** Ray Reconstruction (`REBAR_RR`) with moiré/normal fixes; faster RT (`REBAR_RT_FAST_TRACE`); Series S upscaler fallback when DLSS/FSR is off; title denoiser patches when asked (`REBAR_TITLE_DENOISERS`); XeSS SR and XeSS as a frame generator (name or `1..5`, generators `dlss,fsr,mvfg,ditto,xess`); Streamline owning DLSS FG when it comes up (`REBAR_STREAMLINE_DIR` / `REBAR_DLSS_PATH`, beside the exe), NGX-first then Streamline fallback; `REBAR_SL_BUFFERS` (2–8) and FG pacing that prefers Streamline on RTX 40/50; MFG Unlocker / OptiScaler detection; VSync toggle beside tearing; Reflex paused automatically under XeSS FG unless opted in.
+- **Host float / shaders:** always-on shader opt passes (including `FAST_MUL` / `FAST_FP`); `REBAR_HOST_FLOAT` opt-in on NVIDIA (default off). Replacement HLSL pack; depth of field / vignette / aim vignette / dark edges / heat haze strips; mip bias; DLSS INT8 on RTX 20/30; offline **`rebar.exe prepare-shaders`** (also in Build & Tools). CFG simplification (`simplify_cfg`) and related emit speedups; foreign `shader-replace` fallback when a PSO refuses an override.
+- **Display:** built-in ultrawide (`REBAR_ULTRAWIDE`, `ultrawide\uw-options.ini`; native ultrawide sizes stay upstream's), 16:10 sizes (`3840×2400` … `1280×800`) with any-resolution patches where needed, borderless stretch/exact/composed / letterbox options, dynamic Default resolution label by Series X/S.
+- **Audio:** async refill, priority, buffer and XMA hold/cursor/two-thread paths, phone-call Opus converter (`REBAR_AUDIO_*`, `REBAR_XMA_*`); DirectStorage decompression priority kept normal so audio is not starved.
+- **Input:** full MnK stack (`REBAR_MNK`, bindings.ini path in Controls), direct mouse camera, map mouse, dedicated raw-mouse thread / atomic pair for smoothness (`REBAR_MOUSE_RAW_THREAD`), turn-limit remove for accurate FG motion vectors, weather fix hooks, screen FX / FOV F10 rows, PlayStation pad path beside Xbox (DualSense touchpad / adaptive triggers / activity), live mid-game prompt style switches.
+- **Stability helpers carried with the performance line:** async-compute queue toggle and compute-list barrier sanitization; RT compaction / oversized BLAS slab; deferred-list COM pinning; live F10 frame-rate cap apply; Series S 4K back-buffer sizing; NVIDIA black/flicker and 32-lane tiled-sun-shadow paths where upstream has them.
 - **Pack / owned content toggles** and subrender worker count where the title allows them.
 
-Authors of the mirrored commits stay in git history. No file in the tree names that fork or other ports (`sync/scrub.json` + `scrub-check.py`).
+No file in the tree names other ports or forks (`sync/scrub.json` + `scrub-check.py`).
 
 ### The launcher (Rebar's own)
 - **One program for everything.** `rebar.exe` with no arguments (a double-click) or `rebar.exe launcher` opens a WPF launcher packed into the exe. Pages: Play, **PC Setup**, Game Settings, Hash Check, Build & Tools, Logs and Settings ([The Launcher](#the-launcher)). Linked as a Windows app (no console flash); Rebar icon and version info on the exe.
 - **Boots straight into a short dusk intro**, with startup music whose volume is remembered. Click or press a key to skip it, or untick **Startup intro**.
 - **PC Setup.** Checks pagefile, GPU/VRAM, driver, console preset for VRAM, NVIDIA shader heap, dual-GPU preference for this `rebar.exe` (High performance; works when the path has spaces), HAGS, game files, remappers, overlays, memory/disk. Per-row Fix plus **Apply all**.
-- **Saves.** Dedicated page: import story saves and storage from larp or any other AppData/data tree (Browse accepts data, title-id, or saves folder), launch backups/restore, open active saves.
-- **Game Settings from the switch catalog.** Every documented `REBAR_*` switch is a row with plain choices; new larp or combined switches appear after sync. Categories fit one chip row (Display, Upscaling, Frame gen, Picture, Controls, Startup, Shaders, Performance, Fixes, Debug). Rows that land before the next docs sync still appear in the UI (ultrawide, RR, screen effects, MnK, audio, RT, lazy pipelines, owned packs, …). Dedicated Performance rows for heap scatter, cold skip, sweep, view stripes and bury lag. **Browse** for `REBAR_MNK_BINDINGS` / bindings.ini.
+- **Saves.** Dedicated page: import story saves and storage from another AppData/data tree (Browse accepts data, title-id, or saves folder), launch backups/restore, open active saves.
+- **Game Settings from the switch catalog.** Every documented `REBAR_*` switch is a row with plain choices; new upstream or combined switches appear after sync. Categories fit one chip row (Display, Upscaling, Frame gen, Picture, Controls, Startup, Shaders, Performance, Fixes, Debug). Rows that land before the next docs sync still appear in the UI (ultrawide, RR, screen effects, MnK, audio, RT, lazy pipelines, owned packs, …). Dedicated Performance rows for heap scatter, cold skip, sweep, view stripes and bury lag. **Browse** for `REBAR_MNK_BINDINGS` / bindings.ini.
   - **In-game** and **Quality** pages write `settings.ini` with F10's rules; `launcher/lib/GameSettings.json` is regenerated from `rebar.exe`'s table by test.
   - Frame-rate cap includes 90–240 and **Unlimited**; frame generation multiplier `off` / `2x`–`6x`.
 - **Recommendations for this PC** (popup queue + **Recommend for this PC** / `rebar.exe recommend [--apply]`).
@@ -150,21 +154,31 @@ Authors of the mirrored commits stay in git history. No file in the tree names t
   The first-start "not a stable release" notice is gone.
 
 ### Engine patches carried on every sync (`sync/patches/`)
-Patches are unified diffs against the **combined** tip in larp's names (not pure larp). Dry-check with `sync\check-patches.ps1` before rename; a failure means regenerate against the new combined tip.
+Patches are unified diffs against the **combined** tip (upstream + performance line) in upstream names. Dry-check with `sync\check-patches.ps1` before rename; a failure means regenerate against the new combined tip. There are **four** files, one per crate group (not one file per feature):
 
-- **`0001` Uncapped frame rate.** A cap above 60 shortens the frame clock to `1 / cap` (`1000` means no cap). Without the patch the title never asks for an interval under 16.7 ms.
-- **`0002` Frame generation figures in release builds.** Per-second FG figures (DLSS/FSR generated, presented, title frames, Streamline line) at info every five seconds in every build, not only diagnostics.
-- **`0003` FPS line.** Painted overlay reads `60 FPS 120 FG` in white (`REBAR_PERF_OVERLAY=mini`).
-- **Frame generation pacing.** Launcher recommends Streamline (`REBAR_FG_BACKEND=streamline`) on RTX 40/50 and puts `REBAR_SL_BUFFERS=8` in profiles so multi-frame generation shows generated frames (owner-tested 6x on an RTX 5080).
+| Patch | Covers |
+|---|---|
+| `0001-gpu-post-merge.patch` | `rebar-gpu` |
+| `0002-hle-post-merge.patch` | `rebar-hle` |
+| `0003-shader-post-merge.patch` | `rebar-shader` |
+| `0004-formats-game-apps-docs-post-merge.patch` | formats, game, apps, docs |
 
-### Where this build sits vs stock larp
-Rebar tracks larp's **`main` continuously** (not only release tags), renamed, plus the combined performance merges. Version string is **1.3.1-rc.4** (workspace version = the larp release line taken). On top of that release's features (weather fix, recommend settings, MFG/OptiScaler detection, MnK fixes, residency fix default, phone-at-wheel Ctrl, alias pool `#4585`, …) you also get every later `main` fix that has been synced (blank start variables leave F10's choice via `env_chooses`, staged-descriptor clear on retire `#5145`, zip-logs pipeline folder, and so on) and the performance line above. `verify.ps1` / `build.ps1` / launcher SelfTest are the green bar.
+Notable Rebar-only engine behaviour (the old standalone `0001`/`0002`/`0003` feature patches) now lives inside **`0001-gpu`**:
+
+- **Uncapped frame rate.** A cap above 60 shortens the frame clock to `1 / cap` (`1000` means no cap). Without the patch the title never asks for an interval under 16.7 ms. Frame-generation output is also capped at 1000 pictures a second.
+- **Frame generation figures in release builds.** Per-second FG figures (DLSS/FSR generated, presented, title frames, Streamline line) at info every five seconds in every build, not only diagnostics.
+- **FPS line.** Painted overlay reads `60 FPS 120 FG` in white (`REBAR_PERF_OVERLAY=mini`).
+
+Also carried across the four patches: Streamline owning DLSS frame generation when it comes up (folder lookup `REBAR_STREAMLINE_DIR`, `REBAR_DLSS_PATH`, beside the exe), audit restorations, and related fixes. **Frame generation pacing** in the launcher recommends Streamline (`REBAR_FG_BACKEND=streamline`) on RTX 40/50 and puts `REBAR_SL_BUFFERS=8` in profiles so multi-frame generation shows generated frames (owner-tested 6x on an RTX 5080).
+
+### Where this build sits
+Workspace version is **1.3.1**. Rebar tracks upstream `main` continuously (not only release tags), with the performance path and launcher above. You get the v1.3.1 release features (weather fix, recommend settings, MFG/OptiScaler detection, MnK fixes, residency fix default, phone-at-wheel Ctrl, alias pool `#4585`, …) plus later `main` fixes already synced (blank start variables leave F10's choice via `env_chooses`, staged-descriptor clear on retire `#5145`, zip-logs pipeline folder, and so on). `verify.ps1` / `build.ps1` / launcher SelfTest are the green bar.
 
 ### Release and packaging
-- **A release is `rebar.exe` alone** ([Releases: One File](#releases)), published under a **`Rebar-v*`** GitHub tag that matches the workspace version (e.g. `Rebar-v1.3.1-rc.3`). The launcher, larp's reference launch files, the runtime download scripts and the compiled replacement shaders are packed into the exe and unpacked under `%LOCALAPPDATA%\rebar`. A shader folder that ships beside the exe, a dev tree or an explicit `REBAR_SHADER_REPLACE` still wins.
+- **A release is `rebar.exe` alone** ([Releases: One File](#releases)), published under a **`Rebar-v*`** GitHub tag that matches the workspace version (e.g. `Rebar-v1.3.1-rc.3`). The launcher, the reference launch files, the runtime download scripts and the compiled replacement shaders are packed into the exe and unpacked under `%LOCALAPPDATA%\rebar`. A shader folder that ships beside the exe, a dev tree or an explicit `REBAR_SHADER_REPLACE` still wins.
 - **`scripts/build/`:**
   - `build.ps1` builds the release into `builds\rebar-<version>-release\rebar.exe`;
-  - `verify.ps1` runs larp's CI steps, the launcher tests, the diagnostics build and the release build;
+  - `verify.ps1` runs upstream CI steps, the launcher tests, the diagnostics build and the release build;
   - `readme-art.py` makes this README's banners and redacted screenshots.
 - **`scripts/get/`** has the runtime fetchers (`get-runtimes.ps1 -Status` / `-Fetch`, and one fetcher each for D3D12 Agility, DLSS and Streamline, FSR and MFG). They are offline-tested and run only when a runtime is not already supplied.
 - **`bat/`** (in the repository, not shipped) has a unified `Rebar.bat` and `Runtimes.bat`:
@@ -174,13 +188,13 @@ Rebar tracks larp's **`main` continuously** (not only release tags), renamed, pl
   - a silent `choice`, so nothing beeps.
 
 ### Name, CI and repository
-- **Rebar's names everywhere.** `rebar.exe`, `REBAR_*`, the `Rebar` data folder, a window title of `Rebar vX.Y.Z`, and the log line `Rebar ... rebar build vX.Y.Z`. larp's `LarpCity` becomes `Rebar`, never `RebarCity`.
-- **Workflows.** larp's Codeberg mirror, Radicle mirror, PR Guardrails and Related PR Grouper workflows are left out. Rebar's own `rebar-mirror.yml` pushes branches, tags and published releases only to its own mirror.
-- **No other project is named.** The sync's scrub (`sync/scrub.json`) rewrites the lines of larp's files that name other ports, forks or launchers, and a guard stops the sync, and fails `verify.ps1`, if a name is left anywhere in the repository.
+- **Rebar's names everywhere.** `rebar.exe`, `REBAR_*`, the `Rebar` data folder, a window title of `Rebar vX.Y.Z`, and the log line `Rebar ... rebar build vX.Y.Z`.
+- **Workflows.** Rebar's own `rebar-mirror.yml` pushes branches, tags and published releases only to its own mirror.
+- **No other project is named.** A scrub (`sync/scrub.json`) and guard stop the sync — and fail `verify.ps1` — if another port, fork or launcher is named in the tree.
 - **This README** is Rebar's own: the logo, section banners themed on it, and launcher screenshots.
 
 <details>
-<summary><b>Core features (larp + combined line)</b></summary>
+<summary><b>Core features</b></summary>
 
 - **11-language UI** (`--lang` / `REBAR_LANGUAGE` / F10 Language menu).
 - **Mouse and keyboard** (`REBAR_CONTROLS`, `REBAR_MNK`, bindings.ini): Raw Input, direct 1:1 camera, map mouse, F10 Controls editor, Classic/Modern/Custom profiles, keyboard driving / flight mouse, walk key, ADS sens.
@@ -195,48 +209,66 @@ Rebar tracks larp's **`main` continuously** (not only release tags), renamed, pl
 <a name="the-sync-program"></a>
 <p align="center"><img src="docs/images/readme/banner-sync.png" alt="The Sync Program" width="100%"></p>
 
-Since 2026-12-09 Rebar's `main` is the **combined line** renamed: larp under larp's names with the performance fork merged in, then renamed to Rebar. Rebar never hand-edits larp-owned files; engine deltas Rebar must keep are `sync/patches` (against the combined tip) or merge resolutions in the combined worktree.
+Upstream engine updates enter Rebar through `sync\take-downstream.ps1` / `take-larp.ps1` (menu entry 3). Rebar-owned paths are never overwritten by the sync; engine deltas Rebar must keep live in `sync/patches` or as merge resolutions on the combined tip.
 
-- **One command for both sources.** With `sync/downstream.json` present, `sync\take-larp.ps1` hands off to `sync\take-downstream.ps1` (menu entry 3 does the same). `-NoPushTags` skips tag push.
-  1. Fetch larp and the downstream; mirror new downstream commits onto `refs/downstream/mirror` (`sync/downstream.py`; messages scrubbed; root parent = larp's import base).
-  2. In `%TEMP%\rebar-downstream`, merge new larp into the last combined tip, then new mirror tip. **Drop-path restore runs only on the downstream step** so a larp update under `.github/workflows/`, `scripts/`, etc. is kept.
-  3. Conflicts stop with exit 2. Resolve in that worktree (BRIEF: performance behaviour on, every larp change kept, duplicates → larp, true conflict → performance behaviour on larp structure; replacement shaders = downstream file + larp interface). `-Continue` re-stages when markers (including a lone `=======`) are gone. Rerere uses `%LOCALAPPDATA%\rebar\rr-cache`.
-  4. Combined tip stays at `refs/downstream/combined` until rename succeeds (`check-patches.ps1`; patches may retry with `git apply --3way`). Then `take-larp -Combined` renames and merges into the branch; rename conflicts use the same stop/`-Continue` pattern.
+- **One command.** With `sync/downstream.json` present, `take-larp.ps1` hands off to `take-downstream.ps1`. `-NoPushTags` skips tag push.
+  1. Fetch upstream and the performance line; mirror new performance commits onto `refs/downstream/mirror`.
+  2. In `%TEMP%\rebar-downstream`, merge new upstream into the last combined tip, then the new mirror tip.
+  3. Conflicts stop with exit 2. Resolve in that worktree (performance behaviour on; every upstream change kept; duplicates prefer upstream structure; true conflict → performance behaviour on upstream structure). `-Continue` when markers are gone. Rerere uses `%LOCALAPPDATA%\rebar\rr-cache`.
+  4. Combined tip stays at `refs/downstream/combined` until the rename into `main` succeeds (`check-patches.ps1`). Then `take-larp -Combined` finishes the merge.
   5. Up-to-date on both sides still runs the tag fetch/push path.
-- **Rename** (`larp-sync.py`): `larp`→`rebar`, `LARP`→`REBAR`, URLs→`UncleTyrone/Rebar`; `DROP` / `CUT` / `SCRUB` as before; scrub fails the sync (and `verify.ps1`) if another project is named.
-- **Patches** (`sync/patches/NNNN-*.patch`): against the **combined** tree in larp names; regenerate when `check-patches` fails after a tip move.
+- **Patches** (`sync/patches/NNNN-*.patch`): against the combined tip; regenerate when `check-patches` fails after a tip move. Four crate-group files — see [Engine patches](#whats-added-in-rebar).
 - **Rebar-owned paths** (sync never overwrites): `launcher/`, `bat/`, `scripts/build/`, `scripts/get/`, `sync/`, `apps/rebar/build_rebar.rs`, `build_winres.rs`, `src/launcher_ui.rs`, `.github/workflows/rebar-mirror.yml`, this README and `docs/images/`, plus the marked lines in `build.rs` / `main.rs` and `AGENTS.md` section 0.
-- **Version.** Workspace version = the larp release line taken (**1.3.1-rc.4**).
-- **Tags.** Two different kinds: (1) plain **`v*`** tags that `take-larp` / `take-downstream` push when origin lacks them (larp history mirrors, never forced; `-NoPushTags` skips); (2) **`Rebar-v*`** tags you create when publishing a product release (`rebar.exe` only). The updater and the README badge only look at `Rebar-v*`.
-- **Checks after a sync:** `scrub-check.py`, `check-patches.ps1`, `verify.ps1`, `build.ps1`, `launcher\Rebar.ps1 -SelfTest`. Confirm `git rev-list --left-right --count upstream/main...main` is `0` on the left.
+- **Version.** Workspace version is **1.3.1** (follows the newest upstream mainline tag via `sync\bump-version.ps1`).
+- **Tags.** Plain **`v*`** tags mirror upstream history when origin lacks them; **`Rebar-v*`** tags are product releases (`rebar.exe` only). The updater and the README badge only look at `Rebar-v*`.
+- **Checks after a sync:** `scrub-check.py`, `check-patches.ps1`, `verify.ps1`, `build.ps1`, `launcher\Rebar.ps1 -SelfTest`. Confirm `git rev-list --left-right --count upstream/main...main` is `0` on the left. When the version bumps, update this README's [Release History](#release-history) from the upstream release notes (LARP_* → REBAR_*).
 
-Details: [`sync/README.md`](sync/README.md).
+Details for contributors: [`sync/README.md`](sync/README.md).
 
 <a name="release-history"></a>
 <p align="center"><img src="docs/images/readme/banner-history.png" alt="Release History" width="100%"></p>
 
 ### Rebar versions
-Rebar's version is the larp release it has taken. Each Rebar version has that larp release's changes plus [What's Added in Rebar](#whats-added-in-rebar). Rebar is built from larp's `main`, the Windows NVIDIA line. The AMD, Linux and Intel Arc releases below come from larp's own branches for those cards and are listed so the history is complete; Rebar has what of them larp has merged into `main`.
+`#` numbers are upstream issues and pull requests. Upstream notes write switches as `LARP_*`; in Rebar they are `REBAR_*`. "Cache" is the shader cache impact compared with the release before.
 
-When you publish, tag the GitHub release **`Rebar-v` + this version** (attach `rebar.exe` only). Example: workspace `1.3.1-rc.3` → tag **`Rebar-v1.3.1-rc.3`**.
-
-| Rebar | GitHub release tag | Taken from larp | What Rebar added while this was the version |
-|---|---|---|---|
-| **1.3.1-rc.3** | `Rebar-v1.3.1-rc.3` | `v1.3.1-rc.3` line + continuous `main` (combined tip through `#5145` / blank `env_chooses`, 0 behind `upstream/main`) | Combined performance engine line on every sync; WPF **PC Setup** / **Saves**; prepare-shaders; MnK / screen-effect / RR / ultrawide / audio / heap-path rows; `take-downstream` hardening; patches against the combined tip |
-| 1.3.0 | `Rebar-v1.3.0` | `v1.3.0` + larp `main` (`#2811`, `#432`) | larp's release tag merged with larp's `main`, so the two fixes larp's v1.3.0 lacks are in; the log header keeps its column with the longer name; this README's history and sync sections |
-| 1.2.6-rc.2 | `Rebar-v1.2.6-rc.2` | `v1.2.6-rc.2` | No first-start "not a stable release" notice; **Block (admin)** and **Check** report in launcher popups; Rebar's own README (logo, banners, screenshots, the one-file release) |
-| 1.2.5 | `Rebar-v1.2.5` | `v1.2.5` | Engine patches `0002` (frame generation figures in release logs) and `0003` (the `60 FPS 120 FG` line); the FPS overlay option; Streamline frame generation with `REBAR_SL_BUFFERS=8` (smooth multi frame generation); frame generation recommended as a floor; runtime downloads run by the launcher itself; Game Settings in plain words |
-| 1.2.5-rc.1 | `Rebar-v1.2.5-rc.1` | `v1.2.5-rc.1` | Engine patch `0001` (uncapped frame rate); recommendations for this PC as popups; the NVIDIA shader heap raised from the launcher and checked at Launch; Game Settings in categories; the frame-rate row to 240 and Unlimited; the frame generation multiplier; larp's PR and Radicle workflows left out; larp tags pushed by the sync |
-| 1.2.4 | `Rebar-v1.2.4` | `v1.2.4` | Boots straight into the intro; the startup music volume remembered; runtimes fetched from the Tools page; the network block packed into the exe; Rebar's own mirror workflow |
-| 1.2.3 | `Rebar-v1.2.3` | `v1.2.3` | The first version that follows larp's tags. A release is `rebar.exe` alone (launcher, reference files, fetchers and shaders packed in); no console flash on a double-click; the window shows before start-up work; `LarpCity` becomes `Rebar` |
-| (before 1.2.3) | — | larp `3a4c0c7` and later | The first renamed larp; the WPF launcher reading larp's switches live; the icon and version info; `bat\Rebar.bat` / `Runtimes.bat`; `scripts\get\` fetchers; `build.ps1` / `verify.ps1`; `sync\larp-sync.py` and `take-larp.ps1` |
-
-Build `rebar.exe` with `scripts\build\build.ps1`, then publish a GitHub release tagged `Rebar-v` + the workspace version and attach that exe only ([Building from Source](#building-from-source)).
-
-### larp releases
-`#` numbers are [larp's](https://github.com/larpcity/larp) issues and pull requests. larp's notes write switches as `LARP_*`; in Rebar they are `REBAR_*`. "Cache" is the shader cache impact compared with the release before.
+When you publish, tag the GitHub release **`Rebar-v` + this version** (attach `rebar.exe` only). Example: workspace `1.3.1` → tag **`Rebar-v1.3.1`**.
 
 <details open>
+<summary><b>v1.3.1</b>: Windows NVIDIA, AMD, Intel Arc and Linux (2026-12-11). Cache: NONE from rc.4; FULL once from v1.3.0 or older</summary>
+
+- **One release for every platform** (NVIDIA / AMD / Arc / Linux). Last 1.3 release; work now goes into v1.4. Who should update: everyone on v1.3.0 or on a v1.3.1-rc.4 test build.
+- **TL;DR:** the fixes tested across the v1.3.1 release candidates — black and flickering objects on NVIDIA, blocky tiled sun shadows on 32-lane cards, FPS collapse on cards under 10 GB much reduced, recommended settings for your PC, automatic MFG Unlocker and OptiScaler detection, keyboard and mouse fixes, F10 options that apply at once, 3840x1200 ultrawide, and the first stable Intel Arc build.
+
+**New since v1.3.1-rc.4**
+- System language lookup retries when Windows needs a bigger buffer (#3293).
+- Mods: the full `winmm.dll` path is read when it is longer than 520 characters (#3316).
+- A very large `SizeMB` in a title manifest no longer overflows (#3327).
+- Frame generation size warning names a size `REBAR_RESOLUTION` accepts (#5951).
+- `rebar.exe recommend` shows your CPU model (#4870); HDR nits presets listed in the settings warning too.
+
+**What's new against v1.3.0 (all platforms)**
+- **Black and flickering objects** (#433, #2811): stale user data in mesh-shader pipelines on NVIDIA.
+- **Blocky, stair-stepped tiled sun shadows** on 32-lane hosts (#432): NVIDIA, Linux NVIDIA and Intel Arc.
+- **FPS collapse on cards under 10 GB** (#3789, #3949, #4340): residency fix on by default (#4650). `REBAR_RESIDENCY_ALIAS_POOL=0` turns it off.
+- **Recommended settings for your PC:** F10 asks once on a new install; any time from F10 → Display, or `rebar.exe recommend`.
+- **MFG Unlocker and OptiScaler found automatically** when you installed them yourself.
+- **"Frame generation on, same fps"** (#3280, #4418): when NGX refuses DLSS FG, FSR FG takes over.
+- **Startup crash on 16 GB+ cards at 3840x2160 ultra** (#4585).
+- **Keyboard, mouse and controller:** Tab + Q at the wheel, Classic PC Ctrl outside gameplay camera, mouse-on-movement-key fix, every key through frame hitches, DualSense at 95%, prompts follow last device with `REBAR_PROMPTS=auto`, right-stick keyboard bindings, keyboard driving from F10 without restart.
+- **F10:** frame-rate cap, object detail and other options apply at once; 3840x1200 native ultrawide with cinematic bars; quoted `settings.ini` values keep `;` and `#`.
+- **EXPERIMENTAL picture rows** (build 1.0.2.1): vignette, film grain, lens flares, FOV, HDR rows.
+- **Weather fix** (EXPERIMENTAL, off by default). Back up saves first.
+- Blurry textures with a low stream budget (one warning); faster first load; shader heap advice by full path.
+- Logs: once-a-minute session watch; process and system commit in `memory:` (#4899).
+- Ray queries with a negative minimum distance; typed buffer formats the card does not support.
+
+**Windows Intel Arc (B-series):** first stable Arc build (ray-query guard, typed atomics, empty RT structures, exposure barrier/wait, mesh rest, per-list allocators, LDS wave fence). Package sets `REBAR_D3D12_DRED=1`.
+
+**Known issues:** FPS collapse after 15–90 minutes much reduced, maybe not gone. Keep stream budget at or below default on 8 GB cards.
+
+</details>
+
+<details>
 <summary><b>v1.3.1-rc.3</b>: Windows NVIDIA, release candidate (2026-12-09). Cache: NONE from rc.2 (pipelines rebuild once for the new exe)</summary>
 
 - Everything of rc.2, plus one crash fix, more figures in the memory lines, and docs. Against rc.2 every translated program is byte-identical; the first start after updating sets pipelines up again once (keyed to the exe), then is back to normal.
@@ -258,7 +290,7 @@ Build `rebar.exe` with `scripts\build\build.ps1`, then publish a GitHub release 
 <details>
 <summary><b>v1.3.1-linux-rc.3</b>: Linux / Proton [Test] (2026-12-09). Cache: NONE from linux-rc.2</summary>
 
-- `v1.3.1-linux-rc.2` plus the additions of `v1.3.1-rc.3`. Not run in game on Linux by larp's maintainers; it passed the full test suite (1,326 tests) on Windows.
+- `v1.3.1-linux-rc.2` plus the additions of `v1.3.1-rc.3`. Not run in game on Linux by upstream maintainers; it passed the full test suite (1,326 tests) on Windows.
 - **Commit figures under Proton** are what Wine reports and may not match Linux's own counts; keep enough swap for the game.
 - All 1,110 translated programs are byte-identical to linux-rc.2's; the first start rebuilds pipelines once for the new exe.
 
@@ -296,7 +328,7 @@ Build `rebar.exe` with `scripts\build\build.ps1`, then publish a GitHub release 
 <details>
 <summary><b>v1.3.1-linux-rc.2</b>: Linux / Proton [Test] (2026-12-09). Cache: NONE from linux-rc.1</summary>
 
-- `v1.3.1-linux-rc.1` plus the additions of `v1.3.1-rc.2`. Not run in game on Linux by larp's maintainers; it passed the full test suite (1,323 tests) on Windows.
+- `v1.3.1-linux-rc.1` plus the additions of `v1.3.1-rc.2`. Not run in game on Linux by upstream maintainers; it passed the full test suite (1,323 tests) on Windows.
 - **Recommended settings:** under Proton the rows are the same as on Windows; a Steam Deck gets advice only, no proposal.
 - **Weather fix:** `weather_fix = on` in `settings.ini`, the F10 row, or `REBAR_WEATHER_FIX=1` in `~/.config/rebar/linux.env`. Back up the `saves` and `storage` folders under `7952987A` first.
 - **MFG Unlocker / OptiScaler detection** is in the build but inert: neither tool is part of a Linux setup.
@@ -317,11 +349,11 @@ Build `rebar.exe` with `scripts\build\build.ps1`, then publish a GitHub release 
 <details>
 <summary><b>v1.3.1-rc.2</b>: Windows NVIDIA, release candidate (2026-12-09). Cache: NONE from rc.1</summary>
 
-- **Recommended settings for your PC (optional).** larp reads your card, its memory, system memory, processor threads and display, and proposes the F10 settings that players with the same hardware report as working best. Nothing changes unless you say yes. Every line shows its current value, the proposed value and the reason.
+- **Recommended settings for your PC (optional).** Rebar reads your card, its memory, system memory, processor threads and display, and proposes the F10 settings that players with the same hardware report as working best. Nothing changes unless you say yes. Every line shows its current value, the proposed value and the reason.
   - **On a new install** (no `settings.ini` yet), F10 asks once: **Apply / Not now / Never ask**. An update over an existing install is not asked.
   - **Any time:** F10 > **Recommend settings for my PC** (Display tab), or `rebar.exe recommend` (prints the proposal) and `rebar.exe recommend --apply` (writes it). In Rebar, the launcher's **Recommend for this PC** does the same.
   - Only options you can see in F10 are proposed. The shader heap, OptiScaler, MFG Unlocker and other tools are advice text, never an action. The table rests on the community's settings-by-spec reports (all 170 threads); `docs/recommended-settings.md` has it.
-- **Weather fix (experimental, off by default; game build 1.0.2.1 only).** The title's weather can stay on one preset (usually clear and sunny), and its season on the first chapter's winter, for a whole playthrough. That is the title's own behaviour. With the fix on, larp:
+- **Weather fix (experimental, off by default; game build 1.0.2.1 only).** The title's weather can stay on one preset (usually clear and sunny), and its season on the first chapter's winter, for a whole playthrough. That is the title's own behaviour. With the fix on, Rebar:
   - clears a timed weather hold that the title's own test says is past;
   - lets go of a weather type a script forced and never released, through the title's own release: only when it is still on ten in-game minutes after a save, or has been on for a whole in-game day, and never during a timed transition or hold;
   - asks the title for the season of the furthest story chapter reached: only forward, only at start, after a load or a time skip, or at a new chapter, and never over a season a script has picked since.
@@ -330,8 +362,8 @@ Build `rebar.exe` with `scripts\build\build.ps1`, then publish a GitHub release 
 - **MFG Unlocker and OptiScaler are found automatically**, by each file's version resource, never by its name:
   - **MFG Unlocker** in `bin\` (as `winmm.dll`), `bin\mfg\` or `<root>\mfg\` is used as with `REBAR_MFG_UNLOCKER=1`: the Streamline backend, and F10 offers up to 6x.
   - **OptiScaler** beside the exe with `[FrameGen] Enabled=true` and `FGInput=dlssg` (or `nukems`) picks the Streamline backend. `play.log` names any missing Streamline file and warns about a DLSS preset forced in `OptiScaler.ini`.
-  - "DLSS frame generation could not start on this GPU" (`#4478`) is MFG Unlocker's own message on an RTX 20/30 card without OptiScaler. larp now warns at start and names the fix.
-  - `REBAR_MFG_UNLOCKER=0` and/or `REBAR_FG_BACKEND=ngx` keep larp from doing this. The method was worked out by maraciuca and ProcyonVan.
+  - "DLSS frame generation could not start on this GPU" (`#4478`) is MFG Unlocker's own message on an RTX 20/30 card without OptiScaler. Rebar now warns at start and names the fix.
+  - `REBAR_MFG_UNLOCKER=0` and/or `REBAR_FG_BACKEND=ngx` keep Rebar from doing this. The method was worked out by maraciuca and ProcyonVan.
 - **Keyboard and mouse fixes:**
   - **Tab + Q at the wheel** switches the weapon / item wheel's panel again.
   - **Classic PC Ctrl** is B again outside the gameplay camera (`#3227`, `#3449`, from `#3247` by guhttps). It can leave the Cinematic Camera, the body / mod shop menus and the Auto Drive prompt.
@@ -343,7 +375,7 @@ Build `rebar.exe` with `scripts\build\build.ps1`, then publish a GitHub release 
 <details>
 <summary><b>v1.3.1-arc-rc.1</b>: Windows Intel Arc [Test] (2026-12-09). Cache: FULL on Arc (67 of 1,110 programs change)</summary>
 
-- The Intel fixes of `v1.3.0-arc-rc.2` (the seven B580 ports) on top of the `v1.3.1` AMD line. Arc now also gets the 30-minute crash fix (`#3844`), the clearer `play.log`, the tiled sun shadow fix (`#432`; Arc is a 32-lane host), `user.ps1`, the session watch and the experimental picture rows. Not run on Arc by larp's maintainers in this form.
+- The Intel fixes of `v1.3.0-arc-rc.2` (the seven B580 ports) on top of the `v1.3.1` AMD line. Arc now also gets the 30-minute crash fix (`#3844`), the clearer `play.log`, the tiled sun shadow fix (`#432`; Arc is a 32-lane host), `user.ps1`, the session watch and the experimental picture rows. Not run on Arc by upstream maintainers in this form.
 - **Intel fixes (only on Intel cards under Windows):**
   - committed-hit values of ray queries read only behind a real branch;
   - typed atomics through table-bound integer views;
@@ -363,10 +395,10 @@ Build `rebar.exe` with `scripts\build\build.ps1`, then publish a GitHub release 
 <summary><b>v1.3.1-linux-rc.1</b>: Linux / Proton [Test] (2026-12-09). Cache: one re-translation, then 6 of 1,110 programs (711 on NVIDIA cards)</summary>
 
 - **Blocky tiled sun shadows on 32-lane hosts fixed** (`#432`): the "Linux NVIDIA blocky sun shadows" known issue of `v1.3.0`.
-- **Black and flickering objects on NVIDIA cards** (`#433`, `#2811`), applied when the adapter reports NVIDIA's vendor id. larp has not confirmed that vkd3d-proton reports it.
+- **Black and flickering objects on NVIDIA cards** (`#433`, `#2811`), applied when the adapter reports NVIDIA's vendor id. not confirmed that vkd3d-proton reports it.
 - FSR frame generation takes over when DLSS frame generation is refused (`#3280`, `#4418`); the stream budget warning (`#4414`); a faster first load (`#4434`); no build-PC paths in the exe.
 - Settings stay in `linux.env` under `~/.config`. Everything Linux-specific from `v1.3.0` stays.
-- Not run in game on Linux by larp's maintainers; 1,267 tests passed on Windows.
+- Not run in game on Linux by upstream maintainers; 1,267 tests passed on Windows.
 
 </details>
 
@@ -386,7 +418,7 @@ Build `rebar.exe` with `scripts\build\build.ps1`, then publish a GitHub release 
 - **Fixed:**
   - **black and flickering objects** (`#433`, `#2811`, thanks cafeoh): stale user data in mesh-shader pipelines on NVIDIA;
   - **blocky, stair-stepped tiled sun shadows** on 32-lane hosts (`#432`, thanks brunofgmag);
-  - **"frame generation on, same fps"** (`#3280`, `#4418`): when NGX refuses DLSS frame generation at every size, larp no longer says it is running, and FSR frame generation takes over;
+  - **"frame generation on, same fps"** (`#3280`, `#4418`): when NGX refuses DLSS frame generation at every size, Rebar no longer says it is running, and FSR frame generation takes over;
   - **blurry textures with a low stream budget** (`#4320`, `#4414`): one warning in `play.log` when a budget set at launch is below what streaming needs;
   - **faster first load** (`#4434`): pipeline workers no longer compile the same new shader twice (about 14 % less CPU time in a cold world load);
   - **shader heap advice** (`#3281`, `#4313`): the start-up check and `rebar.exe nv-profile` ask the driver about this exe by its full path;
@@ -395,8 +427,8 @@ Build `rebar.exe` with `scripts\build\build.ps1`, then publish a GitHub release 
 - **New:**
   - **experimental picture rows in F10 > Display** (also in `settings.ini`; build 1.0.2.1 only): vignette off (`#3953`), film grain off, lens flares off, field of view in four rows from 80 to 120 degrees (`#3929`), and HDR rows (HDR10 output, paper white, peak brightness), where a variable still wins over its row. In Rebar, the launcher's **In-game** page sets them;
   - **session watch:** a line a minute in `play.log` with the frame rate, the wait for the card and each memory pool, a warning when that wait jumps, and a summary at each load or menu (`REBAR_SESSION_WATCH=0` turns it off);
-  - **your own launch settings survive updates:** larp's package reads `user.ps1` / `user.env` (Rebar's launcher keeps its own settings and never needed this);
-  - `FRAME-GENERATION.md`: what works on which card. RTX 40 needs the built-in MFG Unlocker, RTX 50 works as it is, and RTX 20/30 need OptiScaler plus MFG Unlocker. larp ships none of these tools.
+  - **your own launch settings survive updates:** the upstream package reads `user.ps1` / `user.env` (Rebar's launcher keeps its own settings and never needed this);
+  - `FRAME-GENERATION.md`: what works on which card. RTX 40 needs the built-in MFG Unlocker, RTX 50 works as it is, and RTX 20/30 need OptiScaler plus MFG Unlocker. upstream ships none of these tools; Rebar's launcher installs them.
 - **Opt-in:** `REBAR_RESIDENCY_ALIAS_POOL=1` for the FPS collapse on 8 GB cards (on by default from rc.2).
 - **Known issues:** the FPS collapse after 15 to 90 minutes (`#3789`, `#3949`, `#4340`); audio crackle after about an hour (`#4068`); HDR affecting only the HUD and menus for some players; device removed (`0x887A0005`); stutter when aiming (`#3919`); silent 3D positional audio (`#3794`).
 - **Not in this release:** the CFG simplification pass (`#3758`, a FULL cache impact; it is in Rebar, see above) and button prompts that follow the device in use (`#2418`, `#3135`).
@@ -435,7 +467,7 @@ Build `rebar.exe` with `scripts\build\build.ps1`, then publish a GitHub release 
   - a start that never shows a frame is reported, with a GE-Proton to try (`#4000`).
 - **Known issues:**
   - a hand-made Profile Inspector profile can shrink the shader heap;
-  - Linux NVIDIA blocky sun shadows (`#432`) and black flickering textures (`#2811`) are not in larp's v1.3.0, **but both are in Rebar 1.3.0**;
+  - Linux NVIDIA blocky sun shadows (`#432`) and black flickering textures (`#2811`) are not in the upstream v1.3.0 package alone, **but both are in Rebar 1.3.0**;
   - silent 3D positional audio (`#3794`);
   - OptiScaler with DLSS input can remove the device;
   - stutter when aiming (`#3919`);
@@ -849,7 +881,7 @@ See **[CONTRIBUTING.md](CONTRIBUTING.md)** for PR rules, CI checks, and how to j
 <p align="center"><img src="docs/images/readme/banner-credits.png" alt="Credits, Contributors & License" width="100%"></p>
 
 ### Upstream
-- **[larp](https://github.com/larpcity/larp)** (LarpCity) and its contributors (`GPL-3.0-or-later`): Rebar's engine base, taken by the sync.
+- Upstream engine contributors (`GPL-3.0-or-later`): see git history and the project license.
 - Authors of the mirrored performance-line commits remain in git history (trees and messages scrubbed so no other project is named in the tree).
 
 ### Community Contributors & Maintainers
