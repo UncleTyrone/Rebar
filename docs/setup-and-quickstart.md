@@ -162,3 +162,17 @@ On RTX 40 Ada and RTX 50 Blackwell, `REBAR_MFG_UNLOCKER=1` enables rebar's built
 On some setups an external unlocker stays at 2x even when a higher multiplier is asked for — for example an RTX 30-series card when the title is not on NVIDIA's list. That cap comes from the unlocker / DLSS-G, not from a rebar switch. On RTX 20/30, an external unlocker's NGX detours can also make rebar's DLSS Super Resolution fail with `0xBAD00004` while Streamline frame generation still works (#818, #1080); a warning is logged.
 
 `REBAR_FG_BACKEND` also accepts `sl` as a synonym of `streamline`.
+
+---
+
+## 7. Using `rebar` With rebar Launcher (Optional)
+
+Rebar does not need a launcher. If you prefer a GUI, **[rebar Launcher](https://github.com/jonathansigg/rebar-launcher)** (unofficial community tool, GPL-3.0, Windows; by `@jonathansigg`) sets up and runs this repository's builds:
+
+1. Get `rebar-launcher.exe` from the [launcher's releases page](https://github.com/jonathansigg/rebar-launcher/releases) and check it against the `rebar-launcher.exe.sha256` file published next to it (`Get-FileHash .\rebar-launcher.exe -Algorithm SHA256`). The exe and its `.sha256` file come from the same third-party release, so a match only shows that the download is complete and unaltered relative to that release; it does not independently authenticate the publisher. It is a **third-party, unsigned** binary from a personal account, not published or reviewed by the rebar project, so Windows SmartScreen may warn. It is portable and updates itself from the same releases (each update is checked against its `.sha256` file before it replaces the exe, the same consistency check with the same limit); the source and the release workflow that builds it are public in that repository.
+2. On **Source**, pick a **Release** (checksum-checked) or **Branch** to build `github.com/UncleTyrone/Rebar` locally; missing Git / Rust / MSVC Build Tools can be installed from there via winget. Extra branches (for example from forks) can be merged into the build.
+3. Point it to your game folder, choose **Series X** or **Series S** on **Start**, and press **PLAY**. It runs `rebar.exe run "<game exe>" --execute` like the package's `series-x.cmd` / `series-s.cmd` (with `-skipToIIS` unless you want the intro) and sets `REBAR_DLSS_PATH`, `REBAR_FSR_PATH`, `REBAR_CACHE_DIR` and `REBAR_DATA_DIR` from the `Rebar\` folder layout.
+
+According to the launcher project's own documentation, it also edits `settings.ini` and `controls.ini` with rebar's own defaults shown, backs up `data\<title>\saves` **and** `storage` together (zip, a folder, or your own Google Drive; see the save warning in section 4), manages `mods\` and VISE, reads `logs\play.log` for frame-time and pipeline hints, can build a debug zip for bug reports here, and never ships or downloads game files. The rebar project has not audited the launcher and has not independently verified these statements, including the self-update check described in step 1.
+
+Problems with the launcher itself go to its [issues](https://github.com/jonathansigg/rebar-launcher/issues), not here.
