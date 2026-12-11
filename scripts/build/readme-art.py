@@ -3,13 +3,13 @@
     python -I scripts/build/readme-art.py <repo> [<screenshots dir>]
 
 Writes into <repo>/docs/images/readme/:
-  banner-<slug>.png  section banner as APNG: full-RGB dusk art + SunsetLoop accent on the bottom edge
-  hero.png           dusk intro crop as APNG with the same bottom accent (hero.jpg kept as the still)
+  banner-<slug>.png  section banner as APNG: full-RGB dusk art + SunsetLoop accent under it
+  hero.png           dusk intro crop as APNG with the same accent (hero.jpg kept as the still)
   launcher-*.png     launcher pages with paths/hardware blurred
 
 Needs Pillow and Windows' Segoe UI Black.
 One image per header so GitHub cannot put a gap between the art and the accent line.
-The still is full RGB (APNG); only the bottom strip changes each frame.
+Still art stays full RGB (APNG); only the accent strip changes each frame.
 """
 from __future__ import annotations
 
@@ -59,7 +59,7 @@ FLOW_STOPS = [
 # SunsetLoop BaseMs = 3600 in Start-UiThemeGradientFlowsOnRoot.
 FLOW_MS = 3600
 FLOW_FRAMES = 24  # 150 ms/frame -> 3600 ms loop
-ACCENT_H = 6  # painted on the bottom edge of each header (no separate strip image)
+ACCENT_H = 8  # strip under the art inside the same PNG (no separate image / no markdown gap)
 
 FONT = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "seguibl.ttf")
 
@@ -102,11 +102,13 @@ def accent_band(width, height, phase):
 
 
 def with_accent(base, phase, height=ACCENT_H):
-    """Copy of base (RGB) with the SunsetLoop strip painted on the bottom edge."""
-    im = base.convert("RGB").copy()
-    band = accent_band(im.width, height, phase)
-    im.paste(band, (0, im.height - height))
-    return im
+    """Art with the SunsetLoop strip appended under it (same file, no markdown gap)."""
+    base = base.convert("RGB")
+    band = accent_band(base.width, height, phase)
+    out = Image.new("RGB", (base.width, base.height + height))
+    out.paste(base, (0, 0))
+    out.paste(band, (0, base.height))
+    return out
 
 
 def flow_frames(base, frames=FLOW_FRAMES):
@@ -114,7 +116,7 @@ def flow_frames(base, frames=FLOW_FRAMES):
 
 
 def save_apng(out_path, frames, frames_n=FLOW_FRAMES):
-    """Full-RGB animated PNG (APNG). GitHub renders it; no 256-colour crush."""
+    """Full-RGB animated PNG (APNG). Still art stays crisp; accent scrolls under it."""
     duration = max(1, int(round(FLOW_MS / float(frames_n))))
     frames[0].save(
         out_path,
@@ -157,7 +159,7 @@ def palm(draw, x, base, height, scale, color):
 
 
 def banner(title):
-    """Full dusk artwork at output size. Accent is added later as APNG frames."""
+    """Full dusk artwork at output size. Accent is appended later as APNG frames."""
     ss = 2  # drawn at twice the size, then reduced, for smooth edges
     w, h = W * ss, H * ss
     im = gradient((w, h), [(0.0, NIGHT), (0.55, SURFACE2), (1.0, NIGHT)], vertical=False).convert("RGBA")
@@ -229,7 +231,7 @@ def main():
     out = os.path.join(repo, "docs", "images", "readme")
     os.makedirs(out, exist_ok=True)
 
-    print("banners (APNG: still art + bottom accent)...")
+    print("banners (APNG: still art + accent under it)...")
     for slug, title in BANNERS.items():
         still = banner(title)
         path = os.path.join(out, "banner-%s.png" % slug)
@@ -241,13 +243,17 @@ def main():
         print("hero.png (APNG over hero.jpg)...")
         save_apng(os.path.join(out, "hero.png"), flow_frames(Image.open(hero_still).convert("RGB")))
 
-    # Drop the separate strip and any crushed GIF banners / old hero.gif.
+    # Drop GIF headers and the old separate strip — README points at the PNGs.
     for name in list(os.listdir(out)):
         path = os.path.join(out, name)
-        if name == "accent-flow.gif" or (name.startswith("banner-") and name.endswith(".gif")):
-            os.remove(path)
-            print("removed %s" % name)
-        elif name in ("hero.gif", "launcher-live.gif", "launcher.gif") or name.startswith("_inspect_"):
+        drop = False
+        if name == "accent-flow.gif" or name == "hero.gif":
+            drop = True
+        elif name.startswith("banner-") and name.endswith(".gif"):
+            drop = True
+        elif name in ("launcher-live.gif", "launcher.gif") or name.startswith("_inspect_"):
+            drop = True
+        if drop:
             try:
                 os.remove(path)
                 print("removed %s" % name)
