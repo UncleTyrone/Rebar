@@ -13541,6 +13541,7 @@ impl Host {
         // Diagnostics: each list on its own, timed (`REBAR_GPU_TIMING`).
         #[cfg(feature = "diagnostics")]
         let groups: Vec<&[Option<ID3D12CommandList>]> = if timed {
+            let firsts = firsts.as_ref().expect("timed implies firsts");
             firsts
                 .iter()
                 .zip(firsts.iter().skip(1).chain([&lists.len()]))

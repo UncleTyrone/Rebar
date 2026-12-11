@@ -142,6 +142,20 @@ mod tests {
         bytes
     }
 
+
+    fn u16_field(value: &str) -> Vec<u8> {
+        let mut out = (value.len() as u16).to_le_bytes().to_vec();
+        out.extend_from_slice(value.as_bytes());
+        out
+    }
+
+    fn u32_field(value: &str) -> Vec<u8> {
+        let mut out = ((value.len() + 1) as u32).to_le_bytes().to_vec();
+        out.extend_from_slice(value.as_bytes());
+        out.push(0);
+        out
+    }
+
     #[test]
     fn screen_clones_one_row_and_preserves_surrounding_bytes() {
         let source = fixture(
@@ -157,15 +171,15 @@ mod tests {
         let expected = [
             &source[..49_476],
             &source[42_533..43_104],
-            b"\x11\0\0\0to_rebar_settings\0",
+            u32_field("to_rebar_settings").as_slice(),
             &source[43_120..44_918],
-            b"\x1e\0\0\0PREFAB_List_Item_RebarSettings\0",
+            u32_field("PREFAB_List_Item_RebarSettings").as_slice(),
             &source[44_948..46_404],
-            b"\x0b\0\0\0index_game\0",
+            u32_field("index_game").as_slice(),
             &source[46_423..46_897],
-            b"\x11\0\0\0index_game_focus\0",
+            u32_field("index_game_focus").as_slice(),
             &source[46_922..48_906],
-            b"\x14\0\0\0REBAR_PAUSE_SETTINGS\0",
+            u32_field("REBAR_PAUSE_SETTINGS").as_slice(),
             &source[48_922..49_476],
             &source[49_476..],
         ]
@@ -188,18 +202,18 @@ mod tests {
         let expected = [
             &source[..3_983],
             &source[3_909..3_919],
-            b"\x10\0to_rebar_settings",
+            u16_field("to_rebar_settings").as_slice(),
             &source[3_932..3_958],
-            b"\x14\0\0\0rebar_settings_event\0",
+            u32_field("rebar_settings_event").as_slice(),
             &source[3_975..3_983],
             &source[3_983..10_323],
             &source[8_026..8_044],
-            b"\x14\0\0\0rebar_settings_event\0",
+            u32_field("rebar_settings_event").as_slice(),
             &source[8_063..8_111],
-            b"\x13\0\0\0REBAR_OPEN_SETTINGS\0",
+            u32_field("REBAR_OPEN_SETTINGS").as_slice(),
             &source[8_125..8_187],
             &source[5_436..5_454],
-            b"\x04\0next",
+            u16_field("next").as_slice(),
             &source[5_460..5_540],
             &[0xff; 4],
             &source[10_323..],

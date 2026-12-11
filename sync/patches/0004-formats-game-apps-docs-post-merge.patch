@@ -1,6 +1,6 @@
 --- a/apps/larp/src/run.rs
 +++ b/apps/larp/src/run.rs
-@@ -316,7 +316,6 @@
+@@ -328,7 +328,6 @@
      crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
      crate::hooks::streamed_final(&hash, image.base());
      larp_hle::mouselook::install_for(&hash, image.base());
@@ -8,7 +8,7 @@
      larp_hle::native_actions::install_for(&hash, image.base());
      crate::hooks::render_phases(&hash, image.base());
      crate::hooks::render_phases_create(&hash, image.base());
-@@ -324,7 +323,8 @@
+@@ -336,7 +335,8 @@
      crate::hooks::global_tables(&hash, image.base());
      crate::hooks::descriptor_tables(&hash, image.base());
      crate::hooks::wcheap_final(&hash, image.base());
@@ -18,7 +18,7 @@
      if larp_hle::modules::d3d12x::virtual_hud()
          && let Some(mode) = larp_game::hooks::hooks(&hash).and_then(|hooks| hooks.upscaler_mode)
          && let Some(&output) = larp_core::NATIVE_OUTPUT.get()
-@@ -571,27 +571,26 @@
+@@ -600,27 +600,26 @@
  /// detoured to the FidelityFX path. Everything is checked first (the build's
  /// hooks, the imports, NGX, AMD's runtime and DittoSR's on the host device);
  /// each one missing is said, and with none the title is left as it is.
@@ -53,7 +53,7 @@
      };
      let imports = [
          ("ffxCreateContext", dlss::create_context as *const () as usize),
-@@ -601,7 +600,7 @@
+@@ -630,7 +629,7 @@
      ];
      if let Some((missing, _)) = imports.iter().find(|(symbol, _)| image.bound_import(DLL, symbol).is_none()) {
          not_used(&format!("no import {missing}"));
@@ -62,7 +62,7 @@
      }
      // Each upscaler readied by itself: one missing leaves the other.
      let mut ready = false;
-@@ -631,7 +630,7 @@
+@@ -660,7 +659,7 @@
          if let Some(hint) = std::env::current_exe().ok().as_deref().and_then(Path::parent).and_then(runtimes_hint) {
              println!("dlss           {hint}");
          }
@@ -71,7 +71,7 @@
      }
      // The imports first: only the FidelityFX path calls them, and it is not
      // taken until the pick is detoured. The console's FidelityFX code is
-@@ -640,16 +639,50 @@
+@@ -669,16 +668,50 @@
          image.hook_import(DLL, symbol, entry)?;
          tracing::debug!("hook: {symbol} (LARP_UPSCALER)");
      }
@@ -126,7 +126,7 @@
  }
  
  /// What to say where neither the `fsr` nor the `dlss` folder is in
-@@ -883,6 +916,9 @@
+@@ -912,6 +945,9 @@
  fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
      use larp_game::prompts::Style;
      let words = [
@@ -136,7 +136,7 @@
          "auto",
          "playstation",
          "ps",
-@@ -897,7 +933,7 @@
+@@ -926,7 +962,7 @@
          "xbox",
      ];
      match larp_core::switch::word_in("LARP_PROMPTS", value, &words) {

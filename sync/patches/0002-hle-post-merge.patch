@@ -622,7 +622,7 @@
      }
 --- a/crates/larp-hle/src/modules/gameinput/mouse.rs
 +++ b/crates/larp-hle/src/modules/gameinput/mouse.rs
-@@ -164,8 +164,8 @@
+@@ -204,8 +204,8 @@
      pub fn parse(v: &str) -> Option<Self> {
          match v.trim().to_ascii_lowercase().as_str() {
              "auto" | "delay" | "pc" => Some(Self::Auto),
@@ -633,7 +633,7 @@
              _ => None,
          }
      }
-@@ -1189,7 +1189,12 @@
+@@ -1229,7 +1229,12 @@
      INVERT_Y.store(s.invert_y, Ordering::Relaxed);
      WHEEL_INVERT.store(s.wheel_invert, Ordering::Relaxed);
      VEHICLE_AUTO_CENTER_MODE.store(s.vehicle_auto_center as u8, Ordering::Relaxed);
@@ -816,7 +816,7 @@
          return;
 --- a/crates/larp-hle/src/settings.rs
 +++ b/crates/larp-hle/src/settings.rs
-@@ -531,7 +531,12 @@
+@@ -532,7 +532,12 @@
          Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
          Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
          Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
@@ -830,7 +830,7 @@
          Target::FilmGrain => crate::screenfx::set(crate::screenfx::Effect::FilmGrain, value == Some(0.0)),
          Target::LensFlares => crate::screenfx::set(crate::screenfx::Effect::LensFlares, value == Some(0.0)),
          // Read once, at the first translation; the aim vignette by `apps/larp` through
-@@ -1568,6 +1573,16 @@
+@@ -1569,6 +1574,16 @@
                      );
                  }
              }
@@ -847,7 +847,7 @@
          }
      }
      if let Some(scale) = draw_scale {
-@@ -2281,7 +2296,7 @@
+@@ -2282,7 +2297,7 @@
  
      #[test]
      fn the_effect_rows_and_motion_blur_have_no_variable() {
@@ -856,7 +856,7 @@
              let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
              assert_eq!(def.env, None, "{key}");
              assert!(env(def).is_none(), "{key}");
-@@ -2392,7 +2407,14 @@
+@@ -2393,7 +2408,14 @@
                  );
                  let named = !matches!(
                      def.target,
@@ -872,7 +872,7 @@
                  );
                  // A number (`80`, `20%`) is covered by the range the text names.
                  let numeric = c.text.trim_end_matches('%').parse::<f64>().is_ok();
-@@ -2593,4 +2615,50 @@
+@@ -2594,4 +2616,50 @@
              None
          );
      }
@@ -936,7 +936,7 @@
      Some(key)
 --- a/crates/larp-hle/src/settings/menu.rs
 +++ b/crates/larp-hle/src/settings/menu.rs
-@@ -1941,3 +1941,21 @@
+@@ -1950,3 +1950,21 @@
          }
      }
  }
