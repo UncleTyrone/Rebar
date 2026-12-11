@@ -460,7 +460,15 @@
  | `LARP_CARD_WAIT` | `0`, `off`, `report`, other | watchdog | GPU wait mode: `0` off; `report` one wait; default slices waits and logs slow work. |
 --- a/locales/de.json
 +++ b/locales/de.json
-@@ -526,6 +526,10 @@
+@@ -454,6 +454,7 @@
+         "setting.start_reason.resolution": "der Titel erstellt Fenster und Backbuffer einmalig beim Start in dieser Größe",
+         "setting.start_reason.rt_local_shadows": "der Titel übernimmt den Wert im Betrieb, zeichnet aber erst damit, wenn seine Renderer-Ressourcen neu erstellt sind",
+         "setting.start_reason.shader_translation": "die Shader des Spiels werden einmalig beim Start damit übersetzt",
++        "setting.start_reason.code_patch": "der Code des Spiels wird einmalig vor seinem Start dafür angepasst",
+         "setting.start_reason.upload_buffers": "GPU-Upload-Buffer des Hosts werden einmal bei der Geräteinitialisierung gewählt",
+         "setting.start_reason.weather_fix": "der Hook wird einmal vor dem Start des Titels gesetzt",
+         "setting.subsurface_scatter_quality.about": "Qualität der Subsurface Scattering (Haut usw.).",
+@@ -526,6 +527,10 @@
          "setting.vehicle_texture_limit.label": "Fahrzeug-Texturen",
          "setting.vignette.about": "Die abgedunkelten Ecken und Ränder des Bildes, auch beim Zielen oder schnellen Fahren. Aus entfernt sie. Nur Spielversion 1.0.2.1.",
          "setting.vignette.label": "Vignette",
@@ -473,7 +481,15 @@
          "setting.volumetrics_quality.about": "Qualität volumetrischer Effekte (Nebel, Lichtschächte).",
 --- a/locales/en.json
 +++ b/locales/en.json
-@@ -523,6 +523,10 @@
+@@ -451,6 +451,7 @@
+         "setting.start_reason.resolution": "the title makes its window and back buffers at this size once, at start",
+         "setting.start_reason.rt_local_shadows": "the title takes the value while it runs, but draws with it only once its renderer's resources are made again",
+         "setting.start_reason.shader_translation": "the title's shaders are translated with it once, at start",
++        "setting.start_reason.code_patch": "the title's code is patched for it once, before it runs",
+         "setting.start_reason.upload_buffers": "host GPU upload buffers are chosen once at device startup",
+         "setting.start_reason.weather_fix": "the hook is installed once before the title starts",
+         "setting.subsurface_scatter_quality.about": "Quality of subsurface scattering (skin and the like).",
+@@ -523,6 +524,10 @@
          "setting.vehicle_texture_limit.label": "Vehicle texture limit",
          "setting.vignette.about": "The darkened corners and edges of the picture, also when aiming or moving fast. Off removes them. Game build 1.0.2.1 only.",
          "setting.vignette.label": "Vignette",
@@ -486,7 +502,15 @@
          "setting.volumetrics_quality.about": "Quality of volumetric effects (fog, light shafts).",
 --- a/locales/es.json
 +++ b/locales/es.json
-@@ -524,6 +524,10 @@
+@@ -452,6 +452,7 @@
+         "setting.start_reason.resolution": "el juego crea su ventana y búferes a este tamaño una vez, al iniciar",
+         "setting.start_reason.rt_local_shadows": "el juego toma el valor mientras se ejecuta, pero solo dibuja con él cuando sus recursos de renderizado se crean de nuevo",
+         "setting.start_reason.shader_translation": "los shaders del juego se traducen con él una sola vez, al iniciar",
++        "setting.start_reason.code_patch": "el código del juego se parchea para ello una vez, antes de ejecutarse",
+         "setting.start_reason.upload_buffers": "los búferes de subida de la GPU del anfitrión se eligen una vez al iniciar el dispositivo",
+         "setting.start_reason.weather_fix": "el hook se instala una vez antes de iniciar el título",
+         "setting.subsurface_scatter_quality.about": "Calidad de la dispersión subsuperficial (piel y similares).",
+@@ -524,6 +525,10 @@
          "setting.vehicle_texture_limit.label": "Límite de textura de vehículos",
          "setting.vignette.about": "Las esquinas y los bordes oscurecidos de la imagen, también al apuntar o ir rápido. Desactivado los quita. Solo versión 1.0.2.1.",
          "setting.vignette.label": "Viñeteado",
@@ -499,7 +523,15 @@
          "setting.volumetrics_quality.about": "Calidad de los efectos volumétricos (niebla, haces de luz).",
 --- a/locales/fr.json
 +++ b/locales/fr.json
-@@ -526,6 +526,10 @@
+@@ -454,6 +454,7 @@
+         "setting.start_reason.resolution": "le titre crée sa fenêtre et ses tampons arrière à cette taille une fois au démarrage",
+         "setting.start_reason.rt_local_shadows": "le jeu prend la valeur pendant l'exécution, mais ne dessine avec elle qu'une fois ses ressources de rendu recréées",
+         "setting.start_reason.shader_translation": "les shaders du jeu sont traduits avec elle une seule fois, au démarrage",
++        "setting.start_reason.code_patch": "le code du jeu est modifié pour cela une fois, avant son exécution",
+         "setting.start_reason.upload_buffers": "les tampons de transmission GPU de l'hôte sont choisis une fois à l'initialisation de l'appareil",
+         "setting.start_reason.weather_fix": "le hook est installé une fois avant le démarrage du titre",
+         "setting.subsurface_scatter_quality.about": "Qualité de la diffusion sous-surfacique (peau, etc.).",
+@@ -526,6 +527,10 @@
          "setting.vehicle_texture_limit.label": "Textures véhicules",
          "setting.vignette.about": "Les coins et bords assombris de l'image, y compris en visant ou en allant vite. Désactivé les supprime. Version 1.0.2.1 uniquement.",
          "setting.vignette.label": "Vignettage",
@@ -512,7 +544,15 @@
          "setting.volumetrics_quality.about": "Qualité des effets volumétriques (brouillard, faisceaux lumineux).",
 --- a/locales/it.json
 +++ b/locales/it.json
-@@ -523,6 +523,10 @@
+@@ -455,6 +455,7 @@
+         "setting.start_reason.resolution": "il gioco crea la sua finestra e i suoi back buffer a questa dimensione una sola volta, all'avvio",
+         "setting.start_reason.rt_local_shadows": "il gioco applica il valore mentre è in esecuzione, ma lo usa nel disegno solo quando le sue risorse di rendering vengono ricreate",
+         "setting.start_reason.shader_translation": "gli shader del gioco vengono tradotti con esso una sola volta, all'avvio",
++        "setting.start_reason.code_patch": "il codice del gioco viene modificato per questo una volta, prima dell'esecuzione",
+         "setting.start_reason.upload_buffers": "i buffer di upload GPU dell'host vengono scelti una sola volta all'avvio del dispositivo",
+         "setting.start_reason.weather_fix": "l'hook viene installato una sola volta prima dell'avvio del titolo",
+         "setting.subsurface_scatter_quality.about": "Qualità della diffusione sotto la superficie (pelle e simili).",
+@@ -523,6 +524,10 @@
          "setting.vehicle_texture_limit.label": "Limite texture dei veicoli",
          "setting.vignette.about": "Gli angoli e i bordi scuriti dell'immagine, anche mirando o andando veloci. Disattivato li rimuove. Solo versione 1.0.2.1.",
          "setting.vignette.label": "Vignettatura",
@@ -525,7 +565,15 @@
          "setting.volumetrics_quality.about": "Qualità degli effetti volumetrici (nebbia, fasci di luce).",
 --- a/locales/pl.json
 +++ b/locales/pl.json
-@@ -522,6 +522,10 @@
+@@ -450,6 +450,7 @@
+         "setting.start_reason.resolution": "gra tworzy okno i bufory tylne w tym rozmiarze tylko raz, przy uruchomieniu",
+         "setting.start_reason.rt_local_shadows": "gra pobiera wartość w trakcie działania, ale rysuje z nią dopiero po odtworzeniu zasobów renderera",
+         "setting.start_reason.shader_translation": "shadery gry są tłumaczone z tym ustawieniem jednorazowo, przy starcie",
++        "setting.start_reason.code_patch": "kod gry jest w tym celu raz modyfikowany, zanim się uruchomi",
+         "setting.start_reason.upload_buffers": "bufory wysyłkowe GPU hosta wybierane są raz przy inicjalizacji urządzenia",
+         "setting.start_reason.weather_fix": "hook jest instalowany raz przed uruchomieniem tytułu",
+         "setting.subsurface_scatter_quality.about": "Jakość rozpraszania podpowierzchniowego (skóra i podobne).",
+@@ -522,6 +523,10 @@
          "setting.vehicle_texture_limit.label": "Limit tekstur pojazdów",
          "setting.vignette.about": "Przyciemnione rogi i krawędzie obrazu, także podczas celowania i szybkiej jazdy. Wyłączenie je usuwa. Tylko wersja 1.0.2.1.",
          "setting.vignette.label": "Winietowanie",
@@ -538,7 +586,15 @@
          "setting.volumetrics_quality.about": "Jakość efektów wolumetrycznych (mgła, snopy światła).",
 --- a/locales/pt-BR.json
 +++ b/locales/pt-BR.json
-@@ -522,6 +522,10 @@
+@@ -450,6 +450,7 @@
+         "setting.start_reason.resolution": "o jogo cria a janela e os back buffers neste tamanho uma vez, na inicialização",
+         "setting.start_reason.rt_local_shadows": "o jogo aplica o valor enquanto roda, mas só desenha com ele depois que os recursos do renderizador são recriados",
+         "setting.start_reason.shader_translation": "os shaders do jogo são traduzidos com ele uma única vez, na inicialização",
++        "setting.start_reason.code_patch": "o código do jogo é modificado para isso uma vez, antes de ser executado",
+         "setting.start_reason.upload_buffers": "os buffers de upload da GPU do host são escolhidos uma vez na inicialização do dispositivo",
+         "setting.start_reason.weather_fix": "o hook é instalado uma vez antes de iniciar o título",
+         "setting.subsurface_scatter_quality.about": "Qualidade do espalhamento subsuperficial (pele e semelhantes).",
+@@ -522,6 +523,10 @@
          "setting.vehicle_texture_limit.label": "Limite de textura de veículos",
          "setting.vignette.about": "Os cantos e as bordas escurecidos da imagem, inclusive ao mirar ou andar rápido. Desligado os remove. Somente versão 1.0.2.1.",
          "setting.vignette.label": "Vinheta",
@@ -551,7 +607,15 @@
          "setting.volumetrics_quality.about": "Qualidade dos efeitos volumétricos (neblina, feixes de luz).",
 --- a/locales/ru.json
 +++ b/locales/ru.json
-@@ -520,6 +520,10 @@
+@@ -448,6 +448,7 @@
+     "setting.start_reason.resolution": "игра создаёт окно и буферы этого размера 1 раз при запуске",
+     "setting.start_reason.rt_local_shadows": "игра принимает значение на ходу, но рисует с ним только после пересоздания ресурсов рендерера",
+     "setting.start_reason.shader_translation": "шейдеры игры транслируются с ним один раз, при запуске",
++        "setting.start_reason.code_patch": "код игры однократно изменяется для этого до его запуска",
+     "setting.start_reason.upload_buffers": "буферы загрузки GPU хоста выбираются 1 раз при инициализации устройства",
+     "setting.start_reason.weather_fix": "хук устанавливается один раз до запуска приложения",
+     "setting.subsurface_scatter_quality.about": "Качество подповерхностного рассеивания (кожа и др.).",
+@@ -520,6 +521,10 @@
      "setting.vehicle_texture_limit.label": "Текстуры транспорта",
      "setting.vignette.about": "Затемнённые углы и края изображения, в том числе при прицеливании и быстрой езде. «Выкл.» убирает их. Только версия 1.0.2.1.",
      "setting.vignette.label": "Виньетирование",
@@ -564,7 +628,15 @@
      "setting.volumetrics_quality.about": "Качество объёмных эффектов (туман, лучи света).",
 --- a/locales/tr.json
 +++ b/locales/tr.json
-@@ -523,6 +523,10 @@
+@@ -451,6 +451,7 @@
+         "setting.start_reason.resolution": "oyun penceresini ve arka tamponlarını başlangıçta bir kez bu boyutta oluşturur",
+         "setting.start_reason.rt_local_shadows": "oyun değeri çalışırken alır, ancak çizimi yalnızca oluşturucu kaynakları yeniden oluşturulduğunda yapar",
+         "setting.start_reason.shader_translation": "oyunun shader'ları bununla yalnızca bir kez, başlangıçta çevrilir",
++        "setting.start_reason.code_patch": "oyunun kodu bunun için çalışmadan önce bir kez yamalanır",
+         "setting.start_reason.upload_buffers": "ana bilgisayar GPU yükleme tamponları aygıt başlatılışında bir kez seçilir",
+         "setting.start_reason.weather_fix": "kanca başlık başlamadan önce bir kez yerleştirilir",
+         "setting.subsurface_scatter_quality.about": "Yüzey altı saçılım kalitesi (cilt vb.).",
+@@ -523,6 +524,10 @@
          "setting.vehicle_texture_limit.label": "Araç doku sınırı",
          "setting.vignette.about": "Görüntünün karartılmış köşe ve kenarları, nişan alırken veya hızlı giderken de. Kapalı bunları kaldırır. Yalnızca 1.0.2.1 sürümü.",
          "setting.vignette.label": "Vinyet",
@@ -577,7 +649,15 @@
          "setting.volumetrics_quality.about": "Hacimsel efektlerin kalitesi (sis, ışık huzmeleri).",
 --- a/locales/zh-CN.json
 +++ b/locales/zh-CN.json
-@@ -526,6 +526,10 @@
+@@ -454,6 +454,7 @@
+         "setting.start_reason.resolution": "游戏仅在启动时按此尺寸创建窗口与后台缓冲区",
+         "setting.start_reason.rt_local_shadows": "游戏运行时会读取该值，但要等渲染器资源重新创建后才会按它绘制",
+         "setting.start_reason.shader_translation": "游戏的着色器仅在启动时按此设置翻译一次",
++        "setting.start_reason.code_patch": "游戏代码会在运行前为此修补一次",
+         "setting.start_reason.upload_buffers": "主机 GPU 上传缓冲区在设备启动时选定一次",
+         "setting.start_reason.weather_fix": "该挂钩仅在程序启动前安装一次",
+         "setting.subsurface_scatter_quality.about": "次表面散射品质（皮肤等材质）。",
+@@ -526,6 +527,10 @@
          "setting.vehicle_texture_limit.label": "载具纹理上限",
          "setting.vignette.about": "画面四角和边缘的压暗效果，包括瞄准或高速移动时。关闭即移除。仅限游戏版本 1.0.2.1。",
          "setting.vignette.label": "暗角",
@@ -590,7 +670,15 @@
          "setting.volumetrics_quality.about": "体积效果品质（雾、光束）。",
 --- a/locales/zh-TW.json
 +++ b/locales/zh-TW.json
-@@ -525,6 +525,10 @@
+@@ -453,6 +453,7 @@
+         "setting.start_reason.resolution": "遊戲僅在啟動時依此尺寸建立視窗與後台緩衝區",
+         "setting.start_reason.rt_local_shadows": "遊戲執行時會讀取此值，但要等渲染器資源重新建立後才會依它繪製",
+         "setting.start_reason.shader_translation": "遊戲的著色器僅在啟動時依此設定翻譯一次",
++        "setting.start_reason.code_patch": "遊戲程式碼會在執行前為此修補一次",
+         "setting.start_reason.upload_buffers": "主機 GPU 上傳緩衝區在裝置啟動時選定一次",
+         "setting.start_reason.weather_fix": "此掛鉤僅在程式啟動前安裝一次",
+         "setting.subsurface_scatter_quality.about": "次表面散射品質（皮膚等材質）。",
+@@ -525,6 +526,10 @@
          "setting.vehicle_texture_limit.label": "載具紋理上限",
          "setting.vignette.about": "畫面四角和邊緣的壓暗效果，包括瞄準或高速移動時。關閉即移除。僅限遊戲版本 1.0.2.1。",
          "setting.vignette.label": "暗角",

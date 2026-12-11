@@ -448,6 +448,7 @@
     "setting.start_reason.resolution": "игра создаёт окно и буферы этого размера 1 раз при запуске",
     "setting.start_reason.rt_local_shadows": "игра принимает значение на ходу, но рисует с ним только после пересоздания ресурсов рендерера",
     "setting.start_reason.shader_translation": "шейдеры игры транслируются с ним один раз, при запуске",
+        "setting.start_reason.code_patch": "код игры однократно изменяется для этого до его запуска",
     "setting.start_reason.upload_buffers": "буферы загрузки GPU хоста выбираются 1 раз при инициализации устройства",
     "setting.start_reason.weather_fix": "хук устанавливается один раз до запуска приложения",
     "setting.subsurface_scatter_quality.about": "Качество подповерхностного рассеивания (кожа и др.).",

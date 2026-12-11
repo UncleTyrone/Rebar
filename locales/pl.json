@@ -450,6 +450,7 @@
         "setting.start_reason.resolution": "gra tworzy okno i bufory tylne w tym rozmiarze tylko raz, przy uruchomieniu",
         "setting.start_reason.rt_local_shadows": "gra pobiera wartość w trakcie działania, ale rysuje z nią dopiero po odtworzeniu zasobów renderera",
         "setting.start_reason.shader_translation": "shadery gry są tłumaczone z tym ustawieniem jednorazowo, przy starcie",
+        "setting.start_reason.code_patch": "kod gry jest w tym celu raz modyfikowany, zanim się uruchomi",
         "setting.start_reason.upload_buffers": "bufory wysyłkowe GPU hosta wybierane są raz przy inicjalizacji urządzenia",
         "setting.start_reason.weather_fix": "hook jest instalowany raz przed uruchomieniem tytułu",
         "setting.subsurface_scatter_quality.about": "Jakość rozpraszania podpowierzchniowego (skóra i podobne).",

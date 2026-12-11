@@ -455,6 +455,7 @@
         "setting.start_reason.resolution": "il gioco crea la sua finestra e i suoi back buffer a questa dimensione una sola volta, all'avvio",
         "setting.start_reason.rt_local_shadows": "il gioco applica il valore mentre è in esecuzione, ma lo usa nel disegno solo quando le sue risorse di rendering vengono ricreate",
         "setting.start_reason.shader_translation": "gli shader del gioco vengono tradotti con esso una sola volta, all'avvio",
+        "setting.start_reason.code_patch": "il codice del gioco viene modificato per questo una volta, prima dell'esecuzione",
         "setting.start_reason.upload_buffers": "i buffer di upload GPU dell'host vengono scelti una sola volta all'avvio del dispositivo",
         "setting.start_reason.weather_fix": "l'hook viene installato una sola volta prima dell'avvio del titolo",
         "setting.subsurface_scatter_quality.about": "Qualità della diffusione sotto la superficie (pelle e simili).",

@@ -451,6 +451,7 @@
         "setting.start_reason.resolution": "oyun penceresini ve arka tamponlarını başlangıçta bir kez bu boyutta oluşturur",
         "setting.start_reason.rt_local_shadows": "oyun değeri çalışırken alır, ancak çizimi yalnızca oluşturucu kaynakları yeniden oluşturulduğunda yapar",
         "setting.start_reason.shader_translation": "oyunun shader'ları bununla yalnızca bir kez, başlangıçta çevrilir",
+        "setting.start_reason.code_patch": "oyunun kodu bunun için çalışmadan önce bir kez yamalanır",
         "setting.start_reason.upload_buffers": "ana bilgisayar GPU yükleme tamponları aygıt başlatılışında bir kez seçilir",
         "setting.start_reason.weather_fix": "kanca başlık başlamadan önce bir kez yerleştirilir",
         "setting.subsurface_scatter_quality.about": "Yüzey altı saçılım kalitesi (cilt vb.).",

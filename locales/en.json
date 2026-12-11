@@ -451,6 +451,7 @@
         "setting.start_reason.resolution": "the title makes its window and back buffers at this size once, at start",
         "setting.start_reason.rt_local_shadows": "the title takes the value while it runs, but draws with it only once its renderer's resources are made again",
         "setting.start_reason.shader_translation": "the title's shaders are translated with it once, at start",
+        "setting.start_reason.code_patch": "the title's code is patched for it once, before it runs",
         "setting.start_reason.upload_buffers": "host GPU upload buffers are chosen once at device startup",
         "setting.start_reason.weather_fix": "the hook is installed once before the title starts",
         "setting.subsurface_scatter_quality.about": "Quality of subsurface scattering (skin and the like).",

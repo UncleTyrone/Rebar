@@ -454,6 +454,7 @@
         "setting.start_reason.resolution": "der Titel erstellt Fenster und Backbuffer einmalig beim Start in dieser Größe",
         "setting.start_reason.rt_local_shadows": "der Titel übernimmt den Wert im Betrieb, zeichnet aber erst damit, wenn seine Renderer-Ressourcen neu erstellt sind",
         "setting.start_reason.shader_translation": "die Shader des Spiels werden einmalig beim Start damit übersetzt",
+        "setting.start_reason.code_patch": "der Code des Spiels wird einmalig vor seinem Start dafür angepasst",
         "setting.start_reason.upload_buffers": "GPU-Upload-Buffer des Hosts werden einmal bei der Geräteinitialisierung gewählt",
         "setting.start_reason.weather_fix": "der Hook wird einmal vor dem Start des Titels gesetzt",
         "setting.subsurface_scatter_quality.about": "Qualität der Subsurface Scattering (Haut usw.).",

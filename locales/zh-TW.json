@@ -453,6 +453,7 @@
         "setting.start_reason.resolution": "遊戲僅在啟動時依此尺寸建立視窗與後台緩衝區",
         "setting.start_reason.rt_local_shadows": "遊戲執行時會讀取此值，但要等渲染器資源重新建立後才會依它繪製",
         "setting.start_reason.shader_translation": "遊戲的著色器僅在啟動時依此設定翻譯一次",
+        "setting.start_reason.code_patch": "遊戲程式碼會在執行前為此修補一次",
         "setting.start_reason.upload_buffers": "主機 GPU 上傳緩衝區在裝置啟動時選定一次",
         "setting.start_reason.weather_fix": "此掛鉤僅在程式啟動前安裝一次",
         "setting.subsurface_scatter_quality.about": "次表面散射品質（皮膚等材質）。",

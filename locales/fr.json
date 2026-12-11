@@ -454,6 +454,7 @@
         "setting.start_reason.resolution": "le titre crée sa fenêtre et ses tampons arrière à cette taille une fois au démarrage",
         "setting.start_reason.rt_local_shadows": "le jeu prend la valeur pendant l'exécution, mais ne dessine avec elle qu'une fois ses ressources de rendu recréées",
         "setting.start_reason.shader_translation": "les shaders du jeu sont traduits avec elle une seule fois, au démarrage",
+        "setting.start_reason.code_patch": "le code du jeu est modifié pour cela une fois, avant son exécution",
         "setting.start_reason.upload_buffers": "les tampons de transmission GPU de l'hôte sont choisis une fois à l'initialisation de l'appareil",
         "setting.start_reason.weather_fix": "le hook est installé une fois avant le démarrage du titre",
         "setting.subsurface_scatter_quality.about": "Qualité de la diffusion sous-surfacique (peau, etc.).",

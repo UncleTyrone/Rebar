@@ -450,6 +450,7 @@
         "setting.start_reason.resolution": "o jogo cria a janela e os back buffers neste tamanho uma vez, na inicialização",
         "setting.start_reason.rt_local_shadows": "o jogo aplica o valor enquanto roda, mas só desenha com ele depois que os recursos do renderizador são recriados",
         "setting.start_reason.shader_translation": "os shaders do jogo são traduzidos com ele uma única vez, na inicialização",
+        "setting.start_reason.code_patch": "o código do jogo é modificado para isso uma vez, antes de ser executado",
         "setting.start_reason.upload_buffers": "os buffers de upload da GPU do host são escolhidos uma vez na inicialização do dispositivo",
         "setting.start_reason.weather_fix": "o hook é instalado uma vez antes de iniciar o título",
         "setting.subsurface_scatter_quality.about": "Qualidade do espalhamento subsuperficial (pele e semelhantes).",
