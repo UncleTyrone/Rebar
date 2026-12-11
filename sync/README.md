@@ -156,7 +156,7 @@ Four rule tables in `larp-sync.py` (and `sync/scrub.json`) are about single larp
   carries them; one that no longer applies stops the sync with git's message (larp changed those lines: redo the
   patch against the new larp, never edit the renamed files). Kept LF (`sync/patches/.gitattributes`).
   - Four patches, regenerated as one diff of the combined line against Rebar's tree (2026-12-10, re-based
-    onto the combined line with larp 59c31ead and the downstream v0.5.5 (the later larp 4e2e51ad merged without a re-base): a three-way merge per file of the old
+    onto the combined line with larp 540346c1 / 4f444d06 and the downstream v0.5.5 (later larp commits including 6c5788a7 merged without a re-base): a three-way merge per file of the old
     patched content onto the new combined tree, then `python sync/make-patches.py <combined> <renamed> <dir of
     resolved files>`), one per crate group:
     `0001-gpu-post-merge.patch` (`rebar-gpu`), `0002-hle-post-merge.patch` (`rebar-hle`),
@@ -186,7 +186,7 @@ a merge conflict can only come from larp editing the same spot:
 
 **Version.** larp's `Cargo.toml` says `version = "0.1.0"` and its releases exist only as git tags, so Rebar sets
 `[workspace.package] version` in `Cargo.toml` (and the matching `rebar*` entries in `Cargo.lock`) to the larp
-release it has taken (now `1.3.1-rc.4`, larp tag `v1.3.1-rc.4`). The launcher (status bar), `rebar.exe --version`,
+release it has taken (now `1.3.1`, larp tag `v1.3.1`). The launcher (status bar), `rebar.exe --version`,
 the `builds\rebar-<version>-release` folder and `launcher\tests\Core.Tests.ps1` all read that one number. After taking
 a new larp release tag the number is set **automatically**: `take-larp.ps1` runs `sync\bump-version.ps1` after every sync
 (merged or already contained). It reads larp's tags from `upstream` (ls-remote, so release tags that are not on larp's
