@@ -1943,7 +1943,7 @@ function Connect-RebarHandlers($App) {
     if ($e.ContainsKey("D3d12Status")) { Add-UiHandler $e.D3d12Status "Click" "Invoke-UiD3d12Click" }
     if ($e.ContainsKey("ShaderStatus")) { Add-UiHandler $e.ShaderStatus "Click" "Invoke-UiShaderStatusClick" }
     if ($e.ContainsKey("WarmupCancel")) { Add-UiHandler $e.WarmupCancel "Click" "Invoke-UiWarmupCancel" }
-    foreach ($nav in "NavPlay", "NavSetup", "NavSaves", "NavGame", "NavGameFiles", "NavTools", "NavLogs", "NavSettings") {
+    foreach ($nav in "NavPlay", "NavSetup", "NavSaves", "NavDlc", "NavGame", "NavGameFiles", "NavTools", "NavLogs", "NavSettings") {
         if ($e.ContainsKey($nav)) { Add-UiHandler $e[$nav] "Checked" "Invoke-UiNavChecked" }
     }
     if ($e.ContainsKey("SetupRefresh")) { Add-UiHandler $e.SetupRefresh "Click" "Invoke-UiSetupRefresh" }
@@ -2557,6 +2557,7 @@ function Get-PageNames {
         Play = "NavPlay"
         Setup = "NavSetup"
         Saves = "NavSaves"
+        Dlc = "NavDlc"
         Game = "NavGame"
         GameFiles = "NavGameFiles"
         Tools = "NavTools"
@@ -2655,6 +2656,7 @@ function Complete-PageLoad($App, [string]$Name) {
         "Play" { Update-SegmentPill $App "Console" }
         "Setup" { Update-PcSetupView $App }
         "Saves" { Update-SavesView $App }
+        "Dlc" { Update-DlcView $App }
         "Game" { Update-GameSettingsView $App }
         "GameFiles" { Set-CheckView $App }
         "Tools" { Update-ToolsView $App; Update-RuntimeSdkStatus $App; Update-SegmentPill $App "Profile" }
@@ -5447,6 +5449,78 @@ function Update-PcSetupSavePicker($App, [string]$Extra = "") {
     }
     if ($App.El.ContainsKey("SetupSaveStatus")) { $App.El.SetupSaveStatus.Text = $status }
     if ($App.El.ContainsKey("SetupSaveImport")) { $App.El.SetupSaveImport.IsEnabled = $count -gt 0 }
+}
+
+function Update-DlcView($App) {
+    # Owned add-on toggles (launcher-only rows) composed into REBAR_OWNED at launch.
+    if (-not $App.El.ContainsKey("DlcPackRows")) { return }
+    $rowsHost = $App.El.DlcPackRows
+    $rowsHost.Children.Clear()
+    $names = Get-SwitchRowNames
+    $catalog = Get-OwnedPackCatalog
+    $App.Loading = $true
+    try {
+        foreach ($key in @($catalog.Keys)) {
+            $pack = $catalog[$key]
+            $titleText = if ($names.Contains($key)) { [string]$names[$key] } else { $key }
+            $row = New-Object System.Windows.Controls.Border
+            $row.Padding = New-Object System.Windows.Thickness 0, 0, 0, 12
+            $grid = New-Object System.Windows.Controls.Grid
+            $c0 = New-Object System.Windows.Controls.ColumnDefinition; $c0.Width = New-Object System.Windows.GridLength 1, ([System.Windows.GridUnitType]::Star)
+            $c1 = New-Object System.Windows.Controls.ColumnDefinition; $c1.Width = [System.Windows.GridLength]::Auto
+            [void]$grid.ColumnDefinitions.Add($c0); [void]$grid.ColumnDefinitions.Add($c1)
+            $text = New-Object System.Windows.Controls.StackPanel
+            $title = New-Object System.Windows.Controls.TextBlock
+            $title.Text = $titleText; $title.FontWeight = "SemiBold"; $title.FontSize = 12
+            $detail = New-Object System.Windows.Controls.TextBlock
+            $detail.Text = [string]$pack.Help; $detail.TextWrapping = "Wrap"; $detail.FontSize = 11
+            $detail.Foreground = Get-UiBrush $App "Muted"; $detail.Margin = New-Object System.Windows.Thickness 0, 2, 0, 0
+            $idLine = New-Object System.Windows.Controls.TextBlock
+            $idLine.Text = "Store ID $($pack.StoreId)"; $idLine.FontSize = 10.5
+            $idLine.Foreground = Get-UiBrush $App "Muted"; $idLine.Margin = New-Object System.Windows.Thickness 0, 2, 0, 0
+            [void]$text.Children.Add($title); [void]$text.Children.Add($detail); [void]$text.Children.Add($idLine)
+            [System.Windows.Controls.Grid]::SetColumn($text, 0)
+            $cb = New-Object System.Windows.Controls.CheckBox
+            $cb.Tag = $key
+            $cb.VerticalAlignment = "Top"
+            $cb.Margin = New-Object System.Windows.Thickness 12, 2, 0, 0
+            $cb.IsChecked = Test-SwitchWordOn (Get-SwitchValue $App.Settings $key)
+            $cb.ToolTip = "Unlock $titleText"
+            Add-UiHandler $cb "Click" "Invoke-UiDlcPackChanged"
+            [System.Windows.Controls.Grid]::SetColumn($cb, 1)
+            [void]$grid.Children.Add($text); [void]$grid.Children.Add($cb)
+            $row.Child = $grid
+            [void]$rowsHost.Children.Add($row)
+        }
+    } finally { $App.Loading = $false }
+    Update-DlcOwnedStatus $App
+}
+
+function Update-DlcOwnedStatus($App) {
+    if (-not $App.El.ContainsKey("DlcOwnedStatus")) { return }
+    $grid = Get-GridTable $App.Settings
+    $ids = @(Get-OwnedIdsFromPackRows $grid)
+    if ($ids.Count -eq 0 -and $grid.Contains("REBAR_OWNED")) {
+        $ids = @(Get-OwnedIdsFromOwnedValue ([string]$grid["REBAR_OWNED"]))
+    }
+    $App.El.DlcOwnedStatus.Text = if ($ids.Count -eq 0) {
+        "REBAR_OWNED will not be set at launch (no add-ons selected)."
+    } else {
+        "At launch: REBAR_OWNED=$($ids -join ',')"
+    }
+}
+
+function Invoke-UiDlcPackChanged($App, $Control, $Info) {
+    if ($App.Loading) { return }
+    $key = [string]$Control.Tag
+    if ($key -eq "" -or -not (Get-OwnedPackCatalog).Contains($key)) { return }
+    $on = [bool]$Control.IsChecked
+    Set-SwitchValue $App.Settings $key $(if ($on) { "1" } else { "0" })
+    Save-RebarSettings $App.Settings (Get-RebarPaths $App.Folders).SettingsPath
+    Update-DlcOwnedStatus $App
+    $names = Get-SwitchRowNames
+    $label = if ($names.Contains($key)) { [string]$names[$key] } else { $key }
+    Set-Status $App $(if ($on) { "Marked $label as owned." } else { "Cleared ownership for $label." }) "ok"
 }
 
 function Update-SavesView($App) {

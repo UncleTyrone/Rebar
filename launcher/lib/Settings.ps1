@@ -252,7 +252,7 @@ function Get-SwitchNamePattern { '^(REBAR_[A-Z0-9_]+|--[a-z][a-z0-9-]*)$' }
 function Test-SwitchName([string]$Name) { $Name -cmatch (Get-SwitchNamePattern) }
 
 function Get-OwnedPackCatalog {
-    # Launcher-only rows (Game Settings) composed into REBAR_OWNED at launch.
+    # Launcher-only rows (DLC Unlocker page + Game Settings > Startup) composed into REBAR_OWNED at launch.
     [ordered]@{
         REBAR_OWNED_PACK_ULTIMATE = [pscustomobject]@{
             StoreId = "9PN4LLBR8RCH"

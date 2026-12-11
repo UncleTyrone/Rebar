@@ -26,7 +26,7 @@ try {
 
 $main = ConvertFrom-RebarXaml -Path ([IO.Path]::Combine($appRoot, "ui\Main.xaml")) -ThemePath $theme
 Assert-True ($main.Root -is [System.Windows.Window]) "Main.xaml loads as a Window"
-foreach ($name in "Root", "PlayBgLayer", "PlayBgRect", "Launch", "Stop", "BuildPicker", "ContainPill", "NavSetup", "PageSetup", "SetupCheckRows", "SetupRefresh", "SetupApplyAll", "NavSaves", "PageSaves", "SetupSavePicker", "SetupSaveImport", "SavesPageOpen", "BackupOn", "BackupKeep", "NavGame", "PageGame", "GameSettingsRows", "GameSettingsSave", "GameSettingsReset", "GameSettingsResetAll", "GameBrowseBindings", "GamePageSegmentButtons", "GamePageSegmentHost", "GamePageSegmentPill", "PresetPicker", "RuntimeSdkCard", "RuntimeRows", "RuntimeSdkRefresh", "ToolCommandPicker", "CheckRows", "RunsList", "SwitchGrid", "Folder_Root", "D3d12Status", "D3d12Dot", "D3d12Text", "PlayKeepLogs", "CheckBrowseGame", "PreloadBrowseGame", "AdvancedFoldersExpander", "ShaderStatus", "ShaderDot", "ShaderText", "WarmupHost", "WarmupBuild", "WarmupStep", "WarmupBar", "WarmupDetail", "WarmupElapsed", "WarmupCancel", "LogsDirBox", "LogsDirBrowse", "LogsDirSave", "LogsDirStatus", "LogsLiveElapsed", "LogsLiveFps", "UpdateCheck", "UpdateOpen", "CommunityLinkRows") {
+foreach ($name in "Root", "PlayBgLayer", "PlayBgRect", "Launch", "Stop", "BuildPicker", "ContainPill", "NavSetup", "PageSetup", "SetupCheckRows", "SetupRefresh", "SetupApplyAll", "NavSaves", "PageSaves", "NavDlc", "PageDlc", "DlcPackRows", "DlcOwnedStatus", "SetupSavePicker", "SetupSaveImport", "SavesPageOpen", "BackupOn", "BackupKeep", "NavGame", "PageGame", "GameSettingsRows", "GameSettingsSave", "GameSettingsReset", "GameSettingsResetAll", "GameBrowseBindings", "GamePageSegmentButtons", "GamePageSegmentHost", "GamePageSegmentPill", "PresetPicker", "RuntimeSdkCard", "RuntimeRows", "RuntimeSdkRefresh", "ToolCommandPicker", "CheckRows", "RunsList", "SwitchGrid", "Folder_Root", "D3d12Status", "D3d12Dot", "D3d12Text", "PlayKeepLogs", "CheckBrowseGame", "PreloadBrowseGame", "AdvancedFoldersExpander", "ShaderStatus", "ShaderDot", "ShaderText", "WarmupHost", "WarmupBuild", "WarmupStep", "WarmupBar", "WarmupDetail", "WarmupElapsed", "WarmupCancel", "LogsDirBox", "LogsDirBrowse", "LogsDirSave", "LogsDirStatus", "LogsLiveElapsed", "LogsLiveFps", "UpdateCheck", "UpdateOpen", "CommunityLinkRows") {
     Assert-True ($main.Names.ContainsKey($name)) "Main.xaml has $name"
 }
 foreach ($gone in "RayTracing", "ResolutionPicker", "DlssPicker", "BorderlessFullscreen", "CopySteam", "ApplySafeMode", "PreloadShaders", "ShowHud", "QuietMode", "RecordPipelines", "ToolGetDlss", "ToolGetFsr", "ToolGetD3d12", "ToolClearShaders", "RuntimePullDlss", "RuntimePullFsr", "RuntimePullD3d12", "RuntimePullMfg", "RuntimeSdkPullMissing", "GamePresetSegmentButtons") {
@@ -855,6 +855,25 @@ Update-UpdatePanel $app
 Assert-True ($e.UpdateLatest.Text -match 'Up to date') "update panel shows up to date"
 Assert-True ((Get-PageNames).Contains("Setup")) "Setup is a nav page"
 Assert-True ((Get-PageNames).Contains("Saves")) "Saves is a nav page"
+Assert-True ((Get-PageNames).Contains("Dlc")) "DLC Unlocker is a nav page"
+
+# ---------------------------------------------------------------- DLC Unlocker
+
+Show-Page $app "Dlc"
+Assert-equal "Dlc" $app.Page "Nav DLC Unlocker opens the page"
+Assert-equal "Visible" ([string]$e.PageDlc.Visibility) "DLC page is visible"
+$packCount = @((Get-OwnedPackCatalog).Keys).Count
+Assert-equal $packCount $e.DlcPackRows.Children.Count "DLC page lists every owned-pack toggle"
+Assert-True ($e.DlcOwnedStatus.Text -match 'REBAR_OWNED') "DLC status mentions REBAR_OWNED"
+$cb = $e.DlcPackRows.Children[0].Child.Children | Where-Object { $_ -is [System.Windows.Controls.CheckBox] } | Select-Object -First 1
+Assert-True ($null -ne $cb) "each DLC row has a checkbox"
+$cb.IsChecked = $true
+Invoke-UiDlcPackChanged $app $cb $null
+Assert-equal "1" (Get-SwitchValue $app.Settings ([string]$cb.Tag)) "toggling a pack marks it owned"
+Assert-True ($e.DlcOwnedStatus.Text -match (Get-OwnedPackCatalog)[[string]$cb.Tag].StoreId) "status shows that pack's store id"
+$cb.IsChecked = $false
+Invoke-UiDlcPackChanged $app $cb $null
+Assert-equal "0" (Get-SwitchValue $app.Settings ([string]$cb.Tag)) "clearing the toggle turns the pack off"
 
 # ---------------------------------------------------------------- settings
 

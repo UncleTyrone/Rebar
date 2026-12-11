@@ -141,6 +141,7 @@
             <RadioButton x:Name="NavPlay" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE768;" Content="Play" IsChecked="True"/>
             <RadioButton x:Name="NavSetup" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE7B8;" Content="PC Setup"/>
             <RadioButton x:Name="NavSaves" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE8B7;" Content="Saves"/>
+            <RadioButton x:Name="NavDlc" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE785;" Content="DLC Unlocker"/>
             <RadioButton x:Name="NavGame" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE771;" Content="Game Settings"/>
             <RadioButton x:Name="NavGameFiles" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE9D5;" Content="Hash Check"/>
             <RadioButton x:Name="NavTools" Style="{StaticResource NavItem}" GroupName="Nav" Tag="&#xE90F;" Content="Build &amp; Tools"/>
@@ -593,6 +594,35 @@
                     <ComboBox x:Name="BackupPicker" MinHeight="32" Height="32" FontSize="12"/>
                   </DockPanel>
                 </StackPanel>
+              </HeaderedContentControl>
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
+
+        <!-- ======================================================== DLC Unlocker -->
+        <Grid x:Name="PageDlc" Visibility="Collapsed">
+          <Grid.RenderTransform><TranslateTransform/></Grid.RenderTransform>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+          <StackPanel Margin="2,0,0,16">
+            <TextBlock Style="{StaticResource PageTitle}" Text="DLC Unlocker"/>
+            <TextBlock Style="{StaticResource PageLede}" Text="Tell the store layer which Xbox add-ons you own so their content unlocks. Composed into REBAR_OWNED at launch."/>
+          </StackPanel>
+          <ScrollViewer x:Name="PageDlcScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,0,-18,0" Padding="0,0,10,0"
+                        CanContentScroll="False" PanningMode="VerticalOnly">
+            <StackPanel>
+              <HeaderedContentControl Style="{StaticResource Card}" Header="Owned add-ons"
+                                      Tag="Each toggle maps to a store durable ID. Only named add-ons get a valid licence.">
+                <StackPanel>
+                  <StackPanel x:Name="DlcPackRows"/>
+                  <TextBlock x:Name="DlcOwnedStatus" Style="{StaticResource Caption}" Margin="0,14,0,0" TextWrapping="Wrap" Text=""/>
+                </StackPanel>
+              </HeaderedContentControl>
+              <HeaderedContentControl Style="{StaticResource Card}" Header="How it works" Margin="0,16,0,0">
+                <TextBlock Style="{StaticResource Caption}" FontSize="11.5" TextWrapping="Wrap"
+                           Text="Rebar does not download DLC files. These toggles only report ownership to the title's store queries (REBAR_OWNED). The add-on content must already be in your game folder. The same rows also appear under Game Settings &gt; Startup."/>
               </HeaderedContentControl>
             </StackPanel>
           </ScrollViewer>
