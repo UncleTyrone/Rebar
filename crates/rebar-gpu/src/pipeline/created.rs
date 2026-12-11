@@ -650,9 +650,12 @@ fn shader_whole(bytes: &[u8]) -> u64 {
 fn shader_index(path: &Path) -> io::Result<(HashSet<String>, u64)> {
     let catalog = Catalog::open(path, shader_whole)?;
     let mut shaders = HashSet::new();
-    let whole = visit_shaders(catalog.bytes(), |full, _| {
+    let mut containers: Vec<&[u8]> = Vec::new();
+    let whole = split_shaders(catalog.bytes(), |container| containers.push(container));
+    let total_bytes = containers.iter().map(|container| container.len()).sum();
+    for full in hash_containers(&containers, total_bytes) {
         shaders.insert(full.to_hex()[..16].to_owned());
-    });
+    }
     Ok((shaders, whole))
 }
 

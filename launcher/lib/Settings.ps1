@@ -1480,7 +1480,7 @@ function Get-GameGroups {
         [pscustomobject]@{ id = "shaders"; title = "Shaders"; always = $true; blurb = "The NVIDIA driver's shader heap for rebar.exe (set in the driver once, with administrator rights; too small and runs end with 0x887A0005), then how shaders are compiled and kept."; keys = @(
                 "REBAR_PRELOAD_THREADS", "REBAR_PIPELINE_HOLD_PRIORITY", "REBAR_PIPELINE_BLOBS", "REBAR_WARM_MANIFEST", "REBAR_QUAD_PREWARM",
                 "REBAR_KEEP_DRAWN_PIPELINES", "REBAR_KEEP_GRAPHICS_PIPELINES", "REBAR_NVIDIA_SHADOW_REPLACE", "REBAR_PIPELINE_WAIT_MS", "REBAR_QUAD_VARIANT_WAIT",
-                "REBAR_PIPELINE_BLOBS_MEMORY_MB", "REBAR_LAZY_PIPELINES", "REBAR_WAIT_PIPELINES") },
+                "REBAR_PIPELINE_BLOBS_MEMORY_MB", "REBAR_LAZY_PIPELINES", "REBAR_WAIT_PIPELINES", "REBAR_CATALOG_MMAP") },
         [pscustomobject]@{ id = "performance"; title = "Performance"; blurb = "World loading, memory (the game's sound kept in memory too), streaming, waits and copy optimisations."; keys = @(
                 "REBAR_KEEP_WORLD_LOAD", "REBAR_AUDIO_LOCK", "REBAR_TITLE_MEMORY", "REBAR_RESIDENCY_PRIORITY", "REBAR_RESIDENCY_ALIAS_POOL", "REBAR_OPT_FENCE_WAIT", "REBAR_PATCH_WAITS", "REBAR_PACK_COPIES", "REBAR_ASYNC_COMPUTE",
                 "REBAR_SUBRENDER_WORKERS", "REBAR_DSTORAGE_WORKERS", "REBAR_DSTORAGE_STAGING_MB", "REBAR_DSTORAGE_CACHE_GB", "REBAR_KEPT_MIPS_MB", "REBAR_HOST_RAM_FLOOR_MB", "REBAR_OWNERLESS_VIEWS",

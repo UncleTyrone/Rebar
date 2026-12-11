@@ -2078,7 +2078,18 @@
          }
 --- a/crates/larp-gpu/src/pipeline/created.rs
 +++ b/crates/larp-gpu/src/pipeline/created.rs
-@@ -656,8 +656,8 @@
+@@ -650,14 +650,17 @@
+ fn shader_index(path: &Path) -> io::Result<(HashSet<String>, u64)> {
+     let catalog = Catalog::open(path, shader_whole)?;
+     let mut shaders = HashSet::new();
+-    let whole = visit_shaders(catalog.bytes(), |full, _| {
++    let mut containers: Vec<&[u8]> = Vec::new();
++    let whole = split_shaders(catalog.bytes(), |container| containers.push(container));
++    let total_bytes = containers.iter().map(|container| container.len()).sum();
++    for full in hash_containers(&containers, total_bytes) {
+         shaders.insert(full.to_hex()[..16].to_owned());
+-    });
++    }
      Ok((shaders, whole))
  }
  
@@ -2089,7 +2100,7 @@
      if !bytes.starts_with(SHADERS_TAG) {
          return 0;
      }
-@@ -665,9 +665,44 @@
+@@ -665,9 +668,44 @@
      let mut whole = SHADERS_TAG.len();
      while let Some(container) = at.u32().and_then(|len| at.bytes(len as usize)) {
          whole += 4 + container.len();
@@ -2135,7 +2146,7 @@
  }
  
  /// The file's bytes; none for a missing file, any other error returned.
-@@ -720,10 +755,13 @@
+@@ -720,10 +758,13 @@
      /// The index, and the file's length up to its last whole record: the
      /// same keys and boundary as `shader_index` reads.
      pub(crate) fn new(bytes: &'a [u8]) -> (Self, u64) {
