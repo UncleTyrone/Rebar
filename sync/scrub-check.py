@@ -30,7 +30,12 @@ def main() -> int:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
             continue
+        # Patches may remove foreign names on "-" lines against the raw combined
+        # tree; only added ("+") lines of sync/patches must stay clean.
+        patch = name.replace("\\", "/").startswith("sync/patches/") and name.endswith(".patch")
         for i, line in enumerate(text.splitlines(), 1):
+            if patch and not (line.startswith("+") and not line.startswith("+++")):
+                continue
             m = pattern.search(line.lower())
             if m:
                 hits.append(f"{name}:{i}: {m.group(0)}")
