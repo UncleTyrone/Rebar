@@ -5,8 +5,9 @@
 //!   an external MFG Unlocker DLL (`winmm.dll` or `MFGUnlocker.dll`) before the D3D12 device or
 //!   Streamline initializes when present (picking Streamline automatically if external proxy +
 //!   Streamline files exist on RTX 30/20-series GPUs via `fg_choice`).
-//! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `<larp-root>\mods`, `<exe-dir>\mods`,
-//!   and `%LOCALAPPDATA%\larp\mods` (deduplicated by filename). Set `LARP_NO_MODS=1` to disable.
+//! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `LARP_MODS_DIR` (when set),
+//!   `<larp-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\larp\mods` (deduplicated by
+//!   filename). Set `LARP_NO_MODS=1` to disable.
 //!   The `.asi` files beside `ViceHook.dll` are left to ViceHook, which loads them itself,
 //!   once it has loaded; if it fails to load, larp loads them as without it.
 //! - A `winmm.dll` proxy beside `larp.exe`: `winmm.dll` is delay-loaded (`build.rs`), so it is
@@ -16,6 +17,9 @@
 //!   the above load, for mods that only start in a host program they know.
 //! - `LARP_ULTRAWIDE=1` (the launcher's Ultrawide toggle): starts the built-in
 //!   ultrawide mod (`larp-ultrawide`), options in `ultrawide\uw-options.ini`.
+//!   A 16:10 Resolution (`LARP_RESOLUTION=2560x1600`, ...), which the title's own
+//!   mode list lacks, starts its resolution, aspect and UI patches alone, at that
+//!   size.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -47,31 +51,49 @@ fn load_library(_path: &Path) -> Result<(), u32> {
 
 /// Starts the built-in ultrawide mod ([`larp_ultrawide`]) when
 /// `LARP_ULTRAWIDE=1`, its options in `ultrawide\uw-options.ini` beside the
-/// executable. `game_dir` is the title's folder (its version check).
+/// executable; or, for a Resolution the title does not list
+/// ([`unlisted_resolution`], 16:10), only its resolution, aspect and UI
+/// patches at that size, whatever the toggle says: the ini is not used
+/// then, and the back-buffer block, heaps and page pool stay this layer's
+/// (`hooks` capacities and `backbuffer_budget`, sized from that output).
+/// `game_dir` is the title's folder (its version check).
 pub fn start_ultrawide(game_dir: Option<&Path>) {
-    if !std::env::var("LARP_ULTRAWIDE").is_ok_and(|v| v.trim() == "1") {
+    let toggled = std::env::var("LARP_ULTRAWIDE").is_ok_and(|v| v.trim() == "1");
+    let custom = unlisted_resolution();
+    if !toggled && custom.is_none() {
         return;
     }
-    let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|d| d.join("ultrawide")))
-    else {
+    let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("ultrawide"))) else {
         return;
     };
-    let started = larp_ultrawide::start(dir, game_dir.map(Path::to_path_buf));
-    let res = started
-        .res
-        .map_or("the title's own".to_string(), |(w, h)| format!("{w}x{h}"));
-    tracing::info!(
-        res = %res,
-        patching = started.patching,
-        ini = %started.ini.display(),
-        "ultrawide on"
-    );
-    eprintln!(
-        "Ultrawide on: {res} resolution; options in {}.",
-        started.ini.display()
-    );
+    let started = larp_ultrawide::start_at(dir, game_dir.map(Path::to_path_buf), custom);
+    if started.patching && started.res.is_some() {
+        // Asked at the title's first settings apply: whether the patches went
+        // in, which the output size and the back-buffer budget follow.
+        larp_hle::settings::any_size_patches(larp_ultrawide::settle);
+    }
+    let res = started.res.map_or("the title's own".to_string(), |(w, h)| format!("{w}x{h}"));
+    tracing::info!(res = %res, patching = started.patching, toggled, hosted = custom.is_some(), "ultrawide on");
+    match custom {
+        Some(_) if toggled => eprintln!(
+            "Resolution {res} is not one the title lists: its any-resolution patches are on at that size; uw-options.ini is not used with a 16:10 Resolution."
+        ),
+        Some(_) => eprintln!(
+            "Resolution {res} is not one the title lists: its any-resolution patches are on at that size."
+        ),
+        None => eprintln!("Ultrawide on: {res} resolution; options in {}.", started.ini.display()),
+    }
+}
+
+/// The Resolution option's size (`LARP_RESOLUTION`) when neither the title's
+/// own mode list nor larp's native ultrawide sizes (3440x1440, 3840x1200,
+/// 5120x1440) have it (the 16:10 sizes): those need
+/// [`larp_ultrawide`]'s any-resolution patches, which this then starts
+/// with that size whatever the Ultrawide toggle says.
+fn unlisted_resolution() -> Option<(u32, u32)> {
+    let text = std::env::var("LARP_RESOLUTION").ok()?;
+    let (w, h) = larp_game::settings::output_choice(&text)?;
+    larp_game::settings::needs_any_size(w, h).then_some((w, h))
 }
 
 /// Whether an external MFG Unlocker DLL was loaded.
@@ -465,13 +487,17 @@ fn load_folders(
     }
 }
 
-/// Loads `.dll` and `.asi` mods from `<larp-root>\mods`, `<exe-dir>\mods`, and
-/// `%LOCALAPPDATA%\larp\mods` ([`load_folders`]).
+/// Loads `.dll` and `.asi` mods from `LARP_MODS_DIR` when set, then
+/// `<larp-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\larp\mods`
+/// ([`load_folders`]).
 pub fn load_mods() {
     if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         return;
     }
     let mut dirs = Vec::new();
+    if let Some(dir) = std::env::var_os("LARP_MODS_DIR").filter(|v| !v.is_empty()) {
+        dirs.push(PathBuf::from(dir));
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(bin_dir) = exe.parent() {
             if let Some(root) = bin_dir.parent() {

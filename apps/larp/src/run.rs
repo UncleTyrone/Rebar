@@ -391,7 +391,7 @@ pub fn run(
 }
 
 fn uses_native_ultrawide(size: (u32, u32)) -> bool {
-    matches!(size, (3440, 1440) | (3840, 1200) | (5120, 1440))
+    larp_game::settings::native_ultrawide(size.0, size.1)
 }
 
 #[cfg(test)]

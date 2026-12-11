@@ -1000,6 +1000,140 @@ pub fn on_output(f: impl Fn(u32, u32) + Send + Sync + 'static) {
     let _ = ON_OUTPUT.set(Box::new(f));
 }
 
+/// The output this run's first settings apply made current.
+struct RunOutput {
+    /// The size the title makes its targets at, once (`(0, 0)` before it).
+    size: (u32, u32),
+    /// Whether that is the listed size put in place of one the title does
+    /// not list ([`settle_output`]): kept so at every apply.
+    fell_back: bool,
+}
+
+static RUN_OUTPUT: std::sync::Mutex<RunOutput> = std::sync::Mutex::new(RunOutput {
+    size: (0, 0),
+    fell_back: false,
+});
+
+/// The run's output size in `block` (its width and height at `at`): read at
+/// the first apply into `run`. A size the title does not list and larp does
+/// not run natively (16:10: asked for, or saved from a run that had
+/// `larp-ultrawide`'s any-resolution patches) without such patches in (`patched`, asked then: none asked
+/// for, or they declined) would leave the title on one of its own modes
+/// while the budget was sized for this one, so the listed size inside it
+/// takes its place; the budget follows (`ON_OUTPUT`). That stays so at every
+/// later apply, which would otherwise put the environment's size back
+/// (`applying`) for the next frame reset to build its targets at.
+///
+/// # Safety
+/// `block` must be a writable settings block of [`BLOCK_SIZE`] bytes.
+unsafe fn settle_output(
+    block: *mut u8,
+    (width_at, height_at): (usize, usize),
+    first: bool,
+    run: &mut RunOutput,
+    patched: impl FnOnce() -> bool,
+) {
+    // SAFETY: inside the block (the table), by the caller.
+    unsafe {
+        if first {
+            run.size = (
+                read(block, width_at, Kind::U32) as u32,
+                read(block, height_at, Kind::U32) as u32,
+            );
+            let (w, h) = run.size;
+            if w != 0 && h != 0 && larp_game::settings::needs_any_size(w, h) && !patched() {
+                let (lw, lh) = listed_within(w, h);
+                println!(
+                    "ui layout      output {w}x{h} is not one of the title's sizes and no any-resolution patches are in (see the uw: lines): {lw}x{lh}"
+                );
+                run.size = (lw, lh);
+                run.fell_back = true;
+            }
+        }
+        if run.fell_back {
+            write(block, width_at, Kind::U32, f64::from(run.size.0));
+            write(block, height_at, Kind::U32, f64::from(run.size.1));
+        }
+    }
+}
+
+/// Whether `larp-ultrawide`'s any-resolution patches are in the title this
+/// run (`apps/larp` mods, before the title starts, give the question;
+/// [`settle_run_output`] asks it once, at the first settings apply): only then does
+/// the title take an output size it does not list.
+static ANY_SIZE: std::sync::OnceLock<Box<dyn Fn() -> bool + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+/// Gives [`ANY_SIZE`]'s question: `patched` answers whether the
+/// any-resolution patches are in, and from then on that they stay as they
+/// are (`larp_ultrawide::settle`).
+pub fn any_size_patches(patched: impl Fn() -> bool + Send + Sync + 'static) {
+    let _ = ANY_SIZE.set(Box::new(patched));
+}
+
+fn any_size() -> bool {
+    ANY_SIZE.get().is_some_and(|patched| patched())
+}
+
+/// The largest of the title's own sizes inside `w` x `h` (the smallest of
+/// them when none fits).
+fn listed_within(w: u32, h: u32) -> (u32, u32) {
+    larp_game::settings::TITLE_SIZES
+        .iter()
+        .copied()
+        .filter(|&(lw, lh)| lw <= w && lh <= h)
+        .max_by_key(|&(lw, lh)| u64::from(lw) * u64::from(lh))
+        .unwrap_or((1280, 720))
+}
+
+/// [`settle_output`] for this run's block, at every apply: the size it holds
+/// when that is the listed one put in place of an unlisted one, else `None`.
+/// The title's UI plane follows the size the title makes its targets at:
+/// off at 4K, else on at the legacy size as for any output below 4K.
+///
+/// # Safety
+/// `block` must be the title's settings block, writable.
+unsafe fn settle_run_output(block: *mut u8, first: bool) -> Option<(u32, u32)> {
+    let (width_at, height_at) = SETTINGS.iter().find_map(|d| match d.target {
+        Target::OutputSize { width_at, height_at } => Some((width_at, height_at)),
+        _ => None,
+    })?;
+    let mut run = RUN_OUTPUT.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: inside the block (the table), by the caller.
+    unsafe {
+        settle_output(block, (width_at, height_at), first, &mut run, any_size);
+        if !run.fell_back {
+            return None;
+        }
+        if run.size == (3840, 2160) {
+            write(block, 0x638, Kind::Bool, 0.0);
+        } else {
+            legacy_ui_layout(block);
+        }
+    }
+    Some(run.size)
+}
+
+/// The title's legacy 4K UI layout for an output below 4K: its flag
+/// (+0x638) on and its size (+0x63C/+0x640), which is the pool's.
+///
+/// # Safety
+/// `block` must be a writable settings block of [`BLOCK_SIZE`] bytes.
+unsafe fn legacy_ui_layout(block: *mut u8) {
+    // SAFETY: inside the block (the table), by the caller.
+    unsafe {
+        write(block, 0x638, Kind::Bool, 1.0);
+        let active = if larp_gpu::hud_layout::virtual_hud() {
+            larp_gpu::hud_layout::active_virtual_size()
+        } else {
+            None
+        };
+        let legacy = legacy_ui_size(active);
+        write(block, 0x63C, Kind::U32, f64::from(legacy.0));
+        write(block, 0x640, Kind::U32, f64::from(legacy.1));
+    }
+}
+
 /// The title's settings manager is hooked: its apply always, its update's
 /// condition if `live` (else every change waits for the next start).
 pub fn hooked(manager: &'static SettingsManager, live: bool) {
@@ -1268,15 +1402,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
                 // the title's legacy 4K UI layout flag (+0x638) and size (+0x63C/+0x640) so
                 // HUD/menus scale properly and match the patched UI memory pool (Issues #7, #14).
                 if (w, h) != (3840, 2160) {
-                    write(block, 0x638, Kind::Bool, 1.0);
-                    let active = if larp_gpu::hud_layout::virtual_hud() {
-                        larp_gpu::hud_layout::active_virtual_size()
-                    } else {
-                        None
-                    };
-                    let legacy = legacy_ui_size(active);
-                    write(block, 0x63C, Kind::U32, f64::from(legacy.0));
-                    write(block, 0x640, Kind::U32, f64::from(legacy.1));
+                    legacy_ui_layout(block);
                 }
             }
             Target::UpscalerScale
@@ -1463,6 +1589,10 @@ pub unsafe fn applying(block: *mut u8) {
             larp_gpu::frame::set_cap(cap as u32);
         }
     }
+    // The run's output size: held at the listed one at every apply where the
+    // title cannot make the one asked for.
+    // SAFETY: the caller's block.
+    let settled = unsafe { settle_run_output(block, first) };
     if first {
         println!(
             "settings       the title's first settings apply: {}",
@@ -1493,6 +1623,9 @@ pub unsafe fn applying(block: *mut u8) {
                     _ => None,
                 })
             });
+        // A size the title does not list, without the any-resolution patches,
+        // is the listed one inside it ([`settle_output`]): the budget follows.
+        let size = settled.or(size);
         if let Some((w, h)) = size {
             if let Some(f) = ON_OUTPUT.get() {
                 f(w, h);
@@ -1694,10 +1827,110 @@ mod tests {
     use larp_game::settings::{BLOCK_SIZE, SETTINGS, Setting, Target, size_of};
 
     use super::{
-        LOD_KEY, LOD_SCALE_AT, LOD_WANT, Opt, Pick, QUEUED, State, applying, asking, env,
-        env_values, env_with, file, get, legacy_ui_size, lod_hold, lod_say, menu, parse, put, state,
-        test_globals,
+        Kind, LOD_KEY, LOD_SCALE_AT, LOD_WANT, Opt, Pick, QUEUED, RunOutput, State, applying, asking,
+        env, env_values, env_with, file, get, legacy_ui_size, listed_within, lod_hold, lod_say, menu,
+        parse, put, read, settle_output, state, test_globals, write,
     };
+
+    #[test]
+    fn the_output_settles_once_and_a_fallback_holds_at_later_applies() {
+        let (width_at, height_at) = SETTINGS
+            .iter()
+            .find_map(|d| match d.target {
+                Target::OutputSize {
+                    width_at,
+                    height_at,
+                } => Some((width_at, height_at)),
+                _ => None,
+            })
+            .unwrap();
+        let mut block = vec![0u8; BLOCK_SIZE];
+        let b = block.as_mut_ptr();
+        let size = |b: *mut u8| unsafe {
+            (
+                read(b, width_at, Kind::U32) as u32,
+                read(b, height_at, Kind::U32) as u32,
+            )
+        };
+        let put = |b: *mut u8, (w, h): (u32, u32)| unsafe {
+            write(b, width_at, Kind::U32, f64::from(w));
+            write(b, height_at, Kind::U32, f64::from(h));
+        };
+
+        // 16:10 asked for, the patches declined: 2560x1440, and still at a
+        // later apply that puts the environment's 2560x1600 back.
+        let mut run = RunOutput {
+            size: (0, 0),
+            fell_back: false,
+        };
+        put(b, (2560, 1600));
+        unsafe { settle_output(b, (width_at, height_at), true, &mut run, || false) };
+        assert_eq!(
+            (run.size, run.fell_back, size(b)),
+            ((2560, 1440), true, (2560, 1440))
+        );
+        put(b, (2560, 1600));
+        unsafe {
+            settle_output(b, (width_at, height_at), false, &mut run, || {
+                panic!("asked once")
+            })
+        };
+        assert_eq!((run.size, size(b)), ((2560, 1440), (2560, 1440)));
+
+        // larp's native ultrawide sizes need no patches: not asked, not changed.
+        let mut run = RunOutput {
+            size: (0, 0),
+            fell_back: false,
+        };
+        put(b, (3440, 1440));
+        unsafe {
+            settle_output(b, (width_at, height_at), true, &mut run, || {
+                panic!("not asked")
+            })
+        };
+        assert_eq!(
+            (run.size, run.fell_back, size(b)),
+            ((3440, 1440), false, (3440, 1440))
+        );
+
+        // The patches in: 16:10 stays.
+        let mut run = RunOutput {
+            size: (0, 0),
+            fell_back: false,
+        };
+        put(b, (2560, 1600));
+        unsafe { settle_output(b, (width_at, height_at), true, &mut run, || true) };
+        assert_eq!(
+            (run.size, run.fell_back, size(b)),
+            ((2560, 1600), false, (2560, 1600))
+        );
+
+        // A listed size: the patches are not asked about.
+        let mut run = RunOutput {
+            size: (0, 0),
+            fell_back: false,
+        };
+        put(b, (1920, 1080));
+        unsafe {
+            settle_output(b, (width_at, height_at), true, &mut run, || {
+                panic!("not asked")
+            })
+        };
+        assert_eq!(
+            (run.size, run.fell_back, size(b)),
+            ((1920, 1080), false, (1920, 1080))
+        );
+    }
+
+    #[test]
+    fn an_unlisted_size_without_the_patches_falls_back_to_the_listed_one_inside() {
+        assert_eq!(listed_within(2560, 1600), (2560, 1440));
+        assert_eq!(listed_within(3840, 2400), (3840, 2160));
+        assert_eq!(listed_within(1920, 1200), (1920, 1080));
+        assert_eq!(listed_within(1680, 1050), (1664, 936));
+        assert_eq!(listed_within(1280, 800), (1280, 720));
+        assert_eq!(listed_within(800, 600), (1280, 720));
+    }
 
     #[test]
     fn output_size_parses_exact_and_shorthand_presets() {

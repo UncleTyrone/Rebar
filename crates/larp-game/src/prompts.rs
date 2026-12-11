@@ -249,9 +249,11 @@ static BOUND_KEYS: OnceLock<Vec<(PadControl, Vec<u8>)>> = OnceLock::new();
 
 /// Has the prompts show `keys` (each control's keys, first choice first)
 /// instead of the stand-in pad's. Called before the hook is placed; `false`
-/// when keys were given already. Right Stick directions explicitly left empty
-/// render as directional mouse-movement vector icons; any other control that
-/// none of its keys can name keeps its gamepad picture.
+/// when keys were given already. Right Stick directions with no key (left
+/// empty, or not listed: the mouse drives the right stick) render as
+/// directional mouse-movement vector icons instead of the controller `(R)`
+/// stick icon; any other control that none of its keys can name keeps its
+/// gamepad picture.
 pub fn use_bound_keys(keys: Vec<(PadControl, Vec<u8>)>) -> bool {
     BOUND_KEYS.set(keys).is_ok()
 }
@@ -490,9 +492,11 @@ fn mouse_button_for(
     control_key(bound, control).and_then(mouse_icons::MouseButton::from_virtual_key)
 }
 
-/// When KB/M bindings explicitly leave directional Right Stick entries empty
-/// (e.g. `right_stick_up..right = none`), returns the matching directional
-/// vector mouse-movement icon so no gamepad `(R)` glyph leaks through.
+/// When KB/M bindings leave directional Right Stick entries with no key (left
+/// empty, or not listed at all: the mouse drives the right stick), returns the
+/// matching directional vector mouse-movement icon so no gamepad `(R)` glyph
+/// leaks through. Any other mix of right-stick directions pictures all
+/// directions around the mouse.
 fn mouse_move_for(
     bound: Option<&[(PadControl, Vec<u8>)]>,
     controls: &[PadControl],
@@ -501,13 +505,11 @@ fn mouse_move_for(
     use mouse_icons::MouseMove;
 
     let bound = bound?;
-    let explicitly_unbound = controls.iter().all(|&c| {
-        bound
-            .iter()
-            .find(|(ctrl, _)| *ctrl == c)
-            .is_some_and(|(_, keys)| keys.is_empty())
-    });
-    if !explicitly_unbound {
+    let right_stick_directions = !controls.is_empty()
+        && controls.iter().all(|c| {
+            matches!(c, C::RightStickUp | C::RightStickDown | C::RightStickLeft | C::RightStickRight)
+        });
+    if !right_stick_directions || controls.iter().any(|&c| control_key(Some(bound), c).is_some()) {
         return None;
     }
     Some(match controls {
@@ -517,13 +519,7 @@ fn mouse_move_for(
         [C::RightStickRight] => MouseMove::Right,
         [C::RightStickUp, C::RightStickDown] => MouseMove::Vertical,
         [C::RightStickLeft, C::RightStickRight] => MouseMove::Horizontal,
-        [
-            C::RightStickUp,
-            C::RightStickLeft,
-            C::RightStickDown,
-            C::RightStickRight,
-        ] => MouseMove::All,
-        _ => return None,
+        _ => MouseMove::All,
     })
 }
 
@@ -1876,8 +1872,44 @@ mod tests {
         );
         // The stick itself has no keyboard key; keep its gamepad picture.
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightStick]), None);
+        // Unbound non-stick control still keeps its gamepad picture.
+        assert_eq!(labels_for(Some(&bound), &[PadControl::View]), None);
         // Without bindings, the stand-in pad's keys.
         assert_eq!(labels_for(None, &[PadControl::A]), Some(vec!["\u{21B5}"]));
+    }
+
+    #[test]
+    fn right_stick_directions_with_no_key_picture_the_mouse_not_the_stick() {
+        use super::mouse_icons::MouseMove;
+        use super::mouse_move_for;
+        use PadControl as C;
+
+        // The mouse drives the right stick: its directions are not listed
+        // (as `bound_keys` gives them), or are listed with no key.
+        let listed = vec![(C::A, vec![0x0E]), (C::RightStickUp, Vec::new())];
+        for bound in [vec![(C::A, vec![0x0E])], listed] {
+            let at = |controls: &[PadControl]| mouse_move_for(Some(&bound), controls);
+            assert_eq!(at(&[C::RightStickUp]), Some(MouseMove::Up));
+            assert_eq!(at(&[C::RightStickDown]), Some(MouseMove::Down));
+            assert_eq!(at(&[C::RightStickLeft]), Some(MouseMove::Left));
+            assert_eq!(at(&[C::RightStickRight]), Some(MouseMove::Right));
+            assert_eq!(at(&[C::RightStickUp, C::RightStickDown]), Some(MouseMove::Vertical));
+            assert_eq!(at(&[C::RightStickLeft, C::RightStickRight]), Some(MouseMove::Horizontal));
+            assert_eq!(
+                at(&[C::RightStickUp, C::RightStickLeft, C::RightStickDown, C::RightStickRight]),
+                Some(MouseMove::All)
+            );
+            // Not a right-stick direction: the gamepad picture stays.
+            assert_eq!(at(&[C::View]), None);
+            assert_eq!(at(&[C::RightStick]), None);
+            assert_eq!(at(&[]), None);
+        }
+        // A direction with a key shows its keycap, not the mouse.
+        let keyed = vec![(C::RightStickUp, vec![b'I'])];
+        assert_eq!(mouse_move_for(Some(&keyed), &[C::RightStickUp]), None);
+        assert_eq!(mouse_move_for(Some(&keyed), &[C::RightStickDown]), Some(MouseMove::Down));
+        // Without bindings, the stand-in pad's keys are shown.
+        assert_eq!(mouse_move_for(None, &[C::RightStickUp]), None);
     }
 
     fn line(x: i32, y: i32) -> Edge {
@@ -2446,7 +2478,9 @@ mod tests {
         use super::key_caps_with_bound;
 
         // Bind LeftStickUp/Left/Down, leave LeftStickRight unbound: icons 17/19/20/58 keep
-        // their original pictures while bound icons (12, 13, 14, 18) still redraw.
+        // their original pictures while bound icons (12, 13, 14, 18) still redraw. The
+        // Right Stick directions are not listed (the mouse drives it): their nine icons
+        // (21..=24, 26..=29, 59) are the vector mouse-movement ones.
         let bound = vec![
             (PadControl::LeftStickUp, vec![b'W']),
             (PadControl::LeftStickLeft, vec![b'A']),
@@ -2454,6 +2488,8 @@ mod tests {
         ];
         let redrawn = key_caps_with_bound(&icon_movie(&known_icons()), Some(&bound), &square)
             .unwrap();
-        redrawn_only(&redrawn, |id| matches!(id / 100, 12 | 13 | 14 | 18));
+        redrawn_only(&redrawn, |id| {
+            matches!(id / 100, 12 | 13 | 14 | 18 | 21..=24 | 26..=29 | 59)
+        });
     }
 }
