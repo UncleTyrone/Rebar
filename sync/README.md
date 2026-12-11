@@ -1,15 +1,16 @@
-# Rebar is larp, renamed
+# Taking upstream into Rebar
 
-Rebar's code is the [larp](https://github.com/larpcity/larp) tree under Rebar's names (`larp` to `rebar`,
-`LARP` to `REBAR`, `Larp` to `Rebar`, and larp's repository URLs to `UncleTyrone/Rebar`). The only things
-that are Rebar's own are `launcher/`, `bat/`, `scripts/`, this `sync/` folder, `.github/workflows/rebar-mirror.yml`, `README.md` and `docs/images/` (plus the few lines listed below). Nothing else in the tree may differ from the
-renamed larp, so that larp's changes merge without conflicts.
+This folder is how engine updates enter Rebar. Upstream trees are brought in under Rebar's names
+(`larp`→`rebar`, `LARP`→`REBAR`, `Larp`→`Rebar`, URLs→`UncleTyrone/Rebar`) by `larp-sync.py`, a pure function of
+an upstream commit, so those changes merge without conflicts. Rebar's own files are `launcher/`, `bat/`,
+`scripts/`, this `sync/` folder, `.github/workflows/rebar-mirror.yml`, `README.md` and `docs/images/` (plus the
+few lines listed below). Nothing else in the tree may differ from the renamed upstream tree.
 
 ## Branches
 
 | Branch | What |
 |---|---|
-| `main` | The renamed larp, with larp's own commits recorded as ancestors, plus Rebar's own files (`launcher/`, `bat/`, `scripts/`, `sync/`) |
+| `main` | Rebar's tree, with upstream commits recorded as ancestors, plus Rebar's own files (`launcher/`, `bat/`, `scripts/`, `sync/`) |
 | remote `upstream` | `larpcity/larp` (read only) |
 | remote `origin` | `UncleTyrone/Rebar` |
 
@@ -59,8 +60,7 @@ of larp's `main` that contains the same PR merges cleanly.
 
 Rebar also follows one downstream project of larp: a fork that changes the engine for speed (submission path,
 descriptors, shader translation, replacement shaders, audio, input). `sync/downstream.json` says which (its URL is
-base64 there, as the guard is, so no file names it). Since 2026-12-09 Rebar's `main` is not larp renamed but the
-**combined line** renamed: larp under larp's names with the downstream merged in.
+base64 there, as the guard is, so no file names it). Since 2026-12-09 Rebar's `main` is the **combined line** (upstream plus the performance line) under Rebar's names.
 
 | Ref | What |
 |---|---|
@@ -155,20 +155,23 @@ Four rule tables in `larp-sync.py` (and `sync/scrub.json`) are about single larp
   one with `git diff` in a larp worktree). Applied in name order, before `CUT` and the renaming, so every sync
   carries them; one that no longer applies stops the sync with git's message (larp changed those lines: redo the
   patch against the new larp, never edit the renamed files). Kept LF (`sync/patches/.gitattributes`).
-  - Four patches, regenerated as one diff of the combined line against Rebar's tree (2026-12-10, re-based
-    onto the combined line with larp 540346c1 / 4f444d06 and the downstream v0.5.5 (later larp commits including 6c5788a7 merged without a re-base): a three-way merge per file of the old
-    patched content onto the new combined tree, then `python sync/make-patches.py <combined> <renamed> <dir of
-    resolved files>`), one per crate group:
+  - Four patches, one per crate group (not one file per feature). Regenerated as one diff of the combined line
+    against Rebar's tree (re-based onto the combined tip with the downstream; a three-way merge per file of the
+    old patched content onto the new combined tree, then
+    `python sync/make-patches.py <combined> <renamed> <dir of resolved files>`):
     `0001-gpu-post-merge.patch` (`rebar-gpu`), `0002-hle-post-merge.patch` (`rebar-hle`),
     `0003-shader-post-merge.patch` (`rebar-shader`), `0004-formats-game-apps-docs-post-merge.patch` (the rest and
-    `docs/environment-variables.md`). Together they carry: a frame-rate cap above 60 and a frame-generation output
-    ceiling of 1000 pictures a second; frame generation's figures in release builds; the Streamline module owning
-    DLSS frame generation when it comes up (the interposer only if it did not) and its folder lookup
+    `docs/environment-variables.md`).
+    **`0001-gpu`** holds the three behaviours that used to be standalone feature patches (`0001` uncapped frame
+    rate, `0002` FG figures in release, `0003` mini overlay `60 FPS 120 FG` in white), plus the frame-generation
+    output ceiling of 1000 pictures a second. Across all four they also carry: the Streamline module owning DLSS
+    frame generation when it comes up (the interposer only if it did not) and its folder lookup
     (`REBAR_STREAMLINE_DIR`, `REBAR_DLSS_PATH`, beside the program); the single slot lock in `unmake_shown`; what the
-    audits of the merge (`handoff/audit`, `handoff/audit2`) restored: write-watch journal fast paths, blob disk index
-    and writers, XMA hold/cursor/two threads, the phone-call Opus converter, `simplify_cfg`, XeSS as a frame
-    generator by name or number, parallel shader-store hashing, the pager's refusal count; the fixes the merged
-    tests and the diagnostics build needed; and the removal of other projects' names from comments.
+    audits of the merge (`handoff/audit`, `handoff/audit2`, `handoff/audit3`) restored: write-watch journal fast
+    paths, blob disk index and writers, XMA hold/cursor/two threads, the phone-call Opus converter, `simplify_cfg`,
+    XeSS as a frame generator by name or number, parallel shader-store hashing, the pager's refusal count,
+    cardmem margins and `HOST_FLOAT` default off; the fixes the merged tests and the diagnostics build needed; and
+    the removal of other projects' names from comments.
     When the combined line moves, `check-patches.ps1` shows what no longer applies; regenerate with the diff of the
     combined tree (scrubbed) against `main`, in larp's names.
 
@@ -182,7 +185,7 @@ a merge conflict can only come from larp editing the same spot:
 |---|---|
 | `apps/rebar/build.rs` | `mod rebar_build;` (path `build_rebar.rs`) and one call, `rebar_build::run()`, as the **last** line of `main` (after `replacements()` and `build_id()`, so the pack holds the shaders just compiled) |
 | `apps/rebar/src/main.rs` | `#![cfg_attr(windows, windows_subsystem = "windows")]` (no console flash on double-click; CLI calls `launcher_ui::attach_console_for_cli()`); `mod launcher_ui;` and, first in `main`, `if launcher_ui::wanted() { return launcher_ui::run(); }` followed by `launcher_ui::attach_console_for_cli();` then `launcher_ui::use_embedded_shaders();` |
-| `AGENTS.md` | One section inserted before larp's first section ("0. Rebar: renamed larp, and how larp changes are taken (sync)"): these sync steps for agents. Not at the end, because larp appends there |
+| `AGENTS.md` | One section inserted before upstream's first section ("0. How upstream changes are taken (sync)"): these sync steps for agents. Not at the end, because upstream appends there |
 
 **Version.** larp's `Cargo.toml` says `version = "0.1.0"` and its releases exist only as git tags, so Rebar sets
 `[workspace.package] version` in `Cargo.toml` (and the matching `rebar*` entries in `Cargo.lock`) to the larp
@@ -193,7 +196,7 @@ a new larp release tag the number is set **automatically**: `take-larp.ps1` runs
 main count), takes the newest mainline one (`vX.Y.Z` or `vX.Y.Z-rc.N`; channel and test tags such as `v1.3.1-amd-rc.4`
 or `v1.3.1-rc.3-test1` are ignored; a release outranks its candidates), and if it is newer than the workspace version
 edits `Cargo.toml` and the `rebar*` entries of `Cargo.lock` and commits them by path as
-`version: <semver> (larp tag v<semver>)`. It only ever raises the version. Run it alone with `sync\bump-version.ps1`
+`version: <semver> (larp tag v<semver>)`. It only ever raises the version. When it does, update `README.md` [Release History](../README.md#release-history) from the upstream release notes (`LARP_*` → `REBAR_*`). Run it alone with `sync\bump-version.ps1`
 (`-Check` only reports). Then run `build.ps1` (`--locked` finds `Cargo.lock` already in step). A merge can conflict
 there only if larp edits that line.
 

@@ -110,5 +110,5 @@ if (-not $NoCommit) {
     & git -C $repo add -- Cargo.toml Cargo.lock
     & git -C $repo commit -q -m ("version: {0} (larp tag v{0})" -f $newest) -- Cargo.toml Cargo.lock
     if ($LASTEXITCODE -ne 0) { throw 'bump-version: the commit failed.' }
-    Write-Host 'bump-version: committed. Run scripts\build\verify.ps1 and scripts\build\build.ps1; a release is tagged Rebar-v<version>.'
+    Write-Host 'bump-version: committed. Update README.md Release History from the upstream release notes (LARP_* -> REBAR_*), then run scripts\build\verify.ps1 and scripts\build\build.ps1; a release is tagged Rebar-v<version>.'
 }

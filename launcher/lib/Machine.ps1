@@ -634,7 +634,7 @@ function Find-RuntimeSdkDll([string[]]$Dirs, [string]$Filter) {
 
 function Get-RuntimeDocText([string]$Key) {
     # What the environment document says about a switch (its description, then its default), so the
-    # "what a missing one costs" wording is larp's own. "" when the document or the row is missing.
+    # "what a missing one costs" wording comes from the upstream docs. "" when the document or the row is missing.
     $row = @((Get-Reference).Catalog.Rows | Where-Object { [string]$_.key -ceq $Key } | Select-Object -First 1)
     if ($row.Count -eq 0) { return "" }
     $text = ([string]$row[0].about).Trim()

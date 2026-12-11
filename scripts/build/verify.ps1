@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 <#
 .SYNOPSIS
-Local gate: the steps of larp's CI (the code Rebar carries), then optional clippy and fmt.
+Local gate: the steps of upstream CI (the engine code Rebar carries), then optional clippy and fmt.
 
 .DESCRIPTION
 Default steps (in order), the same as .github\workflows\ci.yml runs on Windows:
@@ -13,8 +13,8 @@ Default steps (in order), the same as .github\workflows\ci.yml runs on Windows:
   4. cargo build --release -p rebar --locked
 
 Optional: -Clippy (cargo clippy --workspace --all-targets --locked), -Fmt (cargo fmt --all -- --check).
-Larp's CI runs neither, and the code is larp's renamed, so they are off by default: a clippy or fmt
-finding in larp-owned files is larp's to fix upstream, not Rebar's.
+Upstream CI runs neither, so they are off by default: a clippy or fmt finding in upstream-owned files
+is fixed upstream, not in Rebar's own paths.
 
 Wall time is dominated by step 1 (especially rebar-shader). For a tight loop use -Fast or -Smoke;
 run the default before you merge a larp sync.

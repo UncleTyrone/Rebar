@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""larp-sync: turn a larp commit into the same tree under Rebar's names.
+"""larp-sync: turn an upstream (larp) commit into the same tree with Rebar names.
 
     python sync/larp-sync.py <larp-clone> <ref> <dest>
 

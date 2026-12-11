@@ -3,9 +3,9 @@
   Take new larp commits and new downstream commits into Rebar in one command (see sync/README.md).
 
 .DESCRIPTION
-  Rebar follows larp and one downstream project (sync/downstream.json; its URL is base64 there). The
-  "combined line" is larp under larp's names with the downstream's changes merged in; Rebar's main is
-  that line renamed (sync/larp-sync.py), exactly as it was larp renamed before.
+  Rebar follows upstream (larp) and one performance-line project (sync/downstream.json; its URL is base64
+  there). The "combined line" is upstream under upstream's names with the performance line merged in;
+  Rebar's main is that line under Rebar's names (sync/larp-sync.py).
 
   1. fetches larp (`upstream`) and the downstream (into refs/downstream/source, no remote, no tags);
   2. mirrors the downstream's new commits (sync/downstream.py mirror): same trees and authors, larp's
