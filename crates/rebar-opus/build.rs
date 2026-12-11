@@ -3,8 +3,10 @@
 //! compiles, their headers and their licence, as Xiph.Org released them). The float build, as its own CMake makes it, without its DNN parts (no deep PLC, no DRED,
 //! no OSCE): the CELT, SILK and Opus sources its `*_sources.mk` name, the x86 fast paths with run-time detection
 //! (`OPUS_HAVE_RTCD`, `CPU_INFO_BY_C`): SSE and SSE2 presumed on x86-64 as its CMake does, SSE4.1 and AVX2 asked of
-//! the processor at the decoder's making, the AVX2 files compiled with their own flags (MSVC `/arch:AVX2`, else
-//! `-mavx2 -mfma -mavx`), so one binary suits every x86-64 processor. Other targets: the plain C build.
+//! the processor at the decoder's making, the AVX2 files compiled with their own flags (MSVC `cl` `/arch:AVX2`,
+//! clang-cl and other compilers `-mavx2 -mfma -mavx`), so one binary suits every x86-64 processor. Other targets:
+//! the plain C build. clang-cl (cargo-xwin on Linux) needs the gcc-style `-m` flags; folding SSE4.1 into the
+//! unflagged MSVC common unit fails with "needs target feature sse4.1".
 
 use std::path::{Path, PathBuf};
 
@@ -55,6 +57,12 @@ fn main() {
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     let x86 = arch == "x86_64";
+    // True MSVC `cl` only. clang-cl is MSVC-family in cc-rs (`is_like_clang_cl`) but still needs
+    // gcc-style `-m` SIMD flags, same as Opus's own CMake (MSVC AND NOT Clang).
+    let msvc_cl = msvc && {
+        let probe = cc::Build::new();
+        !probe.get_compiler().is_like_clang_cl()
+    };
 
     let mut common: Vec<PathBuf> = Vec::new();
     common.extend(listed(&root, "celt_sources.mk", "CELT_SOURCES"));
@@ -100,10 +108,10 @@ fn main() {
                 .define("OPUS_X86_MAY_HAVE_AVX2", None);
         }
     };
-    // SSE4.1: MSVC compiles the intrinsics with no flag (they run only where the processor has them, by the run-time
-    // check); other compilers need `-msse4.1`, on those files only.
+    // SSE4.1: MSVC `cl` compiles the intrinsics with no flag (they run only where the processor has them, by the
+    // run-time check); clang-cl and other compilers need `-msse4.1`, on those files only.
     if !sse41.is_empty() {
-        if msvc {
+        if msvc_cl {
             common.extend(sse41);
         } else {
             let mut b = cc::Build::new();
@@ -114,7 +122,7 @@ fn main() {
     if !avx2.is_empty() {
         let mut b = cc::Build::new();
         setup(&mut b);
-        if msvc {
+        if msvc_cl {
             b.flag("/arch:AVX2");
         } else {
             b.flag("-mavx2").flag("-mfma").flag("-mavx");
