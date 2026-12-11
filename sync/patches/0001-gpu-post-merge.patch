@@ -418,7 +418,15 @@
      /// The tick number at `start` (ticks go on across interval changes).
      first: u64,
  }
-@@ -158,6 +162,18 @@
+@@ -101,6 +105,7 @@
+     let c = clock.get_or_insert_with(|| Clock {
+         start: Instant::now(),
+         interval,
++        base: interval,
+         first: 0,
+     });
+     restart(c, interval);
+@@ -158,6 +163,18 @@
      paced(asked, CAP.load(Ordering::Relaxed))
  }
  
@@ -437,7 +445,7 @@
  /// The title's settings are about to be applied with this cap.
  pub fn set_cap(fps: u32) {
      let mut clock = clock();
-@@ -176,6 +192,7 @@
+@@ -176,6 +193,7 @@
      c.first = LAST.iter().map(|t| t.load(Ordering::Relaxed)).max().unwrap_or(0);
      c.start = Instant::now();
      c.interval = interval;
@@ -445,7 +453,7 @@
  }
  
  /// Device method: a frame every `length` microseconds. The period is how
-@@ -205,6 +222,7 @@
+@@ -205,6 +223,7 @@
      let c = clock.get_or_insert_with(|| Clock {
          start: Instant::now(),
          interval,
@@ -453,7 +461,7 @@
          first: 0,
      });
      restart(c, interval);
-@@ -243,8 +261,24 @@
+@@ -243,8 +262,24 @@
      let c = clock.get_or_insert_with(|| Clock {
          start: Instant::now(),
          interval: current_interval(),
@@ -478,7 +486,7 @@
      let elapsed = c.start.elapsed().as_nanos();
      let interval = c.interval;
      let interval_ns = interval.as_nanos().max(1);
-@@ -357,6 +391,16 @@
+@@ -357,6 +392,16 @@
      static STATE: Mutex<()> = Mutex::new(());
  
      #[test]
@@ -495,7 +503,7 @@
      fn sleep_spin_split_keeps_zero_overhead_and_caps_spin_tail_at_1500us() {
          assert_eq!(sleep_spin_split(Duration::ZERO), (Duration::ZERO, Duration::ZERO));
          assert_eq!(
-@@ -388,6 +432,9 @@
+@@ -388,6 +433,9 @@
          let sixtieth = SIXTIETH;
          assert_eq!(paced(sixtieth, 30), Duration::from_nanos(33_333_333));
          assert_eq!(paced(sixtieth, 40), Duration::from_millis(25));

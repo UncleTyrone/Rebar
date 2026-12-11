@@ -105,6 +105,7 @@ fn set_clock_interval(interval: Duration) {
     let c = clock.get_or_insert_with(|| Clock {
         start: Instant::now(),
         interval,
+        base: interval,
         first: 0,
     });
     restart(c, interval);
