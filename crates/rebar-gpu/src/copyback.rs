@@ -214,6 +214,13 @@ pub(crate) fn mapped(
 
 // ----- The copies -----
 
+/// The host textures a copyback read, with the NONE sides of the barriers
+/// around each read (neither if no bracket is needed). The recorded list
+/// itself lives in the submission tail (`SubmissionTail`).
+pub(crate) struct Behind {
+    pub(crate) sources: Vec<(usize, bool, bool)>,
+}
+
 /// Records into the tail of submission `number` of `runs` to copy each texture
 /// read through a readback buffer that their lists wrote (and each asked
 /// for since the last submission) into its buffer (`buffers`), and the
@@ -222,21 +229,23 @@ pub(crate) fn mapped(
 /// (`crate::host` `HostList::layouts_submitted`), so each host texture's
 /// layouts are those the runs leave it in. The textures it takes to the
 /// copy layout and back go into `moved` (by host copy), for the order
-/// between the host queues.
+/// between the host queues. Returns the NONE-side sources for submit-scope
+/// cuts when anything was recorded.
 pub(crate) fn behind<'a>(
     host: &Host,
     runs: &[&'a HostList],
     number: u64,
     moved: &mut Vec<usize>,
     tail: &mut Option<SubmissionTail<'a>>,
-) {
-    let Some(&last) = runs.last() else { return };
+) -> Option<Behind> {
+    let Some(&last) = runs.last() else { return None };
+    let mut scope = Vec::new();
     // The textures read through a buffer that the runs' lists wrote.
     let kept = buffers::written(runs);
     // The readback objects the runs' lists wrote, and the check's compares.
     let buffer_copies = readbacks::copies(host, runs, number);
     if kept.is_empty() && buffer_copies.is_empty() {
-        return;
+        return None;
     }
     if tail.is_none() {
         *tail = last.open_behind();
@@ -244,7 +253,7 @@ pub(crate) fn behind<'a>(
     let Some(tail) = tail else {
         buffers::not_recorded(&kept);
         readbacks::not_recorded(&buffer_copies);
-        return;
+        return None;
     };
     let frame = crate::frame::current();
     // Every host texture copied, once; deduplicate in-place without a second Vec.
@@ -261,6 +270,10 @@ pub(crate) fn behind<'a>(
         if !there.is_empty() {
             moved.push(Arc::as_ptr(copy) as usize);
         }
+        // A source already in a readable layout is accessed without a bracket.
+        let before_none = there.iter().any(|b| b.sync[0] == crate::barriers::SYNC_NONE);
+        let after_none = back.iter().any(|b| b.sync[1] == crate::barriers::SYNC_NONE);
+        scope.push((Arc::as_ptr(copy) as usize, before_none, after_none));
         to.extend(there);
         from.extend(back);
     }
@@ -277,6 +290,7 @@ pub(crate) fn behind<'a>(
     if !kept.is_empty() {
         last.defer_texture_backs(kept.into_iter().map(|(k, _)| Back(k, frame)).collect());
     }
+    Some(Behind { sources: scope })
 }
 
 /// The copies into textures' readback buffers of a submission that has

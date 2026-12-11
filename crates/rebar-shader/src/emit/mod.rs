@@ -212,7 +212,7 @@ pub(crate) const FAST_FP: u32 = 512;
 
 /// The lowering and clean-up passes that run before DXIL is written.
 /// `REBAR_SHADER_OPT`:
-/// - unset: every pass.
+/// - unset: every established pass and the host float shortcuts; handle hoisting is opt-in.
 /// - `0`: disable all optional passes.
 /// - a number (decimal or `0x` hex): those passes; 1 dead code, 2 constants
 ///   and identities, 4 one instruction for one value, 8 what a branch taken
@@ -233,6 +233,9 @@ pub(crate) const FAST_FP: u32 = 512;
 ///   4096 coalescing contiguous raw SRV loads (`WIDE`) and Wave32 cooperative
 ///   interval scan loop rewriting.
 ///   8192 raw SRV load reuse across write-free dominated blocks (`DOM_LOADS`).
+///   16384 a heap handle of a uniform index, and what its index is made
+///   from, made once in a block above the loops and branches that use it
+///   (opt-in; include with the other module passes when wanted).
 ///
 /// Part of the translation: the shader cache keys on it (`rebar-gpu`'s
 /// does).
@@ -271,7 +274,7 @@ pub(crate) fn exact_float() -> ExactFloat {
 }
 
 /// `REBAR_SHADER_OPT`'s value; every pass when it is unset or
-/// unreadable.
+/// unreadable. Handle hoisting remains opt-in.
 fn parse_shader_opt(value: Option<&str>) -> u32 {
     let parsed = value
         .map(str::trim)
@@ -280,7 +283,8 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
             None => v.parse().ok(),
         });
     let all = bitcode::opt::ALL | FAST_MUL_LEGACY | FAST_FP;
-    parsed.map_or(all, |n| n & all)
+    let default = all & !bitcode::opt::HOIST;
+    parsed.map_or(default, |n| n & all)
 }
 
 #[cfg(test)]
@@ -304,6 +308,14 @@ fn fast_fp_is_on_by_default_and_can_be_disabled() {
     assert_eq!(parse_shader_opt(Some("0")), 0);
     assert_eq!(parse_shader_opt(Some("511")) & FAST_FP, 0);
 }
+
+#[cfg(test)]
+#[test]
+fn handle_hoisting_is_opt_in_by_default() {
+    assert_eq!(parse_shader_opt(None) & bitcode::opt::HOIST, 0);
+    assert_ne!(parse_shader_opt(Some("0x4000")) & bitcode::opt::HOIST, 0);
+}
+
 
 /// `REBAR_SHADER_LOOP_LIMIT`'s value; the default when it is unset,
 /// unreadable or 0.
@@ -677,6 +689,20 @@ fn emit_forms(
         }
     }
     let original = emit_program(c, native, p, st, io, res);
+    if native.stage == HwStage::Cs
+        && matches!(&original, Err(ShaderError::Unsupported { what, .. }) if *what == lower::IEEE_WAVE)
+    {
+        // A host lane cannot have its own MODE bit. Start from the original program and
+        // widen all its lane branches, including those choosing an SGPR written to MODE.
+        let wide: Vec<_> = lower::ieee_lane_branches(st).collect();
+        if !wide.is_empty() && wide.iter().all(|&b| st.wave_any[b].is_some()) {
+            let (shader, wave) = widen_with(c, native, p, false, wide, Some((st, io, res)))?;
+            if !(native.wave64 && host_uses_wave32() && wave == Some(64)) {
+                return Ok(shader);
+            }
+        }
+        return original.map(|(shader, _)| shader);
+    }
     // A console wave64 compute program on a host of 32-lane waves that
     // still needs 64 lanes, or whose cross-lane code sits where not every
     // lane runs: once more with its early-outs left out
@@ -935,16 +961,19 @@ thread_local! {
     pub(super) static WIDENED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The refusal text of [`BARRIER_IN_WIDE`].
+const BARRIER_IN_WIDE_WHAT: &str =
+    "a group barrier in a wave-wide branch in a thread group of several console waves";
+
 /// What [`widen`] stops with for a group barrier in a widened branch's region in a thread group
 /// of several console waves.
 const BARRIER_IN_WIDE: ShaderError = ShaderError::Unsupported {
     offset: 0,
-    what: "a group barrier in a wave-wide branch in a thread group of several console waves",
+    what: BARRIER_IN_WIDE_WHAT,
 };
 
-/// Whether a group barrier (`s_barrier`) of `p` stands in the region of one of the branches
-/// `wide` names (closing those IR blocks); where the regions are not known (an indirect exit),
-/// whether `p` has a group barrier at all.
+/// Whether a group barrier (`s_barrier`) is in a widened branch's region or its loop header
+/// reached again from that region. With an indirect exit, any group barrier is considered guarded.
 fn barrier_in_wide(
     p: &ir::Program,
     st: &structure::Structured,
@@ -957,11 +986,55 @@ fn barrier_in_wide(
     let Some(regions) = lower::branch_regions(st, true) else {
         return true;
     };
-    regions.iter().filter(|(b, _)| wide.contains(b)).any(|(_, region)| {
+    let can_reach = |starts: &[usize], target: usize| -> bool {
+        let mut seen = vec![false; st.exits.len()];
+        let mut stack = Vec::new();
+        for &from in starts {
+            match st.exits.get(from) {
+                Some(&structure::LaneExit::Jump(t)) => stack.push(t),
+                Some(&structure::LaneExit::Branch { taken, not_taken, .. }) => {
+                    stack.push(taken);
+                    stack.push(not_taken);
+                }
+                Some(&structure::LaneExit::Indirect) => return true,
+                _ => {}
+            }
+        }
+        while let Some(u) = stack.pop() {
+            if u == target {
+                return true;
+            }
+            if u >= seen.len() {
+                return true;
+            }
+            if seen[u] {
+                continue;
+            }
+            seen[u] = true;
+            match st.exits[u] {
+                structure::LaneExit::Jump(t) => stack.push(t),
+                structure::LaneExit::Branch { taken, not_taken, .. } => {
+                    stack.push(taken);
+                    stack.push(not_taken);
+                }
+                structure::LaneExit::Indirect => return true,
+                _ => {}
+            }
+        }
+        false
+    };
+    regions.into_iter().filter(|(b, _)| wide.contains(b)).any(|(d, region)| {
         region
             .iter()
             .enumerate()
             .any(|(blk, &inside)| inside && p.blocks.get(blk).is_some_and(barrier))
+            || (p.blocks.get(d).is_some_and(barrier)
+                && (region.get(d).copied().unwrap_or(true) || {
+                    let starts: Vec<usize> = (0..st.exits.len())
+                        .filter(|&b| b == d || region.get(b).copied().unwrap_or(true))
+                        .collect();
+                    can_reach(&starts, d)
+                }))
     })
 }
 
@@ -973,12 +1046,12 @@ fn barrier_in_wide(
 /// wave: with several, the waves of a group would decide differently and a barrier inside
 /// such a branch would wait for threads that never come.
 ///
-/// A program whose console waves are the host's (the first arm below) is taken wave-wide in
-/// a group of several waves too: each wave then takes a widened branch on its own, as the
-/// console's waves do, and nothing has the waves meet. That holds only while no group
-/// barrier (`s_barrier`) of the program stands in a widened branch's region: a wave that does
-/// not enter would leave the others waiting there. Such a program is not widened
-/// ([`BARRIER_IN_WIDE`]); `emit_forms` then goes on with the program's other forms.
+/// A program whose console waves are the host's (the first arm of [`widen_with`]) is taken
+/// wave-wide in a group of several waves too: each wave then takes a widened branch on its
+/// own, as the console's waves do, and nothing has the waves meet. That holds only while no
+/// group barrier (`s_barrier`) stands in a widened branch's region or a loop header it can
+/// reach again. A wave that skips the region or exits the loop could leave the others waiting.
+/// Widening then stops with [`BARRIER_IN_WIDE`] and `emit_forms` tries the program's other forms.
 ///
 /// `per_lane_resources`: the resources are tracked on the per-lane form of the program
 /// instead of the widened one. A waterfall loop is proven on what a lane knows where it
@@ -998,9 +1071,11 @@ fn widen(
     widen_with(c, native, p, per_lane_resources, Vec::new(), first)
 }
 
-/// [`widen`], with the branches of `initial_wide` wide from the first round on. `first`: the
-/// caller's structure, IO and resources of `p` (`structure(p)`, no branch wide), taken for the
-/// first round when it has none wide rather than made again.
+/// [`widen`], with the branches of `initial_wide` wide from the first round on (stopping with
+/// [`BARRIER_IN_WIDE`] on the first round too when one holds a group barrier in a group of
+/// several console waves). `first`: the caller's structure, IO and resources of `p`
+/// (`structure(p)`, no branch wide), taken for the first round when it has none wide rather
+/// than made again.
 fn widen_with(
     c: &Container,
     native: &NativeProgram,
@@ -1013,13 +1088,15 @@ fn widen_with(
         offset: 0,
         what: "wave-wide branches in a thread group of several console waves",
     };
+    #[cfg(test)]
+    WIDENED.set(0);
     match native.io {
         // (a program whose waves are the host's meets no one: no barrier, any group)
         crate::native::StageIo::Cs(_) if !(native.wave64 && host_uses_wave32()) => {}
         crate::native::StageIo::Cs(cs) if cs.threads.iter().product::<u32>() == 64 => {}
         _ => return Err(NOT),
     }
-    // (a thread group of several console waves: see above)
+    // (a thread group of several console waves: see `widen`)
     let several_waves = match native.io {
         crate::native::StageIo::Cs(cs) => {
             cs.threads.iter().product::<u32>() > if native.wave64 { 64 } else { 32 }
@@ -1053,6 +1130,8 @@ fn widen_with(
             }
         };
         if several_waves && barrier_in_wide(p, st, &wide) {
+            #[cfg(test)]
+            WIDENED.set(0);
             return Err(BARRIER_IN_WIDE);
         }
         lower::take_needs();
