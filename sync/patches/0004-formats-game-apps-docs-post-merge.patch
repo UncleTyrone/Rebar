@@ -458,3 +458,146 @@
  | `LARP_CAPTURE_SCENE` | `1`, `0` | `off` | With `LARP_CAPTURE=<folder>`: read back the scene plane instead of the swap-chain back buffer. |
  | `LARP_CAPTURE_FULLRES` | `1`, `0` | `off` | With `LARP_CAPTURE=<folder>`: save PNGs at full resolution instead of half size. |
  | `LARP_CARD_WAIT` | `0`, `off`, `report`, other | watchdog | GPU wait mode: `0` off; `report` one wait; default slices waits and logs slow work. |
+--- a/locales/de.json
++++ b/locales/de.json
+@@ -526,6 +526,10 @@
+         "setting.vehicle_texture_limit.label": "Fahrzeug-Texturen",
+         "setting.vignette.about": "Die abgedunkelten Ecken und Ränder des Bildes, auch beim Zielen oder schnellen Fahren. Aus entfernt sie. Nur Spielversion 1.0.2.1.",
+         "setting.vignette.label": "Vignette",
++        "setting.aim_vignette.label": "Vignette beim Zielen und Schnellfahren",
++        "setting.aim_vignette.about": "Experimentell, nur Spielversion 1.0.2.1. Aus: keine dunkle Vignette beim Zielen oder schnellen Bewegen; die Belichtung bleibt dann ebenfalls unverändert.",
++        "setting.dark_edges.label": "Dunkle Bildränder",
++        "setting.dark_edges.about": "Experimentell, teilweise: Zeigen sich eckige Blöcke, wieder einschalten. Aus: Oberer, unterer und seitlicher Rand werden nicht abgedunkelt.",
+         "setting.volumetrics_lighting_quality.about": "Beleuchtungsqualität volumetrischer Effekte.",
+         "setting.volumetrics_lighting_quality.label": "Volumen-Beleuchtung",
+         "setting.volumetrics_quality.about": "Qualität volumetrischer Effekte (Nebel, Lichtschächte).",
+--- a/locales/en.json
++++ b/locales/en.json
+@@ -523,6 +523,10 @@
+         "setting.vehicle_texture_limit.label": "Vehicle texture limit",
+         "setting.vignette.about": "The darkened corners and edges of the picture, also when aiming or moving fast. Off removes them. Game build 1.0.2.1 only.",
+         "setting.vignette.label": "Vignette",
++        "setting.aim_vignette.label": "Aim and speed vignette",
++        "setting.aim_vignette.about": "Experimental, game build 1.0.2.1 only. Off: no dark vignette when aiming or moving fast; the exposure then stays as it is too.",
++        "setting.dark_edges.label": "Dark screen edges",
++        "setting.dark_edges.about": "Experimental, partial: if square blocks show, turn it back on. Off: the top, bottom and sides are not darkened.",
+         "setting.volumetrics_lighting_quality.about": "Quality of the lighting of volumetric effects.",
+         "setting.volumetrics_lighting_quality.label": "Volumetric lighting quality",
+         "setting.volumetrics_quality.about": "Quality of volumetric effects (fog, light shafts).",
+--- a/locales/es.json
++++ b/locales/es.json
+@@ -524,6 +524,10 @@
+         "setting.vehicle_texture_limit.label": "Límite de textura de vehículos",
+         "setting.vignette.about": "Las esquinas y los bordes oscurecidos de la imagen, también al apuntar o ir rápido. Desactivado los quita. Solo versión 1.0.2.1.",
+         "setting.vignette.label": "Viñeteado",
++        "setting.aim_vignette.label": "Viñeta al apuntar y a gran velocidad",
++        "setting.aim_vignette.about": "Experimental, solo versión 1.0.2.1 del juego. Desactivado: sin viñeta oscura al apuntar o moverse rápido; la exposición tampoco cambia.",
++        "setting.dark_edges.label": "Bordes oscuros de la pantalla",
++        "setting.dark_edges.about": "Experimental y parcial: si aparecen bloques cuadrados, vuelve a activarlo. Desactivado: los bordes superior, inferior y laterales no se oscurecen.",
+         "setting.volumetrics_lighting_quality.about": "Calidad de la iluminación de los efectos volumétricos.",
+         "setting.volumetrics_lighting_quality.label": "Calidad de luz volumétrica",
+         "setting.volumetrics_quality.about": "Calidad de los efectos volumétricos (niebla, haces de luz).",
+--- a/locales/fr.json
++++ b/locales/fr.json
+@@ -526,6 +526,10 @@
+         "setting.vehicle_texture_limit.label": "Textures véhicules",
+         "setting.vignette.about": "Les coins et bords assombris de l'image, y compris en visant ou en allant vite. Désactivé les supprime. Version 1.0.2.1 uniquement.",
+         "setting.vignette.label": "Vignettage",
++        "setting.aim_vignette.label": "Vignettage en visant et à grande vitesse",
++        "setting.aim_vignette.about": "Expérimental, version 1.0.2.1 du jeu uniquement. Désactivé : pas de vignettage sombre en visant ou en se déplaçant vite ; l'exposition reste alors aussi inchangée.",
++        "setting.dark_edges.label": "Bords d'écran sombres",
++        "setting.dark_edges.about": "Expérimental, partiel : si des blocs carrés apparaissent, réactivez-le. Désactivé : le haut, le bas et les côtés ne sont pas assombris.",
+         "setting.volumetrics_lighting_quality.about": "Qualité d'éclairage des effets volumétriques.",
+         "setting.volumetrics_lighting_quality.label": "Éclairage volumétrique",
+         "setting.volumetrics_quality.about": "Qualité des effets volumétriques (brouillard, faisceaux lumineux).",
+--- a/locales/it.json
++++ b/locales/it.json
+@@ -523,6 +523,10 @@
+         "setting.vehicle_texture_limit.label": "Limite texture dei veicoli",
+         "setting.vignette.about": "Gli angoli e i bordi scuriti dell'immagine, anche mirando o andando veloci. Disattivato li rimuove. Solo versione 1.0.2.1.",
+         "setting.vignette.label": "Vignettatura",
++        "setting.aim_vignette.label": "Vignettatura in mira e ad alta velocità",
++        "setting.aim_vignette.about": "Sperimentale, solo versione 1.0.2.1 del gioco. Disattivato: nessuna vignettatura scura quando si mira o ci si muove velocemente; anche l'esposizione resta invariata.",
++        "setting.dark_edges.label": "Bordi scuri dello schermo",
++        "setting.dark_edges.about": "Sperimentale e parziale: se compaiono blocchi quadrati, riattivalo. Disattivato: i bordi superiore, inferiore e laterali non vengono scuriti.",
+         "setting.volumetrics_lighting_quality.about": "Qualità dell'illuminazione degli effetti volumetrici.",
+         "setting.volumetrics_lighting_quality.label": "Qualità illuminazione volumetrica",
+         "setting.volumetrics_quality.about": "Qualità degli effetti volumetrici (nebbia, fasci di luce).",
+--- a/locales/pl.json
++++ b/locales/pl.json
+@@ -522,6 +522,10 @@
+         "setting.vehicle_texture_limit.label": "Limit tekstur pojazdów",
+         "setting.vignette.about": "Przyciemnione rogi i krawędzie obrazu, także podczas celowania i szybkiej jazdy. Wyłączenie je usuwa. Tylko wersja 1.0.2.1.",
+         "setting.vignette.label": "Winietowanie",
++        "setting.aim_vignette.label": "Winieta przy celowaniu i szybkim ruchu",
++        "setting.aim_vignette.about": "Eksperymentalne, tylko wersja gry 1.0.2.1. Wyłączone: brak ciemnej winiety przy celowaniu lub szybkim ruchu; ekspozycja również pozostaje bez zmian.",
++        "setting.dark_edges.label": "Ciemne krawędzie ekranu",
++        "setting.dark_edges.about": "Eksperymentalne, częściowe: jeśli pojawią się kwadratowe bloki, włącz z powrotem. Wyłączone: górna, dolna i boczne krawędzie nie są przyciemniane.",
+         "setting.volumetrics_lighting_quality.about": "Jakość oświetlenia efektów wolumetrycznych.",
+         "setting.volumetrics_lighting_quality.label": "Oświetlenie wolumetryczne",
+         "setting.volumetrics_quality.about": "Jakość efektów wolumetrycznych (mgła, snopy światła).",
+--- a/locales/pt-BR.json
++++ b/locales/pt-BR.json
+@@ -522,6 +522,10 @@
+         "setting.vehicle_texture_limit.label": "Limite de textura de veículos",
+         "setting.vignette.about": "Os cantos e as bordas escurecidos da imagem, inclusive ao mirar ou andar rápido. Desligado os remove. Somente versão 1.0.2.1.",
+         "setting.vignette.label": "Vinheta",
++        "setting.aim_vignette.label": "Vinheta ao mirar e em alta velocidade",
++        "setting.aim_vignette.about": "Experimental, somente a versão 1.0.2.1 do jogo. Desligado: sem vinheta escura ao mirar ou se mover rápido; a exposição também permanece como está.",
++        "setting.dark_edges.label": "Bordas escuras da tela",
++        "setting.dark_edges.about": "Experimental e parcial: se aparecerem blocos quadrados, ligue de novo. Desligado: as bordas superior, inferior e laterais não são escurecidas.",
+         "setting.volumetrics_lighting_quality.about": "Qualidade da iluminação de efeitos volumétricos.",
+         "setting.volumetrics_lighting_quality.label": "Qualidade de luz volumétrica",
+         "setting.volumetrics_quality.about": "Qualidade dos efeitos volumétricos (neblina, feixes de luz).",
+--- a/locales/ru.json
++++ b/locales/ru.json
+@@ -520,6 +520,10 @@
+     "setting.vehicle_texture_limit.label": "Текстуры транспорта",
+     "setting.vignette.about": "Затемнённые углы и края изображения, в том числе при прицеливании и быстрой езде. «Выкл.» убирает их. Только версия 1.0.2.1.",
+     "setting.vignette.label": "Виньетирование",
++        "setting.aim_vignette.label": "Виньетка при прицеливании и быстром движении",
++        "setting.aim_vignette.about": "Экспериментально, только версия игры 1.0.2.1. Выкл.: нет тёмной виньетки при прицеливании и быстром движении; экспозиция тоже остаётся прежней.",
++        "setting.dark_edges.label": "Тёмные края экрана",
++        "setting.dark_edges.about": "Экспериментально, частично: если появляются квадратные блоки, включите снова. Выкл.: верхний, нижний и боковые края не затемняются.",
+     "setting.volumetrics_lighting_quality.about": "Качество освещения объёмных эффектов (туман, облака).",
+     "setting.volumetrics_lighting_quality.label": "Освещение объёма",
+     "setting.volumetrics_quality.about": "Качество объёмных эффектов (туман, лучи света).",
+--- a/locales/tr.json
++++ b/locales/tr.json
+@@ -523,6 +523,10 @@
+         "setting.vehicle_texture_limit.label": "Araç doku sınırı",
+         "setting.vignette.about": "Görüntünün karartılmış köşe ve kenarları, nişan alırken veya hızlı giderken de. Kapalı bunları kaldırır. Yalnızca 1.0.2.1 sürümü.",
+         "setting.vignette.label": "Vinyet",
++        "setting.aim_vignette.label": "Nişan alırken ve hızlı giderken vinyet",
++        "setting.aim_vignette.about": "Deneysel, yalnızca oyunun 1.0.2.1 sürümü. Kapalı: nişan alırken veya hızlı hareket ederken koyu vinyet olmaz; pozlama da olduğu gibi kalır.",
++        "setting.dark_edges.label": "Koyu ekran kenarları",
++        "setting.dark_edges.about": "Deneysel, kısmi: kare bloklar görünürse yeniden açın. Kapalı: üst, alt ve yan kenarlar karartılmaz.",
+         "setting.volumetrics_lighting_quality.about": "Hacimsel efektlerin aydınlatma kalitesi.",
+         "setting.volumetrics_lighting_quality.label": "Hacimsel aydınlatma",
+         "setting.volumetrics_quality.about": "Hacimsel efektlerin kalitesi (sis, ışık huzmeleri).",
+--- a/locales/zh-CN.json
++++ b/locales/zh-CN.json
+@@ -526,6 +526,10 @@
+         "setting.vehicle_texture_limit.label": "载具纹理上限",
+         "setting.vignette.about": "画面四角和边缘的压暗效果，包括瞄准或高速移动时。关闭即移除。仅限游戏版本 1.0.2.1。",
+         "setting.vignette.label": "暗角",
++        "setting.aim_vignette.label": "瞄准与高速时的暗角",
++        "setting.aim_vignette.about": "实验性，仅限游戏版本 1.0.2.1。关闭：瞄准或快速移动时不出现暗角；曝光也保持不变。",
++        "setting.dark_edges.label": "屏幕暗边",
++        "setting.dark_edges.about": "实验性，部分有效：如果出现方块，请重新开启。关闭：顶部、底部和两侧不会变暗。",
+         "setting.volumetrics_lighting_quality.about": "体积效果光照品质。",
+         "setting.volumetrics_lighting_quality.label": "体积光照品质",
+         "setting.volumetrics_quality.about": "体积效果品质（雾、光束）。",
+--- a/locales/zh-TW.json
++++ b/locales/zh-TW.json
+@@ -525,6 +525,10 @@
+         "setting.vehicle_texture_limit.label": "載具紋理上限",
+         "setting.vignette.about": "畫面四角和邊緣的壓暗效果，包括瞄準或高速移動時。關閉即移除。僅限遊戲版本 1.0.2.1。",
+         "setting.vignette.label": "暗角",
++        "setting.aim_vignette.label": "瞄準與高速時的暗角",
++        "setting.aim_vignette.about": "實驗性，僅限遊戲版本 1.0.2.1。關閉：瞄準或快速移動時不出現暗角；曝光也保持不變。",
++        "setting.dark_edges.label": "螢幕暗邊",
++        "setting.dark_edges.about": "實驗性，部分有效：如果出現方塊，請重新開啟。關閉：頂部、底部和兩側不會變暗。",
+         "setting.volumetrics_lighting_quality.about": "體積效果光照品質。",
+         "setting.volumetrics_lighting_quality.label": "體積光照品質",
+         "setting.volumetrics_quality.about": "體積效果品質（霧、光束）。",
