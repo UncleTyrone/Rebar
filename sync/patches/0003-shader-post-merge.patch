@@ -75,7 +75,7 @@
  }
 --- a/crates/larp-shader/src/emit/bitcode/opt.rs
 +++ b/crates/larp-shader/src/emit/bitcode/opt.rs
-@@ -1471,6 +1471,14 @@
+@@ -1565,6 +1565,14 @@
          self.int_const(ty, signed(bits, x & mask(bits)))
      }
  
@@ -90,7 +90,7 @@
      fn fold_bitcast(&mut self, v: V, to: Ty) -> Option<V> {
          let from = self.type_of(v);
          if from == to {
-@@ -1487,7 +1495,11 @@
+@@ -1581,7 +1589,11 @@
                  if self.types[to.0 as usize] == TypeDef::Float
                      && self.int_bits(from) == Some(32) =>
              {
@@ -103,7 +103,7 @@
              }
              Const::Float(bits) if self.int_bits(to) == Some(32) => {
                  Some(self.int_const(to, i64::from(bits as i32)))
-@@ -1511,7 +1523,9 @@
+@@ -1605,7 +1617,9 @@
          let V::Const(c) = v else { return false };
          match self.consts[c as usize].1 {
              Const::Int(_) => {
@@ -114,7 +114,7 @@
              }
              Const::Float(_) => self.int_bits(to) == Some(32),
              Const::Undef => true,
-@@ -1900,6 +1914,8 @@
+@@ -1994,6 +2008,8 @@
                          neighbors[n].push(m);
                          neighbors[m].push(n);
                      }
@@ -123,7 +123,7 @@
                  } else if !matches!(v, V::Const(_))
                      && !matches!(self.op_of(v), Some(&Op::Cast(Cast::Bitcast, f))
                          if self.type_of(f) == float)
-@@ -4771,7 +4787,7 @@
+@@ -4868,7 +4884,7 @@
      ///
      /// Keeps a `getDimensions` non-uniform handle's index separate from a uniform load handle's
      /// index in [`Self::merge`] so AMD's `amdxc64` does not crash (`+0x861b9f`, read `0x8`,
@@ -132,7 +132,7 @@
      fn heap_index_kinds(&self) -> Vec<u8> {
          const UNIFORM_INDEX: u8 = 1;
          const NON_UNIFORM_INDEX: u8 = 2;
-@@ -7749,18 +7765,23 @@
+@@ -8234,18 +8250,23 @@
                  _ => false,
              }
          };
@@ -168,7 +168,7 @@
              }
          }
          loop {
-@@ -7816,7 +7837,17 @@
+@@ -8301,7 +8322,17 @@
              V::Const(_) | V::Global(_) | V::Func(_) => true,
              V::Inst(u) => uni[u as usize],
          };
@@ -186,7 +186,7 @@
              if let Op::Call(f, args) = &inst.op {
                  let name = self.funcs[*f as usize].name.as_str();
                  if name.starts_with("dx.op.waveReadLaneFirst.")
-@@ -9934,7 +9965,7 @@
+@@ -10419,7 +10450,7 @@
              m.terminate(entry, Term::CondBr(selector, above, below));
              let f = m.load(above, floats);
              let cast = m.cast(above, Cast::Bitcast, f, i32t);
@@ -195,7 +195,7 @@
              m.terminate(above, Term::Br(join));
              m.terminate(below, Term::Br(join));
              let p = m.phi(join, i32t);
-@@ -9959,12 +9990,57 @@
+@@ -10444,12 +10475,57 @@
                  assert_eq!(incoming[0], (f, above));
                  assert_eq!(
                      m.f32_value(incoming[1].0).map(f32::to_bits),
@@ -254,7 +254,7 @@
              }
          }
      }
-@@ -15330,7 +15406,7 @@
+@@ -15914,7 +15990,7 @@
              })
              .collect();
  
@@ -263,7 +263,7 @@
          //  1) h_tbl @ c0 mask=15 (r_wide; r_n1 & r_n3 narrowed into it!)
          //  2) h_tbl @ c0 mask=1  (r_status; kept because lane 4 status is extracted!)
          //  3) h_tbl @ base16 mask=15 align=16 (4 scalar loads coalesced into 1!)
-@@ -15904,7 +15980,7 @@
+@@ -16488,7 +16564,7 @@
      }
  
      impl Module {
@@ -272,7 +272,7 @@
          /// returns nothing, so report whether any instruction became `f32`.
          fn retype_float_phis(&mut self) -> bool {
              let f32t = self.float();
-@@ -16064,6 +16140,23 @@
+@@ -16648,6 +16724,23 @@
              let mut m = build_random_module(7);
              m.optimise(flag);
              m.write();
@@ -308,7 +308,7 @@
          info[8..12].copy_from_slice(&1u32.to_le_bytes());
 --- a/crates/larp-shader/src/emit/mod.rs
 +++ b/crates/larp-shader/src/emit/mod.rs
-@@ -870,6 +870,9 @@
+@@ -896,6 +896,9 @@
      // trace programs), or a scalar descriptor joined there (`lower::Lower::split_join`): right
      // once the wave takes that skip together ([`widen`]; the lowering has named the skipped
      // blocks).
@@ -318,7 +318,7 @@
      let original = match original {
          Err(ShaderError::Unsupported { what, .. })
              if native.stage == HwStage::Cs && what == lower::LANE_MASK =>
-@@ -883,6 +886,12 @@
+@@ -909,6 +912,12 @@
              let again = widen_with(c, native, p, false, initial_wide, Some((st, io, res)));
              match again {
                  Ok(_) => again,
@@ -331,7 +331,7 @@
                  // (a descriptor joined after a per-lane skip: each lane's own, non-uniform,
                  // rather than no translation)
                  Err(_) => lower::with_split_joins(|| emit_program(c, native, p, st, io, res)),
-@@ -900,19 +909,24 @@
+@@ -926,19 +935,24 @@
      if edges.is_empty() {
          return original;
      }

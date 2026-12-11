@@ -16,7 +16,7 @@
  /// [`SHAPE_INDEX`], under [`VIEWS`]' lock (diagnostics builds).
 --- a/crates/larp-gpu/src/descriptor/host.rs
 +++ b/crates/larp-gpu/src/descriptor/host.rs
-@@ -1440,7 +1440,9 @@
+@@ -1444,7 +1444,9 @@
              .0
              .lock()
              .unwrap_or_else(|e| e.into_inner());
@@ -27,7 +27,7 @@
          let shows = self.kept.get(index as usize).is_some_and(|k| {
              k.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|kept| kept.as_raw() == texture.as_raw())
          });
-@@ -1457,7 +1459,6 @@
+@@ -1461,7 +1463,6 @@
              let [tag, i, generation] = super::read_record::<3>(handle);
              crate::texevents::nulled_naming((tag == VIEW_TAG).then(|| view_at(i, generation)).flatten().as_ref());
          }
@@ -173,7 +173,7 @@
              per_second(take(&GENERATED[index])),
 --- a/crates/larp-gpu/src/draw.rs
 +++ b/crates/larp-gpu/src/draw.rs
-@@ -1059,7 +1059,7 @@
+@@ -1069,7 +1069,7 @@
  
  /// A table slot index. `tablefill::INDEX` is the complete index field in
  /// an entry, so the byte-slot lists need no wider integer.
@@ -182,7 +182,7 @@
  const _: () = assert!(crate::tablefill::INDEX <= TableSlot::MAX as u32);
  
  /// A view table's list of host view slots ([`State::table_lists`]): a word
-@@ -6552,7 +6552,7 @@
+@@ -6590,7 +6590,7 @@
                              let bit = 1u64 << (k % 64);
                              table_plan.slot_bits.get(idx).is_some_and(|w| w & bit != 0)
                                  && (table_plan.named_bits.get(idx).is_some_and(|w| w & bit != 0)
@@ -191,7 +191,7 @@
                          }));
                  let cached_own = if cfg!(not(feature = "diagnostics"))
                      && needs_byte_views
-@@ -6642,11 +6642,11 @@
+@@ -6680,11 +6680,11 @@
              if takes_slots {
                  viewed.extend(built.bytes.iter().filter_map(|&k| {
                      let slot = table_plan.slot_bits.get(k as usize / 64).is_some_and(|w| w & 1 << (k % 64) != 0);
@@ -205,7 +205,7 @@
                  }));
              }
              // A replaced program's table words carry no packed view shifts: a table that has some goes
-@@ -6947,7 +6947,7 @@
+@@ -6985,7 +6985,7 @@
                  // this very record; and whether its word names bytes by
                  // their place (the slots of those are in the entries' order).
                  let before = (from_before && record != [0; 4] && built.records[i] == record).then(|| built.before[i]);
@@ -214,7 +214,7 @@
                  next_bytes += usize::from(was_bytes);
                  // Carried: a staged view's slot or the null slot, bytes'
                  // place, the place of constants the card reads in place.
-@@ -6967,7 +6967,7 @@
+@@ -7005,7 +7005,7 @@
                              _ => old,
                          };
                          if was_bytes {
@@ -223,7 +223,7 @@
                          }
                          carried += 1;
                          return Some(carried_entry);
-@@ -6990,7 +6990,7 @@
+@@ -7028,7 +7028,7 @@
                  };
                  let entry = match bytes_word_from_record(list, host, &mut self.fed_held, staged) {
                      Some(word) => {
@@ -566,7 +566,7 @@
  #[cfg(test)]
 --- a/crates/larp-gpu/src/host.rs
 +++ b/crates/larp-gpu/src/host.rs
-@@ -1893,6 +1893,18 @@
+@@ -1949,6 +1949,18 @@
      }
  }
  
@@ -585,7 +585,7 @@
  pub(crate) fn retire<T: 'static>(object: T) {
      #[cfg(test)]
      run_retire_entry_hook();
-@@ -1903,7 +1915,7 @@
+@@ -1959,7 +1971,7 @@
      };
      if let Some(_gate) = try_enter_idle_retire_gate() {
          RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
@@ -594,7 +594,7 @@
          return;
      }
      let started = {
-@@ -1918,7 +1930,7 @@
+@@ -1974,7 +1986,7 @@
      };
      if started <= FINISHED.load(Ordering::SeqCst) {
          RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
@@ -603,7 +603,7 @@
          return;
      }
      let drop_now = {
-@@ -1934,7 +1946,7 @@
+@@ -1990,7 +2002,7 @@
      };
      if let Some(object) = drop_now {
          RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
@@ -612,7 +612,7 @@
      }
  }
  
-@@ -2038,7 +2050,7 @@
+@@ -2094,7 +2106,7 @@
              done
          }
      };
@@ -621,7 +621,7 @@
      let release_done: Vec<ReleaseEntry> = {
          let mut retired = RETIRED_RELEASE.lock().unwrap_or_else(|e| e.into_inner());
          if retired.is_empty() {
-@@ -9534,13 +9546,14 @@
+@@ -9593,13 +9605,14 @@
                  }
                  retired_shadows.push(send.copy);
              }
@@ -638,7 +638,7 @@
              }
              if !pieces.is_empty() || !retired_up.is_empty() || !retired_shadows.is_empty() {
                  retire_release(retired_bytes, (pieces, retired_up, retired_shadows));
-@@ -9727,7 +9740,7 @@
+@@ -9786,7 +9799,7 @@
              crate::heapfeed::send(self, number);
              return;
          }
@@ -647,7 +647,7 @@
              return;
          };
          let copies: Vec<CopyUp<&ID3D12Resource>> = queued
-@@ -9742,11 +9755,12 @@
+@@ -9801,11 +9814,12 @@
              })
              .collect();
          if self.heap_scatter_send(number, &copies, prelude.as_deref_mut()) {
@@ -661,7 +661,7 @@
              return;
          }
          if let Some(batch) = prelude.as_mut()
-@@ -9769,11 +9783,12 @@
+@@ -9828,11 +9842,12 @@
              })
              .collect();
          self.copy_send_refs(number, &refs);
@@ -675,7 +675,7 @@
      }
  
      /// Keeps the surviving, disjoint bytes from the normal copy plan and
-@@ -13067,11 +13082,15 @@
+@@ -13142,11 +13157,15 @@
                          self.flush_prelude_sends(prelude);
                      }
                      sendprep::blocked();
@@ -692,7 +692,7 @@
                  }
              }
              let had_deferred = list.run_deferred(&mut batch);
-@@ -14944,7 +14963,10 @@
+@@ -15031,7 +15050,10 @@
      /// [`HostList::run_deferred`] to avoid re-locking `self.deferred` after
      /// `at_close.run(false)`.
      fn skippable_after_steps(&self) -> bool {
@@ -704,7 +704,7 @@
              && !self.queries.has_work()
              && (!self.has_dirty(DIRTY_NAMED) || self.named.lock().unwrap_or_else(|e| e.into_inner()).is_empty())
      }
-@@ -17780,6 +17802,14 @@
+@@ -17884,6 +17906,14 @@
                  tracing::info!("{line}");
              }
              crate::reflex::line();
@@ -719,7 +719,7 @@
              crate::cardzones::report();
              crate::shadow::memory_line();
              crate::descriptor::fill_line();
-@@ -23859,6 +23889,11 @@
+@@ -23963,6 +23993,11 @@
          assert!(!host_list.is_title());
          assert!(host_list.untouched());
          assert!(host_list.skippable_after_steps());
@@ -1831,7 +1831,7 @@
                  "{v:?} should turn the flag off"
 --- a/crates/larp-gpu/src/pipeline.rs
 +++ b/crates/larp-gpu/src/pipeline.rs
-@@ -772,7 +772,7 @@
+@@ -774,7 +774,7 @@
          let value = std::env::var("LARP_SKIP_PIPELINES").unwrap_or_default();
          parse_skip_hashes(&value)
      });
@@ -2283,7 +2283,7 @@
 +
 --- a/crates/larp-gpu/src/shadow.rs
 +++ b/crates/larp-gpu/src/shadow.rs
-@@ -6836,10 +6836,10 @@
+@@ -7010,10 +7010,10 @@
          wide(vec![
              Box::new(move || {
                  w1.fetch_add(1, Ordering::Relaxed);

@@ -1,6 +1,6 @@
 --- a/apps/larp/src/run.rs
 +++ b/apps/larp/src/run.rs
-@@ -313,7 +313,6 @@
+@@ -316,7 +316,6 @@
      crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
      crate::hooks::streamed_final(&hash, image.base());
      larp_hle::mouselook::install_for(&hash, image.base());
@@ -8,7 +8,7 @@
      larp_hle::native_actions::install_for(&hash, image.base());
      crate::hooks::render_phases(&hash, image.base());
      crate::hooks::render_phases_create(&hash, image.base());
-@@ -321,7 +320,8 @@
+@@ -324,7 +323,8 @@
      crate::hooks::global_tables(&hash, image.base());
      crate::hooks::descriptor_tables(&hash, image.base());
      crate::hooks::wcheap_final(&hash, image.base());
@@ -18,7 +18,7 @@
      if larp_hle::modules::d3d12x::virtual_hud()
          && let Some(mode) = larp_game::hooks::hooks(&hash).and_then(|hooks| hooks.upscaler_mode)
          && let Some(&output) = larp_core::NATIVE_OUTPUT.get()
-@@ -568,27 +568,26 @@
+@@ -571,27 +571,26 @@
  /// detoured to the FidelityFX path. Everything is checked first (the build's
  /// hooks, the imports, NGX, AMD's runtime and DittoSR's on the host device);
  /// each one missing is said, and with none the title is left as it is.
@@ -53,7 +53,7 @@
      };
      let imports = [
          ("ffxCreateContext", dlss::create_context as *const () as usize),
-@@ -598,7 +597,7 @@
+@@ -601,7 +600,7 @@
      ];
      if let Some((missing, _)) = imports.iter().find(|(symbol, _)| image.bound_import(DLL, symbol).is_none()) {
          not_used(&format!("no import {missing}"));
@@ -62,7 +62,7 @@
      }
      // Each upscaler readied by itself: one missing leaves the other.
      let mut ready = false;
-@@ -628,7 +627,7 @@
+@@ -631,7 +630,7 @@
          if let Some(hint) = std::env::current_exe().ok().as_deref().and_then(Path::parent).and_then(runtimes_hint) {
              println!("dlss           {hint}");
          }
@@ -71,7 +71,7 @@
      }
      // The imports first: only the FidelityFX path calls them, and it is not
      // taken until the pick is detoured. The console's FidelityFX code is
-@@ -637,16 +636,50 @@
+@@ -640,16 +639,50 @@
          image.hook_import(DLL, symbol, entry)?;
          tracing::debug!("hook: {symbol} (LARP_UPSCALER)");
      }
@@ -126,7 +126,7 @@
  }
  
  /// What to say where neither the `fsr` nor the `dlss` folder is in
-@@ -880,6 +913,9 @@
+@@ -883,6 +916,9 @@
  fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
      use larp_game::prompts::Style;
      let words = [
@@ -136,15 +136,15 @@
          "auto",
          "playstation",
          "ps",
-@@ -891,7 +927,7 @@
+@@ -897,7 +933,7 @@
          "xbox",
      ];
      match larp_core::switch::word_in("LARP_PROMPTS", value, &words) {
 -        Some("xbox") => PromptsAsked::Xbox,
 +        Some("xbox" | "0" | "off" | "none") => PromptsAsked::Xbox,
          Some("playstation" | "ps" | "dualsense") => PromptsAsked::Forced(Style::PlayStation),
+         Some("nintendo" | "switch" | "switch-pro") => PromptsAsked::Forced(Style::Nintendo),
          Some("keys" | "keycaps" | "keyboard" | "kb") => PromptsAsked::Forced(Style::KeyCaps),
-         _ => PromptsAsked::Auto,
 --- a/crates/larp-formats/src/xma.rs
 +++ b/crates/larp-formats/src/xma.rs
 @@ -226,41 +226,53 @@
@@ -359,14 +359,14 @@
      #[test]
 --- a/docs/environment-variables.md
 +++ b/docs/environment-variables.md
-@@ -19,6 +19,7 @@
- | `larp.exe nv-profile --remove` | Removes the `"Larp (shader heap)"` NVIDIA profile (requires Administrator). |
+@@ -20,6 +20,7 @@
  | `larp.exe startup-report` | Prints startup timings without opening the game. Uses the newest `logs/play.log` in the current folder, the executable folder, or the package root above `bin/`. Use `--log FILE` only for an archived log or a custom location. See [startup troubleshooting](setup-and-quickstart.md#startup-timings). |
+ | `larp.exe recommend [<game_exe>] [--apply]` | Prints the settings that work best on this PC (card, memory, processor, display) beside the current ones, each with its reason and source. Changes nothing without `--apply`. See [recommended-settings.md](recommended-settings.md). |
  | `larp.exe zip-logs` | Bundles the `*.log` and `*.txt` files from `logs/` and `bin/logs/` (kept under those paths in the archive, so two `play.log` files stay apart), `options.ini`, `BUILD.txt`, `controls.ini`, `crashes.log`, `settings.ini`, and the text files beside the compiled pipelines (`static-samplers.txt`, `quad-pipelines.txt`, `drawn-pipelines.txt`, from `LARP_PIPELINE_CACHE_DIR` or `pipelines\` under the cache) into `larp-logs-<timestamp>.zip`. The zip goes to `Larp\logs\` when that folder exists, otherwise to the package root (`Larp\`). Common profile paths in text are masked. Review the archive before sharing. |
 +| `larp.exe prepare-shaders <path>... [--pipelines] [--jobs N]` | Pre-warms the gameplay disk shader cache under `LARP_CACHE_DIR/shaders` with the same host limits as `larp run`, printing `PROGRESS` lines. Paths may be files or folders of shader containers. `--pipelines` also warms host D3D12 pipelines; `--jobs` sets worker threads (default: every logical core). |
- | `larp.exe recommend [<game_exe>] [--apply]` | Prints the settings that work best on this PC (card, memory, processor, display) beside the current ones, each with its reason and source. Changes nothing without `--apply`. See [recommended-settings.md](recommended-settings.md). |
- | `larp.exe config` | Displays active `LARP_GAME_DIR`, `LARP_CACHE_DIR`, and `LARP_DATA_DIR` paths. |
+ | `larp.exe config` | Displays active `LARP_GAME_DIR`, `LARP_CACHE_DIR`, and `LARP_DATA_DIR` paths, and the compiled pipeline folder with what chose it (`LARP_PIPELINE_CACHE_DIR`, `pipeline_cache_dir` in the title's `settings.ini`, or the cache's `pipelines`). |
  
+ `larp.exe config` also checks that the cache, data and pipeline folders are outside the source tree. It shows the pipeline folder without making it. See [FAQ #12](faq.md#12-where-are-the-cache-and-data-folders-and-can-i-move-them) for moving them.
 @@ -76,7 +77,10 @@
  |---|---|---|---|
  | `LARP_RESOLUTION` | `<WxH>`, `4k`/`2160p`, `1440p`, `1080p`, `936p`, `720p` | title default | Selects the output size at startup (`3840x2160`, `2560x1440`, `1920x1080`, `1664x936`, `1280x720`; lowers Series X VRAM usage below 4K while auto-patching the UI pool). On retail build 1.0.2.1, `3440x1440`, `3840x1200`, and `5120x1440` enable native ultrawide output. The 16:10 sizes (`3840x2400`, `2560x1600`, `1920x1200`, `1680x1050`, `1280x800`), which the title's own mode list lacks, start the bundled ultrawide mod's resolution, aspect and UI patches alone at that size (whatever `LARP_ULTRAWIDE` says; `ultrawide\uw-options.ini` is not used then); if those patches cannot go in, the title runs at the listed size inside it. These sizes are also available under F10 → Picture → Resolution and as `resolution` in `settings.ini`. `LARP_NATIVE_OUTPUT` and `LARP_NATIVE_SIZE` take precedence, in that order. |
@@ -433,7 +433,7 @@
  | `LARP_GAME_DIR` | `<folder>` | unset | The user's dump of the title. An empty value is as unset. |
 -| `LARP_ALIAS_SHARE` | `0`, `off`, `false`, `no` / `1`, `on`, `true`, `yes` | auto (`1` when DXGI local budget < 10 GiB, else `0`) | Controls whether host copies of the title's render-target alias pool share heap memory. Sharing saves ~1–1.5 GiB of VRAM on 8–10 GiB cards, but can cause green/red fringes where water meets objects (#5320) or green/yellow blocks in Focus on Series S (#4307). Set `0` to give each alias-pool target its own memory when those artifacts appear. |
  | `LARP_CACHE_DIR` | `<folder>` | unset (`%LOCALAPPDATA%\larp\cache`) | Root for all derived data (translated shaders, pipeline cache, images). An empty value is as unset; the launchers set it next to `larp.exe`. |
- | `LARP_DATA_DIR` | `<folder>` | unset (`%LOCALAPPDATA%\larp\data`) | Root for persistent local storage — what titles write and must keep (saves, settings), kept separate from the cache, which may be deleted at any time. An empty value is as unset; the launchers set it next to `larp.exe`. |
+ | `LARP_DATA_DIR` | `<folder>` | unset (`%LOCALAPPDATA%\larp\data`; without it `$XDG_DATA_HOME` or `~/.local/share`, then `larp/data`, keeping an existing `<cache base>/larp/data` until the new folder exists) | Root for persistent local storage — what titles write and must keep (saves, settings), kept separate from the cache, which may be deleted at any time. An empty value is as unset; the launchers set it next to `larp.exe`. |
  | `LARP_NO_MODS` | `0`, `1` | `0` | Skips loading `.dll`/`.asi` files from `mods\` when `1`. |
 @@ -252,7 +258,7 @@
  | `LARP_OPT_VIEW_MIRROR` | `0`/`off` to disable (takes effect on restart) | on | Skips redundant `null_for` D3D12 calls via per-slot `null_kind`, shadows `strides` to avoid no-op WC GPU memory flushes, and uses a lock-free `is_buffer` bitset in `HostHeap::note_buffer` (on top of the striped `HostHeap::made`). |

@@ -1,6 +1,6 @@
 --- a/crates/larp-hle/src/mapmouse.rs
 +++ b/crates/larp-hle/src/mapmouse.rs
-@@ -1049,10 +1049,29 @@
+@@ -1074,10 +1074,29 @@
      }
  }
  
@@ -31,7 +31,7 @@
          return;
      }
      if !dnx.is_finite() || !dny.is_finite() || (dnx == 0.0 && dny == 0.0) {
-@@ -1068,7 +1087,7 @@
+@@ -1093,7 +1112,7 @@
  /// Queues a PlayStation capacitive touchpad pinch-zoom delta (in `WM_MOUSEWHEEL`
  /// units, 120 = 1 notch) pivoted around screen center on the active world map.
  pub(crate) fn on_touchpad_zoom(delta: i32) {
@@ -574,7 +574,7 @@
  pub(crate) use mnk::aim_settings;
  
  /// The F10 settings menu has the input.
-@@ -480,6 +480,11 @@
+@@ -490,6 +490,11 @@
  type Rumbler = Box<dyn FnMut(usize, u16, u16) + Send>;
  
  fn fallback(keys: &[KeyState]) -> PadState {
@@ -586,7 +586,7 @@
      if mouse::mnk_enabled() {
          return mouse::mnk_pad(keys);
      }
-@@ -832,7 +837,7 @@
+@@ -842,7 +847,7 @@
  impl Device {
      fn new(index: usize) -> Device {
          let mut id = [0; 32];
@@ -595,7 +595,7 @@
          id[31] = index as u8 + 1;
          let info = DeviceInfo {
              size: size_of::<DeviceInfo>() as u32,
-@@ -1171,7 +1176,14 @@
+@@ -1183,7 +1188,14 @@
              // must not all become one turn of the camera on hand-off.
              mouse::discard_motion();
          }
@@ -611,7 +611,7 @@
          let capture = mapped && mouse::mouse_captured();
          let fallback = (!any_pad).then(PadState::default);
          for (slot, pad) in pads.into_iter().chain([fallback]).enumerate() {
-@@ -1285,6 +1297,8 @@
+@@ -1297,6 +1309,8 @@
  /// The DLL's only export (ordinal 1): the input object, static and shared.
  pub extern "system" fn GameInputCreate(out: *mut This) -> HRESULT {
      tracing::debug!("GameInputCreate: called");
@@ -633,7 +633,7 @@
              _ => None,
          }
      }
-@@ -1138,7 +1138,12 @@
+@@ -1189,7 +1189,12 @@
      INVERT_Y.store(s.invert_y, Ordering::Relaxed);
      WHEEL_INVERT.store(s.wheel_invert, Ordering::Relaxed);
      VEHICLE_AUTO_CENTER_MODE.store(s.vehicle_auto_center as u8, Ordering::Relaxed);
@@ -830,7 +830,7 @@
          Target::FilmGrain => crate::screenfx::set(crate::screenfx::Effect::FilmGrain, value == Some(0.0)),
          Target::LensFlares => crate::screenfx::set(crate::screenfx::Effect::LensFlares, value == Some(0.0)),
          // Read once, at the first translation; the aim vignette by `apps/larp` through
-@@ -1564,6 +1569,16 @@
+@@ -1568,6 +1573,16 @@
                      );
                  }
              }
@@ -847,7 +847,7 @@
          }
      }
      if let Some(scale) = draw_scale {
-@@ -2277,7 +2292,7 @@
+@@ -2281,7 +2296,7 @@
  
      #[test]
      fn the_effect_rows_and_motion_blur_have_no_variable() {
@@ -856,7 +856,7 @@
              let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
              assert_eq!(def.env, None, "{key}");
              assert!(env(def).is_none(), "{key}");
-@@ -2388,7 +2403,14 @@
+@@ -2392,7 +2407,14 @@
                  );
                  let named = !matches!(
                      def.target,
@@ -872,7 +872,7 @@
                  );
                  // A number (`80`, `20%`) is covered by the range the text names.
                  let numeric = c.text.trim_end_matches('%').parse::<f64>().is_ok();
-@@ -2589,4 +2611,50 @@
+@@ -2593,4 +2615,50 @@
              None
          );
      }
