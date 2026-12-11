@@ -9321,6 +9321,19 @@ impl Host {
                     // SAFETY: the title lists keep the source and scratch
                     // buffers alive through the submission.
                     unsafe {
+                        // Issue #206: `D3D12_RESOURCE_STATE_GENERIC_READ` includes
+                        // `INDEX_BUFFER` and `PIXEL_SHADER_RESOURCE`, which are illegal on
+                        // `D3D12_COMMAND_LIST_TYPE_COMPUTE` lists (`DXGI_ERROR_INVALID_CALL`).
+                        let read_state = if list.GetType()
+                            == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE
+                        {
+                            D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
+                                | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                                | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT
+                                | D3D12_RESOURCE_STATE_COPY_SOURCE
+                        } else {
+                            D3D12_RESOURCE_STATE_GENERIC_READ
+                        };
                         list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
                             Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
                             ..Default::default()
@@ -9328,7 +9341,7 @@ impl Host {
                         for (chunk, at, shadow, from, len) in fills {
                             list.CopyBufferRegion(&chunk, at, &shadow.buffer, from, len);
                             if chunks.insert(chunk.as_raw() as usize) {
-                                read.push(transition(&chunk, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_GENERIC_READ));
+                                read.push(transition(&chunk, D3D12_RESOURCE_STATE_COPY_DEST, read_state));
                             }
                         }
                         list.ResourceBarrier(&read);
@@ -14449,6 +14462,17 @@ impl HostList {
             }
             from
         };
+        let (from, to) = if self.compute {
+            // Issue #206: never emit graphics-only states (e.g. PIXEL_SHADER_RESOURCE,
+            // RENDER_TARGET, DEPTH_*) on a D3D12_COMMAND_LIST_TYPE_COMPUTE list.
+            const COMPUTE_STATES: u32 = 0x1 | 0x8 | 0x40 | 0x200 | 0x400 | 0x800 | 0x40_0000;
+            (from & COMPUTE_STATES, to & COMPUTE_STATES)
+        } else {
+            (from, to)
+        };
+        if from == to {
+            return;
+        }
         let barrier = transition(&copy.texture, D3D12_RESOURCE_STATES(from as i32), D3D12_RESOURCE_STATES(to as i32));
         self.note_gpu_barrier_work();
         // SAFETY: an open list and a live texture.
@@ -14463,12 +14487,20 @@ impl HostList {
         {
             return;
         }
+        const COMPUTE_STATES: u32 = 0x1 | 0x8 | 0x40 | 0x200 | 0x400 | 0x800 | 0x40_0000;
         let away = std::mem::take(&mut *self.away.lock().unwrap_or_else(|e| e.into_inner()));
         let barriers: Vec<D3D12_RESOURCE_BARRIER> = away
             .iter()
             .filter_map(|(copy, state)| {
                 let rest = copy.rest()?;
-                Some(transition(&copy.texture, D3D12_RESOURCE_STATES(*state as i32), D3D12_RESOURCE_STATES(rest as i32)))
+                let (from, to) = if self.compute {
+                    (*state & COMPUTE_STATES, rest & COMPUTE_STATES)
+                } else {
+                    (*state, rest)
+                };
+                (from != to).then(|| {
+                    transition(&copy.texture, D3D12_RESOURCE_STATES(from as i32), D3D12_RESOURCE_STATES(to as i32))
+                })
             })
             .collect();
         if !barriers.is_empty() {
@@ -14917,10 +14949,16 @@ impl HostList {
         let at = *used;
         *used += room;
         // Read as a constant buffer (a root view) and through a raw view (a
-        // table's constants): every read state a shader's buffer takes.
-        let constants = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
-            | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-            | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        // table's constants): every read state a shader's buffer takes on this
+        // command list type (Issue #206: omit PIXEL_SHADER_RESOURCE on COMPUTE).
+        let constants = if self.compute {
+            D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
+                | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+        } else {
+            D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
+                | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+        };
         self.note_gpu_work();
         // SAFETY: an open list; both buffers are live and the ranges inside
         // them (checked above).
@@ -16081,31 +16119,43 @@ impl Batch {
             crate::watch::ask_ahead(&ranges);
             PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
         }
-        // Downstream's `shadow::wide_for_each` lands with the shadow port; until
-        // then refresh serially (larp's shape) so this file stays self-consistent.
         if self.refreshes.len() >= WIDE_FROM {
+            // Each copy on its own, several at a time: a copy's refresh
+            // writes that copy and reads title memory, nothing of another's.
+            // The time counted is the time it took, not the threads' sum.
             let started = std::time::Instant::now();
             let before = PREPARING[0].load(Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
-            let n = self.refreshes.len() as u64;
-            for gathered in self.refreshes.drain(..) {
-                #[cfg(feature = "diagnostics")]
-                let at = std::time::Instant::now();
-                Self::update(gathered);
-                #[cfg(feature = "diagnostics")]
-                {
+            {
+                // Diagnostics ([`WIDE_REFRESH`]): each job's time, the longest,
+                // and the submitting thread's own share.
+                let me = std::thread::current().id();
+                let times = std::sync::Arc::new([const { std::sync::atomic::AtomicU64::new(0) }; 3]);
+                let n = self.refreshes.len() as u64;
+                let items: Vec<_> = self.refreshes.drain(..).collect();
+                let times_work = times.clone();
+                crate::shadow::wide_for_each(items, move |gathered| {
+                    let at = std::time::Instant::now();
+                    Self::update(gathered);
                     let us = at.elapsed().as_micros() as u64;
-                    WIDE_REFRESH[3].fetch_add(us, Ordering::Relaxed);
-                    WIDE_REFRESH[4].fetch_max(us, Ordering::Relaxed);
-                    WIDE_REFRESH[5].fetch_add(us, Ordering::Relaxed);
+                    times_work[0].fetch_add(us, Ordering::Relaxed);
+                    times_work[1].fetch_max(us, Ordering::Relaxed);
+                    if std::thread::current().id() == me {
+                        times_work[2].fetch_add(us, Ordering::Relaxed);
+                    }
+                });
+                let wall = started.elapsed().as_micros() as u64;
+                for (i, v) in [1, wall, n, times[0].load(Ordering::Relaxed), times[1].load(Ordering::Relaxed), times[2].load(Ordering::Relaxed)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    WIDE_REFRESH[i].fetch_add(v, Ordering::Relaxed);
                 }
             }
-            #[cfg(feature = "diagnostics")]
+            #[cfg(not(feature = "diagnostics"))]
             {
-                let wall = started.elapsed().as_micros() as u64;
-                WIDE_REFRESH[0].fetch_add(1, Ordering::Relaxed);
-                WIDE_REFRESH[1].fetch_add(wall, Ordering::Relaxed);
-                WIDE_REFRESH[2].fetch_add(n, Ordering::Relaxed);
+                let items: Vec<_> = self.refreshes.drain(..).collect();
+                crate::shadow::wide_for_each(items, Self::update);
             }
             let summed = PREPARING[0].load(Ordering::Relaxed).saturating_sub(before);
             PREPARING[0].fetch_sub(summed.saturating_sub(started.elapsed().as_micros() as u64), Ordering::Relaxed);
@@ -16932,7 +16982,6 @@ fn buffers_now() -> u32 {
 /// (G-SYNC, FreeSync); one that does not is held to the fixed refresh, in a
 /// window as on the whole screen. Set where the swap chain is made.
 static TEARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static OVERSIZED_SWAPCHAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The swap chain's window (its `HWND`), 0 before the swap chain is made.
 static PRESENT_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -20011,7 +20060,6 @@ impl Host {
                     false
                 }
             };
-            OVERSIZED_SWAPCHAIN.store(oversized, Ordering::Relaxed);
             PRESENT_WINDOW.store(hwnd.0 as isize, Ordering::Relaxed);
             OUTPUT_SIZE.store(
                 u64::from(width) << 32 | u64::from(height),
@@ -21518,8 +21566,12 @@ fn ensure_backdrop() -> Option<HWND> {
 struct Borderless {
     /// `LARP_BORDERLESS_EXACT`: always cover the whole monitor.
     exact: bool,
-    /// A swap chain bigger than the monitor, or `LARP_NO_TEARING` /
-    /// `LARP_BORDERLESS_COMPOSED`.
+    /// `LARP_BORDERLESS_COMPOSED`: only on request. A window a pixel short
+    /// shows the taskbar along the bottom row and squeezes the frame one row,
+    /// so neither `LARP_NO_TEARING` (flip presents without `ALLOW_TEARING`
+    /// never tear, Independent Flip included) nor a swap chain bigger than
+    /// the monitor (DWM composes it anyway when it cannot scale it in
+    /// hardware) turns it on.
     composed: bool,
     /// Running under Wine ([`on_wine`]).
     wine: bool,
@@ -21676,9 +21728,7 @@ fn fit_borderless(hwnd: HWND) -> Option<Fit> {
                 .ok()
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
         };
-        let composed = OVERSIZED_SWAPCHAIN.load(Ordering::Relaxed)
-            || env_on("LARP_NO_TEARING")
-            || env_on("LARP_BORDERLESS_COMPOSED");
+        let composed = env_on("LARP_BORDERLESS_COMPOSED");
         let wine = on_wine();
         let short = Borderless {
             exact: env_on("LARP_BORDERLESS_EXACT"),

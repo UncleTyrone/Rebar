@@ -1552,6 +1552,7 @@ unsafe fn hand_over(manager: usize) {
         std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE)
     };
     let mut given = Vec::new();
+    let mut live_frame_rate: Option<Option<u32>> = None;
     let mut recalc_draw_scale = false;
     for o in &mut s.opts {
         let Some(pick) = o.queued.take() else {
@@ -1577,9 +1578,14 @@ unsafe fn hand_over(manager: usize) {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
             given.push(format!("{}={}", o.def.key, o.number(v)));
+            if o.def.key == "frame_rate" {
+                live_frame_rate = Some(Some(v.round() as u32));
+            }
             if is_draw_scale_controlled(o.def.key) && pick.is_none() {
                 recalc_draw_scale = true;
             }
+        } else if o.def.key == "frame_rate" {
+            live_frame_rate = Some(None);
         }
     }
     if recalc_draw_scale {
@@ -1601,6 +1607,9 @@ unsafe fn hand_over(manager: usize) {
     drop(guard);
     if given.is_empty() {
         return;
+    }
+    if let Some(fps) = live_frame_rate {
+        larp_gpu::frame::apply_live_fps(fps);
     }
     // SAFETY: the manager's vtable and its set slot (the table); the set
     // reads the copy (frame_settings_copy into its pending block) and does
