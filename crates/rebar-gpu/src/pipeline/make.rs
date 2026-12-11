@@ -2115,6 +2115,7 @@ fn progress() {
                 if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
                     note_hold_ended();
                     HOLD.store(false, Ordering::Relaxed);
+                    AVAILABLE.notify_all();
                     sync_driver_compiler_priority(false);
                     let (shader_cache_hits, shader_cache_misses) = crate::shader_cache::counts();
                     // The `_s` times are thread-seconds summed over every
@@ -2171,6 +2172,7 @@ fn progress() {
         tracing::warn!(error = %e, "pipelines: no thread for their progress, the title is not held at its menu");
         note_hold_ended();
         HOLD.store(false, Ordering::Relaxed);
+        AVAILABLE.notify_all();
     }
 }
 
@@ -2485,11 +2487,15 @@ fn in_world_requested_cap() -> usize {
     })
 }
 
-fn next(worker: usize) -> Arc<Pending> {
+fn next(worker: usize, steady: usize) -> Option<Arc<Pending>> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     let cap = in_world_worker_cap();
     let req_cap = in_world_requested_cap();
     loop {
+        if leaves(worker, steady, holding_input()) {
+            queue.done(worker);
+            return None;
+        }
         // During gameplay (!bulk_building()), cap background QUEUED
         // workers to `in_world_worker_cap()` (2 on 6C/12T), while letting up to
         // `req_cap` (4 on 6C/12T) drain on-screen REQUESTED pipelines quickly.
@@ -2501,7 +2507,7 @@ fn next(worker: usize) -> Arc<Pending> {
             None
         };
         if let Some(p) = popped {
-            return p;
+            return Some(p);
         }
         queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
     }
@@ -2663,7 +2669,7 @@ fn avail_commit_bytes() -> Option<u64> {
 /// The commit headroom under which bulk compilation is throttled to
 /// [`THROTTLED_WORKERS`] ([`wait_for_commit_headroom`], and offline
 /// [`effective_compile_slots`]).
-const COMMIT_LOW_BYTES: u64 = 4 << 30;
+const COMMIT_LOW_BYTES: u64 = 2 << 30;
 /// The workers that keep compiling while the commit headroom is low.
 const THROTTLED_WORKERS: usize = 2;
 
@@ -2680,11 +2686,12 @@ pub(crate) fn effective_compile_slots(max_threads: usize, commit_headroom: Optio
     }
 }
 
-/// Issue #129: during bulk first-time pipeline compilation, cap extra workers
-/// (`worker >= 2`) if Windows commit headroom drops below 4 GiB until it recovers
-/// above 6 GiB, preventing unbounded commit-charge exhaustion on high-core PCs.
+/// Issue #129 / PR #209: during bulk first-time pipeline compilation, cap extra
+/// workers (`worker >= 2`) if Windows commit headroom drops below 2 GiB until it
+/// recovers above 3 GiB (or bulk compilation ends), preventing unbounded
+/// commit-charge exhaustion on high-core PCs without deadlocking popped jobs.
 fn wait_for_commit_headroom(worker: usize) {
-    const RESUME_BYTES: u64 = 6 << 30;
+    const RESUME_BYTES: u64 = 3 << 30;
     const SAMPLE_STRIDE: u64 = 16;
 
     static CHECKS: AtomicU64 = AtomicU64::new(0);
@@ -2711,7 +2718,7 @@ fn wait_for_commit_headroom(worker: usize) {
             "host pipeline workers: low Windows commit headroom; throttling bulk compile to 2 workers until memory drains"
         );
     }
-    while avail < RESUME_BYTES {
+    while avail < RESUME_BYTES && bulk_building() {
         std::thread::sleep(Duration::from_millis(100));
         match avail_commit_bytes() {
             Some(next) => avail = next,
@@ -3020,8 +3027,6 @@ fn workers() -> bool {
                             WORKERS.fetch_sub(1, Ordering::Relaxed);
                             return;
                         }
-                        let asked = Instant::now();
-                        let p = next(i);
                         let bulk = bulk_building();
                         sync_worker_priority(bulk, &mut current_bulk);
                         if !bulk {
@@ -3029,6 +3034,11 @@ fn workers() -> bool {
                         } else {
                             wait_for_commit_headroom(i);
                         }
+                        let asked = Instant::now();
+                        let Some(p) = next(i, steady) else {
+                            WORKERS.fetch_sub(1, Ordering::Relaxed);
+                            return;
+                        };
                         // A draw asked for it before this worker took it: a
                         // title thread may be waiting for it since it was
                         // queued, and found no maker to raise then

@@ -66,7 +66,7 @@ const USE_MANUAL_HOOKING: u64 = 1 << 2;
 const USE_FRAME_BASED_RESOURCE_TAGGING: u64 = 1 << 7;
 
 const RESULT_OK: i32 = 0;
-/// `sl::Result::eWarnOutOfVRAM` (`sl_result.h`, as `crate::slfg::abi` has it).
+/// `sl::Result::eWarnOutOfVRAM` (`sl_result.h`: 39; 24 is `eErrorExceptionHandler`), as `crate::slfg::abi` has it.
 const RESULT_WARN_OUT_OF_VRAM: i32 = 39;
 
 const BUFFER_DEPTH: u32 = 0;
@@ -433,9 +433,23 @@ pub(crate) fn load_mfg_unlocker() {
             let error = std::io::Error::last_os_error();
             tracing::warn!(path = %path.display(), %error, "MFG Unlocker: could not load the DLL");
         } else {
+            MFG_UNLOCKER_LOADED.store(true, Relaxed);
             tracing::info!(path = %path.display(), "MFG Unlocker: DLL loaded");
         }
     });
+}
+
+/// The MFG Unlocker's DLL is loaded ([`load_mfg_unlocker`]).
+static MFG_UNLOCKER_LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the MFG Unlocker is loaded: it changes the generated-frame count
+/// inside DLSS-G, while Streamline still reports the card's own most (one on
+/// RTX 20/30/40), so [`crate::dlssfg`] does not hold to that most. A count
+/// Streamline refuses is still stepped down ([`stepped_down_max`]).
+/// `REBAR_MFG_STREAMLINE_MOST=1` holds to Streamline's most anyway (#198).
+pub(crate) fn mfg_unlocker_loaded() -> bool {
+    MFG_UNLOCKER_LOADED.load(Relaxed)
+        && !matches!(std::env::var("REBAR_MFG_STREAMLINE_MOST").as_deref().map(str::trim), Ok("1"))
 }
 
 fn dlss_int8_modes(value: &str) -> Result<Option<(&'static str, &'static str)>, ()> {

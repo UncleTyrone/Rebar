@@ -73,6 +73,67 @@ struct Clock {
 
 static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
 static FRAME: AtomicU64 = AtomicU64::new(0);
+/// Live `frame_rate` override from F10 (`rebar_hle::settings::asking`, issue #219):
+/// `(interval_us, until_frame)`. When the title commits a live `frame_rate` change,
+/// its `frame_settings_apply_display_q` reads the previous value and calls
+/// `SetFrameIntervalX` with the stale interval right before committing the new
+/// block. Applying the new interval immediately and correcting any stale
+/// `SetFrameIntervalX` during that commit window eliminates the 1-change lag.
+static LIVE_OVERRIDE_US: AtomicU64 = AtomicU64::new(0);
+static LIVE_OVERRIDE_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+/// Applies a live `frame_rate` cap from the layer's F10 settings menu immediately
+/// and shields the clock against the title's stale `SetFrameIntervalX` calls
+/// emitted during the same settings commit (#219).
+pub fn apply_live_fps(fps: Option<u32>) {
+    let Some(fps) = fps.filter(|&f| f > 0) else {
+        LIVE_OVERRIDE_US.store(0, Ordering::Relaxed);
+        LIVE_OVERRIDE_UNTIL.store(0, Ordering::Relaxed);
+        return;
+    };
+    let us = (1_000_000u64 + u64::from(fps) / 2) / u64::from(fps);
+    let until = FRAME.load(Ordering::Relaxed).saturating_add(4);
+    LIVE_OVERRIDE_US.store(us, Ordering::Relaxed);
+    LIVE_OVERRIDE_UNTIL.store(until, Ordering::Release);
+    let interval = Duration::from_micros(us);
+    tracing::info!(fps, ?interval, "frame interval: applied live frame_rate setting");
+    set_clock_interval(interval);
+}
+
+fn set_clock_interval(interval: Duration) {
+    let mut clock = clock();
+    let c = clock.get_or_insert_with(|| Clock {
+        start: Instant::now(),
+        interval,
+        first: 0,
+    });
+    restart(c, interval);
+}
+
+/// Whether a live `frame_rate` change is still inside its commit window.
+fn live_override_active() -> bool {
+    let override_us = LIVE_OVERRIDE_US.load(Ordering::Relaxed);
+    if override_us == 0 {
+        return false;
+    }
+    if FRAME.load(Ordering::Relaxed) <= LIVE_OVERRIDE_UNTIL.load(Ordering::Acquire) {
+        return true;
+    }
+    LIVE_OVERRIDE_US.store(0, Ordering::Relaxed);
+    false
+}
+
+/// The interval the title's `SetFrameIntervalX(asked_us)` stands for: the
+/// live override's during its commit window, else what the title asked.
+fn effective_interval_us(asked_us: u32) -> Duration {
+    if live_override_active() {
+        return Duration::from_micros(LIVE_OVERRIDE_US.load(Ordering::Relaxed));
+    }
+    match asked_us {
+        0 => SIXTIETH,
+        us => Duration::from_micros(u64::from(us)),
+    }
+}
 
 fn clock() -> std::sync::MutexGuard<'static, Option<Clock>> {
     CLOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -148,10 +209,16 @@ pub(crate) extern "system" fn set_interval(
         0 => SIXTIETH,
         us => Duration::from_micros(u64::from(us)),
     };
-    tracing::info!(?interval, "frame interval: asked by the title");
+    tracing::info!(?interval, asked_us = length, "frame interval: asked by the title");
     let mut clock = clock();
     ASKED_NS.store(interval.as_nanos() as u64, Ordering::Relaxed);
-    let interval = current_interval();
+    // A live F10 change in its commit window (`apply_live_fps`) paces by the
+    // new value, not by the stale one the title asks for while committing it.
+    let interval = if live_override_active() {
+        effective_interval_us(length)
+    } else {
+        current_interval()
+    };
     let c = clock.get_or_insert_with(|| Clock {
         start: Instant::now(),
         interval,
@@ -319,6 +386,10 @@ pub(crate) extern "system" fn statistics(
 mod tests {
     use super::*;
 
+    /// The clock, the cap and the live override are process-wide: the tests
+    /// that touch them run one at a time.
+    static STATE: Mutex<()> = Mutex::new(());
+
     #[test]
     fn output_is_kept_within_the_ceiling_with_frame_generation() {
         let ms = Duration::from_micros(1_000);
@@ -370,6 +441,7 @@ mod tests {
 
     #[test]
     fn the_clock_keeps_to_the_cap_and_to_the_title_without_one() {
+        let _state = STATE.lock().unwrap_or_else(|e| e.into_inner());
         let interval = || clock().as_ref().map(|c| c.interval);
         // A cap seen before the clock is made by a wait.
         set_cap(40);
@@ -382,5 +454,36 @@ mod tests {
         set_cap(0);
         assert_eq!(interval(), Some(Duration::from_micros(33_333)));
         *clock() = None;
+    }
+
+    #[test]
+    fn live_fps_override_absorbs_stale_title_set_interval_during_commit() {
+        let _state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_frame = FRAME.load(Ordering::Relaxed);
+        FRAME.store(100, Ordering::Relaxed);
+
+        // Live 30 -> 60 change: stale 33.333ms from the title during commit is overridden to 16.667ms.
+        apply_live_fps(Some(60));
+        assert_eq!(effective_interval_us(33_333), Duration::from_micros(16_667));
+        // Live 60 -> 30 change: stale 16.667ms is overridden to 33.333ms.
+        apply_live_fps(Some(30));
+        assert_eq!(effective_interval_us(16_667), Duration::from_micros(33_333));
+        // Once the commit window passes, the title's own SetFrameIntervalX takes effect normally.
+        FRAME.store(105, Ordering::Relaxed);
+        assert_eq!(effective_interval_us(25_000), Duration::from_micros(25_000));
+
+        // The clock follows: a stale ask inside the window leaves the new
+        // interval, one after it is the title's (no cap seen).
+        FRAME.store(100, Ordering::Relaxed);
+        apply_live_fps(Some(60));
+        set_interval(std::ptr::null_mut(), std::ptr::null_mut(), 33_333, 0, 0);
+        assert_eq!(clock().as_ref().map(|c| c.interval), Some(Duration::from_micros(16_667)));
+        FRAME.store(105, Ordering::Relaxed);
+        set_interval(std::ptr::null_mut(), std::ptr::null_mut(), 25_000, 0, 0);
+        assert_eq!(clock().as_ref().map(|c| c.interval), Some(Duration::from_micros(25_000)));
+
+        apply_live_fps(None);
+        *clock() = None;
+        FRAME.store(saved_frame, Ordering::Relaxed);
     }
 }
