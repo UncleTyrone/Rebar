@@ -880,17 +880,72 @@ See **[CONTRIBUTING.md](CONTRIBUTING.md)** for PR rules, CI checks, and how to j
 <a name="credits-contributors--license"></a>
 <p align="center"><img src="docs/images/readme/banner-credits.png" alt="Credits, Contributors & License" width="100%"></p>
 
-### Upstream
-- Upstream engine contributors (`GPL-3.0-or-later`): see git history and the project license.
-- Authors of the mirrored performance-line commits remain in git history (trees and messages scrubbed so no other project is named in the tree).
+### Foundations
+People whose work Rebar builds on (no other project names — contributor names only):
+
+- **Marvisak** and contributors — original Xbox Series compatibility layer (`GPL-3.0-or-later`).
+- **ivall** and contributors — behavioral reference for title fixes (`GPL-2.0-only`).
+- DualSense HID, button prompts, `nv-profile`, HDR10, exposure, AMD `amdxc64` paths, phone audio, direct mouse camera, MnK / map / menu hooks, and post-processing strips (`depth_of_field`, `vignette`, `aim_vignette`, `dark_edges`) — **ZiZc3** and contributors (`GPL-3.0-or-later`).
+- **outcome** — ultrawide and any-resolution HUD support (built into the engine).
+- **dashdogy** — MFG Unlocker (fetched on demand by the launcher / `scripts/get`).
+- **SpaYco** and contributors — async geometry / depth-only / shadow / quad-mask PSO compilation, Series S TAAU fallback, NVIDIA shader-heap profile setup.
+- **RicerBoy**, **Androtim**, **CaullenOmdahl** — filled-levels, descriptor remake / host-or-pending fixes, write-watch striping, cold_skip, and frame spin-sleep paths.
+- **gamingwithhomie** and upstream engine maintainers — the continuous engine line Rebar tracks.
+- **SKUZA** (`@skuza-oss`) and performance-line contributors — submission, descriptors, frame-generation pacing, audio, and related engine speed work merged into Rebar.
 
 ### Community Contributors & Maintainers
-Huge thanks to everyone whose PRs, debugging, DRED/RGD captures, and hardware testing made Rebar possible:
+Huge thanks to everyone whose PRs, debugging, DRED/RGD captures, and hardware testing made this possible:
 - **Core Reviewers, GPU, Shaders, Memory & Stability:** `@vanya890`, `@ZerefDragnee1l`, `@Kal0s-design`, `@weidana678-star`, `@snakeed`, `@erdtreefaithful`, `@yyc160`, `@kadiratesdev`, `@ambrosia-works`, `@Lakanya`, `@smacket-dev`, `@prikhi`, `@SteamEngineAmur`, `@ExzoTikStyle`, `@unluckiestly`, `@mikakod`, `@az1111mb`, `@HolyRoses`, `@DriifterSelf`, `@Logan1h`, `@iws322112`, `@rtho782`, `@kirksw`, `@talfour`, `@Sans0001010`, `@owsware`, `@Bud-Open`, **Mitto** (`drawn-pipelines.txt` hot-PSO residency design).
-- **AMD RDNA Debugging & Live-Quads Breakthrough:** `@Dyll-Dot`, `@Skilletz-ttv`, `@Spo7ty`.
+- **AMD RDNA Debugging & Live-Quads Breakthrough:** `@Dyll-Dot`, `@Skilletz-ttv`, `@Spo7ty`, `@Bov3rs`, `@Zelbrad`.
 - **Linux / SteamOS / Proton:** `@cadae`, `@r32601366`.
-- **Controls, Input, Ultrawide, UI & Localisation:** `@greedtv92`, `@IndianStalker`, `@Kassadd`, `@860776819`, `@Logard0`, `@Lynat1k`, `@Wraithstalker90`, `@H-Bole`, `@Magn-coder`, `@SheppardX`, `@Omnicrash`, `@compl3xity1337`.
+- **Controls, Input, Ultrawide, UI & Localisation:** `@greedtv92`, `@IndianStalker`, `@Kassadd`, `@860776819`, `@Logard0`, `@Lynat1k`, `@Wraithstalker90`, `@H-Bole`, `@Magn-coder`, `@SheppardX`, `@Omnicrash`, `@compl3xity1337`, `@SixEyedVixen`, `@megumiss`, `@outcome`.
+- **Performance line, frame generation, audio & visual fixes:** `@SKUZA`, `@skuza-oss`, `@SpaYco`, `@Jaerin`, `@Heyguys34`, `@NAJEMWEHBE`, `@Pharex38`, `@Ioneelll`, `@thesedperson`, `@endcerro`, `@ancodctrl`, `@ghosted111`, `@41437y`, `@zaafonin`, `@dliedke`, `@iPixzl`, `@hasmangreg`, `@ivorycrayon`, `@sov87`, `@maxdoorman`, `@maraciuca`, `@ProcyonVan`, `@cafeoh`, `@brunofgmag`, **Dal Cerro Enzo**, `@Troy`.
+- **Intel Arc & channel testing:** `@MaxiMaster3557`, `@vini`, `@HuchenBeluga`, `@davywavyy`, `@rehneh`.
+- **Weather fix & related:** `@lowbit`, **TaPiOn-**, `@idarius`, `@boludoz`, `@FIocker`.
 - **Fluxer Community Moderators:** **Xinsys** (`Xinsys#6772`) and **NotPecunia** (`9soqko#7988`).
 
-Licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE).
+### All contributors (git history + credited handles)
+Every author on the upstream and performance-line histories Rebar carries, plus names credited in release notes (scrubbed names omitted):
 
+`@00jackwild00`, `@0nezer0`, `@41437y`, `@860776819`, **ABDULKADİR ATEŞ**, `@Abhishek`, `@Aiden`,
+`@al-elessar`, **Alejandro Vega**, `@Allerek`, `@Altroo`, `@amazedturnip`, `@ambrosia-works`, `@ancodctrl`,
+`@Andper`, `@Androtim`, **Andy Casafranca**, `@Anon0ne`, **Antoan Peychev**, `@AntoanBG3`, `@aptenstudio`,
+`@Arno`, `@arthurbcanfild`, `@Arutemu2099`, `@Assaf112`, **Atef Moazzen**, `@Avttok`, `@az1111mb`, `@Baichuan`,
+`@bangforyourbuck-sudo`, `@bar`, `@BeegSchmooze`, **Berkay Muvaffak**, `@biega-dev`, `@boludoz`, `@Bov3rs`,
+`@Brandon`, `@BrandonCasa`, `@BronkOnGithub`, **Bruno Maeda**, **Bruno Magalhães**, `@brunofgmag`,
+`@brutalizer69`, **Bryan Valverde**, `@Bud-Open`, `@byburak3525`, `@c4k3ss`, `@cadae`, `@cafeoh`,
+`@Callimann8`, **Carl Llewellyn**, `@CaullenOmdahl`, `@chrisohearn`, **Christopher Helmbold**,
+**Christopher Pearce**, `@cjt42554-crypto`, `@cloph-dsp`, `@compl3xity1337`, **Daan Riegman**,
+**Dal Cerro Enzo**, `@DanteP`, `@dashdogy`, `@davywavyy`, `@deebsy`, **Diego Spoleto Couto**, `@dliedke`,
+**Dr.Jumbled**, `@DriifterSelf`, `@dtoasted`, `@Dyll-Dot`, `@eaglescoutmaster`, `@egemego`, `@EmberReD`,
+`@endcerro`, `@erdtreefaithful`, `@ExzoTikStyle`, `@eyyun`, `@feng`, `@FIocker`, `@gamingwithhomie`, `@gaoxin`,
+`@Gauss999`, `@geektechniquestudios`, `@George`, `@ghosted111`, `@GreatJack12`, `@greedtv92`, `@gsucristo`,
+`@gunvalk`, `@H-Bole`, `@hasmangreg`, `@hederbrian`, `@Helkio`, `@Heyguys34`, `@hlriffel`, `@HolyRoses`,
+`@HuchenBeluga`, `@idarius`, `@Imontlaji`, `@IndianStalker`, `@Ioneelll`, `@iPixzl`, `@ivall`, `@ivorycrayon`,
+`@Iván`, `@iws322112`, `@Jaerin`, **James Forrester**, `@java1202`, **Jean-François Morin**, **Jeff Mitchell**,
+**Jesse Casco**, `@jfm1894`, **Jonathan Sigg**, `@jonathansigg`, `@Jordan`, **Jordan S**,
+**Jose Vizuete Gonzalez**, **Josh Davey**, `@jstBRA`, **Juliano Laranjeira**, `@Jumbled`, **JW.H.**,
+**Kaan Koç**, **Kadir Ates**, `@kadiratesdev`, `@Kal0s-design`, `@Kassadd`, `@KelboLive`, **Kevin Rojo**,
+`@Kicsizee`, **Kirk Sweeney**, `@kirksw`, `@Kisanae`, `@ktaylor9200`, `@Lakanya`, `@larpcity-admin`,
+`@LarperLarpLarpson`, `@larping-clanker`, `@Lee-cher`, `@Lesloo`, `@liam-mcelhaney122`, `@liandraraiane`,
+`@Logan`, `@Logan1h`, `@Logard0`, `@lowbit`, `@LuCz`, `@Lynat1k`, `@lysergia25`, `@Magn-coder`, `@Maia`,
+`@maraciuca`, `@MariaHomeless`, `@Marvisak`, `@Mathi5`, `@maxdoorman`, `@MaxiMaster3557`, `@megumiss`,
+**Mert Bak**, `@mihalij`, `@mikakod`, `@Mike`, `@Mitto`, `@modeape`, `@Molier`, `@monsterlag`, `@MoonYueya`,
+`@morphberry`, `@mynzjerko`, `@NAJEMWEHBE`, `@nathan`, `@Neptune`, `@nianqinduoshou`, `@Nicolas`,
+**Nicolas Ferreira**, `@niiniiniintje`, `@Noologos`, `@notaxeltv`, `@NotPecunia`, `@nuntax`, `@nvdw1`,
+**Oliwier Kulczycki**, `@Omnicrash`, `@Ortomanic`, `@outcome`, `@owsware`, **Oztürk Yunus**, `@P2xe1`,
+`@Pablo`, **Pavan Rikhi**, **Pedro Castro**, `@PeppaWutz`, `@Pharex38`, `@Pooldead`, `@Pop993`, `@prikhi`,
+`@PrincessStellar`, `@ProcyonVan`, `@qenjuquany`, `@r32601366`, `@ramenbellic`, `@RedactedMule`, `@Reece`,
+`@rehneh`, `@Renega91`, `@RiceDee`, `@RicerBoy`, **Robbie Groenewoudt**, **Rodri Mora**, **Roget Benjamin**,
+`@rtho782`, `@ruoye`, `@RussianSanta12`, `@s3lverd`, `@sagita88123`, **Samim D.**, **Samuel Henrique**,
+**Sanjeev Kumar**, `@Sans0001010`, **Saurabh Bhoir**, `@scratchyone`, **Sergey Shipkov**, `@sh3nw4ld`,
+`@SheppardX`, `@SixEyedVixen`, `@skid`, `@Skid-ster`, `@Skilletz-ttv`, `@SKUZA`, `@skuza-oss`, `@smacket`,
+`@smacket-dev`, **SnakeD (G. Corrêa)**, `@snakeed`, `@SophieTheDoe`, `@sov87`, `@SpaYco`, `@Spo7ty`, `@Ssionn`,
+`@SteamEngineAmur`, `@sulcov`, `@susu`, **Székely Dániel**, `@talfour`, **TaPiOn-**, **Tevan Carrell**,
+`@thesedperson`, **Thiago Diogo**, `@timorjay`, `@Troy`, `@turnip`, `@UlisesVoxer`, `@unluckiestly`,
+`@ustayemre`, `@vanya890`, `@Vezlin1`, `@viceframe`, `@VicO`, `@vini`, **Vishnu S**, `@volkra`, `@vsf16`,
+`@weidana678-star`, `@Wraithstalker90`, `@Xinsys`, `@xinxin`, `@XueRuoMi`, **Yahia Kemari**, `@yaro`,
+`@Yoshi-233`, `@YoshiNb`, **Youness El Alami**, `@Yve`, `@yyc160`, `@zaafonin`, `@zackorenberg`, `@Zelbrad`,
+`@Zeref`, `@ZerefDragnee1l`, `@ZiZc3`, `@ZOT`.
+
+Licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE).
