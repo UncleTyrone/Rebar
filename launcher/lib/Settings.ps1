@@ -1248,6 +1248,7 @@ function Get-SwitchChoiceSpec {
         REBAR_CVV = & $s "NVIDIA: lets the processor write video memory directly through Resizable BAR, where Windows does not offer it (RTX 20, or Windows 10 and before 24H2)." "off" @(
             (& $c "0" "Off" "off"), (& $c "1" "On" "on"))
         REBAR_AMD_GLASS_PREPASS = & $s "AMD: keeps the breakable glass shader, which is skipped on AMD because it can crash the driver." "off" @($off, $on)
+        REBAR_PS_KEEP_WATERFALL = & $s "AMD RDNA 1 on Windows: keeps the console's own bounded waterfall loops in pixel shaders instead of collapsing them (avoids driver hangs). On automatically on those cards; leave it alone elsewhere." "on on Windows AMD without native barycentrics (RDNA 1), off elsewhere" @($off, $on)
         REBAR_WINE_NO_SPARSE = & $s "Linux (Wine): makes tiled buffers whole, to avoid an NVIDIA driver fault that took the whole PC down." "on under Wine, off elsewhere" @($off, $on)
         REBAR_AUDIO_LOCK = & $s "Keeps audio memory in RAM, so sound does not stutter after a long session pages it out." "off" @(
             (& $c "0" "Off" "off"), (& $c "1" "On"))
@@ -1313,7 +1314,7 @@ function Get-SwitchRowNames {
         REBAR_OPT_LIST_REUSE = "Command list reuse"; REBAR_OPT_RELEASE_HELD = "Background release"; REBAR_DESCRIPTOR_STRIPES = "Descriptor locks"
         REBAR_HEAP_SCATTER = "Heap scatter"; REBAR_COLD_SKIP = "Skip cold shadows"; REBAR_SWEEP = "Sweep-free retirement"
         REBAR_VIEW_STRIPES = "View stripes"; REBAR_BURY_LAG = "Burial lag (frames)"
-        REBAR_CVV = "CPU-visible video memory (NVIDIA)"; REBAR_AMD_GLASS_PREPASS = "Glass shader (AMD)"; REBAR_WINE_NO_SPARSE = "Whole buffers (Wine)"
+        REBAR_CVV = "CPU-visible video memory (NVIDIA)"; REBAR_AMD_GLASS_PREPASS = "Glass shader (AMD)"; REBAR_PS_KEEP_WATERFALL = "Keep pixel-shader waterfalls (AMD)"; REBAR_WINE_NO_SPARSE = "Whole buffers (Wine)"
         REBAR_AUDIO_LOCK = "Keep audio in memory"; REBAR_NO_ADVISOR = "Start-up warnings"
         REBAR_HDR_PAPER_WHITE = "HDR paper white (nits)"; REBAR_HDR_MAX_NITS = "HDR peak brightness (nits)"; REBAR_EXPOSURE = "Brightness (EV)"
         REBAR_SHARPENING = "Sharpening"; REBAR_DLSS_PRESET = "DLSS model preset"; REBAR_FSR_PRE_EXPOSURE = "FSR pre-exposure"
@@ -1491,7 +1492,7 @@ function Get-GameGroups {
                 "REBAR_OPT_LIST_REUSE", "REBAR_OPT_RELEASE_HELD", "REBAR_DESCRIPTOR_STRIPES", "REBAR_WAIT_SPIN_US", "REBAR_GUARD_HOT") },
         [pscustomobject]@{ id = "workarounds"; title = "Fixes"; blurb = "Fixes for the game (its stuck weather, its reverb and audio, its watchdog, ray tracing) and for particular cards and systems: NVIDIA, AMD, Wine."; keys = @(
                 "REBAR_WEATHER_FIX", "REBAR_DSP_REVERB", "REBAR_AUDIO_ASYNC", "REBAR_AUDIO_PRIORITY", "REBAR_AUDIO_BUFFER_MS", "REBAR_XMA_HOLD_MS", "REBAR_XMA_REFILL", "REBAR_XMA_PRIORITY",
-                "REBAR_TITLE_WATCHDOG", "REBAR_CVV", "REBAR_HOST_FLOAT", "REBAR_AMD_GLASS_PREPASS", "REBAR_ALLOW_NO_RT", "REBAR_RT", "REBAR_RT_FAST_TRACE",
+                "REBAR_TITLE_WATCHDOG", "REBAR_CVV", "REBAR_HOST_FLOAT", "REBAR_AMD_GLASS_PREPASS", "REBAR_PS_KEEP_WATERFALL", "REBAR_ALLOW_NO_RT", "REBAR_RT", "REBAR_RT_FAST_TRACE",
                 "REBAR_F16_NATIVE", "REBAR_INTERP_HIGH_HALF", "REBAR_MESH_EXACT",
                 "REBAR_WINE_NO_SPARSE", "REBAR_WORKER_STACK_MB") },
         [pscustomobject]@{ id = "diagnostics"; title = "Debug"; blurb = "Logs, captures and debug layers for reports; leave them off to play."; keys = @(
