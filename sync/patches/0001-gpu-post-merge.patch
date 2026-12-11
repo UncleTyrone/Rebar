@@ -16,7 +16,7 @@
  /// [`SHAPE_INDEX`], under [`VIEWS`]' lock (diagnostics builds).
 --- a/crates/larp-gpu/src/descriptor/host.rs
 +++ b/crates/larp-gpu/src/descriptor/host.rs
-@@ -1437,7 +1437,9 @@
+@@ -1440,7 +1440,9 @@
              .0
              .lock()
              .unwrap_or_else(|e| e.into_inner());
@@ -27,7 +27,7 @@
          let shows = self.kept.get(index as usize).is_some_and(|k| {
              k.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|kept| kept.as_raw() == texture.as_raw())
          });
-@@ -1454,7 +1456,6 @@
+@@ -1457,7 +1459,6 @@
              let [tag, i, generation] = super::read_record::<3>(handle);
              crate::texevents::nulled_naming((tag == VIEW_TAG).then(|| view_at(i, generation)).flatten().as_ref());
          }
@@ -2370,13 +2370,13 @@
          TAGGED.swap(0, Relaxed),
 --- a/crates/larp-gpu/src/sparse.rs
 +++ b/crates/larp-gpu/src/sparse.rs
-@@ -723,7 +723,6 @@
+@@ -737,7 +737,6 @@
  }
  
  #[cfg(test)]
 -#[cfg(test)]
  mod span_tests {
-     use super::{geometry_whole_fits, round_up_to_chunk, span_chunks};
+     use super::{geometry_whole_fits, round_up_to_chunk, span_chunks, wine_no_sparse};
  
 --- a/crates/larp-gpu/src/watch.rs
 +++ b/crates/larp-gpu/src/watch.rs

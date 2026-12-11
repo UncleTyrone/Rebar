@@ -308,7 +308,7 @@
          info[8..12].copy_from_slice(&1u32.to_le_bytes());
 --- a/crates/larp-shader/src/emit/mod.rs
 +++ b/crates/larp-shader/src/emit/mod.rs
-@@ -860,6 +860,9 @@
+@@ -870,6 +870,9 @@
      // trace programs), or a scalar descriptor joined there (`lower::Lower::split_join`): right
      // once the wave takes that skip together ([`widen`]; the lowering has named the skipped
      // blocks).
@@ -318,7 +318,7 @@
      let original = match original {
          Err(ShaderError::Unsupported { what, .. })
              if native.stage == HwStage::Cs && what == lower::LANE_MASK =>
-@@ -873,6 +876,12 @@
+@@ -883,6 +886,12 @@
              let again = widen_with(c, native, p, false, initial_wide, Some((st, io, res)));
              match again {
                  Ok(_) => again,
@@ -331,7 +331,7 @@
                  // (a descriptor joined after a per-lane skip: each lane's own, non-uniform,
                  // rather than no translation)
                  Err(_) => lower::with_split_joins(|| emit_program(c, native, p, st, io, res)),
-@@ -890,19 +899,24 @@
+@@ -900,19 +909,24 @@
      if edges.is_empty() {
          return original;
      }
