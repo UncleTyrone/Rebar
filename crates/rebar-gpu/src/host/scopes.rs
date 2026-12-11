@@ -24,16 +24,6 @@ impl Scopes {
         }
     }
 
-    pub(super) fn copyback<T>(
-        &mut self,
-        lists: &mut Vec<T>,
-        list: T,
-        sources: &[(usize, bool, bool)],
-    ) {
-        self.copyback_at(lists.len(), sources);
-        lists.push(list);
-    }
-
     /// Register copyback NONE-side sources at index `at` without pushing a list
     /// (the recording already lives in the submission tail).
     pub(super) fn copyback_at(&mut self, at: usize, sources: &[(usize, bool, bool)]) {
@@ -57,20 +47,6 @@ impl Scopes {
     }
 }
 
-pub(super) fn fence_groups<T, E>(
-    lists: &[T],
-    ends: &[usize],
-    mut send: impl FnMut(&[T], usize, bool) -> Result<u64, E>,
-) -> Result<(Vec<u64>, u64), E> {
-    let mut marks = Vec::with_capacity(ends.len());
-    let mut start = 0;
-    for &end in ends {
-        marks.push(send(&lists[start..end], start, false)?);
-        start = end;
-    }
-    Ok((marks, send(&lists[start..], start, true)?))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,6 +55,25 @@ mod tests {
     enum Event {
         Execute(Vec<&'static str>),
         Signal(u64),
+    }
+
+    fn copyback<T>(scopes: &mut Scopes, lists: &mut Vec<T>, list: T, sources: &[(usize, bool, bool)]) {
+        scopes.copyback_at(lists.len(), sources);
+        lists.push(list);
+    }
+
+    fn fence_groups<T, E>(
+        lists: &[T],
+        ends: &[usize],
+        mut send: impl FnMut(&[T], usize, bool) -> Result<u64, E>,
+    ) -> Result<(Vec<u64>, u64), E> {
+        let mut marks = Vec::with_capacity(ends.len());
+        let mut start = 0;
+        for &end in ends {
+            marks.push(send(&lists[start..end], start, false)?);
+            start = end;
+        }
+        Ok((marks, send(&lists[start..], start, true)?))
     }
 
     fn submit(
@@ -150,7 +145,7 @@ mod tests {
         let mut lists = vec!["value write", "prelude", "discard"];
         let mut scopes = Scopes::default();
         scopes.title(1, [(7, [false, true])]);
-        scopes.copyback(&mut lists, "readback", &[(7, true, true)]);
+        copyback(&mut scopes, &mut lists, "readback", &[(7, true, true)]);
         // The late value write is marked immediately. Neither the cut before
         // the copy nor its return to UNDEFINED adds a signal of its own.
         assert_eq!(
