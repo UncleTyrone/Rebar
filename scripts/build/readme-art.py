@@ -149,7 +149,7 @@ def banner(title):
     for i, y in enumerate(range(int(r * 0.55), r, int(9 * ss))):  # the retro cut lines
         md.rectangle([0, y, 2 * r, y + int((1.5 + i) * ss)], fill=0)
     im.paste(sun, (cx - r, horizon - r), mask)
-    d.line([(0, horizon), (w, horizon)], fill=lerp(PINK, NIGHT, 0.35) + (255,), width=2 * ss)
+    # No full-width horizon hairline: README stacks accent-flow.gif under each banner.
     for i, (half, dy) in enumerate(((48, 9), (36, 17), (26, 25), (16, 32))):
         col = lerp(ORANGE, NIGHT, 0.25 + 0.17 * i)
         d.line([(cx - half * ss, horizon + dy * ss), (cx + half * ss, horizon + dy * ss)], fill=col + (255,), width=2 * ss)
