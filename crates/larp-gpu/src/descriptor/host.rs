@@ -1092,7 +1092,10 @@ impl DynamicSlots {
         }
         let next = self.next as usize;
         let len = self.len as usize;
-        let first = self.find_run_in(next, len, n).or_else(|| self.find_run_in(0, next, n))?;
+        // From `next` to the end, then back to `n - 1` slots past `next`: a free run that
+        // lies across `next` is found too, and a run never wraps past the end.
+        let back = if next == 0 { 0 } else { (next + n - 1).min(len) };
+        let first = self.find_run_in(next, len, n).or_else(|| self.find_run_in(0, back, n))?;
         self.set_range(first, n);
         self.next = ((first + n) % len) as u32;
         Some(first)
@@ -6201,5 +6204,55 @@ mod slot_tests {
         assert_eq!(s.clear_range_count(3, 4), 1);
         assert_eq!(s.take(1), Some(3));
         assert_eq!(s.take(1), None);
+    }
+}
+/// The free-run search of [`super::HostHeap::dynamic`] (`DynamicSlots::take`), on its own.
+#[cfg(test)]
+mod free_run_tests {
+    use super::DynamicSlots;
+
+    /// `n` free slots in a row on a ring drawn as text (`x` taken), searched from `next`.
+    fn free_run(taken: &str, next: usize, n: usize) -> Option<usize> {
+        let mut slots = DynamicSlots::new(taken.len() as u32, 0);
+        for (at, b) in taken.bytes().enumerate() {
+            if b == b'x' {
+                slots.set_range(at, 1);
+            }
+        }
+        slots.next = next as u32;
+        slots.take(n)
+    }
+
+    /// A run that begins before `next` and runs past it is found: the first
+    /// part of the search (from `next` to the end) cannot see it.
+    #[test]
+    fn a_run_that_lies_across_next_is_found() {
+        let t = "xx....xx";
+        assert_eq!(free_run(t, 2, 4), Some(2));
+        // The same ring with `next` past the run's end: found from the start.
+        assert_eq!(free_run(t, 6, 4), Some(2));
+        // The run across `next` itself: from 4 the free slots 2 to 5 are one run.
+        assert_eq!(free_run(t, 4, 4), Some(2));
+        // One free slot short of a run: none.
+        assert_eq!(free_run(t, 2, 5), None);
+        // A run never wraps past the end of the ring: the free slots 6, 7, 0 and 1
+        // are four, but not in a row on the ring.
+        assert_eq!(free_run("..xxxx..", 6, 4), None);
+        // From the start the first fit is the run at 0, not the wrap.
+        assert_eq!(free_run("..xxxx..", 0, 2), Some(0));
+    }
+
+    /// A failed search on a fragmented ring finds nothing from anywhere.
+    #[test]
+    fn a_fragmented_ring_has_no_run() {
+        assert_eq!(free_run(".x.x.x.x", 0, 3), None);
+        assert_eq!(free_run(".x.x.x.x", 5, 3), None);
+    }
+
+    #[test]
+    fn nothing_free_or_too_long() {
+        assert_eq!(free_run("xxxx", 1, 1), None);
+        assert_eq!(free_run("....", 0, 5), None);
+        assert_eq!(free_run("....", 0, 0), None);
     }
 }
